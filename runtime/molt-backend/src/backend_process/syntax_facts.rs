@@ -20,17 +20,19 @@ use super::owner_scans::{
     source_bodies::{store_body_record, usable_receipt},
 };
 use molt_discovery::closed_world::program::ProgramSyntax;
+use molt_discovery::module_names::{InitializerShape, ModuleFunction};
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
 };
-use molt_discovery::{ModuleNames, TargetMinor, support_slice};
+use molt_discovery::{ModuleNames, TargetMinor};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::protocol::schema_generated::{
-    BorrowRequirement, CallableCandidate, ModuleNamesFacts, ModuleSyntaxFacts,
-    NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceKey, StoredSourceBody,
-    StringBound, SyntaxFactsOutcome, SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult,
+    BorrowRequirement, CallableCandidate, InitializerShape as WireInitializerShape,
+    ModuleFunctionFacts, ModuleNamesFacts, ModuleSyntaxFacts, NamespaceSummaryFacts,
+    NamespaceWriteConstruct, NamespaceWriteRow, SourceKey, StoredSourceBody, StringBound,
+    SyntaxFactsOutcome, SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult,
     SyntaxFactsSource, SyntaxFactsStoreRead,
 };
 
@@ -320,12 +322,13 @@ fn compute(
     text: &str,
     target: TargetMinor,
 ) -> (ModuleSyntaxFacts, Option<PreparedSource>) {
-    let record = |outcome, names, namespace, refusal| ModuleSyntaxFacts {
+    let record = |outcome, names, selected_functions, namespace, refusal| ModuleSyntaxFacts {
         key: source.key.clone(),
         package: source.package.clone(),
         support_roots: source.support_roots.clone(),
         outcome,
         names,
+        selected_functions,
         namespace,
         refusal,
     };
@@ -335,6 +338,7 @@ fn compute(
             return (
                 record(
                     SyntaxFactsOutcome::ParseRefused,
+                    None,
                     None,
                     None,
                     Some(format!("{refusal:?}")),
@@ -355,12 +359,33 @@ fn compute(
     let may_publish_callables = names
         .as_ref()
         .is_some_and(|names| !names.transfer_owners.is_empty());
-    let retain = source.support_roots.is_empty()
-        && (may_publish_callables
-            || names
-                .as_ref()
-                .is_some_and(|names| names.literal_initializer));
-    let mut tree = match syntax.into_program() {
+    let retain = may_publish_callables
+        || names
+            .as_ref()
+            .is_some_and(|names| names.initializer != InitializerShape::Unsupported);
+    if !source.support_roots.is_empty() {
+        let roots: Vec<Box<str>> = source
+            .support_roots
+            .iter()
+            .map(|root| root.as_str().into())
+            .collect();
+        let (functions, summary) = match syntax.into_support_slice(&roots) {
+            Ok((tree, functions)) => (
+                functions.map(function_facts),
+                Some(namespace_facts(namespace_summary(
+                    &tree,
+                    source.package.as_deref(),
+                    target,
+                ))),
+            ),
+            Err(_) => (None, None),
+        };
+        return (
+            record(outcome, names.map(names_facts), functions, summary, refusal),
+            None,
+        );
+    }
+    let tree = match syntax.into_program() {
         Ok(program) if retain => {
             let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
             let prepared = PreparedSource::new(program, &summary, may_publish_callables);
@@ -368,6 +393,7 @@ fn compute(
                 record(
                     outcome,
                     names.map(names_facts),
+                    None,
                     Some(namespace_facts(summary)),
                     refusal,
                 ),
@@ -377,23 +403,15 @@ fn compute(
         Ok(program) => program.into_tree(),
         Err(refusal) => refusal.0,
     };
-    let roots: Vec<Box<str>> = source
-        .support_roots
-        .iter()
-        .map(|root| root.as_str().into())
-        .collect();
-    let summary =
-        if roots.is_empty() || support_slice::prune_support_slice(&mut tree, &roots).is_ok() {
-            Some(namespace_facts(namespace_summary(
-                &tree,
-                source.package.as_deref(),
-                target,
-            )))
-        } else {
-            None
-        };
+    let summary = namespace_facts(namespace_summary(&tree, source.package.as_deref(), target));
     (
-        record(outcome, names.map(names_facts), summary, refusal),
+        record(
+            outcome,
+            names.map(names_facts),
+            None,
+            Some(summary),
+            refusal,
+        ),
         None,
     )
 }
@@ -464,8 +482,25 @@ fn namespace_facts(summary: NamespaceSummary) -> NamespaceSummaryFacts {
     }
 }
 
+fn function_facts(functions: Vec<ModuleFunction>) -> Vec<ModuleFunctionFacts> {
+    functions
+        .into_iter()
+        .map(|function| ModuleFunctionFacts {
+            name: function.name.into(),
+            kind: function.kind.as_str().to_owned(),
+            positional_only: function.positional_only,
+            parameter_count: function.parameter_count,
+            keyword_only: function.keyword_only,
+            variadic: function.variadic,
+            decorated: function.decorated,
+            unambiguous_symbol: function.unambiguous_symbol,
+        })
+        .collect()
+}
+
 fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
     ModuleNamesFacts {
+        functions: function_facts(names.functions),
         transfer_owners: names.transfer_owners.into_iter().map(source_key).collect(),
         universe: names.universe.into_iter().map(String::from).collect(),
         initializer_bindings: names
@@ -474,7 +509,11 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
             .map(String::from)
             .collect(),
         has_star_import: names.has_star_import,
-        literal_initializer: names.literal_initializer,
+        initializer: match names.initializer {
+            InitializerShape::Literal => WireInitializerShape::Literal,
+            InitializerShape::Ordered => WireInitializerShape::Ordered,
+            InitializerShape::Unsupported => WireInitializerShape::Unsupported,
+        },
         isolate_spawn_line: names.isolate_spawn_line,
         callable_candidates: names
             .callable_candidates

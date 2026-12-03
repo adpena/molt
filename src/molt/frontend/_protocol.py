@@ -116,6 +116,7 @@ if TYPE_CHECKING:
 
 
 class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
+    global_imported_modules: dict[str, str]
     global_imported_names: dict[str, str]
     globals: dict[str, MoltValue]
     imported_attr_names: dict[str, str]
@@ -129,8 +130,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     instance_attr_mutations: dict[ClassId, set[str]]
     is_entry_module: bool
     known_classes: dict[ClassId, ClassModel]
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]]
-    known_func_kinds: dict[str, dict[str, str]]
     known_modules: Any
     lambda_counter: Any
     local_class_ids: list[ClassId]
@@ -158,15 +157,14 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     module_chunking: Any
     module_const_dicts: dict[str, dict[str, Any]]
     module_declared_classes: set[str]
-    module_declared_funcs: dict[str, FunctionKind]
     module_defined_funcs: set[str]
     module_elided_deleted_funcs: set[str]
     module_execution_kind: ModuleExecutionKind
     module_frame_emitted: Any
     module_frame_entered: Any
     module_frame_exited: Any
-    module_func_defaults: dict[str, dict[str, Any]]
     module_function_symbol_targets: dict[str, tuple[str, str]]
+    module_functions: ModuleFunctionIndex
     module_global_mutations: set[str]
     module_globals_dict_escaped: Any
     module_import_flow: ModuleImportFlow | None
@@ -197,6 +195,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     source_callable_bodies: SourceCallableBodies | None
     source_callable_decisions: Counter[SourceCallableDecision]
     source_callable_symbols: dict[CallableId, str]
+    source_module_functions: Mapping[str, SourceFunctionDeclaration]
     source_path: Any
     stable_module_classes: set[str]
     state_count: int
@@ -234,8 +233,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         direct_call_modules: set[str] | None = ...,
         known_classes: Mapping[ClassId, ClassModel] | None = ...,
         stdlib_allowlist: set[str] | None = ...,
-        known_func_defaults: dict[str, dict[str, dict[str, Any]]] | None = ...,
-        known_func_kinds: dict[str, dict[str, str]] | None = ...,
+        module_functions: ModuleFunctionIndex | None = ...,
         native_callable_exports: dict[str, dict[str, Any]] | None = ...,
         native_python_exports: set[str] | None = ...,
         module_body_selection: ModuleBodySelection | None = ...,
@@ -1958,9 +1956,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, func_symbol: str
     ) -> tuple[str, str] | None: ...
 
-    @staticmethod
-    def _known_module_func_kind(info: dict[str, Any] | None) -> FunctionKind | None: ...
-
     def _known_module_function_type_hint(
         self, module_name: str | None, func_id: str
     ) -> str | None: ...
@@ -2007,14 +2002,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _local_name_shadows_import_binding(self, name: str) -> bool: ...
 
     def _local_symbol(self, local: str) -> str: ...
-
-    def _lookup_func_defaults(
-        self, module_name: str | None, func_id: str
-    ) -> dict[str, Any] | None: ...
-
-    def _lookup_func_kind(
-        self, module_name: str | None, func_id: str
-    ) -> FunctionKind | None: ...
 
     def _loop_body_preserves_exact_class_lifetimes(
         self, body: list[ast.stmt]
@@ -2088,6 +2075,10 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         self, live: list[ast.stmt]
     ) -> frozenset[str]: ...
 
+    def _module_function_declaration(
+        self, module_name: str | None, func_id: str
+    ) -> SourceFunctionDeclaration | None: ...
+
     def _module_function_symbol(self, module_name: str, func_id: str) -> str | None: ...
 
     def _module_globals_dict_escapes(self, node: ast.Module) -> bool: ...
@@ -2128,9 +2119,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _new_scratch_cell(
         self, initial: MoltValue | None = ..., *, type_hint: TypeHint = ...
     ) -> ScratchCell: ...
-
-    @staticmethod
-    def _normalize_func_kind(kind: object) -> FunctionKind | None: ...
 
     def _normalized_return_hint(self, returns: ast.expr | None) -> str | None: ...
 

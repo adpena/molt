@@ -5,6 +5,7 @@ use super::super::DaemonIrSource;
 use super::super::cache::DaemonCache;
 use crate::backend_process::input::content::{AddressedInputIdentity, ContentReader};
 use crate::backend_process::input::open_ir_file;
+use crate::backend_process::owner_scans::OwnerSession;
 
 /// Only a complete, validated assembly can carry a codegen input observation.
 pub(super) enum DaemonJobDocument {
@@ -20,6 +21,7 @@ pub(super) enum DaemonJobDocument {
 pub(super) fn read_daemon_job_document(
     source: &DaemonIrSource,
     cache: &DaemonCache,
+    owners: Option<&mut OwnerSession>,
 ) -> Result<DaemonJobDocument, String> {
     let DaemonIrSource::Lease(path) = source else {
         return Err("missing ir for cache miss".to_string());
@@ -28,10 +30,14 @@ pub(super) fn read_daemon_job_document(
         |error: String| format!("failed to read MessagePack ir_path {path:?}: {error}");
     let file = open_ir_file(path).map_err(|error| lease_error(error.to_string()))?;
     let mut captured = ContentReader::new(file);
-    let program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut captured)
+    let mut program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut captured)
         .map_err(|error| lease_error(format!("invalid msgpack IR: {error}")))?;
     let lease = captured.identity();
-    let pinned = match cache.admit_program(&program) {
+    let (pinned, held) = match cache.admit_program(&program, |digest| {
+        owners
+            .as_ref()
+            .is_some_and(|owner| owner.holds_initializer(digest))
+    }) {
         Ok(bodies) => bodies,
         Err(positions) => return Ok(DaemonJobDocument::MissingFunctions(positions)),
     };
@@ -48,7 +54,14 @@ pub(super) fn read_daemon_job_document(
             .collect::<Result<Vec<_>, _>>()
             .map_err(lease_error)?
     };
-    // Both admission and assembly visit unshipped positions in program order.
+    // A missing input leaves the connection's typed bodies available for the
+    // next request. Move them only after every wire body has been admitted.
+    if let Some(owners) = owners {
+        let fragments = owners.take_initializers(held).map_err(lease_error)?;
+        program.supply_fragments(fragments).map_err(lease_error)?;
+    }
+    // Both admission and assembly visit the remaining unshipped positions in
+    // program order.
     let mut resident = decoded.into_iter();
     let assembled = program.assemble(|_, _| resident.next());
     match assembled {
@@ -66,7 +79,37 @@ pub(super) fn read_daemon_job_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend_process::input::content::ContentIdentity;
+    use crate::backend_process::protocol::schema_generated as wire;
+    use crate::backend_process::syntax_facts::text_key;
+    use molt_ir::addressed_program::{
+        FunctionDigest, encode_complete_lease, lease_function_digests,
+    };
+    use molt_ir::ir::{BackendIrDocument, SimpleIR};
+    use molt_ir::{FunctionIR, FunctionReturnAbi, OpIR, OpKind};
     use std::io::Write;
+
+    fn read_lease(
+        bytes: &[u8],
+        cache: &DaemonCache,
+        owners: Option<&mut OwnerSession>,
+    ) -> Result<DaemonJobDocument, String> {
+        let path = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path(
+            "daemon-compiler-input-test",
+        )
+        .expect("prepare unique input fixture");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        drop(file);
+        let source = DaemonIrSource::Lease(path.to_str().unwrap().to_owned());
+        let result = read_daemon_job_document(&source, cache, owners);
+        std::fs::remove_file(&path).expect("remove owned input fixture");
+        result
+    }
 
     #[test]
     fn captured_msgpack_identity_describes_only_successful_consumed_frame() {
@@ -75,23 +118,11 @@ mod tests {
         let bytes = b"\x82\xaffunction_bodies\x90\xb0function_digests\xc4\x00";
         let cache = DaemonCache::new(None);
         for suffix in [false, true] {
-            let path = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path(
-                "daemon-input-frame-test",
-            )
-            .expect("prepare unique input fixture");
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .unwrap();
-            file.write_all(bytes).unwrap();
+            let mut frame = bytes.to_vec();
             if suffix {
-                file.write_all(&[0]).unwrap();
+                frame.push(0);
             }
-            drop(file);
-            let source = DaemonIrSource::Lease(path.to_str().unwrap().to_owned());
-            let result = read_daemon_job_document(&source, &cache);
-            std::fs::remove_file(&path).expect("remove owned input fixture");
+            let result = read_lease(&frame, &cache, None);
             if suffix {
                 assert!(matches!(result, Err(error) if error.contains("trailing bytes")));
                 continue;
@@ -107,5 +138,115 @@ mod tests {
                 "34b6abb7d6c673da2c027b4727588df7e32b41cdcd938914e023bed019ef686a"
             );
         }
+    }
+
+    #[test]
+    fn daemon_fills_omissions_from_the_connection_and_the_bounded_wire_cache() {
+        let mut owners = OwnerSession::default();
+        let cache = DaemonCache::new(None);
+        let text = "value = 7\ndef read(argument=3):\n    return value\n";
+        let answer = owners
+            .settle_program(&wire::ProgramRevisionRequest {
+                operation: 1,
+                revision: 1,
+                previous: None,
+                target_minor: 15,
+                target_sys_platform: None,
+                changed: Vec::new(),
+                withdrawn: Vec::new(),
+                entries: Vec::new(),
+                projections: None,
+                splices: None,
+                initializers: Some(wire::ProgramInitializers {
+                    store: std::env::temp_dir().to_str().unwrap().to_owned(),
+                    modules: vec![wire::ProgramInitializer {
+                        source: wire::SyntaxFactsSource {
+                            key: text_key(text),
+                            path: None,
+                            text: Some(text.to_owned()),
+                            package: None,
+                            support_roots: Vec::new(),
+                        },
+                        context: wire::ProgramInitializerContext {
+                            module: "provider".to_owned(),
+                            symbol: "pyinit.provider".to_owned(),
+                            function_prefix: "py.provider.".to_owned(),
+                            filename: "provider.py".to_owned(),
+                            mode: wire::ProgramInitializerMode::Imported,
+                            package_directory: None,
+                            global_layout: Vec::new(),
+                        },
+                    }],
+                    hold_for_link: true,
+                    materialize: None,
+                }),
+            })
+            .unwrap();
+        let [record] = answer.initializers.as_slice() else {
+            panic!("the provider must publish one initializer");
+        };
+        assert_eq!(record.bodies.len(), 2);
+        assert!(record.bodies[0].wire_size.is_none());
+        let held = FunctionDigest::parse_concatenated_hex(&record.bodies[0].digest).unwrap()[0];
+        let declared = FunctionDigest::parse_concatenated_hex(&record.bodies[1].digest).unwrap()[0];
+        assert!(owners.holds_initializer(&declared));
+        let wire_document = BackendIrDocument {
+            ir: SimpleIR {
+                functions: vec![FunctionIR {
+                    name: "wire_body".to_owned(),
+                    return_abi: FunctionReturnAbi::Void,
+                    ops: vec![OpIR::new(OpKind::RetVoid)],
+                    ..FunctionIR::default()
+                }],
+                profile: None,
+            },
+            module_registry: None,
+            code_slots: Default::default(),
+        };
+        let wire_digest = lease_function_digests(&wire_document).unwrap()[0];
+        let mut mixed = b"\x83\xaacode_slots\x82\xafpyinit.provider\x00\xb0py.provider.read\x01\xaffunction_bodies\x90\xb0function_digests\xc4\x60".to_vec();
+        mixed.extend_from_slice(held.as_bytes());
+        mixed.extend_from_slice(declared.as_bytes());
+        mixed.extend_from_slice(wire_digest.as_bytes());
+
+        let first = read_lease(&mixed, &cache, Some(&mut owners)).unwrap();
+        assert!(
+            matches!(first, DaemonJobDocument::MissingFunctions(positions) if positions == [2])
+        );
+        assert!(owners.holds_initializer(&held));
+
+        let shipped = encode_complete_lease(&wire_document).unwrap();
+        assert!(matches!(
+            read_lease(&shipped, &cache, None).unwrap(),
+            DaemonJobDocument::Ready(..)
+        ));
+        let foreign = read_lease(&mixed, &cache, Some(&mut OwnerSession::default())).unwrap();
+        assert!(
+            matches!(foreign, DaemonJobDocument::MissingFunctions(positions) if positions == [0, 1])
+        );
+
+        let DaemonJobDocument::Ready(document, identity) =
+            read_lease(&mixed, &cache, Some(&mut owners)).unwrap()
+        else {
+            panic!("both body owners must assemble one program");
+        };
+        assert_eq!(identity.lease, ContentIdentity::of_bytes(&mixed));
+        assert_eq!(
+            identity.function_digests,
+            format!("{held}{declared}{wire_digest}")
+        );
+        let names: Vec<_> = document
+            .ir
+            .functions
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect();
+        assert_eq!(names, ["pyinit.provider", "py.provider.read", "wire_body"]);
+        assert!(!owners.holds_initializer(&held));
+        assert!(!owners.holds_initializer(&declared));
+        assert_eq!(
+            cache.missing_functions(&[held, declared, wire_digest]),
+            [0, 1]
+        );
     }
 }

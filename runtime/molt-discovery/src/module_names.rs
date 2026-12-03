@@ -6,9 +6,10 @@
 //! target minor's symbol table ([`crate::symtable`]) and the raw tree, before
 //! canonicalization.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::TargetMinor;
+use crate::closed_world::scan::FunctionKind;
 use crate::symtable::{self, DEF_IMPORT, DEF_LOCAL, Scope, SymbolTable};
 use crate::tree::{Constant, Node, NodeId, SourceKey, Tree};
 
@@ -49,24 +50,116 @@ pub struct ModuleNames {
     pub initializer_bindings: BTreeSet<Box<str>>,
     /// A star import can write bindings absent from the lexical symbols.
     pub has_star_import: bool,
-    /// A self-contained literal initializer reads no binding premise.
-    pub literal_initializer: bool,
+    pub initializer: InitializerShape,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub isolate_spawn_line: Option<u32>,
+    /// Top-level definitions used to bind calls from another module.
+    pub functions: Vec<ModuleFunction>,
     /// Undecorated top-level `def`s whose bodies only bind plainly.
     pub callable_candidates: Vec<(SourceKey, Box<str>)>,
     /// Deferred bodies whose spelling may admit a complete binding transfer.
     pub transfer_owners: Vec<SourceKey>,
 }
 
+/// A lexical eligibility test, before lowering verifies the complete module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitializerShape {
+    /// No imports, deferred writers, callable declarations or reads.
+    Literal,
+    /// Imports, declarations and expression evaluation need ordered emission.
+    Ordered,
+    Unsupported,
+}
+
+/// The compact projection of a source declaration needed by external callers.
+/// Default values are owned by the function and evaluated at its definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleFunction {
+    pub name: Box<str>,
+    pub kind: FunctionKind,
+    pub positional_only: u32,
+    pub parameter_count: u32,
+    pub keyword_only: u32,
+    pub variadic: bool,
+    pub decorated: bool,
+    pub unambiguous_symbol: bool,
+}
+
+pub(crate) fn module_functions(
+    tree: &Tree,
+    table: &SymbolTable,
+    selected: Option<&BTreeSet<NodeId>>,
+) -> Vec<ModuleFunction> {
+    let mut multiplicities: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut direct = BTreeMap::new();
+    for (definition, kind) in table.module_functions() {
+        if selected.is_some_and(|selected| !selected.contains(&definition)) {
+            continue;
+        }
+        let Node::FunctionDef {
+            name,
+            args,
+            decorator_list,
+            ..
+        } = tree.node(definition)
+        else {
+            unreachable!("function symtable entries retain their definition");
+        };
+        *multiplicities.entry(name).or_default() += 1;
+        if tree.parent(definition) != Some(Tree::ROOT) {
+            continue;
+        }
+        let Node::Arguments {
+            posonlyargs,
+            args,
+            vararg,
+            kwonlyargs,
+            kwarg,
+            ..
+        } = tree.node(*args)
+        else {
+            unreachable!("function definition owns its arguments");
+        };
+        direct.insert(
+            name.as_ref(),
+            ModuleFunction {
+                name: name.clone(),
+                kind,
+                positional_only: posonlyargs.len() as u32,
+                parameter_count: (posonlyargs.len() + args.len() + kwonlyargs.len()) as u32,
+                keyword_only: kwonlyargs.len() as u32,
+                variadic: vararg.is_some() || kwarg.is_some(),
+                decorated: !decorator_list.is_empty(),
+                unambiguous_symbol: false,
+            },
+        );
+    }
+    let mut poll_aliases = BTreeSet::new();
+    for &name in multiplicities.keys() {
+        if let Some(base) = name.strip_suffix("_poll")
+            && multiplicities.contains_key(base)
+        {
+            poll_aliases.extend([name, base]);
+        }
+    }
+    for (&name, function) in &mut direct {
+        function.unambiguous_symbol = multiplicities[name] == 1 && !poll_aliases.contains(name);
+    }
+    direct.into_values().collect()
+}
+
 /// Compute a module's declarations, or `None` when its symbol table refuses
 /// it (CPython raises `SyntaxError` from `symtable.symtable`).
 pub fn module_names(tree: &Tree, target: TargetMinor) -> Option<ModuleNames> {
     let table = symtable::build(tree, target).ok()?;
-    Some(from_symbols(tree, &table))
+    Some(from_symbols(tree, &table, initializer_shape(tree)))
 }
 
-pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
+pub(crate) fn from_symbols(
+    tree: &Tree,
+    table: &SymbolTable,
+    initializer: InitializerShape,
+) -> ModuleNames {
     let mut universe: BTreeSet<Box<str>> = BTreeSet::new();
     universe.extend(table.entry(SymbolTable::TOP).names().map(Box::from));
     let mut pending: Vec<usize> = table.children(SymbolTable::TOP).to_vec();
@@ -139,26 +232,30 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
         universe,
         initializer_bindings,
         has_star_import,
-        literal_initializer: literal_initializer(tree),
+        initializer,
         isolate_spawn_line,
+        functions: module_functions(tree, table, None),
         callable_candidates: flat_callable_declarations(tree),
     }
 }
 
-/// The first module-lowering family needs only the lexical layout and literal
-/// evaluation. Every initializer in this family owns its complete source.
-pub fn literal_initializer(tree: &Tree) -> bool {
+/// These tuple expressions may share a slot in the CPython code constant pool.
+pub fn constant_tuple_elements(tree: &Tree, elements: &[NodeId]) -> bool {
+    elements.iter().all(|&id| match tree.node(id) {
+        Node::Constant { .. } => true,
+        Node::Tuple { elts, .. } => constant_tuple_elements(tree, elts),
+        _ => false,
+    })
+}
+
+/// Classify the source once. Only the literal result can skip import and
+/// deferred writer premises. Ordered candidates still require full lowering.
+pub fn initializer_shape(tree: &Tree) -> InitializerShape {
     fn literal(tree: &Tree, node: NodeId) -> bool {
         match tree.node(node) {
             Node::Constant { .. } => true,
             Node::Tuple { elts, .. } => {
-                // A recursively immutable tuple can live in the code object's
-                // constant pool. This emitter constructs tuples per evaluation.
-                // A contained mutable display rules out that shared constant.
-                elts.iter().all(|&item| literal(tree, item))
-                    && elts
-                        .iter()
-                        .any(|&item| !matches!(tree.node(item), Node::Constant { .. }))
+                !constant_tuple_elements(tree, elts) && elts.iter().all(|&item| literal(tree, item))
             }
             Node::List { elts, .. } | Node::Set { elts } => {
                 elts.iter().all(|&item| literal(tree, item))
@@ -172,17 +269,43 @@ pub fn literal_initializer(tree: &Tree) -> bool {
         }
     }
     let Node::Module { body } = tree.node(Tree::ROOT) else {
-        return false;
+        return InitializerShape::Unsupported;
     };
-    body.iter().all(|&statement| match tree.node(statement) {
-        Node::Pass => true,
-        Node::Expr { value } => matches!(tree.node(*value), Node::Constant { .. }),
-        Node::Assign { targets, value, .. } => match targets.as_slice() {
-            [target] => matches!(tree.node(*target), Node::Name { .. }) && literal(tree, *value),
-            _ => false,
-        },
-        _ => false,
-    })
+    let mut shape = InitializerShape::Literal;
+    for &statement in body {
+        match tree.node(statement) {
+            Node::Pass => (),
+            Node::Expr { value } if matches!(tree.node(*value), Node::Constant { .. }) => (),
+            Node::Assign { targets, value, .. }
+                if targets
+                    .iter()
+                    .all(|target| matches!(tree.node(*target), Node::Name { .. })) =>
+            {
+                if targets.len() != 1 || !literal(tree, *value) {
+                    shape = InitializerShape::Ordered;
+                }
+            }
+            Node::ImportFrom { names, .. }
+                if names.iter().any(|&alias| matches!(tree.node(alias), Node::Alias { name, .. } if name.as_ref() == "*")) =>
+            {
+                return InitializerShape::Unsupported;
+            }
+            Node::AnnAssign { target, simple: true, .. }
+                if tree.future_annotations() && matches!(tree.node(*target), Node::Name { .. }) =>
+            {
+                shape = InitializerShape::Ordered;
+            }
+            Node::Expr { .. }
+            | Node::Import { is_lazy: false, .. }
+            | Node::ImportFrom { is_lazy: false, .. }
+            | Node::FunctionDef {
+                is_async: false, ..
+            }
+            | Node::ClassDef { .. } => shape = InitializerShape::Ordered,
+            _ => return InitializerShape::Unsupported,
+        }
+    }
+    shape
 }
 
 /// `re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)`.
@@ -251,4 +374,85 @@ pub fn flat_callable_declarations(tree: &Tree) -> Vec<(SourceKey, Box<str>)> {
         .collect();
     declarations.sort();
     declarations
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::closed_world::program::ProgramSyntax;
+
+    #[test]
+    fn external_declarations_reuse_the_lexical_owner_and_exclude_default_values() {
+        let source = concat!(
+            "@decorate\n",
+            "def generator(a, /, b=1, *, marker=[]):\n",
+            "    def hidden():\n",
+            "        return marker\n",
+            "    yield a\n",
+            "def ordinary():\n",
+            "    def nested():\n",
+            "        yield 1\n",
+            "    return nested\n",
+            "if active:\n",
+            "    def generator(a):\n",
+            "        return a\n",
+            "def sibling(): pass\n",
+            "def sibling_poll(): pass\n",
+            "async def active_task(*items, **options): pass\n",
+        );
+        for minor in [12, 13, 14, 15] {
+            let syntax =
+                ProgramSyntax::parse(source, TargetMinor::from_minor(minor).unwrap()).unwrap();
+            let names = syntax.declarations().unwrap();
+            let functions: BTreeMap<_, _> = names
+                .functions
+                .iter()
+                .map(|function| (function.name.as_ref(), function))
+                .collect();
+            assert_eq!(functions.len(), 5);
+            let generator = functions["generator"];
+            assert_eq!(generator.kind, FunctionKind::Generator);
+            assert_eq!(generator.parameter_count, 3);
+            assert_eq!(generator.positional_only, 1);
+            assert_eq!(generator.keyword_only, 1);
+            assert!(generator.decorated);
+            assert!(!generator.unambiguous_symbol);
+            assert_eq!(functions["ordinary"].kind, FunctionKind::Sync);
+            assert!(functions["ordinary"].unambiguous_symbol);
+            assert!(!functions["sibling"].unambiguous_symbol);
+            assert!(!functions["sibling_poll"].unambiguous_symbol);
+            assert_eq!(functions["active_task"].kind, FunctionKind::Async);
+            assert!(functions["active_task"].variadic);
+        }
+    }
+    #[test]
+    fn support_selection_reuses_kind_and_only_publishes_retained_symbols() {
+        let source = concat!(
+            "@decorate\n",
+            "def keep(value, /, *, marker=[]):\n",
+            "    yield value\n",
+            "def keep_poll(): pass\n",
+            "def discard(): pass\n",
+        );
+        for target in TargetMinor::ALL {
+            let syntax = ProgramSyntax::parse(source, target).unwrap();
+            let complete = syntax.declarations().unwrap().functions;
+            let original = complete
+                .iter()
+                .find(|function| &*function.name == "keep")
+                .unwrap();
+            assert!(original.decorated);
+            assert!(!original.unambiguous_symbol);
+            let (_, selected) = syntax.into_support_slice(&["keep".into()]).unwrap();
+            let selected = selected.unwrap();
+            assert_eq!(selected.len(), 1);
+            let function = &selected[0];
+            assert_eq!(&*function.name, "keep");
+            assert_eq!(function.kind, FunctionKind::Generator);
+            assert_eq!(function.positional_only, 1);
+            assert_eq!(function.keyword_only, 1);
+            assert!(!function.decorated);
+            assert!(function.unambiguous_symbol);
+        }
+    }
 }

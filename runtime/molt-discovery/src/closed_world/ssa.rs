@@ -872,7 +872,7 @@ mod tests {
     fn module_graph(source: &str) -> (Tree, Cfg, Names) {
         let target = TargetMinor::from_minor(12).expect("3.12");
         let parsed = parse_module(source, target).expect("the source parses");
-        let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
+        let mut tree = lower::lower_module(parsed.parsed.syntax(), source, parsed.target);
         canonical::canonicalize(&mut tree);
         let scopes = ScopeTree::build(&tree, lexical::module_annotation_execution(&tree, target));
         let mut names = Names::default();

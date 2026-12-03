@@ -51,8 +51,6 @@ def _prepare(
         has_back_edges=False,
         known_modules={"entry"},
         direct_call_modules={"entry"},
-        known_func_defaults={},
-        known_func_kinds={},
         native_callable_exports={},
         entry_module="entry",
         entry_execution_kind="script",

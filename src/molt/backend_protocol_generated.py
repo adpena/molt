@@ -31,6 +31,9 @@ type NamespaceWriteConstruct = Literal[
 # Why one source's facts came from the store or were computed (a build diagnostic).
 type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record"]
 
+# Lexical eligibility for complete initialization before body lowering.
+type InitializerShape = Literal["literal", "ordered", "unsupported"]
+
 # How the admitted module enters the program.
 type ProgramInitializerMode = Literal[
     "script", "imported", "main", "main_unless_spawning"
@@ -87,6 +90,21 @@ class CallableCandidate(
     name: str
 
 
+class ModuleFunctionFacts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A module function's source-declared call shape, excluding live default values."""
+
+    name: str
+    kind: str
+    positional_only: int
+    parameter_count: int
+    keyword_only: int
+    variadic: bool
+    decorated: bool
+    unambiguous_symbol: bool
+
+
 class ModuleNamesFacts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -94,12 +112,12 @@ class ModuleNamesFacts(
 
     # Sorted names the module's own code can reach in its namespace by spelling.
     universe: tuple[str, ...]
+    functions: tuple[ModuleFunctionFacts, ...]
     # Sorted module symbols that are assigned, imported or define a namespace.
     initializer_bindings: tuple[str, ...]
     # An import can write names absent from the initializer's lexical symbols.
     has_star_import: bool
-    # The complete source has only literal namespace writes and inert statements.
-    literal_initializer: bool
+    initializer: InitializerShape
     # The first line whose string literal names the isolate spawn intrinsic.
     isolate_spawn_line: int | None
     # Sorted by source key, then name.
@@ -178,6 +196,8 @@ class ModuleSyntaxFacts(
     outcome: SyntaxFactsOutcome
     # Present exactly when the outcome is `facts`.
     names: ModuleNamesFacts | None
+    # Callable declarations issued by the requested native support selection, if any.
+    selected_functions: tuple[ModuleFunctionFacts, ...] | None
     # Present unless the outcome is `parse_refused` or a support root names no top-level binding.
     namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table message of a refused source.
@@ -598,6 +618,7 @@ class ProgramInitializerContext(
 
     module: str
     symbol: str
+    function_prefix: str
     filename: str
     mode: ProgramInitializerMode
     package_directory: str | None
@@ -611,31 +632,44 @@ class ProgramInitializers(
 
     store: str
     modules: tuple[ProgramInitializer, ...]
+    hold_for_link: bool
+    # Write only this exact body on an explicit edit or diagnostic read.
+    materialize: str | None
 
 
 class ProgramInitializerResult(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """Address of the issuer's verified initializer receipt."""
+    """One live issuer's verified source address and assembly observations."""
 
-    module: str
-    source_key: str
-    receipt: str
+    publication: ProgramInitializerReceipt
+    # The initializer first, followed by declared callable bodies in source order.
+    bodies: tuple[ProgramInitializerBody, ...]
     # The initializer request parsed a source revision that the connection had not retained.
     source_parsed: bool
+
+
+class ProgramInitializerBody(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An addressed executable body and its sparse assembly facts."""
+
+    digest: str
+    # Hex of the compact MessagePack assembly facts and optional held function header.
+    assembly: str
+    # Present when executable bytes were materialized.
+    wire_size: int | None
 
 
 class ProgramInitializerReceipt(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """Exact revision and execution context consumed by a separately addressed function body."""
+    """Exact revision and execution context for the module body set."""
 
     source_key: str
     context: ProgramInitializerContext
     target_minor: int
     target_sys_platform: str | None
-    digest: str
-    size: int
 
 
 class ProgramRevisionRequest(

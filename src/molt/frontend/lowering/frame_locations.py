@@ -96,7 +96,7 @@ def publish_frame_locations(
                 first_line = definitions[code["args"][2]].get("value", 0)
             elif (
                 code["kind"]
-                in {WireKinds.FUNCTION_INIT_COMPILED, WireKinds.CLASS_CODE_COMPILED}
+                in {WireKinds.FUNCTION_INIT_COMPILED, WireKinds.NAMESPACE_CODE_COMPILED}
                 and code["s_value"] == op["s_value"]
             ):
                 linetable_index = len(code["args"]) - 1

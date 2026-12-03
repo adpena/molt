@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::TargetMinor;
 use crate::closed_world::cfg::{self, Cfg, Names};
+use crate::closed_world::scan::{self, Declaration};
 use crate::closed_world::scope::{ScopeId, ScopeTree};
 use crate::closed_world::ssa::{self, Ssa};
 use crate::lexical;
@@ -21,6 +22,7 @@ use crate::tree::{Node, NodeId, SourceKey, Tree};
 pub struct ScopeTable {
     cfg: Cfg,
     ssa: OnceLock<Ssa>,
+    declaration: OnceLock<Option<Box<Declaration>>>,
 }
 
 impl ScopeTable {
@@ -55,6 +57,16 @@ impl ModuleTable {
     /// a list, set or dict comprehension's code belongs to its definer.
     pub fn owner(&self, node: NodeId) -> ScopeId {
         self.owners[node.index()]
+    }
+
+    /// The function kind and binding shape are independent of activation
+    /// effects. Discovery and lowering read the same source-owned fact.
+    pub fn callable_declaration(&self, tree: &Tree, definition: NodeId) -> Option<&Declaration> {
+        let scope = self.scopes.scope_of(definition)?;
+        self.graphs[scope.0 as usize]
+            .declaration
+            .get_or_init(|| scan::declaration(tree, self, definition, scope).map(Box::new))
+            .as_deref()
     }
 }
 
@@ -126,7 +138,11 @@ pub(super) fn module_table_with_scopes(tree: &Tree, scopes: Arc<ScopeTree>) -> M
             } else {
                 OnceLock::new()
             };
-            ScopeTable { cfg, ssa }
+            ScopeTable {
+                cfg,
+                ssa,
+                declaration: OnceLock::new(),
+            }
         })
         .collect();
     let owners = owners(tree, &scopes);

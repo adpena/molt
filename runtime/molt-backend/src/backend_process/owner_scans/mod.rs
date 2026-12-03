@@ -5,6 +5,7 @@ mod program;
 pub(super) mod source_bodies;
 mod transfer;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use molt_discovery::closed_world::premise::CallbackWritable;
@@ -17,6 +18,7 @@ use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
 use molt_discovery::mask::Bits;
 use molt_discovery::namespace_summary::{NamespaceSummary, namespace_summary};
 use molt_discovery::{SourceKey, TargetMinor};
+use molt_ir::addressed_program::FunctionDigest;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::protocol::schema_generated as wire;
@@ -203,12 +205,96 @@ pub(super) struct OwnerSession {
     program: program::ProgramState,
     evaluation: OwnerEvaluationCache,
     revisions: SourceRevisions,
+    held_initializers: BTreeMap<String, initializers::HeldInitializer>,
+    initializer_owners: HashMap<FunctionDigest, String>,
 }
 
 impl OwnerSession {
+    fn replace_initializers(
+        &mut self,
+        replaced: &BTreeSet<String>,
+        candidates: Vec<initializers::HeldInitializer>,
+    ) -> Result<(), String> {
+        let mut new_owners = HashMap::default();
+        for candidate in &candidates {
+            let module = &candidate.authority.context.module;
+            for digest in candidate.program.digests() {
+                if self
+                    .initializer_owners
+                    .get(digest)
+                    .is_some_and(|owner| !replaced.contains(owner))
+                    || new_owners.insert(*digest, module.clone()).is_some()
+                {
+                    return Err(format!("multiple owners of compiler body {digest}"));
+                }
+            }
+        }
+        for module in replaced {
+            self.forget_initializer(module);
+        }
+        self.initializer_owners.extend(new_owners);
+        self.held_initializers.extend(
+            candidates
+                .into_iter()
+                .map(|candidate| (candidate.authority.context.module.clone(), candidate)),
+        );
+        Ok(())
+    }
+
+    fn forget_initializer(&mut self, module: &str) {
+        if let Some(prior) = self.held_initializers.remove(module) {
+            for digest in prior.program.digests() {
+                self.initializer_owners.remove(digest);
+            }
+        }
+    }
+
+    #[cfg(feature = "native-backend")]
+    pub(super) fn holds_initializer(&self, digest: &FunctionDigest) -> bool {
+        self.initializer_owners.contains_key(digest)
+    }
+
+    #[cfg(feature = "native-backend")]
+    pub(super) fn take_initializers(
+        &mut self,
+        digests: impl IntoIterator<Item = FunctionDigest>,
+    ) -> Result<Vec<molt_ir::addressed_program::AddressedProgram>, String> {
+        let mut requested = BTreeMap::<&str, BTreeSet<_>>::new();
+        for digest in digests {
+            let module = self
+                .initializer_owners
+                .get(&digest)
+                .ok_or_else(|| format!("unavailable held initializer body {digest}"))?;
+            requested.entry(module).or_default().insert(digest);
+        }
+        let mut fragments = Vec::with_capacity(requested.len());
+        let mut consumed_modules = Vec::new();
+        for (module, digests) in requested {
+            let held = self
+                .held_initializers
+                .get_mut(module)
+                .expect("indexed initializer owner");
+            fragments.push(held.program.take_compiler_fragment(&digests)?);
+            if held.program.digests().is_empty() {
+                consumed_modules.push(module.to_owned());
+            }
+        }
+        for fragment in &fragments {
+            for digest in fragment.digests() {
+                self.initializer_owners.remove(digest);
+            }
+        }
+        for module in consumed_modules {
+            self.held_initializers.remove(&module);
+        }
+        Ok(fragments)
+    }
+
     pub(super) fn begin(&mut self, operation: u64) {
         if self.operation != Some(operation) {
             self.revisions.slots.clear();
+            self.held_initializers.clear();
+            self.initializer_owners.clear();
             self.program = program::ProgramState::default();
             self.evaluation = OwnerEvaluationCache::default();
             self.operation = Some(operation);

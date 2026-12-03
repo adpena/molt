@@ -31,7 +31,7 @@ fn main() -> io::Result<()> {
             writeln!(out, "REFUSED")?;
             continue;
         };
-        let tree = lower::lower_module(parsed.parsed.syntax(), &source);
+        let tree = lower::lower_module(parsed.parsed.syntax(), &source, parsed.target);
         match module_names(&tree, target) {
             None => writeln!(out, "NONE")?,
             Some(names) => {

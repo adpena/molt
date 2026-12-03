@@ -143,31 +143,19 @@ def test_direction2_real_ast_change_still_changes_context_digest() -> None:
     assert hydrated_a != digest_b
 
 
-def test_binary_integer_ast_and_default_metadata_keep_cache_provenance_identity() -> (
-    None
-):
+def test_binary_integer_ast_and_metadata_keep_cache_provenance_identity() -> None:
     previous = sys.get_int_max_str_digits()
     try:
         sys.set_int_max_str_digits(640)
         value = (1 << 20000) + 1
         fresh = _payload_with_ast(ast.parse("0x1" + "0" * 5000, mode="eval"))
-        fresh["known_func_defaults"] = {
-            "pkg.mod": {"f": {"defaults": [{"const": True, "value": value}]}}
-        }
+        fresh["constant_metadata"] = value
         hydrated = _round_trip(fresh)
-        assert (
-            hydrated["known_func_defaults"]["pkg.mod"]["f"]["defaults"][0]["value"]
-            == value
-        )
-        assert (
-            type(
-                hydrated["known_func_defaults"]["pkg.mod"]["f"]["defaults"][0]["value"]
-            )
-            is int
-        )
+        assert hydrated["constant_metadata"] == value
+        assert type(hydrated["constant_metadata"]) is int
         assert _digest(fresh) is not None
         assert _digest(fresh) == _digest(hydrated)
-        hydrated["known_func_defaults"]["pkg.mod"]["f"]["defaults"][0]["value"] += 1
+        hydrated["constant_metadata"] += 1
         assert _digest(fresh) != _digest(hydrated)
     finally:
         sys.set_int_max_str_digits(previous)
@@ -197,29 +185,6 @@ def test_persisted_cache_admission_rejects_noncanonical_integer_metadata(
     try:
         sys.set_int_max_str_digits(640)
         for raw in [valid, *invalid]:
-            analysis = {
-                "size": source_metadata["size"],
-                "source_sha256": source_metadata["source_sha256"],
-                "parser": [sys.implementation.name, sys.version],
-                "module_name": "mod",
-                "is_package": False,
-                "target_python": MC._DEFAULT_TARGET_PYTHON_VERSION.tag,
-                "version": MC._MODULE_ANALYSIS_CACHE_SCHEMA_VERSION,
-                "compiler_fingerprint": MC._frontend_semantic_tooling_fingerprint(),
-                "import_scan_mode": "module_init",
-                "body_selection": {"kind": "complete_source", "roots": []},
-                "func_kinds": {"f": "sync"},
-                "func_defaults": {
-                    "f": {
-                        "kind": "sync",
-                        "has_decorators": False,
-                        "params": 1,
-                        "posonly": 0,
-                        "kwonly": 0,
-                        "defaults": [{"const": True, "value": raw}],
-                    }
-                },
-            }
             lowering = {
                 **source_metadata,
                 "version": MC._MODULE_LOWERING_CACHE_SCHEMA_VERSION,
@@ -233,18 +198,6 @@ def test_persisted_cache_admission_rejects_noncanonical_integer_metadata(
                 },
             }
             # Validate rich metadata JSON; lowering bodies use a separate pure codec.
-            analysis_result = MC._validate_persisted_module_analysis_payload(
-                json.loads(json.dumps(analysis)),
-                source,
-                identity=MC._module_analysis_record_identity(
-                    MC.PythonSourceSnapshot.capture(source),
-                    module_name="mod",
-                    is_package=False,
-                    import_scan_mode="module_init",
-                    target_python=MC._DEFAULT_TARGET_PYTHON_VERSION,
-                ),
-                snapshot=None,
-            )
             lowering_result = MC._validate_persisted_module_lowering_payload(
                 json.loads(json.dumps(lowering)),
                 source,
@@ -254,12 +207,9 @@ def test_persisted_cache_admission_rejects_noncanonical_integer_metadata(
                 context_digest="context",
             )
             if raw is valid:
-                assert analysis_result is not None
                 assert lowering_result is not None
-                assert analysis_result[0]["f"]["defaults"][0]["value"] == 1 << 2048
                 assert lowering_result["constant_metadata"] == 1 << 2048
             else:
-                assert analysis_result is None
                 assert lowering_result is None
     finally:
         sys.set_int_max_str_digits(previous)
@@ -270,7 +220,6 @@ def test_source_producers_round_trip_tag_names_and_large_literal_container_keys(
 ) -> None:
     from molt.cli.frontend_worker import _module_frontend_payload
     from molt.frontend import SimpleTIRGenerator
-    from molt.frontend.sema.funcmeta import collect_module_func_kinds
     from molt.opcode_literal_payloads import integer_literal_value
 
     huge_hex = "0x1" + "0" * 600
@@ -295,29 +244,6 @@ def test_source_producers_round_trip_tag_names_and_large_literal_container_keys(
     try:
         sys.set_int_max_str_digits(640)
         tree = ast.parse(text)
-        defaults = MC._collect_func_defaults(tree)
-        kinds = collect_module_func_kinds(tree)
-        specs = defaults["__integer_bytes__"]["defaults"]
-        assert specs == [
-            {"const": True, "value": 1 << 2400},
-            {"const": False},
-            {"const": False},
-            {"const": False},
-        ]
-        analysis = {
-            "size": source_metadata["size"],
-            "source_sha256": source_metadata["source_sha256"],
-            "parser": [sys.implementation.name, sys.version],
-            "module_name": "mod",
-            "is_package": False,
-            "target_python": MC._DEFAULT_TARGET_PYTHON_VERSION.tag,
-            "version": MC._MODULE_ANALYSIS_CACHE_SCHEMA_VERSION,
-            "compiler_fingerprint": MC._frontend_semantic_tooling_fingerprint(),
-            "import_scan_mode": "module_init",
-            "body_selection": {"kind": "complete_source", "roots": []},
-            "func_defaults": defaults,
-            "func_kinds": kinds,
-        }
         generator = SimpleTIRGenerator(module_source_role="user")
         generator.visit(tree)
         ir = generator.to_json(scope="module")
@@ -350,19 +276,6 @@ def test_source_producers_round_trip_tag_names_and_large_literal_container_keys(
                 json.dumps(CK._cache_json_value(payload), default=CK._json_ir_default)
             )
 
-        analysis_result = MC._validate_persisted_module_analysis_payload(
-            persisted(analysis),
-            source,
-            identity=MC._module_analysis_record_identity(
-                MC.PythonSourceSnapshot.capture(source),
-                module_name="mod",
-                is_package=False,
-                import_scan_mode="module_init",
-                target_python=MC._DEFAULT_TARGET_PYTHON_VERSION,
-            ),
-            snapshot=None,
-        )
-        assert analysis_result == (defaults, kinds)
         lowering_result = MC._validate_persisted_module_lowering_payload(
             persisted(lowering),
             source,

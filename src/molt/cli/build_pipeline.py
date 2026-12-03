@@ -127,8 +127,10 @@ def _run_build_pipeline(
                 command="factgraph",
             )
         )
+    table = prepared_frontend_pipeline_bundle.syntax_facts
     defer_link_policy = (
-        not _backend_daemon_enabled()
+        table is not None
+        and (not _backend_daemon_enabled() or table.uses_resident_daemon())
         and prepared_build_config.backend_timeout is None
         and not verbose
         and not compilation_diagnostics_requested()
@@ -138,108 +140,121 @@ def _run_build_pipeline(
         and output_layout.emit_mode in {"bin", "wasm"}
         and output_layout.emit_ir_path is None
         and (not output_layout.is_wasm or output_layout.linked)
-        and prepared_frontend_pipeline_bundle.syntax_facts is not None
         and not prepared_frontend_pipeline_bundle.native_artifact_plan.artifacts
     )
-    _progress.phase("frontend")
-    prepared_backend_ir, closure_error = _backend_ir.materialize_tir_closure(
-        prepared_frontend_pipeline_bundle,
-        entry_module=resolved_build_entry.entry_module,
-        fail=_fail,
-        json_output=json_output,
-        pgo_profile_summary=prepared_build_config.pgo_profile_summary,
-        runtime_feedback_summary=prepared_build_config.runtime_feedback_summary,
-        target_python=prepared_build_config.target_python,
-        stdlib_profile=stdlib_profile,
-        target=target,
-        defer_link_policy=defer_link_policy,
-        mode=(
-            "demanded"
-            if profile == "dev"
-            and output_layout.emit_ir_path is None
-            and fact_graph_request is None
-            else "eager"
-        ),
-    )
-    if closure_error is not None:
-        return return_after_build_diagnostics(closure_error)
-    assert prepared_backend_ir is not None
-    if verbose and not json_output:
-        summary = _frontend_lowering_cache_summary(
-            {
-                "worker_timings": prepared_frontend_run_ticket.frontend_parallel_worker_timings
-            }
-        )
-        if summary is not None:
-            print(f"Frontend {summary['message']}")
-
-    _progress.phase("backend_pipeline")
-
-    if output_layout.emit_mode == "jit":
-        return return_after_build_diagnostics(
-            _jit_pipeline._run_jit_pipeline(
-                prepared_build_preamble=prepared_build_preamble,
-                prepared_build_roots=prepared_build_roots,
-                prepared_build_config=prepared_build_config,
-                resolved_build_entry=resolved_build_entry,
-                prepared_frontend_pipeline_bundle=prepared_frontend_pipeline_bundle,
-                prepared_backend_ir=prepared_backend_ir,
-                profile=profile,
-                json_output=json_output,
-                target=target,
-                deterministic=deterministic,
-                trusted=trusted,
-                stdlib_profile=stdlib_profile,
-                cache=cache,
-                cache_dir=cache_dir,
-            )
-        )
-    # MLIR target: run the frontend to produce TIR, then shell out to the
-    # standalone molt-backend-mlir binary. This bypasses the standard backend
-    # pipeline entirely because the MLIR crate is out-of-workspace.
-    if fact_graph_request is not None and output_layout.is_mlir_emit:
-        return return_after_build_diagnostics(
-            _fail(
-                "factgraph does not support the MLIR backend",
-                json_output,
-                command="factgraph",
-            )
-        )
-    if output_layout.is_mlir_emit:
-        record_binary_image_analysis = (
-            prepared_frontend_pipeline_bundle.record_binary_image_analysis
-        )
-        if prepared_build_preamble.diagnostics_enabled:
-            backend_ir_analysis = _backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
-                project_root=prepared_build_roots.project_root,
-                ir=prepared_backend_ir.ir,
-                function_digests=prepared_backend_ir.take_function_digests(),
-            )
-            record_binary_image_analysis(
-                "backend_ir",
-                backend_ir_analysis.payload,
-            )
-            prepared_frontend_run_ticket.frontend_parallel_details[
-                "backend_ir_binary_image_analysis_cache"
-            ] = {
-                "hit": backend_ir_analysis.cache_hit,
-                "key": backend_ir_analysis.cache_key[:16],
-                "path": str(backend_ir_analysis.cache_path),
-            }
-        return _run_mlir_backend_pipeline(
-            ir=prepared_backend_ir.ir,
-            output_artifact=output_layout.output_artifact,
-            project_root=prepared_build_roots.project_root,
-            molt_root=prepared_build_roots.molt_root,
-            json_output=json_output,
-            verbose=verbose,
-            validate_inputs=prepared_frontend_pipeline_bundle.module_source_catalog.validate,
-        )
-
     with ExitStack() as link_scope:
+        link_host = None
+        if (
+            defer_link_policy
+            and prepared_frontend_pipeline_bundle.module_source_catalog.initializer_sources
+        ):
+            table = prepared_frontend_pipeline_bundle.syntax_facts
+            assert table is not None
+            with ExitStack() as pending_link:
+                candidate = pending_link.enter_context(table.pinned_link_host())
+                if candidate.supports_held_link():
+                    link_scope.enter_context(pending_link.pop_all())
+                    link_host = candidate
+        _progress.phase("frontend")
+        prepared_backend_ir, closure_error = _backend_ir.materialize_tir_closure(
+            prepared_frontend_pipeline_bundle,
+            entry_module=resolved_build_entry.entry_module,
+            fail=_fail,
+            json_output=json_output,
+            pgo_profile_summary=prepared_build_config.pgo_profile_summary,
+            runtime_feedback_summary=prepared_build_config.runtime_feedback_summary,
+            target_python=prepared_build_config.target_python,
+            stdlib_profile=stdlib_profile,
+            target=target,
+            defer_link_policy=defer_link_policy,
+            hold_initializers=link_host is not None,
+            mode=(
+                "demanded"
+                if profile == "dev"
+                and output_layout.emit_ir_path is None
+                and fact_graph_request is None
+                else "eager"
+            ),
+        )
+        if closure_error is not None:
+            return return_after_build_diagnostics(closure_error)
+        assert prepared_backend_ir is not None
+        if verbose and not json_output:
+            summary = _frontend_lowering_cache_summary(
+                {
+                    "worker_timings": prepared_frontend_run_ticket.frontend_parallel_worker_timings
+                }
+            )
+            if summary is not None:
+                print(f"Frontend {summary['message']}")
+
+        _progress.phase("backend_pipeline")
+
+        if output_layout.emit_mode == "jit":
+            return return_after_build_diagnostics(
+                _jit_pipeline._run_jit_pipeline(
+                    prepared_build_preamble=prepared_build_preamble,
+                    prepared_build_roots=prepared_build_roots,
+                    prepared_build_config=prepared_build_config,
+                    resolved_build_entry=resolved_build_entry,
+                    prepared_frontend_pipeline_bundle=prepared_frontend_pipeline_bundle,
+                    prepared_backend_ir=prepared_backend_ir,
+                    profile=profile,
+                    json_output=json_output,
+                    target=target,
+                    deterministic=deterministic,
+                    trusted=trusted,
+                    stdlib_profile=stdlib_profile,
+                    cache=cache,
+                    cache_dir=cache_dir,
+                )
+            )
+        # MLIR target: run the frontend to produce TIR, then shell out to the
+        # standalone molt-backend-mlir binary. This bypasses the standard backend
+        # pipeline entirely because the MLIR crate is out-of-workspace.
+        if fact_graph_request is not None and output_layout.is_mlir_emit:
+            return return_after_build_diagnostics(
+                _fail(
+                    "factgraph does not support the MLIR backend",
+                    json_output,
+                    command="factgraph",
+                )
+            )
+        if output_layout.is_mlir_emit:
+            record_binary_image_analysis = (
+                prepared_frontend_pipeline_bundle.record_binary_image_analysis
+            )
+            if prepared_build_preamble.diagnostics_enabled:
+                backend_ir_analysis = _backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
+                    project_root=prepared_build_roots.project_root,
+                    ir=prepared_backend_ir.ir,
+                    function_digests=prepared_backend_ir.take_function_digests(),
+                )
+                record_binary_image_analysis(
+                    "backend_ir",
+                    backend_ir_analysis.payload,
+                )
+                prepared_frontend_run_ticket.frontend_parallel_details[
+                    "backend_ir_binary_image_analysis_cache"
+                ] = {
+                    "hit": backend_ir_analysis.cache_hit,
+                    "key": backend_ir_analysis.cache_key[:16],
+                    "path": str(backend_ir_analysis.cache_path),
+                }
+            return _run_mlir_backend_pipeline(
+                ir=prepared_backend_ir.ir,
+                output_artifact=output_layout.output_artifact,
+                project_root=prepared_build_roots.project_root,
+                molt_root=prepared_build_roots.molt_root,
+                json_output=json_output,
+                verbose=verbose,
+                validate_inputs=prepared_frontend_pipeline_bundle.module_source_catalog.validate,
+            )
+
         return _backend_pipeline._run_backend_pipeline(
             prepared_build_preamble=prepared_build_preamble,
             link_scope=link_scope,
+            link_host=link_host,
             prepared_build_roots=prepared_build_roots,
             prepared_build_config=prepared_build_config,
             resolved_build_entry=resolved_build_entry,

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from tests.source_declaration_support import module_function
+
+
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 
 import ast
@@ -33,7 +36,6 @@ from molt.frontend.class_model import (
     InstanceLayout,
 )
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator, compile_to_tir
-from molt.frontend.sema.funcmeta import collect_module_func_defaults
 from molt.logical_source_paths import toolchain_logical_path
 from molt.frontend._types import (
     FRAME_ENTRY_STATEFUL,
@@ -447,8 +449,12 @@ def outer():
         ops = function["ops"]
         producers = {op["out"]: op for op in ops if "out" in op}
         for op in ops:
-            if op["kind"] == "code_new":
-                actual_names.append(producers[op["args"][1]]["s_value"])
+            if op["kind"] == "namespace_code_compiled":
+                declaration = compiled_declaration(
+                    bytes(producers[op["args"][0]]["bytes"])
+                )
+                actual_names.append(declaration.name)
+                assert declaration.module_scope
             elif op["kind"] == "function_init_compiled":
                 declaration = compiled_declaration(
                     bytes(producers[op["args"][4]]["bytes"])
@@ -473,7 +479,7 @@ def test_code_slots_split_lexical_module_bootstrap_from_active_globals() -> None
 
     assert slots
     assert [producers[slot["args"][0]]["kind"] for slot in slots] == [
-        "code_new",
+        "namespace_code_compiled",
         "function_init_compiled",
     ]
     globals_ops = [producers[slot["args"][1]] for slot in slots]
@@ -3248,15 +3254,11 @@ def test_imported_known_vararg_function_call_uses_live_published_value() -> None
     gen = SimpleTIRGenerator(
         known_modules={"typing"},
         stdlib_allowlist={"typing"},
-        known_func_defaults={
+        module_functions={
             "typing": {
-                "TypeVar": {
-                    "symbol_base": "TypeVar",
-                    "params": 1,
-                    "defaults": [],
-                    "kwonly": 0,
-                    "has_vararg": True,
-                }
+                "TypeVar": module_function(
+                    "TypeVar", parameter_count=1, variadic=True, unambiguous_symbol=True
+                )
             }
         },
     )
@@ -3455,7 +3457,7 @@ def test_imported_callable_requires_source_definition_for_code_symbol(
         known_modules={module},
         direct_call_modules={module},
         stdlib_allowlist={module},
-        known_func_kinds={} if definition_facts is None else {module: definition_facts},
+        module_functions={} if definition_facts is None else {module: definition_facts},
     )
     source = (
         f"from {module} import {member} as published\nreturn published(0)\n"
@@ -3487,12 +3489,8 @@ def test_imported_callable_hint_respects_link_partition(
         known_modules={"asyncio"},
         direct_call_modules={"asyncio"} if compiled else set(),
         stdlib_allowlist={"asyncio"},
-        known_func_kinds={"asyncio": {member: "sync"}},
-        # The producer's own facts for a one-parameter module function.
-        known_func_defaults={
-            "asyncio": collect_module_func_defaults(
-                ast.parse(f"def {member}(value):\n    return value\n")
-            )
+        module_functions={
+            "asyncio": {member: module_function(member, parameter_count=1)}
         },
     )
     gen.namespace_own_writes = rust_own_namespace_writes(
@@ -3596,15 +3594,11 @@ def test_stdlib_direct_call_requires_lowered_target_module() -> None:
         module_name="collections",
         known_modules={"collections"},
         stdlib_allowlist={"collections", "copy"},
-        known_func_defaults={
+        module_functions={
             "copy": {
-                "copy": {
-                    "symbol_base": "copy",
-                    "params": 1,
-                    "defaults": [],
-                    "kwonly": 0,
-                    "has_vararg": False,
-                }
+                "copy": module_function(
+                    "copy", parameter_count=1, unambiguous_symbol=True
+                )
             }
         },
     )
@@ -3644,15 +3638,11 @@ def test_stdlib_lowered_target_guards_the_actual_imported_callable() -> None:
         known_modules={"collections", "copy"},
         stdlib_allowlist={"collections", "copy"},
         direct_call_modules={"copy"},
-        known_func_defaults={
+        module_functions={
             "copy": {
-                "copy": {
-                    "symbol_base": "copy",
-                    "params": 1,
-                    "defaults": [],
-                    "kwonly": 0,
-                    "has_vararg": False,
-                }
+                "copy": module_function(
+                    "copy", parameter_count=1, unambiguous_symbol=True
+                )
             }
         },
     )
@@ -3735,17 +3725,14 @@ def test_imported_plain_generator_calls_actual_function() -> None:
     gen = SimpleTIRGenerator(
         known_modules={"tinygrad.engine.realize"},
         direct_call_modules={"tinygrad.engine.realize"},
-        known_func_defaults={
+        module_functions={
             "tinygrad.engine.realize": {
-                "unwrap_multi": {
-                    "symbol_base": "unwrap_multi",
-                    "params": 1,
-                    "defaults": [],
-                    "posonly": 0,
-                    "kwonly": 0,
-                    "kind": "gen",
-                    "has_decorators": False,
-                }
+                "unwrap_multi": module_function(
+                    "unwrap_multi",
+                    kind="gen",
+                    parameter_count=1,
+                    unambiguous_symbol=True,
+                )
             }
         },
     )
@@ -3775,17 +3762,15 @@ def test_imported_plain_generator_calls_actual_function() -> None:
 def test_imported_decorated_generator_uses_runtime_binding() -> None:
     gen = SimpleTIRGenerator(
         known_modules={"tinygrad.helpers"},
-        known_func_defaults={
+        module_functions={
             "tinygrad.helpers": {
-                "cpu_profile": {
-                    "symbol_base": "cpu_profile",
-                    "params": 1,
-                    "defaults": [],
-                    "posonly": 0,
-                    "kwonly": 0,
-                    "kind": "gen",
-                    "has_decorators": True,
-                }
+                "cpu_profile": module_function(
+                    "cpu_profile",
+                    kind="gen",
+                    parameter_count=1,
+                    decorated=True,
+                    unambiguous_symbol=True,
+                )
             }
         },
     )
@@ -3828,21 +3813,16 @@ def test_from_import_generator_keeps_defaults_on_actual_callable() -> None:
         known_modules={"helpers", "main"},
         direct_call_modules={"helpers"},
         stdlib_allowlist={"helpers"},
-        known_func_defaults={
+        module_functions={
             "helpers": {
-                "cpu_profile": {
-                    "symbol_base": "cpu_profile",
-                    "params": 3,
-                    "defaults": [
-                        {"const": True, "value": "TINY"},
-                        {"const": True, "value": True},
-                    ],
-                    "kwonly": 0,
-                    "has_vararg": False,
-                }
+                "cpu_profile": module_function(
+                    "cpu_profile",
+                    kind="gen",
+                    parameter_count=3,
+                    unambiguous_symbol=True,
+                )
             }
         },
-        known_func_kinds={"helpers": {"cpu_profile": "gen"}},
     )
     gen.visit(
         ast.parse(
@@ -3878,7 +3858,13 @@ def test_aliased_import_generator_kind_without_defaults_never_direct_calls_base(
         known_modules={"helpers", "main"},
         direct_call_modules={"helpers"},
         stdlib_allowlist={"helpers"},
-        known_func_kinds={"helpers": {"cpu_profile": "gen"}},
+        module_functions={
+            "helpers": {
+                "cpu_profile": module_function(
+                    "cpu_profile", kind="gen", unambiguous_symbol=False
+                )
+            }
+        },
     )
     gen.visit(
         ast.parse(
@@ -3905,18 +3891,16 @@ def test_assigned_alias_of_imported_generator_owns_live_defaults() -> None:
         known_modules={"helpers", "main"},
         direct_call_modules={"helpers"},
         stdlib_allowlist={"helpers"},
-        known_func_defaults={
+        module_functions={
             "helpers": {
-                "cpu_profile": {
-                    "symbol_base": "cpu_profile",
-                    "params": 2,
-                    "defaults": [{"const": True, "value": "TINY"}],
-                    "kwonly": 0,
-                    "has_vararg": False,
-                }
+                "cpu_profile": module_function(
+                    "cpu_profile",
+                    kind="gen",
+                    parameter_count=2,
+                    unambiguous_symbol=True,
+                )
             }
         },
-        known_func_kinds={"helpers": {"cpu_profile": "gen"}},
     )
     gen.visit(
         ast.parse(
@@ -3945,17 +3929,16 @@ def test_aliased_import_async_generator_calls_actual_function() -> None:
         known_modules={"helpers", "main"},
         direct_call_modules={"helpers"},
         stdlib_allowlist={"helpers"},
-        known_func_defaults={
+        module_functions={
             "helpers": {
-                "events": {
-                    "params": 2,
-                    "defaults": [{"const": True, "value": 5}],
-                    "kwonly": 0,
-                    "has_vararg": False,
-                }
+                "events": module_function(
+                    "events",
+                    kind="asyncgen",
+                    parameter_count=2,
+                    unambiguous_symbol=False,
+                )
             }
         },
-        known_func_kinds={"helpers": {"events": "asyncgen"}},
     )
     gen.visit(
         ast.parse(
@@ -3986,17 +3969,16 @@ def test_imported_module_attr_generator_uses_same_callable_path() -> None:
         known_modules={"helpers", "main"},
         direct_call_modules={"helpers"},
         stdlib_allowlist={"helpers"},
-        known_func_defaults={
+        module_functions={
             "helpers": {
-                "cpu_profile": {
-                    "params": 2,
-                    "defaults": [{"const": True, "value": "TINY"}],
-                    "kwonly": 0,
-                    "has_vararg": False,
-                }
+                "cpu_profile": module_function(
+                    "cpu_profile",
+                    kind="gen",
+                    parameter_count=2,
+                    unambiguous_symbol=False,
+                )
             }
         },
-        known_func_kinds={"helpers": {"cpu_profile": "gen"}},
     )
     gen.visit(
         ast.parse("import helpers as h\ndef run():\n    return h.cpu_profile('x')\n")
@@ -4149,35 +4131,14 @@ def test_collections_namedtuple_kwonly_defaults_use_live_binding(local: bool) ->
     gen = SimpleTIRGenerator(
         known_modules={"collections"},
         stdlib_allowlist={"collections"},
-        known_func_defaults={
+        module_functions={
             "collections": {
-                "namedtuple": {
-                    "params": 5,
-                    "defaults": [
-                        {
-                            "const": True,
-                            "value": False,
-                            "kwonly": True,
-                            "name": "rename",
-                        },
-                        {
-                            "const": True,
-                            "value": None,
-                            "kwonly": True,
-                            "name": "defaults",
-                        },
-                        {
-                            "const": True,
-                            "value": None,
-                            "kwonly": True,
-                            "name": "module",
-                        },
-                    ],
-                    "posonly": 0,
-                    "kwonly": 3,
-                    "kind": "sync",
-                    "has_decorators": False,
-                }
+                "namedtuple": module_function(
+                    "namedtuple",
+                    parameter_count=5,
+                    keyword_only=3,
+                    unambiguous_symbol=False,
+                )
             }
         },
     )
@@ -5710,7 +5671,7 @@ def test_internal_module_intrinsic_alias_import_calls_live_binding() -> None:
         module_name="abc",
         stdlib_allowlist={"abc", "_abc"},
         known_modules={"abc", "_abc"},
-        known_func_defaults={"abc": {}, "_abc": {}},
+        module_functions={"_abc": {}, "abc": {}},
     )
     gen.visit(
         ast.parse("from _abc import _abc_init\ndef f(x):\n    return _abc_init(x)\n")

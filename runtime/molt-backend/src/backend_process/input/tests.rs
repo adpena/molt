@@ -317,7 +317,8 @@ fn messagepack_file_receiver_preserves_literal_float_payload_bits() {
 #[test]
 fn captured_one_shot_observes_exact_frame_and_refuses_suffix() {
     let valid = InputFile::new(MSGPACK);
-    let (document, identity) = read_captured_msgpack(Some(valid.path())).unwrap();
+    let (document, identity) =
+        read_captured_mixed_msgpack(Some(valid.path()), |_| Ok(Vec::new())).unwrap();
     assert!(document.ir.functions.is_empty());
     assert!(identity.function_digests.is_empty());
     assert_eq!(identity.lease.size, 37);
@@ -329,14 +330,14 @@ fn captured_one_shot_observes_exact_frame_and_refuses_suffix() {
         let mut bytes = MSGPACK.to_vec();
         bytes.push(suffix);
         let invalid = InputFile::new(&bytes);
-        assert!(read_captured_msgpack(Some(invalid.path())).is_err());
+        assert!(read_captured_mixed_msgpack(Some(invalid.path()), |_| Ok(Vec::new())).is_err());
     }
     // One digest with no body cannot borrow another process's resident state.
     let mut missing = MSGPACK[..MSGPACK.len() - 1].to_vec();
     missing.push(32);
     missing.extend([1; 32]);
     let missing = InputFile::new(&missing);
-    assert!(read_captured_msgpack(Some(missing.path())).is_err());
+    assert!(read_captured_mixed_msgpack(Some(missing.path()), |_| Ok(Vec::new())).is_err());
 }
 
 #[cfg(feature = "native-backend")]
@@ -361,12 +362,12 @@ fn captured_mixed_input_binds_the_received_lease_and_the_held_functions() {
     };
     let encoded = encode_lease(&source, |_| false).unwrap();
     let file = InputFile::new(&encoded);
-    assert!(read_captured_msgpack(Some(file.path())).is_err());
+    assert!(read_captured_mixed_msgpack(Some(file.path()), |_| Ok(Vec::new())).is_err());
 
     let fragment = AddressedProgram::from_compiler_document(source).unwrap();
     let digest = fragment.digests()[0].to_string();
     let (output, identity) =
-        msgpack::read_captured_mixed_msgpack(Some(file.path()), [fragment]).unwrap();
+        msgpack::read_captured_mixed_msgpack(Some(file.path()), |_| Ok(vec![fragment])).unwrap();
     assert_eq!(identity.lease, ContentIdentity::of_bytes(&encoded));
     assert_eq!(identity.function_digests, digest);
     assert_eq!(output.ir.functions[0].name, "module_init");

@@ -197,9 +197,7 @@ class AppBindingAuthorityMixin(GeneratorMixinBase):
             return
         previous = self.app_callable_bindings.get(name)
         if previous is None:
-            declared_kind = normalize_function_kind(
-                self.module_declared_funcs.get(name)
-            )
+            declared_kind = self._known_function_kind(self.module_name, name)
             if declared_kind is None:
                 return
             kind: FunctionKind | str = declared_kind

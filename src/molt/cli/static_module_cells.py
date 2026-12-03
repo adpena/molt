@@ -64,6 +64,7 @@ proof never extends to foreign imports.
 from __future__ import annotations
 
 from molt.source_callable_bodies import (
+    SourceModuleBodyFacts,
     may_contain_operations,
     published_facts,
     published_initializer_facts,
@@ -495,7 +496,7 @@ _Entry = tuple[tuple[str, int], bool]
 _INERT_REFERENCES = frozenset(
     {
         "code_slot_set",
-        "class_code_compiled",
+        "namespace_code_compiled",
         "function_init_compiled",
         "trace_enter_slot",
     }
@@ -1453,9 +1454,12 @@ def prove_resolved_calls(
             )
             # The remaining rewrites all need an initialized global read.
             # A generic call in an opaque body alone needs no editable IR.
-            if not can_bind_local_keyword and not may_contain_operations(
-                func, {"module_get_global"}
+            if not can_bind_local_keyword and (
+                isinstance(published_facts(func), SourceModuleBodyFacts)
+                or not may_contain_operations(func, {"module_get_global"})
             ):
+                # Lowered source has only registry slots. A static-cell stamp
+                # has already made a new, editable body at each affected site.
                 continue
             ops = func.get("ops", ())
             reads = _init_once_reads(ops)
@@ -1646,7 +1650,9 @@ def propagate_init_once_values(
     propagated = 0
     for current in views.values():
         for name, func in current.items():
-            if not may_contain_operations(func, {"module_get_global"}):
+            if isinstance(
+                published_facts(func), SourceModuleBodyFacts
+            ) or not may_contain_operations(func, {"module_get_global"}):
                 continue
             ops = func.get("ops", ())
             reads = _init_once_reads(ops)

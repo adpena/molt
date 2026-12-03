@@ -141,7 +141,7 @@ fn main() -> io::Result<()> {
             writeln!(out, "REFUSED")?;
             continue;
         };
-        let tree = lower::lower_module(parsed.parsed.syntax(), &source);
+        let tree = lower::lower_module(parsed.parsed.syntax(), &source, parsed.target);
         let mut results = Results::new();
         for node in tree.walk(Tree::ROOT) {
             if !tree.node(node).is_expr() {

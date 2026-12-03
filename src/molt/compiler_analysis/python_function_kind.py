@@ -1,6 +1,13 @@
 """Canonical callable execution kinds shared by source analysis and codegen."""
 
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from molt.backend_protocol_generated import ModuleFunctionFacts
+
+
+type ModuleFunctionIndex = dict[str, dict[str, ModuleFunctionFacts]]
 
 
 class FunctionKind(StrEnum):

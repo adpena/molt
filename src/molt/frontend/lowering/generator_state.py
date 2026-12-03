@@ -48,7 +48,8 @@ from molt.logical_source_paths import is_stdlib_logical_path
 from molt.frontend.sema import SemaResult
 from molt.frontend.module_publication import CallableDeclaration
 from molt.compiler_analysis.python_signature import PythonSignature
-from molt.compiler_analysis.python_function_kind import FunctionKind
+from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
+from molt.frontend.sema.result import SourceFunctionDeclaration
 from molt.native_callable_exports import (
     NativeCallableExportError,
     normalize_native_callable_export,
@@ -328,8 +329,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         direct_call_modules: set[str] | None = None,
         known_classes: Mapping[ClassId, ClassModel] | None = None,
         stdlib_allowlist: set[str] | None = None,
-        known_func_defaults: dict[str, dict[str, dict[str, Any]]] | None = None,
-        known_func_kinds: dict[str, dict[str, str]] | None = None,
+        module_functions: ModuleFunctionIndex | None = None,
         native_callable_exports: dict[str, dict[str, Any]] | None = None,
         native_python_exports: set[str] | None = None,
         module_body_selection: ModuleBodySelection | None = None,
@@ -426,7 +426,6 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.callable_declarations: dict[str, CallableDeclaration] = {}
         self.declaration_only_symbols: set[str] = set()
         self.source_callable_symbols: dict[CallableId, str] = {}
-        self.module_declared_funcs: dict[str, FunctionKind] = {}
         self.module_declared_classes: set[str] = set()
         self.stable_module_classes: set[str] = set()
         self.module_defined_funcs: set[str] = set()
@@ -508,10 +507,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         )
         self.type_facts_module: str = type_facts_module or self.module_name
         self.enable_phi = enable_phi
-        self.known_func_defaults: dict[str, dict[str, dict[str, Any]]] = (
-            known_func_defaults or {}
-        )
-        self.known_func_kinds: dict[str, dict[str, str]] = known_func_kinds or {}
+        self.module_functions: ModuleFunctionIndex = module_functions or {}
         self.native_callable_exports: dict[str, dict[str, Any]] = {}
         for qualified_name, spec in (native_callable_exports or {}).items():
             if not isinstance(qualified_name, str) or not isinstance(spec, dict):
@@ -548,7 +544,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         if not isinstance(module_body_selection, ModuleBodySelection):
             raise ValueError("frontend requires a module body selection")
         self.module_body_selection: ModuleBodySelection = module_body_selection
-        self.module_func_defaults: dict[str, dict[str, Any]] = {}
+        self.source_module_functions: Mapping[str, SourceFunctionDeclaration] = {}
         self.module_annotations: MoltValue | None = None
         self.module_annotation_items: list[tuple[str, ast.expr, int]] = []
         self.module_annotation_ids: dict[int, int] = {}

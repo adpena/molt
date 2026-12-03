@@ -27,6 +27,10 @@ def encode(
     execution: FunctionKind,
     vararg: bool,
     varkw: bool,
+    future_annotations: bool,
+    module_scope: bool,
+    method: bool,
+    has_docstring: bool,
     name: str,
     qualname: str,
     filename: str,
@@ -43,7 +47,12 @@ def encode(
             positional,
             keyword_only,
             execution_kind_word(execution),
-            (int(vararg) << 0) | (int(varkw) << 1),
+            (int(vararg) << 0)
+            | (int(varkw) << 1)
+            | (int(future_annotations) << 2)
+            | (int(module_scope) << 3)
+            | (int(method) << 4)
+            | (int(has_docstring) << 5),
         )
     )
 

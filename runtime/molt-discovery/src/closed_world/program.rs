@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
-use crate::closed_world::scan::{ModuleContext, ScanUnit, UnitScan, scan_unit};
+use crate::closed_world::scan::{Declaration, ModuleContext, ScanUnit, UnitScan, scan_unit};
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeTree};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
-use crate::tree::{NodeId, SourceKey, Tree};
+use crate::module_names::{InitializerShape, initializer_shape};
+use crate::tree::{Node, NodeId, SourceKey, Tree};
 use crate::{ParseRefusal, TargetMinor, canonical, lower, parse_module, symtable};
 
 mod call_sites;
@@ -45,6 +46,8 @@ pub struct ModuleId(pub usize);
 pub struct ProgramSource {
     target: TargetMinor,
     tree: Tree,
+    cells: symtable::CodeCells,
+    initializer_shape: OnceLock<InitializerShape>,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
@@ -65,33 +68,58 @@ pub struct ProgramSyntax {
     target: TargetMinor,
     tree: Tree,
     symbols: Result<symtable::SymbolTable, symtable::SymtableError>,
+    initializer_shape: OnceLock<InitializerShape>,
 }
 
 impl ProgramSyntax {
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
         let parsed = parse_module(text, target)?;
-        let tree = lower::lower_module(parsed.parsed.syntax(), text);
+        let tree = lower::lower_module(parsed.parsed.syntax(), text, parsed.target);
         let symbols = symtable::build(&tree, target);
         Ok(Self {
             target,
             tree,
             symbols,
+            initializer_shape: OnceLock::new(),
         })
     }
 
     pub fn declarations(&self) -> Option<crate::ModuleNames> {
-        self.symbols
-            .as_ref()
-            .ok()
-            .map(|symbols| crate::module_names::from_symbols(&self.tree, symbols))
+        self.symbols.as_ref().ok().map(|symbols| {
+            let shape = *self
+                .initializer_shape
+                .get_or_init(|| initializer_shape(&self.tree));
+            crate::module_names::from_symbols(&self.tree, symbols, shape)
+        })
+    }
+
+    /// The canonical support slice and declarations issued by its retained
+    /// definitions. The already settled scopes own each definition's kind;
+    /// only the symbol-issuer competition changes after selection.
+    pub fn into_support_slice(
+        mut self,
+        roots: &[Box<str>],
+    ) -> Result<(Tree, Option<Vec<crate::module_names::ModuleFunction>>), Vec<Box<str>>> {
+        canonical::canonicalize(&mut self.tree);
+        crate::support_slice::prune_support_slice(&mut self.tree, roots)?;
+        let Node::Module { body } = self.tree.node(Tree::ROOT) else {
+            unreachable!("support slice retains the module root")
+        };
+        let selected = body.iter().copied().collect();
+        let functions = self.symbols.as_ref().ok().map(|symbols| {
+            crate::module_names::module_functions(&self.tree, symbols, Some(&selected))
+        });
+        Ok((self.tree, functions))
     }
 
     pub fn into_program(mut self) -> Result<ProgramSource, Box<(Tree, symtable::SymtableError)>> {
         canonical::canonicalize(&mut self.tree);
         match self.symbols {
-            Ok(_) => Ok(ProgramSource {
+            Ok(symbols) => Ok(ProgramSource {
                 target: self.target,
                 tree: self.tree,
+                cells: symbols.into_code_cells(),
+                initializer_shape: self.initializer_shape,
                 scopes: OnceLock::new(),
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
@@ -118,11 +146,37 @@ impl ProgramSource {
         self.target
     }
 
-    /// Code object names contributed by the source at `owner`. The declaration
-    /// publisher adds any implicit names for its module or class prologue.
+    pub fn future_annotations(&self) -> bool {
+        self.tree.future_annotations()
+    }
+
+    /// Lowering consumes the same lexical admission as the syntax response.
+    pub fn initializer_shape(&self) -> InitializerShape {
+        *self
+            .initializer_shape
+            .get_or_init(|| initializer_shape(&self.tree))
+    }
+
+    /// Ordered names and implicit class cells of the source code object.
     pub fn code_name_layout(&self, owner: NodeId) -> Option<CodeNameLayout<'_>> {
         let scopes = self.scopes();
-        scopes.code_name_layout(&self.tree, scopes.scope_of(owner)?, self.target)
+        let scope = scopes.scope_of(owner)?;
+        let class_cells = if matches!(self.tree.node(owner), crate::Node::ClassDef { .. }) {
+            *self.cells.classes.get(&owner)?
+        } else {
+            symtable::ClassCells::default()
+        };
+        let freevars = self
+            .cells
+            .function_freevars
+            .get(&owner)
+            .map_or(&[][..], Vec::as_slice);
+        scopes.code_name_layout(&self.tree, scope, self.target, class_cells, freevars)
+    }
+
+    /// The source-owned kind and argument binding shape used by discovery.
+    pub fn callable_declaration(&self, owner: NodeId) -> Option<&Declaration> {
+        self.table().callable_declaration(&self.tree, owner)
     }
 
     /// A support slice owns its pruned tree; a complete source stays resident.
@@ -666,6 +720,69 @@ mod tests {
         assert_eq!(method.variables, ["self", "z", "q"]);
         assert_eq!(method.names, ["derive", "mark"]);
         assert!(source.table.get().is_none());
+    }
+
+    #[test]
+    fn method_code_layout_retains_the_settled_class_capture() {
+        for target in TargetMinor::ALL {
+            let source = ProgramSource::parse(
+                concat!(
+                    "class Owner:\n",
+                    "    def inherited(self): return super().read()\n",
+                    "    def explicit(self): return (__class__, self.__class__)\n",
+                    "    def local(self, __class__): return __class__\n",
+                ),
+                target,
+            )
+            .unwrap();
+            let Node::Module { body } = source.tree.node(Tree::ROOT) else {
+                unreachable!()
+            };
+            let Node::ClassDef { body: methods, .. } = source.tree.node(body[0]) else {
+                unreachable!()
+            };
+            let inherited = source.code_name_layout(methods[0]).unwrap();
+            assert_eq!(inherited.freevars, ["__class__"]);
+            assert_eq!(inherited.names, ["super", "read"]);
+            let explicit = source.code_name_layout(methods[1]).unwrap();
+            assert_eq!(explicit.freevars, ["__class__"]);
+            assert_eq!(explicit.names, ["__class__"]);
+            let local = source.code_name_layout(methods[2]).unwrap();
+            assert!(local.freevars.is_empty());
+            assert!(local.names.is_empty());
+        }
+    }
+
+    #[test]
+    fn class_code_names_use_the_implicit_cpython_cells_of_the_target() {
+        for target in TargetMinor::ALL {
+            let source = ProgramSource::parse(
+                "class Owner:\n    def method(self):\n        return __class__\n",
+                target,
+            )
+            .unwrap();
+            let crate::Node::Module { body } = source.tree.node(Tree::ROOT) else {
+                unreachable!();
+            };
+            let layout = source.code_name_layout(body[0]).unwrap();
+            let mut names = vec!["__name__", "__module__", "__qualname__"];
+            if target.minor() >= 13 {
+                names.push("__firstlineno__");
+            }
+            names.push("method");
+            if target.minor() >= 13 {
+                names.push("__static_attributes__");
+            }
+            if target.minor() >= 14 {
+                names.push("__classdictcell__");
+            }
+            names.push("__classcell__");
+            assert_eq!(layout.names, names);
+            assert!(layout.class_cells.class);
+            assert_eq!(layout.class_cells.namespace, target.minor() >= 14);
+            assert!(!layout.class_cells.conditional_annotations);
+            assert!(source.table.get().is_none());
+        }
     }
 
     #[test]

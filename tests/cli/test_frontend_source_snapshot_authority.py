@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
@@ -969,7 +971,7 @@ def test_artifact_owned_source_retains_precomputed_execution_root_without_scanni
 
 
 @pytest.mark.parametrize("retain", [False, True])
-def test_cold_scan_with_cached_analysis_facts_preserves_retention_and_miss(
+def test_cold_inventory_preserves_retention_and_miss(
     retain: bool,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -979,29 +981,21 @@ def test_cold_scan_with_cached_analysis_facts_preserves_retention_and_miss(
     text = "VALUE = 1\n"
     source.write_text(text, encoding="utf-8")
 
-    def cached_facts_without_imports(
-        *_args: object, **_kwargs: object
-    ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
-        return {}, {}
-
-    monkeypatch.setattr(
-        module_cache, "_read_persisted_module_analysis", cached_facts_without_imports
-    )
-    result = module_cache._load_module_analysis(
+    result = discovery._load_module_import_scan(
         source,
         source=None,
-        logical_source_path="<logical-entry>",
+        source_filename="<logical-entry>",
+        purpose=SourceImportPurpose.INVENTORY,
         resolution_cache=module_resolution._ModuleResolutionCache(),
         project_root=tmp_path,
         retain_source=retain,
         retain_tree=retain,
         **_scan_options("entry"),
     )
-    tree, imports, defaults, kinds, retained_source, hit, _stat = result
-    assert imports == () and defaults == {} and kinds == {}
-    assert hit is False
-    assert (tree is not None) is retain
-    assert retained_source == (text if retain else None)
+    assert result.scan.imports == ()
+    assert not result.cache_hit
+    assert (result.tree is not None) is retain
+    assert result.source == (text if retain else None)
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
@@ -1070,7 +1064,7 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
     )
     seen: list[PythonSourceSnapshot] = []
 
-    def analyze(path: Path, **kwargs: Any) -> tuple[Any, ...]:
+    def inventory(path: Path, **kwargs: Any):
         captured = kwargs["source_snapshot"]
         assert captured.content == content
         seen.append(captured)
@@ -1079,9 +1073,9 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         if syntax_stub:
             raise SyntaxError("invalid captured source")
-        return None, (), {}, {}, None, False, before
+        return SimpleNamespace(scan=SimpleNamespace(imports=()))
 
-    monkeypatch.setattr(frontend_pipeline, "_load_module_analysis", analyze)
+    monkeypatch.setattr(frontend_pipeline, "_load_module_import_scan", inventory)
     resolver = module_resolution._ModuleResolutionCache()
     analysis, error = frontend_pipeline._prepare_frontend_analysis(
         module_graph=graph,

@@ -1,4 +1,7 @@
 from __future__ import annotations
+
+from tests.source_declaration_support import module_function
+
 from collections.abc import Iterable
 from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 from molt import compiled_symbols
@@ -5517,13 +5520,14 @@ def test_from_import_star_graph_admits_static_all_child_module(
     assert "tinygrad.tensor" in explicit_imports
 
     tree = ast.parse(entry.read_text(encoding="utf-8"))
-    _, imports, _, _, _, _, _ = cli_module_cache._load_module_analysis(
+    inventory = cli_module_graph_discovery._load_module_import_scan(
         entry,
         module_name="main",
         is_package=False,
         import_scan_mode="full",
         source=entry.read_text(encoding="utf-8"),
-        logical_source_path=str(entry),
+        source_filename=str(entry),
+        purpose=SourceImportPurpose.INVENTORY,
         resolution_cache=cache,
         project_root=project,
         retain_source=False,
@@ -5534,7 +5538,7 @@ def test_from_import_star_graph_admits_static_all_child_module(
         namespace_premise=None,
     )
     assert tree is not None
-    assert "tinygrad.tensor" in imports
+    assert "tinygrad.tensor" in inventory.scan.imports
 
 
 def _libmolt_source_manifest_fields(
@@ -10893,8 +10897,6 @@ def test_source_recompiled_package_callable_export_reaches_frontend_scope(
         has_back_edges=analysis.has_back_edges,
         known_modules=set(import_plan.known_modules),
         direct_call_modules=set(import_plan.direct_call_modules),
-        known_func_defaults=analysis.known_func_defaults,
-        known_func_kinds=analysis.known_func_kinds,
         native_callable_exports=(
             import_plan.native_artifact_plan.native_callable_exports_by_qualified_name()
         ),
@@ -11912,12 +11914,13 @@ def test_frontend_known_modules_do_not_authorize_native_python_direct_calls() ->
         known_modules={"field_solve", "scipy", "scipy.ndimage"},
         direct_call_modules={"field_solve"},
         stdlib_allowlist=set(),
-        known_func_defaults={
+        module_functions={
             "scipy.ndimage": {
-                "distance_transform_edt": {
-                    "params": 1,
-                    "defaults": [],
-                }
+                "distance_transform_edt": module_function(
+                    "distance_transform_edt",
+                    parameter_count=1,
+                    unambiguous_symbol=False,
+                )
             }
         },
     )
@@ -11949,12 +11952,13 @@ def test_frontend_from_import_known_child_module_does_not_authorize_python_direc
         known_modules={"field_solve", "scipy", "scipy.ndimage"},
         direct_call_modules={"field_solve"},
         stdlib_allowlist=set(),
-        known_func_defaults={
+        module_functions={
             "scipy.ndimage": {
-                "distance_transform_edt": {
-                    "params": 1,
-                    "defaults": [],
-                }
+                "distance_transform_edt": module_function(
+                    "distance_transform_edt",
+                    parameter_count=1,
+                    unambiguous_symbol=False,
+                )
             }
         },
     )
@@ -11997,12 +12001,13 @@ def test_frontend_native_callable_export_uses_captured_import_object() -> None:
         known_modules={"field_solve", "scipy", "scipy.ndimage"},
         direct_call_modules={"field_solve"},
         stdlib_allowlist=set(),
-        known_func_defaults={
+        module_functions={
             "scipy.ndimage": {
-                "distance_transform_edt": {
-                    "params": 1,
-                    "defaults": [],
-                }
+                "distance_transform_edt": module_function(
+                    "distance_transform_edt",
+                    parameter_count=1,
+                    unambiguous_symbol=False,
+                )
             }
         },
         native_callable_exports={"scipy.ndimage.distance_transform_edt": export},
@@ -12043,12 +12048,13 @@ def test_frontend_native_callable_export_uses_live_child_module_attr() -> None:
         known_modules={"field_solve", "scipy", "scipy.ndimage"},
         direct_call_modules={"field_solve"},
         stdlib_allowlist=set(),
-        known_func_defaults={
+        module_functions={
             "scipy.ndimage": {
-                "distance_transform_edt": {
-                    "params": 1,
-                    "defaults": [],
-                }
+                "distance_transform_edt": module_function(
+                    "distance_transform_edt",
+                    parameter_count=1,
+                    unambiguous_symbol=False,
+                )
             }
         },
         native_callable_exports={"scipy.ndimage.distance_transform_edt": export},
@@ -12193,12 +12199,13 @@ def test_frontend_native_callable_module_attr_export_uses_normal_dispatch() -> N
         known_modules={"field_solve", "scipy", "scipy.ndimage"},
         direct_call_modules={"field_solve"},
         stdlib_allowlist=set(),
-        known_func_defaults={
+        module_functions={
             "scipy.ndimage": {
-                "distance_transform_edt": {
-                    "params": 1,
-                    "defaults": [],
-                }
+                "distance_transform_edt": module_function(
+                    "distance_transform_edt",
+                    parameter_count=1,
+                    unambiguous_symbol=False,
+                )
             }
         },
         native_callable_exports={"scipy.ndimage.distance_transform_edt": export},
@@ -12238,12 +12245,13 @@ def test_frontend_native_callable_module_attr_rejects_memory_abi() -> None:
             known_modules={"field_solve", "scipy", "scipy.ndimage"},
             direct_call_modules={"field_solve"},
             stdlib_allowlist=set(),
-            known_func_defaults={
+            module_functions={
                 "scipy.ndimage": {
-                    "distance_transform_edt": {
-                        "params": 1,
-                        "defaults": [],
-                    }
+                    "distance_transform_edt": module_function(
+                        "distance_transform_edt",
+                        parameter_count=1,
+                        unambiguous_symbol=False,
+                    )
                 }
             },
             native_callable_exports={"scipy.ndimage.distance_transform_edt": export},
@@ -12778,7 +12786,7 @@ def test_cached_json_round_trips_molt_value_and_set() -> None:
 @pytest.mark.parametrize(
     "defect", ["set", "frozenset", "dictionary", "complex", "overflow", "depth"]
 )
-def test_malformed_cached_values_are_rejected_by_both_frontend_validators(
+def test_malformed_cached_values_are_rejected_by_lowering_validator(
     tmp_path: Path, defect: str
 ) -> None:
     from copy import deepcopy
@@ -12825,39 +12833,6 @@ def test_malformed_cached_values_are_rejected_by_both_frontend_validators(
     source_lease = cli_module_source._ModuleSourceLease.path_backed(
         source, snapshot=snapshot
     )
-    analysis = {
-        "parser": [sys.implementation.name, sys.version],
-        "module_name": "pkg",
-        "is_package": False,
-        "target_python": cli_module_cache._DEFAULT_TARGET_PYTHON_VERSION.tag,
-        "version": cli_module_cache._MODULE_ANALYSIS_CACHE_SCHEMA_VERSION,
-        "compiler_fingerprint": CACHE_FINGERPRINTS._frontend_semantic_tooling_fingerprint(),
-        "import_scan_mode": "full",
-        "body_selection": {"kind": "complete_source", "roots": []},
-        "size": len(snapshot.content),
-        "source_sha256": snapshot.sha256,
-        "func_defaults": {},
-        "func_kinds": {},
-    }
-
-    def validate_analysis(payload):
-        return cli_module_cache._validate_persisted_module_analysis_payload(
-            payload,
-            source,
-            identity=cli_module_cache._module_analysis_record_identity(
-                cli_module_cache.PythonSourceSnapshot.capture(source),
-                module_name="pkg",
-                is_package=False,
-                import_scan_mode="full",
-                target_python=cli_module_cache._DEFAULT_TARGET_PYTHON_VERSION,
-            ),
-            snapshot=snapshot,
-        )
-
-    assert validate_analysis(analysis) == ({}, {})
-    for field in ("func_defaults", "func_kinds"):
-        assert validate_analysis(dict(analysis, **{field: {"f": malformed}})) is None
-
     context_digest = cli_module_cache._module_lowering_context_digest({"module": "pkg"})
     assert context_digest is not None
     lowering = {
@@ -15248,82 +15223,6 @@ def test_source_hash_cache_rehashes_suspicious_or_changed_metadata(
     assert calls == [source, source]
 
 
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_persisted_module_analysis_cache_tracks_tooling_fingerprint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg" / "mod.py"
-    module_path.parent.mkdir()
-    module_path.write_text("def f(x=1):\n    return x\n", encoding="utf-8")
-
-    monkeypatch.setattr(
-        cli_module_cache, "_frontend_semantic_tooling_fingerprint", lambda: "tool-a"
-    )
-    cli_module_cache._write_persisted_module_analysis(
-        module_path,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="full",
-        func_defaults={"f": _func_metadata(params=1)},
-        func_kinds={"f": "sync"},
-        snapshot=cli_module_source.PythonSourceSnapshot.capture(module_path),
-    )
-    assert cli_module_cache._read_persisted_module_analysis(
-        module_path,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="full",
-    ) == ({"f": _func_metadata(params=1)}, {"f": "sync"})
-
-    monkeypatch.setattr(
-        cli_module_cache, "_frontend_semantic_tooling_fingerprint", lambda: "tool-b"
-    )
-    assert (
-        cli_module_cache._read_persisted_module_analysis(
-            module_path,
-            module_name="pkg.mod",
-            is_package=False,
-            import_scan_mode="full",
-        )
-        is None
-    )
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_persisted_module_analysis_cache_tracks_source_content(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg" / "mod.py"
-    module_path.parent.mkdir()
-    module_path.write_text("def f(x=1):\n    return x\n", encoding="utf-8")
-    original = module_path.stat()
-
-    monkeypatch.setattr(
-        cli_module_cache, "_frontend_semantic_tooling_fingerprint", lambda: "tool-a"
-    )
-    cli_module_cache._write_persisted_module_analysis(
-        module_path,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="full",
-        func_defaults={"f": _func_metadata(params=1)},
-        func_kinds={"f": "sync"},
-        snapshot=cli_module_source.PythonSourceSnapshot.capture(module_path),
-    )
-
-    _rewrite_preserving_mtime(module_path, "def f(x=2):\n    return x\n", original)
-
-    assert (
-        cli_module_cache._read_persisted_module_analysis(
-            module_path,
-            module_name="pkg.mod",
-            is_package=False,
-            import_scan_mode="full",
-        )
-        is None
-    )
-
-
 def test_discover_module_graph_reconstructs_on_pure_scan_miss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -16027,85 +15926,6 @@ def test_module_cache_keys_resolve_each_path_once_per_operation(
     assert len(resolved) == 2, "a new operation resolves afresh"
 
 
-def test_module_analysis_record_key_shares_content_and_separates_module_roles(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "pkg/mod.py"
-    path.parent.mkdir()
-    path.write_text("pass\n", encoding="utf-8")
-    relocated = tmp_path / "other/mod.py"
-    relocated.parent.mkdir()
-    relocated.write_bytes(path.read_bytes())
-    options = dict(
-        is_package=False,
-        import_scan_mode="full",
-        target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    first = cli_module_cache._module_analysis_record_key(
-        cli_module_cache._module_analysis_record_identity(
-            cli_module_cache.PythonSourceSnapshot.capture(path),
-            module_name="pkg.mod",
-            **options,
-        )
-    )
-    assert (
-        cli_module_cache._module_analysis_record_key(
-            cli_module_cache._module_analysis_record_identity(
-                cli_module_cache.PythonSourceSnapshot.capture(path),
-                module_name="pkg.mod",
-                **options,
-            )
-        )
-        == first
-    )
-    assert (
-        cli_module_cache._module_analysis_record_key(
-            cli_module_cache._module_analysis_record_identity(
-                cli_module_cache.PythonSourceSnapshot.capture(path),
-                module_name="other.mod",
-                **options,
-            )
-        )
-        != first
-    )
-    assert (
-        cli_module_cache._module_analysis_record_key(
-            cli_module_cache._module_analysis_record_identity(
-                cli_module_cache.PythonSourceSnapshot.capture(relocated),
-                module_name="pkg.mod",
-                **options,
-            )
-        )
-        == first
-    )
-
-
-def test_module_analysis_record_key_tracks_import_scan_mode(tmp_path):
-    path = tmp_path / "pkg/mod.py"
-    path.parent.mkdir()
-    path.write_text("pass\n", encoding="utf-8")
-    options = dict(
-        module_name="pkg.mod",
-        is_package=False,
-        target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    full = cli_module_cache._module_analysis_record_key(
-        cli_module_cache._module_analysis_record_identity(
-            cli_module_cache.PythonSourceSnapshot.capture(path),
-            import_scan_mode="full",
-            **options,
-        )
-    )
-    module_init = cli_module_cache._module_analysis_record_key(
-        cli_module_cache._module_analysis_record_identity(
-            cli_module_cache.PythonSourceSnapshot.capture(path),
-            import_scan_mode="module_init",
-            **options,
-        )
-    )
-    assert full != module_init
-
-
 @pytest.mark.usefixtures("isolated_molt_cache")
 @pytest.mark.parametrize(
     "first_grants,second_grants", [("fs.read", ""), ("", "fs.read")]
@@ -16139,13 +15959,6 @@ def test_source_caches_reuse_across_runtime_grants(
         scan=scan,
         snapshot=snapshot,
     )
-    cli_module_cache._write_persisted_module_analysis(
-        module_path,
-        **common,
-        func_defaults={"f": _func_metadata(params=1)},
-        func_kinds={"f": "sync"},
-        snapshot=snapshot,
-    )
 
     monkeypatch.setenv("MOLT_CAPABILITIES", second_grants)
     assert (
@@ -16156,11 +15969,6 @@ def test_source_caches_reuse_across_runtime_grants(
         )
         == scan
     )
-    assert cli_module_cache._read_persisted_module_analysis(
-        module_path,
-        **common,
-        snapshot=snapshot,
-    ) == ({"f": _func_metadata(params=1)}, {"f": "sync"})
 
     # Policy independence never admits stale source under either grant set.
     module_path.write_text(
@@ -16172,57 +15980,6 @@ def test_source_caches_reuse_across_runtime_grants(
             module_path,
             **common,
             snapshot=changed,
-        )
-        is None
-    )
-    assert (
-        cli_module_cache._read_persisted_module_analysis(
-            module_path,
-            **common,
-            snapshot=changed,
-        )
-        is None
-    )
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_persisted_module_analysis_cache_rejects_import_scan_mode_mismatch(
-    tmp_path: Path,
-) -> None:
-    module_path = tmp_path / "pkg" / "mod.py"
-    module_path.parent.mkdir()
-    module_path.write_text(
-        "import os\n\ndef f():\n    import warnings\n", encoding="utf-8"
-    )
-
-    cli_module_cache._write_persisted_module_analysis(
-        module_path,
-        module_name="pkg.mod",
-        is_package=False,
-        import_scan_mode="full",
-        func_defaults={},
-        func_kinds={},
-        snapshot=cli_module_source.PythonSourceSnapshot.capture(module_path),
-    )
-    key = cli_module_cache._module_analysis_record_key(
-        cli_module_cache._module_analysis_record_identity(
-            cli_module_cache.PythonSourceSnapshot.capture(module_path),
-            module_name="pkg.mod",
-            is_package=False,
-            import_scan_mode="full",
-            target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        )
-    )
-    payload = source_records("module-analysis")[key]
-    payload["import_scan_mode"] = "module_init"
-    replace_source_record("module-analysis", key, payload)
-
-    assert (
-        cli_module_cache._read_persisted_module_analysis(
-            module_path,
-            module_name="pkg.mod",
-            is_package=False,
-            import_scan_mode="full",
         )
         is None
     )
@@ -16953,568 +16710,6 @@ def test_load_module_imports_reuses_persisted_cache(
     assert cached_imports.cache_hit
 
 
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_reuses_persisted_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text(
-        "import warnings\n\ndef f(a, *, b=1):\n    return a + b\n", encoding="utf-8"
-    )
-    source = cli_module_source._read_module_source(module_path)
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    (
-        tree,
-        imports,
-        func_defaults,
-        func_kinds,
-        cached_source,
-        cache_hit,
-        path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-    assert tree is not None
-    assert imports == ("warnings",)
-    assert "f" in func_defaults
-    assert func_kinds == {"f": "sync"}
-    assert cached_source == source
-    assert cache_hit is False
-    assert path_stat is not None
-
-    def fail_parse(*args: object, **kwargs: object) -> ast.AST:
-        raise AssertionError("unexpected parse")
-
-    monkeypatch.setattr(cache, "parse_module_ast", fail_parse)
-    (
-        cached_tree,
-        cached_imports,
-        cached_defaults,
-        cached_kinds,
-        cached_source,
-        cache_hit,
-        cached_path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert cached_tree is None
-    assert cached_imports == ("warnings",)
-    assert cached_defaults == func_defaults
-    assert cached_kinds == func_kinds
-    assert cached_source == source
-    assert cache_hit is True
-    assert cached_path_stat is not None
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_persists_bytes_defaults(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text("def f(blob=b'abc'):\n    return blob\n", encoding="utf-8")
-    source = cli_module_source._read_module_source(module_path)
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    (
-        tree,
-        imports,
-        func_defaults,
-        func_kinds,
-        cached_source,
-        cache_hit,
-        path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert tree is not None
-    assert imports == ()
-    assert func_defaults == {
-        "f": {
-            "params": 1,
-            "defaults": [{"const": True, "value": b"abc"}],
-            "posonly": 0,
-            "kwonly": 0,
-            "kind": "sync",
-            "has_decorators": False,
-            "symbol_base": "f",
-        }
-    }
-    assert func_kinds == {"f": "sync"}
-    assert cached_source == source
-    assert cache_hit is False
-    assert path_stat is not None
-
-    def fail_parse(*args: object, **kwargs: object) -> ast.AST:
-        raise AssertionError("unexpected parse")
-
-    monkeypatch.setattr(cache, "parse_module_ast", fail_parse)
-    (
-        cached_tree,
-        cached_imports,
-        cached_defaults,
-        cached_kinds,
-        cached_source,
-        cache_hit,
-        cached_path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert cached_tree is None
-    assert cached_imports == ()
-    assert cached_defaults == func_defaults
-    assert cached_kinds == func_kinds
-    assert cached_source == source
-    assert cache_hit is True
-    assert cached_path_stat is not None
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_rejects_persisted_defaults_without_function_kind(
-    tmp_path: Path,
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text("def g():\n    yield 1\n", encoding="utf-8")
-    cache = cli_module_resolution._ModuleResolutionCache()
-    stat = module_path.stat()
-    source_sha256 = cli_module_source._source_content_sha256(module_path, stat)
-    assert source_sha256 is not None
-    from molt.cli.frontend_record_files import frontend_record_files
-
-    key = cli_module_cache._module_analysis_record_key(
-        cli_module_cache._module_analysis_record_identity(
-            cli_module_cache.PythonSourceSnapshot.capture(module_path),
-            module_name="pkg",
-            is_package=False,
-            import_scan_mode="full",
-            target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        )
-    )
-    assert frontend_record_files().put(
-        "module-analysis",
-        key,
-        json.dumps(
-            {
-                "parser": [sys.implementation.name, sys.version],
-                "version": cli_module_cache._MODULE_ANALYSIS_CACHE_SCHEMA_VERSION,
-                "compiler_fingerprint": CACHE_FINGERPRINTS._frontend_semantic_tooling_fingerprint(),
-                "module_name": "pkg",
-                "is_package": False,
-                "import_scan_mode": "full",
-                "body_selection": {"kind": "complete_source", "roots": []},
-                "target_python": TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION.tag,
-                "size": stat.st_size,
-                "source_sha256": source_sha256,
-                "func_defaults": {"g": {"params": 0, "defaults": []}},
-            }
-        ).encode(),
-    )
-
-    (
-        tree,
-        imports,
-        func_defaults,
-        func_kinds,
-        cached_source,
-        cache_hit,
-        path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert tree is not None
-    assert imports == ()
-    assert func_defaults["g"] == {
-        "params": 0,
-        "defaults": [],
-        "posonly": 0,
-        "kwonly": 0,
-        "kind": "gen",
-        "has_decorators": False,
-        "symbol_base": "g",
-    }
-    assert func_kinds == {"g": "gen"}
-    assert cached_source == module_path.read_text(encoding="utf-8")
-    assert cache_hit is False
-    assert path_stat is not None
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_reuses_facts_but_always_admits_import_scan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text(
-        "import warnings\n\ndef f(a, *, b=1):\n    return a + b\n", encoding="utf-8"
-    )
-    source = cli_module_source._read_module_source(module_path)
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    admitted = 0
-    load_scan = cli_module_cache._load_module_import_scan
-
-    def record_import_scan(
-        *args: object, **kwargs: object
-    ) -> cli_module_graph_discovery._LoadedModuleImportScan:
-        nonlocal admitted
-        admitted += 1
-        return load_scan(*args, **kwargs)
-
-    monkeypatch.setattr(
-        cli_module_cache, "_load_module_import_scan", record_import_scan
-    )
-    monkeypatch.setattr(
-        cache,
-        "parse_module_ast",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("unexpected parse")
-        ),
-    )
-
-    (
-        cached_tree,
-        cached_imports,
-        cached_defaults,
-        cached_kinds,
-        cached_source,
-        cache_hit,
-        cached_path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert cached_tree is None
-    assert cached_imports == ("warnings",)
-    assert "f" in cached_defaults
-    assert cached_kinds == {"f": "sync"}
-    assert cached_source == source
-    assert cache_hit is True
-    assert admitted == 1
-    assert cached_path_stat is not None
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_keeps_full_and_module_init_caches_disjoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text(
-        "import os\n\ndef f():\n    import warnings\n", encoding="utf-8"
-    )
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    first = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-    assert first[1] == ("os", "warnings")
-    assert first[3] == {"f": "sync"}
-    assert first[5] is False
-
-    second = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="module_init",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-    assert second[0] is not None
-    assert second[1] == ("os",)
-    assert second[3] == {"f": "sync"}
-    assert second[5] is False
-
-    def fail_parse(*args: object, **kwargs: object) -> ast.AST:
-        raise AssertionError("unexpected parse")
-
-    cache = cli_module_resolution._ModuleResolutionCache()
-    monkeypatch.setattr(cache, "parse_module_ast", fail_parse)
-    full_cached = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-    module_init_cached = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="module_init",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert full_cached[0] is None
-    assert full_cached[1] == ("os", "warnings")
-    assert full_cached[5] is True
-    assert module_init_cached[0] is None
-    assert module_init_cached[1] == ("os",)
-    assert module_init_cached[5] is True
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_keeps_module_init_and_full_caches_disjoint_reverse(
-    tmp_path: Path,
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text(
-        "import os\n\ndef f():\n    import warnings\n", encoding="utf-8"
-    )
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    first = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="module_init",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-    assert first[1] == ("os",)
-    assert first[3] == {"f": "sync"}
-    assert first[5] is False
-
-    second = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-    assert second[0] is not None
-    assert second[1] == ("os", "warnings")
-    assert second[3] == {"f": "sync"}
-    assert second[5] is False
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_reuses_single_module_stat_for_persisted_hits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text(
-        "import warnings\n\ndef f(a, *, b=1):\n    return a + b\n", encoding="utf-8"
-    )
-    source = cli_module_source._read_module_source(module_path)
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    original_path_stat = cache.path_stat
-    calls = 0
-
-    def wrapped_path_stat(path: Path) -> os.stat_result:
-        nonlocal calls
-        calls += 1
-        return original_path_stat(path)
-
-    original_read_analysis = cli_module_cache._read_persisted_module_analysis
-    read_calls: list[bool] = []
-
-    def wrapped_read_analysis(*args: object, **kwargs: object) -> object:
-        read_calls.append(
-            isinstance(kwargs.get("snapshot"), cli_module_source.PythonSourceSnapshot)
-        )
-        return original_read_analysis(*args, **kwargs)
-
-    monkeypatch.setattr(
-        cli_module_cache, "_read_persisted_module_analysis", wrapped_read_analysis
-    )
-    monkeypatch.setattr(cache, "path_stat", wrapped_path_stat)
-    monkeypatch.setattr(
-        cache,
-        "parse_module_ast",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("unexpected parse")
-        ),
-    )
-
-    (
-        cached_tree,
-        cached_imports,
-        cached_defaults,
-        cached_kinds,
-        cached_source,
-        cache_hit,
-        cached_path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert cached_tree is None
-    assert cached_imports == ("warnings",)
-    assert "f" in cached_defaults
-    assert cached_kinds == {"f": "sync"}
-    assert cached_source == source
-    assert read_calls == [True]
-    assert calls == 1
-    assert cache_hit is True
-    assert cached_path_stat is not None
-
-
-@pytest.mark.usefixtures("isolated_frontend_state")
-def test_load_module_analysis_misses_after_body_only_edit(
-    tmp_path: Path,
-) -> None:
-    module_path = tmp_path / "pkg.py"
-    module_path.write_text(
-        "import warnings\n\ndef f(a, *, b=1):\n    return a + b\n", encoding="utf-8"
-    )
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    module_path.write_text(
-        "import warnings\n\ndef f(a, *, b=1):\n    total = a + b\n    return total\n",
-        encoding="utf-8",
-    )
-    cache = cli_module_resolution._ModuleResolutionCache()
-
-    (
-        tree,
-        imports,
-        func_defaults,
-        func_kinds,
-        cached_source,
-        cache_hit,
-        path_stat,
-    ) = cli_module_cache._load_module_analysis(
-        module_path,
-        module_name="pkg",
-        is_package=False,
-        import_scan_mode="full",
-        source=None,
-        logical_source_path=str(module_path),
-        resolution_cache=cache,
-        project_root=tmp_path,
-        namespace_premise=None,
-    )
-
-    assert tree is not None
-    assert imports == ("warnings",)
-    assert "f" in func_defaults
-    assert func_kinds == {"f": "sync"}
-    assert cached_source is not None
-    assert cache_hit is False
-    assert path_stat is not None
-
-
 @pytest.fixture
 def isolated_frontend_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A session-local lowering record is named by module, not path, and the
@@ -17594,8 +16789,7 @@ def test_module_lowering_reuses_inline_source_across_output_paths(tmp_path):
             enable_phi=True,
             known_modules={"pkg"},
             stdlib_allowlist=(),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             module_deps={"pkg": set()},
             module_chunking=False,
             module_chunk_max_ops=0,
@@ -18002,8 +17196,7 @@ def test_prepare_frontend_parallel_batch_reuses_precomputed_context_digest(
             enable_phi=True,
             known_modules={"alpha"},
             stdlib_allowlist=set(),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             module_deps={"alpha": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha",),
@@ -18100,8 +17293,7 @@ def test_prepare_frontend_parallel_batch_reuses_content_and_context_matched_cach
             enable_phi=True,
             known_modules={"alpha"},
             stdlib_allowlist=set(),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             module_deps={"alpha": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha",),
@@ -18220,8 +17412,7 @@ def test_load_cached_module_lowering_result_needs_no_module_stat(
         enable_phi=True,
         known_modules={"alpha"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -18373,7 +17564,7 @@ def test_frontend_analysis_resolves_known_native_artifact_dependencies(
     assert analysis.module_deps["field_solve"] == {"scipy", "scipy.ndimage"}
 
 
-def test_module_lowering_context_payload_ignores_unrelated_func_defaults(
+def test_module_lowering_context_payload_ignores_unrelated_declarations(
     tmp_path: Path,
 ) -> None:
     module_path = tmp_path / "main.py"
@@ -18391,15 +17582,18 @@ def test_module_lowering_context_payload_ignores_unrelated_func_defaults(
         enable_phi=True,
         known_modules={"main", "alpha", "beta"},
         stdlib_allowlist=set(),
-        known_func_defaults={
-            "main": {"run": {"params": 0, "defaults": []}},
-            "alpha": {"helper": {"params": 1, "defaults": []}},
-            "beta": {"unused": {"params": 2, "defaults": []}},
-        },
-        known_func_kinds={
-            "main": {"run": "sync"},
-            "alpha": {"helper": "gen"},
-            "beta": {"unused": "sync"},
+        module_functions={
+            "main": {"run": module_function("run", unambiguous_symbol=False)},
+            "alpha": {
+                "helper": module_function(
+                    "helper", kind="gen", parameter_count=1, unambiguous_symbol=False
+                )
+            },
+            "beta": {
+                "unused": module_function(
+                    "unused", parameter_count=2, unambiguous_symbol=False
+                )
+            },
         },
         module_deps={"main": {"alpha"}, "alpha": set(), "beta": set()},
         module_chunking=False,
@@ -18411,10 +17605,8 @@ def test_module_lowering_context_payload_ignores_unrelated_func_defaults(
     )
 
     assert payload is not None
-    assert set(payload["known_func_defaults"]) == {"main", "alpha"}
-    assert set(payload["known_func_kinds"]) == {"main", "alpha"}
-    assert "beta" not in payload["known_func_defaults"]
-    assert "beta" not in payload["known_func_kinds"]
+    assert set(payload["module_functions"]) == {"main", "alpha"}
+    assert "beta" not in payload["module_functions"]
 
 
 def test_module_lowering_context_payload_tracks_frontend_tooling_fingerprint(
@@ -18435,8 +17627,7 @@ def test_module_lowering_context_payload_tracks_frontend_tooling_fingerprint(
         enable_phi=True,
         known_modules={"main"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -18488,8 +17679,7 @@ def test_module_lowering_context_payload_scopes_known_modules_and_hot_functions(
         enable_phi=True,
         known_modules={"main", "alpha", "beta", "unrelated"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": {"alpha", "beta"}, "alpha": set(), "beta": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -18524,8 +17714,7 @@ def test_module_lowering_context_payload_scopes_known_classes(tmp_path: Path) ->
         enable_phi=True,
         known_modules={"main", "alpha", "unrelated"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -18563,15 +17752,16 @@ def test_module_worker_payload_scopes_parallel_lowering_inputs() -> None:
             ClassId("unrelated", "UnrelatedClass"): {"fields": {}},
         },
         stdlib_allowlist_sorted=("json",),
-        known_func_defaults={
-            "main": {"run": {"params": 0, "defaults": []}},
-            "alpha": {"helper": {"params": 1, "defaults": []}},
-            "unrelated": {"unused": {"params": 0, "defaults": []}},
-        },
-        known_func_kinds={
-            "main": {"run": "sync"},
-            "alpha": {"helper": "gen"},
-            "unrelated": {"unused": "sync"},
+        module_functions={
+            "main": {"run": module_function("run", unambiguous_symbol=False)},
+            "alpha": {
+                "helper": module_function(
+                    "helper", kind="gen", parameter_count=1, unambiguous_symbol=False
+                )
+            },
+            "unrelated": {
+                "unused": module_function("unused", unambiguous_symbol=False)
+            },
         },
         module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
@@ -18586,8 +17776,7 @@ def test_module_worker_payload_scopes_parallel_lowering_inputs() -> None:
         ClassId("main", "MainClass"),
         ClassId("alpha", "DepClass"),
     }
-    assert set(payload["known_func_defaults"]) == {"main", "alpha"}
-    assert set(payload["known_func_kinds"]) == {"main", "alpha"}
+    assert set(payload["module_functions"]) == {"main", "alpha"}
     assert payload["module_source_role"] == "user"
     assert "source" not in payload
     assert payload["source_lease"]["kind"] == "inline"
@@ -18610,8 +17799,7 @@ def test_module_worker_payload_reuses_prebuilt_stdlib_allowlist() -> None:
         known_classes_snapshot={},
         stdlib_allowlist_sorted=("json",),
         stdlib_allowlist_payload=stdlib_allowlist_payload,
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -18732,8 +17920,7 @@ def test_prepare_frontend_parallel_batch_precomputes_scoped_known_classes_once(
             enable_phi=True,
             known_modules={"main", "alpha"},
             stdlib_allowlist=set(),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha", "main"),
@@ -18790,8 +17977,7 @@ def test_prepare_frontend_parallel_batch_uses_path_backed_source_leases(
             enable_phi=True,
             known_modules={"main", "alpha"},
             stdlib_allowlist=set(),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             module_deps={"main": {"alpha"}, "alpha": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha", "main"),
@@ -18837,8 +18023,7 @@ def test_worker_source_lease_rejects_path_drift(tmp_path: Path) -> None:
             known_modules=("main",),
             known_classes_snapshot={},
             stdlib_allowlist_sorted=(),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             module_deps={"main": set()},
             module_chunking=False,
             module_chunk_max_ops=0,
@@ -18887,8 +18072,7 @@ def test_module_lowering_context_payload_scopes_type_facts(tmp_path: Path) -> No
         enable_phi=True,
         known_modules={"main", "alpha", "unrelated"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -18930,8 +18114,7 @@ def test_module_worker_payload_scopes_type_facts() -> None:
         known_modules=("alpha", "main", "unrelated"),
         known_classes_snapshot={},
         stdlib_allowlist_sorted=("json",),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -18965,16 +18148,6 @@ def test_build_scoped_lowering_inputs_precomputes_scoped_views() -> None:
             "unrelated": frozenset({"unrelated"}),
         },
         known_modules={"main", "alpha", "unrelated", "nativepkg._native"},
-        known_func_defaults={
-            "main": {"run": {"params": 0, "defaults": []}},
-            "alpha": {"helper": {"params": 1, "defaults": []}},
-            "unrelated": {"unused": {"params": 0, "defaults": []}},
-        },
-        known_func_kinds={
-            "main": {"run": "sync"},
-            "alpha": {"helper": "gen"},
-            "unrelated": {"unused": "sync"},
-        },
         type_facts=type_facts,
     )
 
@@ -18987,14 +18160,6 @@ def test_build_scoped_lowering_inputs_precomputes_scoped_views() -> None:
         "alpha",
         "nativepkg._native",
     )
-    assert set(scoped_lowering_inputs.known_func_defaults_by_module["main"]) == {
-        "main",
-        "alpha",
-    }
-    assert set(scoped_lowering_inputs.known_func_kinds_by_module["main"]) == {
-        "main",
-        "alpha",
-    }
     scoped_main_facts = scoped_lowering_inputs.type_facts_by_module["main"]
     assert isinstance(scoped_main_facts, TypeFacts)
     assert set(scoped_main_facts.modules) == {
@@ -19018,14 +18183,6 @@ def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
             "alpha": frozenset({"alpha"}),
         },
         known_modules={"main", "alpha", "nativepkg._native"},
-        known_func_defaults={
-            "main": {"run": {"params": 0, "defaults": []}},
-            "alpha": {"helper": {"params": 1, "defaults": []}},
-        },
-        known_func_kinds={
-            "main": {"run": "sync"},
-            "alpha": {"helper": "gen"},
-        },
         type_facts=type_facts,
     )
 
@@ -19033,13 +18190,13 @@ def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
         "main",
         module_deps={"main": {"alpha"}, "alpha": set()},
         known_modules={"main", "alpha"},
-        known_func_defaults={
-            "main": {"run": {"params": 0, "defaults": []}},
-            "alpha": {"helper": {"params": 1, "defaults": []}},
-        },
-        known_func_kinds={
-            "main": {"run": "sync"},
-            "alpha": {"helper": "gen"},
+        module_functions={
+            "main": {"run": module_function("run", unambiguous_symbol=False)},
+            "alpha": {
+                "helper": module_function(
+                    "helper", kind="gen", parameter_count=1, unambiguous_symbol=False
+                )
+            },
         },
         type_facts=type_facts,
         module_dep_closures={
@@ -19054,15 +18211,8 @@ def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
         scoped_view.known_modules
         is scoped_lowering_inputs.known_modules_by_module["main"]
     )
-    assert (
-        scoped_view.known_func_defaults
-        is scoped_lowering_inputs.known_func_defaults_by_module["main"]
-    )
-    assert (
-        scoped_view.known_func_kinds
-        is scoped_lowering_inputs.known_func_kinds_by_module["main"]
-    )
     assert scoped_view.type_facts is scoped_lowering_inputs.type_facts_by_module["main"]
+    assert set(scoped_view.module_functions) == {"main", "alpha"}
     assert scoped_view.known_modules_payload == [
         "alpha",
         "main",
@@ -19080,8 +18230,7 @@ def test_scoped_lowering_input_view_keeps_native_artifact_modules_without_bundle
         "main",
         module_deps={"main": {"alpha"}, "alpha": set()},
         known_modules={"main", "alpha", "nativepkg._native"},
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         type_facts=None,
         module_dep_closures={
             "main": frozenset({"main", "alpha"}),
@@ -19120,8 +18269,7 @@ def test_scoped_lowering_input_view_carries_native_callable_exports() -> None:
         module_deps={"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         known_modules={"main", "nativepkg.ndimage"},
         direct_call_modules={"main"},
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         native_callable_exports=native_callable_exports,
         type_facts=None,
         module_dep_closures={
@@ -19154,8 +18302,7 @@ def test_scoped_lowering_input_view_carries_native_python_exports() -> None:
         module_deps={"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         known_modules={"main", "nativepkg.ndimage"},
         direct_call_modules={"main"},
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         native_python_exports={
             "nativepkg.ndimage.distance_transform_edt",
             "unrelatedpkg.run",
@@ -19190,8 +18337,9 @@ def test_module_lowering_context_payload_reuses_precomputed_scoped_inputs(
     scoped_inputs = cli_models._ScopedLoweringInputView(
         body_selection=ModuleBodySelection("complete_source"),
         known_modules=("alpha", "main"),
-        known_func_defaults={"main": {"run": {"params": 0, "defaults": []}}},
-        known_func_kinds={"main": {"run": "sync"}},
+        module_functions={
+            "main": {"run": module_function("run", unambiguous_symbol=False)}
+        },
         native_python_exports=("alpha.native_call",),
         type_facts=None,
     )
@@ -19215,8 +18363,7 @@ def test_module_lowering_context_payload_reuses_precomputed_scoped_inputs(
         enable_phi=True,
         known_modules={"main", "alpha"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": {"alpha"}, "alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -19228,8 +18375,7 @@ def test_module_lowering_context_payload_reuses_precomputed_scoped_inputs(
 
     assert payload is not None
     assert tuple(payload["known_modules"]) == ("alpha", "main")
-    assert set(payload["known_func_defaults"]) == {"main"}
-    assert set(payload["known_func_kinds"]) == {"main"}
+    assert set(payload["module_functions"]) == {"main"}
     assert tuple(payload["native_python_exports"]) == ("alpha.native_call",)
 
 
@@ -19239,8 +18385,9 @@ def test_module_worker_payload_reuses_precomputed_scoped_inputs(
     scoped_inputs = cli_models._ScopedLoweringInputView(
         body_selection=ModuleBodySelection("complete_source"),
         known_modules=("alpha", "main"),
-        known_func_defaults={"main": {"run": {"params": 0, "defaults": []}}},
-        known_func_kinds={"main": {"run": "sync"}},
+        module_functions={
+            "main": {"run": module_function("run", unambiguous_symbol=False)}
+        },
         native_python_exports=("alpha.native_call",),
         type_facts=None,
     )
@@ -19266,8 +18413,7 @@ def test_module_worker_payload_reuses_precomputed_scoped_inputs(
         known_modules=("alpha", "main"),
         known_classes_snapshot={},
         stdlib_allowlist_sorted=("json",),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": {"alpha"}, "alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -19278,8 +18424,7 @@ def test_module_worker_payload_reuses_precomputed_scoped_inputs(
     )
 
     assert payload["known_modules"] == ["alpha", "main"]
-    assert set(payload["known_func_defaults"]) == {"main"}
-    assert set(payload["known_func_kinds"]) == {"main"}
+    assert set(payload["module_functions"]) == {"main"}
     assert payload["native_python_exports"] == ["alpha.native_call"]
 
 
@@ -19331,8 +18476,7 @@ def test_load_cached_module_lowering_result_reuses_precomputed_views(
         enable_phi=True,
         known_modules={"alpha"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -19340,8 +18484,7 @@ def test_load_cached_module_lowering_result_reuses_precomputed_views(
         scoped_inputs=cli_models._ScopedLoweringInputView(
             body_selection=ModuleBodySelection("complete_source"),
             known_modules=("alpha",),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             type_facts=None,
         ),
         scoped_known_classes={},
@@ -19371,8 +18514,7 @@ def test_module_lowering_context_digest_for_module_reuses_precomputed_views(
         enable_phi=True,
         known_modules={"main", "alpha"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": {"alpha"}, "alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -19380,8 +18522,7 @@ def test_module_lowering_context_digest_for_module_reuses_precomputed_views(
         scoped_inputs=cli_models._ScopedLoweringInputView(
             body_selection=ModuleBodySelection("complete_source"),
             known_modules=("alpha", "main"),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             type_facts=None,
         ),
         scoped_known_classes={},
@@ -19410,8 +18551,7 @@ def test_module_lowering_context_digest_includes_native_callable_exports(
         "known_modules": {"main", "nativepkg.ndimage"},
         "direct_call_modules": {"main"},
         "stdlib_allowlist": set(),
-        "known_func_defaults": {},
-        "known_func_kinds": {},
+        "module_functions": {},
         "module_deps": {"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
@@ -19496,8 +18636,7 @@ def test_module_lowering_context_digest_includes_native_python_exports(
         "known_modules": {"main", "nativepkg.ndimage"},
         "direct_call_modules": {"main"},
         "stdlib_allowlist": set(),
-        "known_func_defaults": {},
-        "known_func_kinds": {},
+        "module_functions": {},
         "module_deps": {"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
@@ -19547,8 +18686,7 @@ def test_module_lowering_context_digest_includes_target_sys_platform(
         "known_modules": {"main", "sys"},
         "direct_call_modules": {"main"},
         "stdlib_allowlist": set(),
-        "known_func_defaults": {},
-        "known_func_kinds": {},
+        "module_functions": {},
         "module_deps": {"main": {"sys"}, "sys": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
@@ -19582,7 +18720,7 @@ def test_module_lowering_context_digest_includes_target_sys_platform(
     assert digest_wasm != digest_darwin
 
 
-def test_module_lowering_context_digest_includes_scoped_func_kinds(
+def test_module_lowering_context_digest_includes_scoped_execution_kind(
     tmp_path: Path,
 ) -> None:
     module_path = tmp_path / "main.py"
@@ -19599,9 +18737,6 @@ def test_module_lowering_context_digest_includes_scoped_func_kinds(
         "enable_phi": True,
         "known_modules": {"main", "helpers"},
         "stdlib_allowlist": set(),
-        "known_func_defaults": {
-            "helpers": {"cpu_profile": {"params": 1, "defaults": []}}
-        },
         "module_deps": {"main": {"helpers"}, "helpers": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
@@ -19612,7 +18747,11 @@ def test_module_lowering_context_digest_includes_scoped_func_kinds(
         "main",
         module_path,
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
-        known_func_kinds={"helpers": {"cpu_profile": "sync"}},
+        module_functions={
+            "helpers": {
+                "cpu_profile": module_function("cpu_profile", unambiguous_symbol=False)
+            }
+        },
         **common,
         module_source_role="user",
         namespace_premise=None,
@@ -19621,7 +18760,13 @@ def test_module_lowering_context_digest_includes_scoped_func_kinds(
         "main",
         module_path,
         source_lease=cli_module_source._ModuleSourceLease.path_backed(module_path),
-        known_func_kinds={"helpers": {"cpu_profile": "gen"}},
+        module_functions={
+            "helpers": {
+                "cpu_profile": module_function(
+                    "cpu_profile", kind="gen", unambiguous_symbol=False
+                )
+            }
+        },
         **common,
         module_source_role="user",
         namespace_premise=None,
@@ -19671,8 +18816,7 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
         enable_phi=True,
         known_modules={"main"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -19680,8 +18824,7 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
         scoped_inputs=cli_models._ScopedLoweringInputView(
             body_selection=ModuleBodySelection("complete_source"),
             known_modules=("main",),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             type_facts=facts_a,
         ),
         scoped_known_classes={},
@@ -19700,8 +18843,7 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
         enable_phi=True,
         known_modules={"main"},
         stdlib_allowlist=set(),
-        known_func_defaults={},
-        known_func_kinds={},
+        module_functions={},
         module_deps={"main": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
@@ -19709,8 +18851,7 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
         scoped_inputs=cli_models._ScopedLoweringInputView(
             body_selection=ModuleBodySelection("complete_source"),
             known_modules=("main",),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             type_facts=facts_b,
         ),
         scoped_known_classes={},
@@ -21558,8 +20699,9 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
         module_graph_metadata=metadata,
         module_deps={"main": {"alpha"}, "alpha": set()},
         known_modules={"main", "alpha"},
-        known_func_defaults={"main": {"run": {"params": 0, "defaults": []}}},
-        known_func_kinds={"main": {"run": "sync"}},
+        module_functions={
+            "main": {"run": module_function("run", unambiguous_symbol=False)}
+        },
         type_facts=None,
         known_classes_snapshot={ClassId("main", "MainClass"): {"fields": {}}},
         module_dep_closures={"main": frozenset({"main", "alpha"})},
@@ -21568,7 +20710,7 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
 
     assert execution_view.metadata.logical_source_path == str(module_path)
     assert execution_view.scoped_inputs.known_modules == ("alpha", "main")
-    assert execution_view.scoped_inputs.known_func_kinds == {"main": {"run": "sync"}}
+    assert execution_view.scoped_inputs.module_functions["main"]["run"].kind == "sync"
     assert set(execution_view.scoped_known_classes) == {ClassId("main", "MainClass")}
 
 
@@ -21680,8 +20822,7 @@ def test_frontend_lower_module_worker_smoke(
         "direct_call_modules": ["worker_module"],
         "known_classes": {},
         "stdlib_allowlist": [],
-        "known_func_defaults": {},
-        "known_func_kinds": {},
+        "module_functions": {},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
         "target_python": "3.14",
@@ -21720,8 +20861,6 @@ def test_prepare_frontend_lowering_config_uses_tighter_native_chunk_default(
         has_back_edges=False,
         known_modules={"entry"},
         direct_call_modules={"entry"},
-        known_func_defaults={},
-        known_func_kinds={},
         native_callable_exports={},
         entry_module="entry",
         entry_execution_kind="script",
@@ -21773,8 +20912,6 @@ def test_prepare_frontend_lowering_config_keeps_guarded_policy_for_external_impo
         has_back_edges=False,
         known_modules={"entry", "scipy", "scipy.ndimage"},
         direct_call_modules={"entry"},
-        known_func_defaults={},
-        known_func_kinds={},
         native_callable_exports={},
         entry_module="entry",
         entry_execution_kind="script",
@@ -26189,8 +25326,7 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
             known_modules=set(),
             direct_call_modules=set(),
             stdlib_allowlist=set(),
-            known_func_defaults={},
-            known_func_kinds={},
+            module_functions={},
             native_callable_exports={},
             native_python_exports=(),
             module_deps={},
@@ -35976,8 +35112,9 @@ def test_module_frontend_generator_uses_scoped_inputs() -> None:
         scoped_inputs=cli_models._ScopedLoweringInputView(
             body_selection=ModuleBodySelection("complete_source"),
             known_modules=("alpha", "main"),
-            known_func_defaults={"main": {"run": {"params": 0, "defaults": []}}},
-            known_func_kinds={"main": {"run": "sync"}},
+            module_functions={
+                "main": {"run": module_function("run", unambiguous_symbol=False)}
+            },
             native_python_exports=("alpha.native_call",),
             type_facts=None,
         ),
@@ -35993,7 +35130,6 @@ def test_module_frontend_generator_uses_scoped_inputs() -> None:
     assert gen.target_python == (3, 14)
     assert gen.eager_annotations is False
     assert gen.known_modules == {"alpha", "main"}
-    assert gen.known_func_defaults == {"main": {"run": {"params": 0, "defaults": []}}}
-    assert gen.known_func_kinds == {"main": {"run": "sync"}}
+    assert gen.module_functions["main"]["run"].kind == "sync"
     assert gen.native_python_exports == {"alpha.native_call"}
     assert gen.classes == {ClassId("main", "MainClass"): {"fields": {}}}

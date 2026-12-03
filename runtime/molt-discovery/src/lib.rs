@@ -32,6 +32,6 @@ pub mod value;
 pub const PRODUCER: &str = env!("MOLT_DISCOVERY_PRODUCER");
 
 pub use module_names::{ModuleNames, module_names};
-pub use ruff_python_ast::{CmpOp, UnaryOp};
+pub use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
 pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, Tree};

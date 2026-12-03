@@ -295,12 +295,11 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         prev_defer = self.defer_module_attrs
         prev_dirty = self.deferred_module_attrs
         prev_mutated = self.mutated_classes
-        prev_declared = self.module_declared_funcs
+        prev_declared = self.source_module_functions
         prev_declared_classes = self.module_declared_classes
         prev_stable_classes = self.stable_module_classes
         prev_reserved = self.reserved_func_symbols
         prev_defined = self.module_defined_funcs
-        prev_defaults = self.module_func_defaults
         prev_future = self.future_annotations
         prev_annotations = self.module_annotations
         prev_annotation_items = self.module_annotation_items
@@ -319,19 +318,11 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         self.module_elided_deleted_funcs = set(
             self._module_elidable_deleted_functions(node)
         )
-        # F2b (doc 44): the static class graph, const environment, and top-level
-        # function metadata are now computed once, pre-walk, by frontend/sema/ and
-        # the existing god-object dicts are populated FROM the immutable SemaResult.
-        # This is the additive shim — the walk reads the same dicts, so the IR is
-        # byte-identical; F2c rewires the read-sites onto SemaResult directly.
         self._populate_sema_state(node)
         self.stable_module_classes = self._collect_stable_module_classes(node)
         self.reserved_func_symbols = {}
         self._reserve_source_callables(node)
         self.module_defined_funcs = set()
-        # module_func_defaults is populated by _populate_sema_state above (the
-        # AST-derived defaults from SemaResult, with the known_func_defaults
-        # runtime override applied in the shim).
         self.future_annotations = future_annotations
         # Class identity is decided for the whole module before any statement
         # lowers, so a repeated qualname gives every statement its own ClassId.
@@ -507,7 +498,7 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         self.defer_module_attrs = prev_defer
         self.deferred_module_attrs = prev_dirty
         self.mutated_classes = prev_mutated
-        self.module_declared_funcs = prev_declared
+        self.source_module_functions = prev_declared
         self.module_declared_classes = prev_declared_classes
         self.stable_module_classes = prev_stable_classes
         self.reserved_func_symbols = prev_reserved
@@ -515,7 +506,6 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
         self.class_definition_pending = prev_pending_classes
         self._class_index = prev_class_index
         self._class_exports = prev_class_exports
-        self.module_func_defaults = prev_defaults
         self.future_annotations = prev_future
         self.module_annotations = prev_annotations
         self.module_annotation_items = prev_annotation_items
@@ -645,11 +635,6 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
                 None,
                 "from . import ...",
             )
-        if module_name == "__future__":
-            for alias in node.names:
-                if alias.name == "annotations":
-                    self.future_annotations = True
-            return None
         if module_name in {"typing", "typing_extensions"}:
             # Typing names with runtime significance (TypeVar, Generic,
             # Protocol, Any, cast, etc.) must be loaded from the actual

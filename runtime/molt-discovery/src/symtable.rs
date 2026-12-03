@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::TargetMinor;
+use crate::closed_world::scan::FunctionKind;
 use crate::tree::{Constant, Ctx, Node, NodeId, Tree};
 
 pub(crate) const DEF_GLOBAL: u32 = 1;
@@ -63,6 +64,14 @@ pub struct SymtableError {
 
 type Result<T> = std::result::Result<T, SymtableError>;
 
+/// Implicit cells of one class code object, captured by its child scopes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClassCells {
+    pub class: bool,
+    pub namespace: bool,
+    pub conditional_annotations: bool,
+}
+
 /// A symbol table entry (`PySTEntryObject`).
 pub struct Entry {
     block: Block,
@@ -81,6 +90,7 @@ pub struct Entry {
     mangled_names: Option<usize>,
     annotation_block: Option<usize>,
     has_conditional_annotations: bool,
+    class_cells: ClassCells,
     in_conditional_block: bool,
     in_try_block: bool,
     comp_iter_target: bool,
@@ -105,6 +115,7 @@ impl Entry {
             mangled_names: None,
             annotation_block: None,
             has_conditional_annotations: false,
+            class_cells: ClassCells::default(),
             in_conditional_block: false,
             in_try_block: false,
             comp_iter_target: false,
@@ -169,8 +180,21 @@ impl Entry {
 }
 
 /// A module's analyzed symbol table.
+struct FunctionScope {
+    definition: NodeId,
+    entry: usize,
+    module_level: bool,
+}
+
+pub(crate) struct CodeCells {
+    pub classes: HashMap<NodeId, ClassCells>,
+    pub function_freevars: HashMap<NodeId, Vec<Box<str>>>,
+}
+
 pub struct SymbolTable {
     entries: Vec<Entry>,
+    classes: HashMap<NodeId, usize>,
+    functions: Vec<FunctionScope>,
 }
 
 impl SymbolTable {
@@ -182,6 +206,48 @@ impl SymbolTable {
 
     pub fn children(&self, id: usize) -> &[usize] {
         &self.entries[id].children
+    }
+
+    pub(crate) fn module_functions(&self) -> impl Iterator<Item = (NodeId, FunctionKind)> + '_ {
+        self.functions
+            .iter()
+            .filter(|function| function.module_level)
+            .map(|function| {
+                let entry = &self.entries[function.entry];
+                (
+                    function.definition,
+                    FunctionKind::from_flags(entry.coroutine, entry.generator),
+                )
+            })
+    }
+
+    pub(crate) fn into_code_cells(self) -> CodeCells {
+        let classes = self
+            .classes
+            .into_iter()
+            .map(|(node, scope)| (node, self.entries[scope].class_cells))
+            .collect();
+        let function_freevars = self
+            .functions
+            .into_iter()
+            .filter_map(|function| {
+                let scope = &self.entries[function.entry];
+                let mut names: Vec<Box<str>> = scope
+                    .names()
+                    .filter(|name| scope.scope(name) == Some(Scope::Free))
+                    .map(Box::from)
+                    .collect();
+                if names.is_empty() {
+                    return None;
+                }
+                names.sort_unstable();
+                Some((function.definition, names))
+            })
+            .collect();
+        CodeCells {
+            classes,
+            function_freevars,
+        }
     }
 
     /// `symbol.is_assigned()` of a module symbol.
@@ -196,10 +262,12 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         tree,
         minor: target.minor(),
         entries: Vec::new(),
+        classes: HashMap::new(),
+        functions: Vec::new(),
         stack: Vec::new(),
         mangled: Vec::new(),
         private: None,
-        future_annotations: false,
+        future_annotations: tree.future_annotations(),
         future_end: None,
     };
     builder.future(Tree::ROOT)?;
@@ -225,13 +293,19 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         &mut type_params,
         None,
     )?;
-    Ok(SymbolTable { entries })
+    Ok(SymbolTable {
+        entries,
+        classes: builder.classes,
+        functions: builder.functions,
+    })
 }
 
 struct Builder<'a> {
     tree: &'a Tree,
     minor: u8,
     entries: Vec<Entry>,
+    classes: HashMap<NodeId, usize>,
+    functions: Vec<FunctionScope>,
     stack: Vec<usize>,
     mangled: Vec<HashSet<Box<str>>>,
     private: Option<Box<str>>,
@@ -327,9 +401,7 @@ impl<'a> Builder<'a> {
                 let Node::Alias { name, .. } = self.node(alias) else {
                     continue;
                 };
-                if &**name == "annotations" {
-                    self.future_annotations = true;
-                } else if &**name == "braces" {
+                if &**name == "braces" {
                     return error("not a chance", self.line(alias));
                 } else if !FUTURE_FEATURES.contains(&&**name) {
                     return error(
@@ -543,6 +615,7 @@ impl<'a> Builder<'a> {
                 returns,
                 type_params,
             } => {
+                let module_scope = self.ste().block == Block::Module;
                 self.add_def(name, DEF_LOCAL, line)?;
                 let Node::Arguments {
                     defaults,
@@ -569,6 +642,11 @@ impl<'a> Builder<'a> {
                     }
                 }
                 let function = self.new_entry(Block::Function, name);
+                self.functions.push(FunctionScope {
+                    definition: id,
+                    entry: function,
+                    module_level: module_scope,
+                });
                 self.annotations(id, *args, *returns, line)?;
                 self.enter_existing_block(function, true);
                 if *is_async {
@@ -605,7 +683,8 @@ impl<'a> Builder<'a> {
                 }
                 self.exprs(bases)?;
                 self.keywords(keywords)?;
-                self.enter_block(Block::Class, name, line)?;
+                let class = self.enter_block(Block::Class, name, line)?;
+                self.classes.insert(id, class);
                 self.private = Some(name.clone());
                 if generic {
                     self.add_def("__type_params__", DEF_LOCAL, line)?;
@@ -1756,9 +1835,11 @@ fn analyze_block(
             }
         }
     } else if block == Block::Class {
-        newfree.remove("__class__");
-        newfree.remove("__classdict__");
-        newfree.remove("__conditional_annotations__");
+        entries[ste].class_cells = ClassCells {
+            class: newfree.remove("__class__"),
+            namespace: newfree.remove("__classdict__"),
+            conditional_annotations: newfree.remove("__conditional_annotations__"),
+        };
     }
     // update_symbols
     let classflag = block == Block::Class || entries[ste].can_see_class_scope;

@@ -902,7 +902,7 @@ def _execute_backend_compile(
     molt_root: Path,
     backend_cargo_profile: str,
     _ensure_backend_ir_lease: Callable[[], BackendIrLease],
-    held_program: HeldBackendProgram | None = None,
+    held_program: HeldBackendProgram | Callable[[], HeldBackendProgram] | None = None,
     cache_hit: bool,
     backend_daemon_cached: bool | None,
     backend_daemon_cache_tier: str | None,
@@ -984,9 +984,21 @@ def _execute_backend_compile(
                 archive.parent.mkdir(parents=True, exist_ok=True)
             backend_output.parent.mkdir(parents=True, exist_ok=True)
             backend_env.setdefault("RAYON_NUM_THREADS", str(host_capacity.cpu_count()))
+            try:
+                linked = (
+                    held_program
+                    if isinstance(held_program, HeldBackendProgram)
+                    else held_program()
+                )
+            except (OSError, ValueError, SyntaxFactsError) as exc:
+                return None, _fail(
+                    f"Backend link preparation failed: {exc}",
+                    json_output,
+                    command="build",
+                )
             request, error = _backend_daemon_compile_request_bytes(
                 ir_path=None,
-                prepared_generation=held_program.generation,
+                prepared_generation=linked.generation,
                 backend_output=backend_output,
                 artifact_contract=cache_setup.artifact_contract,
                 cache_key=cache_key,
@@ -1007,7 +1019,7 @@ def _execute_backend_compile(
                     raise SyntaxFactsError(
                         error or "no request for the prepared compiler"
                     )
-                backend_emission_origin = held_program.compile(request, backend_output)
+                backend_emission_origin = linked.compile(request, backend_output)
             except (OSError, ValueError, SyntaxFactsError) as exc:
                 return None, _fail(
                     f"Prepared backend compile failed: {exc}",
@@ -1424,7 +1436,7 @@ def _prepare_backend_compile(
     artifacts_root: Path,
     program: BackendIrProgram,
     _ensure_backend_ir_lease: Callable[[], BackendIrLease],
-    held_program: HeldBackendProgram | None = None,
+    held_program: HeldBackendProgram | Callable[[], HeldBackendProgram] | None = None,
     backend_daemon_cached: bool | None,
     backend_daemon_cache_tier: str | None,
     backend_daemon_health: dict[str, Any] | None,
@@ -1534,6 +1546,7 @@ def _prepare_backend_compile(
                     backend_compiler_fingerprint=backend_compiler_fingerprint,
                     codegen=codegen,
                     rust_cpu=rust_cpu,
+                    start_daemon=held_program is None,
                 )
             )
             if prepared_backend_dispatch_error is not None:

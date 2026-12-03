@@ -16,8 +16,12 @@
 //! - Ruff's `Parameters` become `arguments`: defaults align to the trailing
 //!   positional parameters and `kw_defaults` to the keyword-only ones.
 
-use ruff_python_ast::{self as ast, Expr, Pattern, Stmt, TypeParam};
+use ruff_python_ast::{self as ast, Expr, Pattern, Stmt, StringFlags, TypeParam};
+use ruff_python_codegen::{Generator, Indentation, Mode};
+use ruff_source_file::LineEnding;
 use ruff_text_size::{Ranged, TextRange, TextSize};
+
+use crate::TargetMinor;
 
 use crate::tree::{Constant, Ctx, Node, NodeId, Position, Tree};
 use crate::value::PyInt;
@@ -54,7 +58,7 @@ impl LineIndex {
 }
 
 /// Build the CPython-shaped tree of a parsed module.
-pub fn lower_module(module: &ast::ModModule, source: &str) -> Tree {
+pub fn lower_module(module: &ast::ModModule, source: &str, target: TargetMinor) -> Tree {
     let mut lower = Lower {
         source,
         lines: LineIndex::new(source),
@@ -63,12 +67,71 @@ pub fn lower_module(module: &ast::ModModule, source: &str) -> Tree {
             positions: Vec::new(),
             parents: Vec::new(),
             import_bindings: std::collections::HashMap::new(),
+            definition_names: std::collections::HashMap::new(),
+            future_annotations: future_annotations(module, target),
+            annotation_text: std::collections::HashMap::new(),
         },
     };
     let root = lower.reserve(None);
     let body = lower.stmts(&module.body, root);
     lower.set(root, Node::Module { body });
     lower.tree
+}
+
+fn future_annotations(module: &ast::ModModule, target: TargetMinor) -> bool {
+    let doc = matches!(module.body.first(), Some(Stmt::Expr(expr)) if matches!(expr.value.as_ref(), Expr::StringLiteral(_)));
+    module.body[usize::from(doc)..]
+        .iter()
+        .map_while(|stmt| match stmt {
+            Stmt::ImportFrom(import)
+                if import
+                    .module
+                    .as_ref()
+                    .is_some_and(|module| module.as_str() == "__future__")
+                    && (import.level == 0 || target == TargetMinor::Py312)
+                    && !import.is_lazy =>
+            {
+                Some(&import.names)
+            }
+            _ => None,
+        })
+        .flatten()
+        .any(|alias| alias.name.as_str() == "annotations")
+}
+
+// Ruff's AST style deliberately preserves some literal prefixes and quoting
+// forms. Decline an annotation containing such a literal until its spelling is
+// verified against all pinned targets. Ordinary type expressions reuse Ruff.
+fn verified_annotation_expression(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(_)
+        | Expr::NoneLiteral(_)
+        | Expr::BooleanLiteral(_)
+        | Expr::EllipsisLiteral(_) => true,
+        Expr::Attribute(attr) => verified_annotation_expression(&attr.value),
+        Expr::Subscript(index) => {
+            verified_annotation_expression(&index.value)
+                && verified_annotation_expression(&index.slice)
+        }
+        Expr::Tuple(tuple) => tuple.elts.iter().all(verified_annotation_expression),
+        Expr::BinOp(value) if value.op == ast::Operator::BitOr => {
+            verified_annotation_expression(&value.left)
+                && verified_annotation_expression(&value.right)
+        }
+        Expr::StringLiteral(literal) => {
+            let flags = literal.value.first_literal_flags();
+            !literal.value.is_implicit_concatenated()
+                && !literal.value.is_unicode()
+                && !flags.prefix().is_raw()
+                && !flags.triple_quotes().is_yes()
+                && literal
+                    .value
+                    .to_str()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        }
+        _ => false,
+    }
 }
 
 struct Lower<'a> {
@@ -193,6 +256,18 @@ impl<'a> Lower<'a> {
         TextSize::new(start as u32)
     }
 
+    fn annotation(&mut self, expr: &Expr, parent: NodeId) -> NodeId {
+        let id = self.expr(expr, parent);
+        if self.tree.future_annotations && verified_annotation_expression(expr) {
+            let indentation = Indentation::default();
+            let text = Generator::new(&indentation, LineEnding::Lf)
+                .with_mode(Mode::AstUnparse)
+                .expr(expr);
+            self.tree.annotation_text.insert(id, text.into_boxed_str());
+        }
+        id
+    }
+
     fn stmt(&mut self, stmt: &Stmt, parent: NodeId) -> NodeId {
         let id = self.reserve(Some(parent));
         let node = match stmt {
@@ -207,7 +282,7 @@ impl<'a> Lower<'a> {
                 self.at_compound(id, TextRange::new(start, def.range.end()));
                 let type_params = self.type_params(def.type_params.as_deref(), id);
                 let args = self.arguments(Some(&def.parameters), id);
-                let returns = self.opt_expr(def.returns.as_deref(), id);
+                let returns = def.returns.as_deref().map(|expr| self.annotation(expr, id));
                 let body = self.stmts(&def.body, id);
                 let decorator_list = def
                     .decorator_list
@@ -299,7 +374,7 @@ impl<'a> Lower<'a> {
             Stmt::AnnAssign(assign) => {
                 self.at(id, assign.range);
                 let target = self.expr(&assign.target, id);
-                let annotation = self.expr(&assign.annotation, id);
+                let annotation = self.annotation(&assign.annotation, id);
                 Node::AnnAssign {
                     target,
                     annotation,
@@ -607,7 +682,10 @@ impl<'a> Lower<'a> {
     fn parameter(&mut self, parameter: &ast::Parameter, parent: NodeId) -> NodeId {
         let id = self.reserve(Some(parent));
         self.at(id, parameter.range);
-        let annotation = self.opt_expr(parameter.annotation.as_deref(), id);
+        let annotation = parameter
+            .annotation
+            .as_deref()
+            .map(|expr| self.annotation(expr, id));
         self.set(
             id,
             Node::Arg {
@@ -1242,4 +1320,30 @@ fn strip_comments(text: &str) -> String {
     }
     out.push_str(&text[copied.min(text.len())..]);
     out
+}
+
+#[cfg(test)]
+mod stringized_annotation_tests {
+    use super::*;
+
+    #[test]
+    fn typed_annotation_projection_keeps_normalized_text_and_declines_other_spellings() {
+        let source = "from __future__ import annotations as flag\n                      value: list [ Missing ] = 1\n                      fallback: Literal[\"\"\"original\"\"\"]\n";
+        for target in TargetMinor::ALL {
+            let parsed = crate::parse_module(source, target).unwrap();
+            let tree = lower_module(parsed.parsed.syntax(), source, parsed.target);
+            let Node::Module { body } = tree.node(Tree::ROOT) else {
+                unreachable!()
+            };
+            let Node::AnnAssign { annotation, .. } = tree.node(body[1]) else {
+                unreachable!()
+            };
+            assert!(tree.future_annotations());
+            assert_eq!(tree.annotation_text(*annotation), Some("list[Missing]"));
+            let Node::AnnAssign { annotation, .. } = tree.node(body[2]) else {
+                unreachable!()
+            };
+            assert_eq!(tree.annotation_text(*annotation), None);
+        }
+    }
 }

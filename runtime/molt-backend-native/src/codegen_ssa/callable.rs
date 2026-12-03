@@ -49,7 +49,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 "asyncgen_new",
             ),
             OpKind::FunctionClosureBits | OpKind::AsyncgenNew => return false,
-            OpKind::ClassCodeCompiled => {
+            OpKind::NamespaceCodeCompiled => {
                 let Some(AttrValue::Str(owner)) = op.attrs.get("s_value") else {
                     panic!("admitted program-slot owner");
                 };
@@ -61,14 +61,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 self.borrowed_call(
                     b,
                     op,
-                    RuntimeFn::ClassCodeCompiled,
+                    RuntimeFn::NamespaceCodeCompiled,
                     &[
                         RuntimeArg::Word(slot),
                         RuntimeArg::Operand(*declaration),
                         RuntimeArg::Operand(*locations),
                     ],
                     ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
-                    "class_code_compiled",
+                    "namespace_code_compiled",
                 );
             }
             OpKind::FunctionInitCompiled => {
@@ -185,7 +185,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         match kind {
             OpKind::FunctionClosureBits
             | OpKind::AsyncgenNew
-            | OpKind::ClassCodeCompiled
+            | OpKind::NamespaceCodeCompiled
             | OpKind::FunctionInitCompiled
             | OpKind::CodeSlotSet
             | OpKind::CodeSlotsInit

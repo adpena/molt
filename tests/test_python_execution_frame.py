@@ -50,7 +50,7 @@ def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
     definitions = {op["out"]: op for op in main if op.get("out")}
     enter = next(op for op in main if op.get("s_value") == "molt_class_frame_enter")
     code = definitions[enter["args"][0]]
-    assert code["kind"] == "class_code_compiled"
+    assert code["kind"] == "namespace_code_compiled"
     declaration = compiled_declaration(bytes(definitions[code["args"][0]]["bytes"]))
     assert declaration.name == oracle.co_name
     assert declaration.qualname == oracle.co_qualname
@@ -1028,6 +1028,10 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
             assert finish.args[1:] == [*prepare.args[1:3], prepared]
             assert prepare_index < store_index < call_index
     assert transported_cell == published_cell
+    (verify_index,) = runtime_calls(main_ops, "molt_class_verify_cell")
+    assert main_ops[verify_index].args[2] == published_cell
+    if not class_definitions:
+        assert call_index < verify_index
 
 
 @pytest.mark.parametrize(

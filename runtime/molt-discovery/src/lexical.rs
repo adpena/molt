@@ -358,23 +358,7 @@ pub fn regions(tree: &Tree, node: NodeId, annotation_execution: AnnotationExecut
 /// `module_annotation_execution`: the future import takes precedence over
 /// the target minor's default behavior.
 pub fn module_annotation_execution(tree: &Tree, target: TargetMinor) -> AnnotationExecution {
-    let body = match tree.node(Tree::ROOT) {
-        Node::Module { body } => body.as_slice(),
-        _ => &[],
-    };
-    let stringized = body.iter().any(|&statement| {
-        match tree.node(statement) {
-        Node::ImportFrom {
-            module: Some(module),
-            names,
-            ..
-        } if &**module == "__future__" => names.iter().any(|&alias| {
-            matches!(tree.node(alias), Node::Alias { name, .. } if &**name == "annotations")
-        }),
-        _ => false,
-    }
-    });
-    if stringized {
+    if tree.future_annotations() {
         AnnotationExecution::Stringized
     } else if target.minor() < 14 {
         AnnotationExecution::Eager

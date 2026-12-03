@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 
 from molt.compiler_analysis.python_call_arguments import collect_module_import_names
+from collections.abc import Mapping
 from molt.frontend.sema.classgraph import (
     build_class_facts,
     c3_merge,
@@ -34,8 +35,7 @@ from molt.frontend.sema.funcmeta import (
     async_generator_contains_return_value,
     async_generator_contains_yield_from,
     collect_module_class_names,
-    collect_module_func_defaults,
-    collect_module_func_kinds,
+    local_function_declarations,
     parse_stateful_function_type_hint,
     stateful_function_frame_plan,
     stateful_function_result_type_hint,
@@ -46,6 +46,7 @@ from molt.frontend.sema.result import (
     ClassFacts,
     FunctionMeta,
     SemaResult,
+    SourceFunctionDeclaration,
 )
 
 __all__ = [
@@ -65,8 +66,6 @@ __all__ = [
     "class_body_needs_block_exec",
     "collect_module_class_names",
     "collect_module_const_dicts",
-    "collect_module_func_defaults",
-    "collect_module_func_kinds",
     "parse_stateful_function_type_hint",
     "stateful_function_frame_plan",
     "stateful_function_result_type_hint",
@@ -75,20 +74,19 @@ __all__ = [
 ]
 
 
-def analyze_module(node: ast.Module) -> SemaResult:
-    """Compute the full :class:`SemaResult` for a module, pre-walk.
-
-    Every field is a pure function of *node*; the result is immutable.  An
-    externally-supplied ``known_func_defaults`` override (a runtime input, not an
-    AST fact) is applied downstream by the populate-shim, not here.
-    """
+def analyze_module(
+    node: ast.Module,
+    declarations: Mapping[str, SourceFunctionDeclaration] | None = None,
+) -> SemaResult:
+    """Read the admitted source declarations alongside local lowering facts."""
     return SemaResult(
         class_facts=build_class_facts(node),
         const_dicts=collect_module_const_dicts(node),
         function_meta=FunctionMeta(
-            declared_funcs=collect_module_func_kinds(node),
+            functions=local_function_declarations(node)
+            if declarations is None
+            else declarations,
             declared_classes=collect_module_class_names(node),
-            defaults=collect_module_func_defaults(node),
         ),
         import_names=collect_module_import_names(node),
     )

@@ -201,7 +201,7 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
                 if node.id in self.module_chunk_globals:
                     return self._emit_global_get(node.id)
                 if (
-                    node.id in self.module_declared_funcs
+                    node.id in self.source_module_functions
                     or node.id in self.module_declared_classes
                 ):
                     if (

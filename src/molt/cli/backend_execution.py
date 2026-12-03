@@ -750,6 +750,53 @@ def _backend_daemon_identity_matches_context(
     )
 
 
+def resident_backend_daemon(
+    *,
+    project_root: Path,
+    cargo_profile: str,
+    target_triple: str,
+    backend_features: tuple[str, ...],
+    backend_bin: Path,
+    compiler_fingerprint: str | None,
+    backend_binary_observation: StableRegularFileObservation | None,
+) -> _BackendDaemonIdentity | None:
+    """Admit the existing compiler daemon before sending any source to it."""
+    environment = _backend_environment_with_compiler_fingerprint(
+        os.environ, compiler_fingerprint
+    )
+    config_digest = _backend_daemon_config_digest(
+        project_root,
+        cargo_profile,
+        env=environment,
+        backend_bin=backend_bin,
+        backend_binary_observation=backend_binary_observation,
+        target_triple=target_triple,
+        backend_features=backend_features,
+    )
+    socket_path = _backend_daemon_socket_path(
+        project_root, cargo_profile, config_digest=config_digest
+    )
+    identity = _read_backend_daemon_identity(
+        _backend_daemon_identity_path(
+            project_root, cargo_profile, config_digest=config_digest
+        )
+    )
+    if (
+        identity is not None
+        and _backend_daemon_identity_matches_context(
+            identity,
+            backend_bin=backend_bin,
+            socket_path=socket_path,
+            project_root=project_root,
+            cargo_profile=cargo_profile,
+            config_digest=config_digest,
+        )
+        and _backend_daemon_identity_is_verified(identity, allow_health_probe=False)
+    ):
+        return identity
+    return None
+
+
 def _backend_daemon_identity_for_pid(
     pid: int,
     *,
@@ -891,6 +938,33 @@ def _backend_daemon_request_on_socket(
     shutdown_write: bool,
     daemon_identity: _BackendDaemonIdentity | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
+    raw, error = read_backend_daemon_frame(
+        sock,
+        data,
+        socket_path=socket_path,
+        shutdown_write=shutdown_write,
+        daemon_identity=daemon_identity,
+    )
+    if raw is None:
+        return None, error
+    try:
+        response = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return None, f"backend daemon returned invalid JSON: {exc}"
+    if not isinstance(response, dict):
+        return None, "backend daemon returned non-object response"
+    return response, None
+
+
+def read_backend_daemon_frame(
+    sock: socket.socket,
+    data: bytes,
+    *,
+    socket_path: Path | None = None,
+    shutdown_write: bool,
+    daemon_identity: _BackendDaemonIdentity | None = None,
+) -> tuple[bytearray | None, str | None]:
+    """Exchange one daemon frame; the caller owns typed response admission."""
     try:
         sock.sendall(data)
         if shutdown_write:
@@ -912,9 +986,9 @@ def _backend_daemon_request_on_socket(
                 return None, f"backend daemon connection failed: {exc}"
             if received == 0:
                 break
-            raw.extend(recv_view[:received])
-            if b"\n" in raw:
-                raw = raw.partition(b"\n")[0]
+            end = recv_buffer.find(b"\n", 0, received)
+            raw.extend(recv_view[: received if end < 0 else end + 1])
+            if end >= 0:
                 break
     except OSError as exc:
         return None, f"backend daemon connection failed: {exc}"
@@ -923,13 +997,7 @@ def _backend_daemon_request_on_socket(
             socket_path or Path("."),
             daemon_identity,
         )
-    try:
-        response = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        return None, f"backend daemon returned invalid JSON: {exc}"
-    if not isinstance(response, dict):
-        return None, "backend daemon returned non-object response"
-    return response, None
+    return raw, None
 
 
 def _backend_daemon_request(

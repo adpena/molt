@@ -463,63 +463,11 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
     def _verify_classcell_result(
         self, class_name: str, cell: MoltValue, result: MoltValue
     ) -> None:
-        """Verify the original cell after metaclass return, before decorators.
-
-        The constructor alone fills cells. A metaclass may copy or consume its
-        input mapping; only the original cell contents and returned type matter.
-        Non-type results deliberately bypass this __build_class__ check.
-        """
-        type_value = self._emit_builtin_type_value("type")
-        actual_type = MoltValue(self.next_var(), type_hint="type")
-        self.emit(MoltOp(kind="TYPE_OF", args=[result], result=actual_type))
-        is_type = self._emit_runtime_call(
-            "molt_issubclass", [actual_type, type_value], type_hint="bool"
+        name = MoltValue(self.next_var(), type_hint="str")
+        self.emit(MoltOp(kind="CONST_STR", args=[class_name], result=name))
+        self._emit_intrinsic_call(
+            "molt_class_verify_cell", [name, cell, result], type_hint="None"
         )
-        self.emit(MoltOp(kind="IF", args=[is_type], result=MoltValue("none")))
-        owner = self._emit_cell_get(cell)
-        correct = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="IS", args=[owner, result], result=correct))
-        self.emit(MoltOp(kind="IF", args=[correct], result=MoltValue("none")))
-        self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
-        missing = self._emit_missing_value()
-        empty = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="IS", args=[owner, missing], result=empty))
-        self.emit(MoltOp(kind="IF", args=[empty], result=MoltValue("none")))
-
-        def message(parts: list[str | MoltValue]) -> MoltValue:
-            values = []
-            for part in parts:
-                if isinstance(part, str):
-                    value = MoltValue(self.next_var(), type_hint="str")
-                    self.emit(MoltOp(kind="CONST_STR", args=[part], result=value))
-                else:
-                    value = self._emit_repr_from_obj(part)
-                values.append(value)
-            return self._emit_string_join(values)
-
-        missing_message = message(
-            [
-                f"__class__ not set defining {class_name!r} as ",
-                result,
-                ". Was __classcell__ propagated to type.__new__?",
-            ]
-        )
-        exception = self._emit_exception_new("RuntimeError", missing_message)
-        self._emit_raise(exception, origin=True)
-        self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
-        wrong_message = message(
-            [
-                "__class__ set to ",
-                owner,
-                f" defining {class_name!r} as ",
-                result,
-            ]
-        )
-        exception = self._emit_exception_new("TypeError", wrong_message)
-        self._emit_raise(exception, origin=True)
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
 
     def _class_decorator_plan(
         self, node: ast.ClassDef
@@ -1211,6 +1159,10 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
             keyword_only=0,
             vararg=False,
             varkw=False,
+            future_annotations=self.future_annotations,
+            module_scope=False,
+            method=False,
+            has_docstring=False,
             varnames=(),
             freevars=(),
             cellvars=(),
@@ -1219,7 +1171,7 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
         body_code = MoltValue(self.next_var(), type_hint="code")
         self.emit(
             MoltOp(
-                kind="CLASS_CODE_COMPILED",
+                kind="NAMESPACE_CODE_COMPILED",
                 args=[
                     self._emit_const_value(declaration),
                     self._emit_const_value(None),
@@ -1367,15 +1319,9 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
         class_body_complete = False
         try:
             if dynamic_namespace is not None:
-                key_val = MoltValue(self.next_var(), type_hint="str")
-                self.emit(MoltOp(kind="CONST_STR", args=["__module__"], result=key_val))
-                self.emit(
-                    MoltOp(
-                        kind="STORE_INDEX",
-                        args=[dynamic_namespace, key_val, module_val],
-                        result=MoltValue("none"),
-                    )
-                )
+                live_module_name = self._class_ns_load(class_ns_scope, "__name__")
+                assert live_module_name is not None
+                self._class_ns_store(class_ns_scope, "__module__", live_module_name)
                 key_val = MoltValue(self.next_var(), type_hint="str")
                 self.emit(
                     MoltOp(kind="CONST_STR", args=["__qualname__"], result=key_val)

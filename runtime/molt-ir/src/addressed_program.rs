@@ -28,8 +28,8 @@ use crate::code_slots::CodeSlotBindings;
 use crate::content_digest::bytes_to_lower_hex;
 use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, PgoProfileIR, SimpleIR,
-    validate_function_transport_contract, validate_module_slots,
-    validate_program_transport_contract,
+    validate_function_transport_contract, validate_function_transport_execution,
+    validate_module_slots, validate_program_transport_contract,
 };
 
 /// Domain tag of a function body digest. The CLI's
@@ -349,6 +349,21 @@ impl AddressedProgram {
     /// same as a native lease, while assembly takes ownership of the original
     /// typed value. Compilers that persist bodies use `encode_lease` separately.
     pub fn from_compiler_document(document: BackendIrDocument) -> Result<Self, String> {
+        Self::from_compiler_document_projected(document, |_, _, _| Ok(()))
+            .map(|(program, _)| program)
+    }
+
+    /// Publish consumer facts while the original compiler body and its
+    /// transport validation are both available. The observation never needs
+    /// to open encoded operations or repeat execution validation.
+    pub fn from_compiler_document_projected<R>(
+        document: BackendIrDocument,
+        mut project: impl FnMut(
+            &FunctionIR,
+            FunctionDigest,
+            Option<&crate::tir::dominators::SimpleExecutionDominance>,
+        ) -> Result<R, String>,
+    ) -> Result<(Self, Vec<R>), String> {
         let BackendIrDocument {
             ir: SimpleIR { functions, profile },
             module_registry,
@@ -356,6 +371,7 @@ impl AddressedProgram {
         } = document;
         let mut digests = Vec::with_capacity(functions.len());
         let mut shipped = HashMap::with_capacity_and_hasher(functions.len(), Default::default());
+        let mut observations = Vec::with_capacity(functions.len());
         for function in functions {
             if function.ops.iter().any(|op| op.callee.is_some()) {
                 return Err(format!(
@@ -363,9 +379,10 @@ impl AddressedProgram {
                     function.name
                 ));
             }
-            validate_function_transport_contract(&function)
+            let execution = validate_function_transport_execution(&function)
                 .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
             let digest = FunctionDigest::of_function(&function)?;
+            observations.push(project(&function, digest, execution.as_ref())?);
             if shipped
                 .insert(
                     digest,
@@ -382,12 +399,63 @@ impl AddressedProgram {
             }
             digests.push(digest);
         }
+        Ok((
+            Self {
+                digests,
+                shipped,
+                profile,
+                module_registry,
+                code_slots,
+                compiler_owned: true,
+            },
+            observations,
+        ))
+    }
+
+    /// Materialize a compiler-owned function only for a consumer that needs
+    /// its wire bytes. The unchanged linked path moves the admitted value.
+    pub fn encode_compiler_body(&self, digest: &FunctionDigest) -> Result<Vec<u8>, String> {
+        if !self.compiler_owned {
+            return Err("function does not have a compiler-owned body".into());
+        }
+        let body = self.shipped.get(digest).ok_or("unknown compiler body")?;
+        rmp_serde::to_vec_named(&body.function).map_err(|error| error.to_string())
+    }
+
+    /// Move a requested subset of an owned source fragment into a final
+    /// program. An unrequested body can remain in its original source owner.
+    /// Check the full request before any body moves.
+    pub fn take_compiler_fragment(
+        &mut self,
+        requested: &std::collections::BTreeSet<FunctionDigest>,
+    ) -> Result<Self, String> {
+        if !self.compiler_owned
+            || self.profile.is_some()
+            || self.module_registry.is_some()
+            || !self.code_slots.is_empty()
+        {
+            return Err("an addressed fragment requires compiler-owned symbolic bodies".into());
+        }
+        if let Some(digest) = requested.iter().find(|digest| !self.ships(digest)) {
+            return Err(format!("unavailable compiler body {digest}"));
+        }
+        let mut digests = Vec::with_capacity(requested.len());
+        let mut shipped = HashMap::with_capacity_and_hasher(requested.len(), Default::default());
+        self.digests.retain(|digest| {
+            if !requested.contains(digest) {
+                return true;
+            }
+            let body = self.shipped.remove(digest).expect("checked compiler body");
+            digests.push(*digest);
+            shipped.insert(*digest, body);
+            false
+        });
         Ok(Self {
             digests,
             shipped,
-            profile,
-            module_registry,
-            code_slots,
+            profile: None,
+            module_registry: None,
+            code_slots: CodeSlotBindings::default(),
             compiler_owned: true,
         })
     }

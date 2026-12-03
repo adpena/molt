@@ -12,6 +12,9 @@ the existing god-object dicts from SemaResult so the walk stays byte-identical.
 from __future__ import annotations
 
 import ast
+
+from molt.frontend.sema.funcmeta import local_function_declarations
+from tests.source_declaration_support import module_function
 from molt.compiler_analysis.python_lexical_scope import function_contains_yield
 import pytest
 
@@ -23,8 +26,6 @@ from molt.frontend.sema import (
     c3_merge,
     class_body_needs_block_exec,
     collect_module_class_names,
-    collect_module_func_defaults,
-    collect_module_func_kinds,
 )
 from molt.frontend.sema.constenv import collect_module_const_dicts
 
@@ -110,7 +111,8 @@ def test_func_kinds_sync_async_gen() -> None:
         "def g():\n    yield 1\n"
         "def gf():\n    yield from range(3)\n"
     )
-    assert collect_module_func_kinds(ast.parse(src)) == {
+    declarations = local_function_declarations(ast.parse(src))
+    assert {name: info.kind for name, info in declarations.items()} == {
         "s": "sync",
         "a": "async",
         "g": "gen",
@@ -139,35 +141,14 @@ def test_class_names_top_level_only() -> None:
     assert collect_module_class_names(ast.parse(src)) == {"A", "B"}
 
 
-def test_func_defaults_param_and_default_shape() -> None:
-    # a, b are positional-only (before /); c is pos-or-kw; d is kw-only.
-    src = "def f(a, b=1, /, c=2, *, d=3): return a\n"
-    out = collect_module_func_defaults(ast.parse(src))
-    assert out["f"] == {
-        "params": 4,
-        "defaults": [
-            {"const": True, "value": 1},
-            {"const": True, "value": 2},
-            {"const": True, "value": 3, "kwonly": True, "name": "d"},
-        ],
-        "posonly": 2,
-        "kwonly": 1,
-        "kind": "sync",
-        "has_decorators": False,
-        "symbol_base": "f",
-    }
-
-
-def test_func_defaults_vararg_marker() -> None:
-    src = "def f(*args, **kw): return 1\n"
-    assert collect_module_func_defaults(ast.parse(src)) == {
-        "f": {
-            "has_vararg": True,
-            "kind": "sync",
-            "has_decorators": False,
-            "symbol_base": "f",
-        }
-    }
+def test_local_fallback_keeps_parameter_order_and_variadic_shape() -> None:
+    tree = ast.parse(
+        "def f(a, b=1, /, c=2, *, d=3): return a\ndef g(*args, **kwargs): pass\n"
+    )
+    declarations = local_function_declarations(tree)
+    f = declarations["f"]
+    assert (f.parameter_count, f.positional_only, f.keyword_only) == (4, 2, 1)
+    assert not f.variadic and declarations["g"].variadic
 
 
 def test_func_defaults_symbol_base_follows_definer_reservation() -> None:
@@ -175,31 +156,37 @@ def test_func_defaults_symbol_base_follows_definer_reservation() -> None:
     # symbols have their own namespace, so `main` needs no reserved spelling;
     # a redefined name publishes no base.
     src = "def main(): return 1\ndef g(): return 1\ndef g(): return 2\n"
-    out = collect_module_func_defaults(ast.parse(src))
-    assert out["main"]["symbol_base"] == "main"
-    assert "symbol_base" not in out["g"]
+    out = local_function_declarations(ast.parse(src))
+    assert out["main"].unambiguous_symbol
+    assert not out["g"].unambiguous_symbol
 
 
-def test_func_defaults_nonconst_default_is_marked() -> None:
+def test_func_declaration_does_not_capture_live_defaults() -> None:
     src = "def f(a=[]): return a\n"
-    out = collect_module_func_defaults(ast.parse(src))
-    assert out["f"]["defaults"] == [{"const": False}]
+    out = local_function_declarations(ast.parse(src))
+    assert out["f"].parameter_count == 1
+    assert not hasattr(out["f"], "defaults")
 
 
 def test_func_defaults_carry_kind_and_decorator_shape() -> None:
     src = (
         "import contextlib\n"
         "@contextlib.contextmanager\n"
-        "def cm(label):\n"
+        "def cm(label, /, *, marker=True):\n"
+        "    def inner():\n"
+        "        return marker\n"
         "    yield label\n"
         "async def agen(value):\n"
         "    yield value\n"
     )
-    out = collect_module_func_defaults(ast.parse(src))
-    assert out["cm"]["kind"] == "gen"
-    assert out["cm"]["has_decorators"] is True
-    assert out["agen"]["kind"] == "asyncgen"
-    assert out["agen"]["has_decorators"] is False
+    out = local_function_declarations(ast.parse(src))
+    assert out["cm"].kind == "gen"
+    assert out["cm"].decorated is True
+    assert out["cm"].parameter_count == 2
+    assert out["cm"].positional_only == out["cm"].keyword_only == 1
+    assert "inner" not in out
+    assert out["agen"].kind == "asyncgen"
+    assert out["agen"].decorated is False
 
 
 # ---------------------------------------------------------------------------
@@ -217,10 +204,13 @@ def test_analyze_module_aggregates_all_families() -> None:
     r = analyze_module(ast.parse(src))
     assert isinstance(r, SemaResult)
     assert r.const_dicts == {"SLOTS": {"slots": True}}
-    assert r.function_meta.declared_funcs == {"f": "sync", "g": "async"}
+    assert {name: row.kind for name, row in r.function_meta.functions.items()} == {
+        "f": "sync",
+        "g": "async",
+    }
     assert r.function_meta.declared_classes == {"A"}
     assert r.class_facts.block_exec_class_nodes == frozenset()
-    assert r.function_meta.defaults["f"]["params"] == 2
+    assert r.function_meta.functions["f"].parameter_count == 2
 
 
 def test_sema_result_is_frozen() -> None:
@@ -234,7 +224,7 @@ def test_sema_result_is_frozen() -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
         r.class_facts.block_exec_class_nodes = frozenset()  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
-        r.function_meta.declared_funcs = {}  # type: ignore[misc]
+        r.function_meta.functions = {}  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------
@@ -256,27 +246,38 @@ def test_populate_sema_state_fills_god_object_dicts_from_result() -> None:
     # the shim aliases remaining walk-time compatibility dicts into existing state
     assert gen.module_const_dicts == {"SLOTS": {"slots": True}}
     assert gen.module_const_dicts is sema.const_dicts
-    assert gen.module_declared_funcs == {"f": "sync", "g": "gen"}
-    assert gen.module_declared_funcs is sema.function_meta.declared_funcs
+    assert {name: row.kind for name, row in gen.source_module_functions.items()} == {
+        "f": "sync",
+        "g": "gen",
+    }
+    assert gen.source_module_functions is sema.function_meta.functions
     assert gen.module_declared_classes == {"A"}
     assert gen.module_declared_classes is sema.function_meta.declared_classes
     assert not hasattr(sema, "class_graph")
     assert not hasattr(gen, "module_class_bases")
     assert not hasattr(gen, "module_subclassed_names")
     assert gen._sema.class_facts.block_exec_class_nodes == frozenset()
-    assert gen.module_func_defaults["f"]["params"] == 2
+    assert gen.source_module_functions["f"].parameter_count == 2
     assert gen._sema is sema
 
 
-def test_populate_sema_state_honors_known_func_defaults_override() -> None:
-    # When known_func_defaults supplies the module, the override wins over the
-    # AST-derived defaults (the runtime-input semantics preserved by the shim).
-    override = {
-        "mymod": {"f": {"params": 99, "defaults": [], "posonly": 0, "kwonly": 0}}
+def test_populate_sema_state_reads_the_issued_rows_without_an_ast_walk(
+    monkeypatch,
+) -> None:
+    import molt.frontend.sema as sema
+
+    def forbidden(_node):
+        raise AssertionError("admitted declarations must bypass the local AST fallback")
+
+    monkeypatch.setattr(sema, "local_function_declarations", forbidden)
+    rows = {
+        "f": module_function("f", parameter_count=2, positional_only=1),
+        "stream": module_function("stream", kind="gen", decorated=True, keyword_only=1),
     }
-    gen = SimpleTIRGenerator(module_name="mymod", known_func_defaults=override)
-    gen._populate_sema_state(ast.parse("def f(a, b=1): return a\n"))
-    assert gen.module_func_defaults == override["mymod"]
+    gen = SimpleTIRGenerator(module_name="mymod", module_functions={"mymod": rows})
+    gen._populate_sema_state(ast.parse("def f(a, /, b=1): return a\n"))
+    assert gen.source_module_functions is rows
+    assert gen._known_function_kind("mymod", "stream") == "gen"
 
 
 def test_collect_assigned_names_includes_walrus_targets() -> None:

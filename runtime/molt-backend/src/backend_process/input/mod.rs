@@ -6,7 +6,7 @@ pub(crate) use content::ContentIdentity;
 mod json;
 mod msgpack;
 #[cfg(feature = "native-backend")]
-pub(crate) use msgpack::read_captured_msgpack;
+pub(crate) use msgpack::read_captured_mixed_msgpack;
 mod ndjson;
 mod source;
 

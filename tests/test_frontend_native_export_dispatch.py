@@ -9,32 +9,15 @@ import pytest
 from molt.frontend import BuiltinClass, ClassId, SimpleTIRGenerator
 from molt.frontend._types import OBJECT_CLASS
 from molt.compiler_analysis.python_function_kind import FunctionKind
-from molt.frontend.sema.funcmeta import (
-    collect_module_func_defaults,
-    collect_module_func_kinds,
-)
 from tests.class_model_support import class_model
-
-_DEFINITION_BY_KIND = {
-    FunctionKind.SYNC: "def {name}(value):\n    return value\n",
-    FunctionKind.ASYNC: "async def {name}(value):\n    return value\n",
-    FunctionKind.GENERATOR: "def {name}(value):\n    yield value\n",
-    FunctionKind.ASYNC_GENERATOR: "async def {name}(value):\n    yield value\n",
-}
+from tests.source_declaration_support import module_function
 
 
 def _definer_facts(module: str, name: str, kind: str) -> dict[str, object]:
-    """The facts a build publishes for a module defining ``name`` as ``kind``:
-    both come from the definer's source, as they do in a real build."""
-    tree = ast.parse(_DEFINITION_BY_KIND[FunctionKind(kind)].format(name=name))
     return {
-        "known_func_kinds": {
-            module: {
-                function: function_kind.value
-                for function, function_kind in collect_module_func_kinds(tree).items()
-            }
+        "module_functions": {
+            module: {name: module_function(name, kind=kind, parameter_count=1)}
         },
-        "known_func_defaults": {module: collect_module_func_defaults(tree)},
     }
 
 

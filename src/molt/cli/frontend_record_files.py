@@ -1,6 +1,6 @@
 """Immutable content-addressed frontend records (cache frontier step 2).
 
-An import scan or a module analysis is a pure function of its key. An index
+An import scan is a pure function of its key. An index
 maps a key to its result digest and, for batched results, an extent in an
 immutable content-addressed pack. A producer publishes the pack before its
 index. Readers seek only the requested row and verify the returned extent
@@ -37,9 +37,7 @@ from molt.default_paths import (
 )
 from molt.file_publication import PublicationDurability, atomic_write_bytes
 
-FrontendRecordKind = Literal[
-    "import-scan", "module-analysis", "import-graph", "activation-classes"
-]
+FrontendRecordKind = Literal["import-scan", "import-graph", "activation-classes"]
 _KINDS: Final = frozenset(get_args(FrontendRecordKind))
 _INDEX_HEADER: Final = b"molt-frontend-record-index v1\n"
 _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
@@ -145,12 +143,14 @@ def parse_index(data: bytes) -> _RecordIndex | None:
         fields = line.split(" ")
         if (
             len(fields) != 3
-            or fields[0] not in _KINDS
+            or (fields[0] not in _KINDS and fields[0] != "module-analysis")
             or _KEY.fullmatch(fields[1]) is None
             or (location := _RecordLocation.parse(fields[2])) is None
         ):
             return None
-        entries[(fields[0], fields[1])] = location
+        # Older shared indexes also contain retired declaration rows.
+        if fields[0] != "module-analysis":
+            entries[(fields[0], fields[1])] = location
     return entries
 
 

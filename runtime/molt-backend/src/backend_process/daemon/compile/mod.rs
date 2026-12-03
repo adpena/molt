@@ -4,6 +4,7 @@ mod output;
 use super::cache::{DaemonCache, Flight, try_write_cached_daemon_job_output};
 use crate::backend_process::job_response as response;
 use crate::backend_process::native_job::ResolvedJobTarget;
+use crate::backend_process::owner_scans::OwnerSession;
 use crate::backend_process::prepared_link::{PreparedLink, PreparedLinkSession};
 use crate::backend_process::protocol::schema_generated::{LinkPrepareRequest, LinkPrepareResponse};
 use crate::backend_process::protocol::{
@@ -15,9 +16,10 @@ pub(crate) fn prepare_daemon_link(
     prepared: &mut PreparedLinkSession,
     request: &LinkPrepareRequest,
     cache: &DaemonCache,
+    owners: &mut OwnerSession,
 ) -> Result<LinkPrepareResponse, String> {
     let source = DaemonIrSource::Lease(request.ir_path.clone());
-    match document::read_daemon_job_document(&source, cache)? {
+    match document::read_daemon_job_document(&source, cache, Some(owners))? {
         document::DaemonJobDocument::Ready(document, input) => {
             prepared.prepare(request, document, input)
         }
@@ -144,7 +146,7 @@ fn compile_job<Slot>(
     let (document, input) = if let Some(held) = held {
         (*held.document, held.input)
     } else {
-        match document::read_daemon_job_document(&job.ir_source, cache) {
+        match document::read_daemon_job_document(&job.ir_source, cache, None) {
             Ok(document::DaemonJobDocument::Ready(document, input)) => (*document, input),
             Ok(document::DaemonJobDocument::MissingFunctions(positions)) => {
                 return response::daemon_job_needs_functions_response(job.id, positions);

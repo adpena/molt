@@ -287,6 +287,15 @@ pub enum FunctionKind {
 }
 
 impl FunctionKind {
+    pub(crate) fn from_flags(is_async: bool, yields: bool) -> Self {
+        match (is_async, yields) {
+            (false, false) => Self::Sync,
+            (false, true) => Self::Generator,
+            (true, false) => Self::Async,
+            (true, true) => Self::AsyncGenerator,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             FunctionKind::Sync => "sync",
@@ -702,13 +711,15 @@ pub fn scan_unit(
                         tree.node(definition),
                         Node::FunctionDef { decorator_list, type_params, .. }
                         if decorator_list.is_empty() && type_params.is_empty()
-                    ) && declaration(tree, table, definition).is_some_and(|callee| {
-                        callee.kind == FunctionKind::Sync
-                            && callee.positional.is_empty()
-                            && callee.keywords.is_empty()
-                            && callee.vararg.is_none()
-                            && callee.kwarg.is_none()
-                    })
+                    ) && table
+                        .callable_declaration(tree, definition)
+                        .is_some_and(|callee| {
+                            callee.kind == FunctionKind::Sync
+                                && callee.positional.is_empty()
+                                && callee.keywords.is_empty()
+                                && callee.vararg.is_none()
+                                && callee.kwarg.is_none()
+                        })
                 });
                 immediate.then_some(LocalFunctionCall { site, definition })
             })
@@ -1672,7 +1683,7 @@ fn declarations(
     }
     let mut declarations: Vec<Declaration> = nodes
         .into_iter()
-        .filter_map(|node| declaration(tree, table, node))
+        .filter_map(|node| table.callable_declaration(tree, node).cloned())
         .collect();
     declarations.sort_by_key(|declaration| declaration.owner);
     declarations.dedup_by_key(|declaration| declaration.owner);
@@ -1681,12 +1692,12 @@ fn declarations(
 
 /// `_declare_function` for a definition; a generator expression declares
 /// only its kind.
-pub(crate) fn declaration(
+pub(super) fn declaration(
     tree: &Tree,
     table: &ModuleTable,
     definition: NodeId,
+    scope: ScopeId,
 ) -> Option<Declaration> {
-    let scope = table.scopes.scope_of(definition)?;
     // Whether the definition's own code (not a nested scope's, nor its
     // decorators and defaults) holds a node `matches` accepts.
     let own = |matches: fn(&Node) -> bool| {
@@ -1723,12 +1734,7 @@ pub(crate) fn declaration(
         }
         _ => return None,
     };
-    let kind = match (is_async, yields()) {
-        (false, false) => FunctionKind::Sync,
-        (false, true) => FunctionKind::Generator,
-        (true, false) => FunctionKind::Async,
-        (true, true) => FunctionKind::AsyncGenerator,
-    };
+    let kind = FunctionKind::from_flags(is_async, yields());
     let Node::Arguments {
         posonlyargs,
         args: positional_or_keyword,

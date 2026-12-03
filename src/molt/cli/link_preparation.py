@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
@@ -49,7 +50,7 @@ class LinkRequirements:
     runtime_symbols: frozenset[str]
     compiled_call_issue: str | None
     stdlib_body_positions: tuple[int, ...]
-    held: HeldBackendProgram | None = None
+    held: HeldBackendProgram | Callable[[], HeldBackendProgram] | None = None
 
 
 def _validated_archive_positions(
@@ -99,6 +100,7 @@ def prepare_backend_link(
     entry_module: str,
     stdlib_modules: frozenset[str],
     cache: bool,
+    link_host: _PinnedLinkHost | None = None,
 ) -> LinkRequirements | None:
     """Prepare once on a miss. A memo hit never loads bodies in the receiver."""
     modules = tuple(sorted(stdlib_modules))
@@ -111,6 +113,81 @@ def prepare_backend_link(
         stdlib_roots=("molt_main", *map(module_init_symbol, modules)),
     )
     functions = ir["functions"]
+    positions_to_ship = program.positions_to_ship_for_link() if link_host else None
+
+    def prepare(host: _PinnedLinkHost) -> LinkRequirements:
+        shipped = () if host.uses_resident_daemon else positions_to_ship
+        for attempt in range(3 if host.uses_resident_daemon else 1):
+            lease = _write_backend_ir_lease(
+                project_root, program, shipped=shipped, bind_input=True
+            )
+            try:
+                answer = host.prepare(
+                    msgspec.structs.replace(scope_request, ir_path=str(lease.path))
+                )
+            finally:
+                lease.path.unlink(missing_ok=True)
+            requested = answer.missing_functions
+            if not requested:
+                break
+            if not host.uses_resident_daemon:
+                raise SyntaxFactsError(
+                    "a complete prepared program has missing functions"
+                )
+            eligible = (
+                range(len(functions))
+                if positions_to_ship is None
+                else set(positions_to_ship)
+            )
+            already_sent = set(shipped or ())
+            if len(set(requested)) != len(requested) or any(
+                index not in eligible or index in already_sent for index in requested
+            ):
+                raise SyntaxFactsError(
+                    "the resident compiler requested an invalid body"
+                )
+            # Retry the exact misses; concurrent eviction must converge on one
+            # complete wire lease without making Rust-owned bodies editable.
+            shipped = requested if attempt == 0 else positions_to_ship
+        else:
+            raise SyntaxFactsError(
+                "the resident compiler could not complete the program"
+            )
+        positions = _validated_archive_positions(
+            answer.stdlib_body_positions, functions
+        )
+        if positions is None:
+            raise SyntaxFactsError(
+                "the compiler projected invalid standard library positions"
+            )
+        held = None
+        if answer.compiled_call_issue is None:
+            if answer.generation is None or lease.expected_input is None:
+                raise SyntaxFactsError("the compiler omitted the held program identity")
+            held = HeldBackendProgram(host, answer.generation, lease.expected_input)
+        return LinkRequirements(
+            frozenset(answer.runtime_symbols),
+            answer.compiled_call_issue,
+            positions,
+            held,
+        )
+
+    def retain_memo(
+        host: _PinnedLinkHost, saved: LinkRequirements
+    ) -> HeldBackendProgram:
+        checked = prepare(host)
+        if (
+            checked.compiled_call_issue is not None
+            or checked.stdlib_body_positions != saved.stdlib_body_positions
+            or checked.runtime_symbols != saved.runtime_symbols
+            or not isinstance(checked.held, HeldBackendProgram)
+        ):
+            raise SyntaxFactsError(
+                "prepared program changed its cached link projection"
+            )
+        program.release_serialized_bodies()
+        return checked.held
+
     memo = None
     if cache and (compiler := table.compiler_cache_fingerprint()) is not None:
         header = {
@@ -132,40 +209,30 @@ def prepare_backend_link(
             / (authority + ".json")
         )
         if (saved := _read_projection(memo, functions)) is not None:
+            if link_host is not None and positions_to_ship is not None:
+                pinned = link_host
+                result = saved
+                return LinkRequirements(
+                    saved.runtime_symbols,
+                    None,
+                    saved.stdlib_body_positions,
+                    lambda: retain_memo(pinned, result),
+                )
             return saved
-    with ExitStack() as pending:
-        host = pending.enter_context(table.pinned_link_host())
-        if not host.supports_held_link():
-            return None
-        scope.enter_context(pending.pop_all())
-    lease = _write_backend_ir_lease(project_root, program, bind_input=True)
-    try:
-        answer = host.prepare(
-            msgspec.structs.replace(scope_request, ir_path=str(lease.path))
+    if link_host is None:
+        with ExitStack() as pending:
+            link_host = pending.enter_context(table.pinned_link_host())
+            if not link_host.supports_held_link():
+                return None
+            scope.enter_context(pending.pop_all())
+    prepared = prepare(link_host)
+    if memo is not None and prepared.compiled_call_issue is None:
+        _write_cached_json_object(
+            memo,
+            {
+                "schema": _SCHEMA,
+                "runtime_symbols": sorted(prepared.runtime_symbols),
+                "stdlib_body_positions": prepared.stdlib_body_positions,
+            },
         )
-    finally:
-        lease.path.unlink(missing_ok=True)
-    if answer.missing_functions:
-        raise SyntaxFactsError("a complete prepared program has missing functions")
-    positions = _validated_archive_positions(answer.stdlib_body_positions, functions)
-    if positions is None:
-        raise SyntaxFactsError(
-            "the compiler projected invalid standard library positions"
-        )
-    held = None
-    if answer.compiled_call_issue is None:
-        if answer.generation is None or lease.expected_input is None:
-            raise SyntaxFactsError("the compiler omitted the held program identity")
-        held = HeldBackendProgram(host, answer.generation, lease.expected_input)
-        if memo is not None:
-            _write_cached_json_object(
-                memo,
-                {
-                    "schema": _SCHEMA,
-                    "runtime_symbols": answer.runtime_symbols,
-                    "stdlib_body_positions": list(positions),
-                },
-            )
-    return LinkRequirements(
-        frozenset(answer.runtime_symbols), answer.compiled_call_issue, positions, held
-    )
+    return prepared

@@ -34,6 +34,9 @@ from molt.frontend import SimpleTIRGenerator
 from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT
 
 
+from tests.compiled_declaration_support import compiled_declaration
+
+
 @pytest.mark.parametrize("mutation", [None, "rewrite", "delete", "topology"])
 def test_emitted_ir_fences_source_after_bytes_are_staged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str | None
@@ -388,7 +391,10 @@ def test_module_initializers_solely_own_code_and_globals_publication(
                 op["kind"] == "call" and op.get("s_value") == "molt_runtime_init"
                 for op in ops
             )
-        assert not any(op["kind"] in {"code_new", "code_slot_set"} for op in ops)
+        assert not any(
+            op["kind"] in {"code_new", "namespace_code_compiled", "code_slot_set"}
+            for op in ops
+        )
         allocations = [op for op in ops if op["kind"] == "code_slots_init"]
         assert len(allocations) == 1
         assert allocations[0]["value"] == len(state.global_code_ids)
@@ -408,9 +414,12 @@ def test_module_initializers_solely_own_code_and_globals_publication(
         producers = {op["out"]: op for op in ops if "out" in op}
         code = producers[slot["args"][0]]
         globals_dict = producers[slot["args"][1]]
-        assert code["kind"] == "code_new"
-        assert len(code["args"]) == 9
-        assert producers[code["args"][0]]["s_value"].startswith("generated/")
+        assert code["kind"] == "namespace_code_compiled"
+        assert len(code["args"]) == 2
+        declaration = compiled_declaration(bytes(producers[code["args"][0]]["bytes"]))
+        assert declaration.filename.startswith("generated/")
+        assert declaration.module_scope
+        assert declaration.first_line == 1
         assert globals_dict["kind"] == "module_get_attr"
         assert producers[globals_dict["args"][1]]["s_value"] == "__dict__"
         enter_index = next(

@@ -42,6 +42,15 @@ pub(crate) enum SyntaxFactsStoreRead {
     InvalidRecord,
 }
 
+/// Lexical eligibility for complete initialization before body lowering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InitializerShape {
+    Literal,
+    Ordered,
+    Unsupported,
+}
+
 /// How the admitted module enters the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,18 +109,32 @@ pub(crate) struct CallableCandidate {
     pub(crate) name: String,
 }
 
+/// A module function's source-declared call shape, excluding live default values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModuleFunctionFacts {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) positional_only: u32,
+    pub(crate) parameter_count: u32,
+    pub(crate) keyword_only: u32,
+    pub(crate) variadic: bool,
+    pub(crate) decorated: bool,
+    pub(crate) unambiguous_symbol: bool,
+}
+
 /// A module's namespace declarations (`SourceModuleNames`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModuleNamesFacts {
     /// Sorted names the module's own code can reach in its namespace by spelling.
     pub(crate) universe: Vec<String>,
+    pub(crate) functions: Vec<ModuleFunctionFacts>,
     /// Sorted module symbols that are assigned, imported or define a namespace.
     pub(crate) initializer_bindings: Vec<String>,
     /// An import can write names absent from the initializer's lexical symbols.
     pub(crate) has_star_import: bool,
-    /// The complete source has only literal namespace writes and inert statements.
-    pub(crate) literal_initializer: bool,
+    pub(crate) initializer: InitializerShape,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub(crate) isolate_spawn_line: Option<u32>,
     /// Sorted by source key, then name.
@@ -185,6 +208,8 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) outcome: SyntaxFactsOutcome,
     /// Present exactly when the outcome is `facts`.
     pub(crate) names: Option<ModuleNamesFacts>,
+    /// Callable declarations issued by the requested native support selection, if any.
+    pub(crate) selected_functions: Option<Vec<ModuleFunctionFacts>>,
     /// Present unless the outcome is `parse_refused` or a support root names no top-level binding.
     pub(crate) namespace: Option<NamespaceSummaryFacts>,
     /// The parser or symbol-table message of a refused source.
@@ -572,6 +597,7 @@ pub(crate) struct ProgramInitializer {
 pub(crate) struct ProgramInitializerContext {
     pub(crate) module: String,
     pub(crate) symbol: String,
+    pub(crate) function_prefix: String,
     pub(crate) filename: String,
     pub(crate) mode: ProgramInitializerMode,
     pub(crate) package_directory: Option<String>,
@@ -584,20 +610,34 @@ pub(crate) struct ProgramInitializerContext {
 pub(crate) struct ProgramInitializers {
     pub(crate) store: String,
     pub(crate) modules: Vec<ProgramInitializer>,
+    pub(crate) hold_for_link: bool,
+    /// Write only this exact body on an explicit edit or diagnostic read.
+    pub(crate) materialize: Option<String>,
 }
 
-/// Address of the issuer's verified initializer receipt.
+/// One live issuer's verified source address and assembly observations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramInitializerResult {
-    pub(crate) module: String,
-    pub(crate) source_key: String,
-    pub(crate) receipt: String,
+    pub(crate) publication: ProgramInitializerReceipt,
+    /// The initializer first, followed by declared callable bodies in source order.
+    pub(crate) bodies: Vec<ProgramInitializerBody>,
     /// The initializer request parsed a source revision that the connection had not retained.
     pub(crate) source_parsed: bool,
 }
 
-/// Exact revision and execution context consumed by a separately addressed function body.
+/// An addressed executable body and its sparse assembly facts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerBody {
+    pub(crate) digest: String,
+    /// Hex of the compact MessagePack assembly facts and optional held function header.
+    pub(crate) assembly: String,
+    /// Present when executable bytes were materialized.
+    pub(crate) wire_size: Option<u64>,
+}
+
+/// Exact revision and execution context for the module body set.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramInitializerReceipt {
@@ -605,8 +645,6 @@ pub(crate) struct ProgramInitializerReceipt {
     pub(crate) context: ProgramInitializerContext,
     pub(crate) target_minor: u8,
     pub(crate) target_sys_platform: Option<String>,
-    pub(crate) digest: String,
-    pub(crate) size: u64,
 }
 
 /// One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals.

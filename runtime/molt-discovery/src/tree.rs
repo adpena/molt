@@ -873,6 +873,10 @@ pub struct Tree {
     /// Import aliases whose root binding private-name resolution changed
     /// (`python_import_binding`); see [`crate::canonical`].
     pub(crate) import_bindings: std::collections::HashMap<NodeId, Box<str>>,
+    /// Python-visible names of definitions whose lexical binding was mangled.
+    pub(crate) definition_names: std::collections::HashMap<NodeId, Box<str>>,
+    pub(crate) future_annotations: bool,
+    pub(crate) annotation_text: std::collections::HashMap<NodeId, Box<str>>,
 }
 
 impl Tree {
@@ -880,6 +884,18 @@ impl Tree {
 
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.index()]
+    }
+
+    /// The original Python-visible function or class name, even when its
+    /// binding uses a private name.
+    pub fn definition_name(&self, id: NodeId) -> Option<&str> {
+        if let Some(name) = self.definition_names.get(&id) {
+            return Some(name);
+        }
+        match self.node(id) {
+            Node::FunctionDef { name, .. } | Node::ClassDef { name, .. } => Some(name),
+            _ => None,
+        }
     }
 
     /// A first statement contributes a docstring only if it is a string literal.
@@ -901,6 +917,16 @@ impl Tree {
 
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// Whether this target's admitted source uses stringized annotations.
+    pub fn future_annotations(&self) -> bool {
+        self.future_annotations
+    }
+
+    /// Canonical spelling generated from the original parsed expression.
+    pub fn annotation_text(&self, id: NodeId) -> Option<&str> {
+        self.annotation_text.get(&id).map(Box::as_ref)
     }
 
     pub fn position(&self, id: NodeId) -> Option<Position> {

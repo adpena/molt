@@ -139,7 +139,6 @@ FrontendOpKind = Literal[
     'CHECK_EXCEPTION',
     'CHR',
     'CLASSMETHOD_NEW',
-    'CLASS_CODE_COMPILED',
     'CLASS_DEF',
     'CLASS_LAYOUT_FIELD_COUNT',
     'CLASS_LAYOUT_SLOT_COUNT',
@@ -404,6 +403,7 @@ FrontendOpKind = Literal[
     'MODULO',
     'MOD_',
     'MUL',
+    'NAMESPACE_CODE_COMPILED',
     'NE',
     'NEG',
     'NOP',
@@ -671,7 +671,6 @@ WireOpKind = Literal[
     'checked_add',
     'checked_mul',
     'chr',
-    'class_code_compiled',
     'class_def',
     'class_layout_field_count',
     'class_layout_slot_count',
@@ -929,6 +928,7 @@ WireOpKind = Literal[
     'module_slot',
     'modulo',
     'mul',
+    'namespace_code_compiled',
     'ne',
     'neg',
     'nop',
@@ -1184,7 +1184,6 @@ class FrontendKinds:
     CHECK_EXCEPTION: Final = 'CHECK_EXCEPTION'
     CHR: Final = 'CHR'
     CLASSMETHOD_NEW: Final = 'CLASSMETHOD_NEW'
-    CLASS_CODE_COMPILED: Final = 'CLASS_CODE_COMPILED'
     CLASS_DEF: Final = 'CLASS_DEF'
     CLASS_LAYOUT_FIELD_COUNT: Final = 'CLASS_LAYOUT_FIELD_COUNT'
     CLASS_LAYOUT_SLOT_COUNT: Final = 'CLASS_LAYOUT_SLOT_COUNT'
@@ -1449,6 +1448,7 @@ class FrontendKinds:
     MODULO: Final = 'MODULO'
     MOD_: Final = 'MOD_'
     MUL: Final = 'MUL'
+    NAMESPACE_CODE_COMPILED: Final = 'NAMESPACE_CODE_COMPILED'
     NE: Final = 'NE'
     NEG: Final = 'NEG'
     NOP: Final = 'NOP'
@@ -1716,7 +1716,6 @@ class WireKinds:
     CHECKED_ADD: Final = 'checked_add'
     CHECKED_MUL: Final = 'checked_mul'
     CHR: Final = 'chr'
-    CLASS_CODE_COMPILED: Final = 'class_code_compiled'
     CLASS_DEF: Final = 'class_def'
     CLASS_LAYOUT_FIELD_COUNT: Final = 'class_layout_field_count'
     CLASS_LAYOUT_SLOT_COUNT: Final = 'class_layout_slot_count'
@@ -1974,6 +1973,7 @@ class WireKinds:
     MODULE_SLOT: Final = 'module_slot'
     MODULO: Final = 'modulo'
     MUL: Final = 'mul'
+    NAMESPACE_CODE_COMPILED: Final = 'namespace_code_compiled'
     NE: Final = 'ne'
     NEG: Final = 'neg'
     NOP: Final = 'nop'
@@ -2230,7 +2230,6 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'CHECK_EXCEPTION': 'check_exception',
     'CHR': 'chr',
     'CLASSMETHOD_NEW': 'classmethod_new',
-    'CLASS_CODE_COMPILED': 'class_code_compiled',
     'CLASS_DEF': 'class_def',
     'CLASS_LAYOUT_FIELD_COUNT': 'class_layout_field_count',
     'CLASS_LAYOUT_SLOT_COUNT': 'class_layout_slot_count',
@@ -2484,6 +2483,7 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'MODULO': 'modulo',
     'MOD_': 'mod_',
     'MUL': 'mul',
+    'NAMESPACE_CODE_COMPILED': 'namespace_code_compiled',
     'NE': 'ne',
     'NEG': 'neg',
     'NOP': 'nop',
@@ -2755,7 +2755,6 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "checked_add",
         "checked_mul",
         "chr",
-        "class_code_compiled",
         "class_def",
         "class_layout_field_count",
         "class_layout_slot_count",
@@ -3012,6 +3011,7 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "module_slot",
         "modulo",
         "mul",
+        "namespace_code_compiled",
         "ne",
         "neg",
         "nop",
@@ -3269,7 +3269,6 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "CHECK_EXCEPTION",
         "CHR",
         "CLASSMETHOD_NEW",
-        "CLASS_CODE_COMPILED",
         "CLASS_DEF",
         "CLASS_LAYOUT_FIELD_COUNT",
         "CLASS_LAYOUT_SLOT_COUNT",
@@ -3534,6 +3533,7 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "MODULO",
         "MOD_",
         "MUL",
+        "NAMESPACE_CODE_COMPILED",
         "NE",
         "NEG",
         "NOP",
@@ -4684,7 +4684,6 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "checked_add": 0,
     "checked_mul": 0,
     "chr": 512,
-    "class_code_compiled": 64,
     "class_layout_field_count": 64,
     "class_layout_slot_count": 64,
     "class_set_definition": 64,
@@ -4906,6 +4905,7 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "module_slot": 0,
     "modulo": 0,
     "mul": 0,
+    "namespace_code_compiled": 64,
     "ne": 256,
     "neg": 0,
     "nop": 0,
@@ -5457,7 +5457,6 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "callargs_push_kw",
         "callargs_push_pos",
         "chr",
-        "class_code_compiled",
         "class_def",
         "class_set_definition",
         "classmethod_new",
@@ -5566,6 +5565,7 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "matmul",
         "module_import_star",
         "module_new",
+        "namespace_code_compiled",
         "object_new",
         "operator_index",
         "ord",

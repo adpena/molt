@@ -1,6 +1,6 @@
 """Inspect and damage stored per-source records through their real stores.
 
-Import scans and module analyses are immutable record files
+Import scans are immutable record files
 (``molt.cli.frontend_record_files``); intrinsic facts and lowerings are rows in
 the shared SQLite store."""
 
@@ -29,7 +29,7 @@ from molt.cli.source_record_store import (
 
 from molt.exact_json import decode_frontend_payload, encode_frontend_payload
 
-_FILE_KINDS: frozenset[str] = frozenset(("import-scan", "module-analysis"))
+_FILE_KINDS: frozenset[str] = frozenset(("import-scan",))
 
 
 def _saved_files() -> FrontendRecordFiles:

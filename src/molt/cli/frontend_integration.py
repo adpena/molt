@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from molt.source_callable_bodies import (
     SourceInitializerFacts,
+    SourceModuleBodyFacts,
     may_contain_operations,
     published_facts,
 )
@@ -92,7 +93,7 @@ def _plan_module_code_slots(
         if facts is not None and not {
             "code_slots_init",
             "code_slot_set",
-            "class_code_compiled",
+            "namespace_code_compiled",
             "function_init_compiled",
             "class_set_definition",
             "load_super_method",
@@ -112,7 +113,7 @@ def _plan_module_code_slots(
                 )
             if kind in {
                 "code_slot_set",
-                "class_code_compiled",
+                "namespace_code_compiled",
                 "function_init_compiled",
                 "trace_enter_slot",
             }:
@@ -280,7 +281,7 @@ def stamp_global_slots(
         dominated = (init_dominated or {}).get(module_name, frozenset())
         for func in funcs:
             facts = published_facts(func)
-            if not cells and isinstance(facts, SourceInitializerFacts):
+            if not cells and isinstance(facts, SourceModuleBodyFacts):
                 # The Rust owner already revalidated these slots against this layout.
                 continue
             stamps: dict[int, dict[str, Any]] = {}

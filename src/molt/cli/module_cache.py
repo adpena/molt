@@ -1,21 +1,21 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
+
 from molt.source_callable_bodies import published_facts
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWrites
-from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-import ast
-import contextlib
 import hashlib
 import json
+
+import msgspec
 import os
-import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -29,9 +29,6 @@ from molt.frontend.module_publication import (
     reject_embedded_function_metadata,
     reject_embedded_operation_metadata,
 )
-from molt.frontend.sema import collect_module_func_kinds
-from molt.frontend.sema.funcmeta import collect_module_func_defaults
-from molt.compiler_analysis.native_support_slice import canonical_native_support_roots
 from molt.type_facts import TypeFacts
 
 from molt.cli.cache_fingerprints import (
@@ -45,13 +42,8 @@ from molt.cli.cache_keys import (
     _json_ir_default,
 )
 from molt.opcode_literal_payloads import integer_literal_value
-from molt.cli.json_cache import (
-    SOURCE_ANALYSIS_CACHE_MAX_BYTES,
-)
 from molt.cli.build_request import TypeHintPolicy
-from molt.compiler_analysis.python_imports import ImportScanMode
 from molt.cli.models import (
-    _RuntimeImportScanCustody,
     ModuleExecutionKind,
     ModuleSourceRole,
     _ModuleGraphMetadata,
@@ -59,8 +51,6 @@ from molt.cli.models import (
     _ScopedLoweringInputs,
 )
 from molt.cli.module_dependencies import _module_dependency_closure
-from molt.cli.module_graph_discovery import _load_module_import_scan
-from molt.cli.frontend_record_files import frontend_record_files
 from molt.exact_json import decode_frontend_payload, encode_frontend_payload
 from molt.cli.source_record_store import shared_source_records
 from molt.cli.chain_control import body_function_controls
@@ -74,11 +64,8 @@ from molt.cli.function_records import (
 from molt.cli.module_graph_cache import (
     _namespace_premise_cache_identity,
 )
-from molt.cli.module_resolution import _ModuleResolutionCache
 from molt.cli.module_source import (
-    PythonSourceSnapshot,
     _ModuleSourceLease,
-    _payload_source_matches,
 )
 from molt.target_python import TargetPythonVersion, _DEFAULT_TARGET_PYTHON_VERSION
 
@@ -99,49 +86,20 @@ class _ModuleLoweringExecutionView:
     scoped_known_classes: dict[ClassId, ClassModel]
 
 
-def _collect_func_defaults(tree: ast.AST) -> dict[str, dict[str, Any]]:
-    if not isinstance(tree, ast.Module):
-        return {}
-    return collect_module_func_defaults(tree)
-
-
-def _collect_func_kinds(tree: ast.AST) -> dict[str, str]:
-    if not isinstance(tree, ast.Module):
-        return {}
-    return {name: kind.value for name, kind in collect_module_func_kinds(tree).items()}
-
-
-def _scoped_known_func_defaults(
+def _scoped_module_functions(
     module_name: str,
     *,
     module_deps: dict[str, set[str]],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
+    module_functions: ModuleFunctionIndex,
     module_dep_closures: dict[str, frozenset[str]] | None = None,
-) -> dict[str, dict[str, dict[str, Any]]]:
+) -> ModuleFunctionIndex:
     scoped_names = module_dep_closures.get(module_name) if module_dep_closures else None
     if scoped_names is None:
         scoped_names = _module_dependency_closure(module_name, module_deps)
     return {
-        name: known_func_defaults[name]
+        name: module_functions[name]
         for name in sorted(scoped_names)
-        if name in known_func_defaults
-    }
-
-
-def _scoped_known_func_kinds(
-    module_name: str,
-    *,
-    module_deps: dict[str, set[str]],
-    known_func_kinds: dict[str, dict[str, str]],
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
-) -> dict[str, dict[str, str]]:
-    scoped_names = module_dep_closures.get(module_name) if module_dep_closures else None
-    if scoped_names is None:
-        scoped_names = _module_dependency_closure(module_name, module_deps)
-    return {
-        name: known_func_kinds[name]
-        for name in sorted(scoped_names)
-        if name in known_func_kinds
+        if name in module_functions
     }
 
 
@@ -338,8 +296,6 @@ def _build_scoped_lowering_inputs(
     module_deps: dict[str, set[str]],
     module_dep_closures: dict[str, frozenset[str]],
     known_modules: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
     type_facts: TypeFacts | None,
     direct_call_modules: Collection[str] | None = None,
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
@@ -348,8 +304,6 @@ def _build_scoped_lowering_inputs(
 ) -> _ScopedLoweringInputs:
     scoped_known_modules_by_module: dict[str, tuple[str, ...]] = {}
     scoped_direct_call_modules_by_module: dict[str, tuple[str, ...]] = {}
-    scoped_known_func_defaults_by_module: dict[str, dict[str, dict[str, Any]]] = {}
-    scoped_known_func_kinds_by_module: dict[str, dict[str, dict[str, str]]] = {}
     scoped_native_callable_exports_by_module: dict[str, dict[str, dict[str, Any]]] = {}
     scoped_native_python_exports_by_module: dict[str, tuple[str, ...]] = {}
     scoped_native_support_function_roots_by_module: dict[str, tuple[str, ...]] = {}
@@ -373,18 +327,6 @@ def _build_scoped_lowering_inputs(
             module_name,
             module_deps=module_deps,
             direct_call_modules=direct_call_scope_source,
-            module_dep_closures=module_dep_closures,
-        )
-        scoped_known_func_defaults_by_module[module_name] = _scoped_known_func_defaults(
-            module_name,
-            module_deps=module_deps,
-            known_func_defaults=known_func_defaults,
-            module_dep_closures=module_dep_closures,
-        )
-        scoped_known_func_kinds_by_module[module_name] = _scoped_known_func_kinds(
-            module_name,
-            module_deps=module_deps,
-            known_func_kinds=known_func_kinds,
             module_dep_closures=module_dep_closures,
         )
         scoped_native_callable_exports_by_module[module_name] = (
@@ -418,8 +360,6 @@ def _build_scoped_lowering_inputs(
     return _ScopedLoweringInputs(
         known_modules_by_module=scoped_known_modules_by_module,
         direct_call_modules_by_module=scoped_direct_call_modules_by_module,
-        known_func_defaults_by_module=scoped_known_func_defaults_by_module,
-        known_func_kinds_by_module=scoped_known_func_kinds_by_module,
         native_callable_exports_by_module=scoped_native_callable_exports_by_module,
         native_python_exports_by_module=scoped_native_python_exports_by_module,
         native_support_function_roots_by_module=(
@@ -474,8 +414,7 @@ def _scoped_lowering_input_view(
     *,
     module_deps: dict[str, set[str]],
     known_modules: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     type_facts: TypeFacts | None,
     module_dep_closures: dict[str, frozenset[str]] | None = None,
     scoped_lowering_inputs: _ScopedLoweringInputs | None = None,
@@ -531,34 +470,12 @@ def _scoped_lowering_input_view(
             direct_call_modules=direct_call_scope_source,
             module_dep_closures=module_dep_closures,
         )
-    if (
-        scoped_lowering_inputs is not None
-        and module_name in scoped_lowering_inputs.known_func_defaults_by_module
-    ):
-        scoped_known_func_defaults = (
-            scoped_lowering_inputs.known_func_defaults_by_module[module_name]
-        )
-    else:
-        scoped_known_func_defaults = _scoped_known_func_defaults(
-            module_name,
-            module_deps=module_deps,
-            known_func_defaults=known_func_defaults,
-            module_dep_closures=module_dep_closures,
-        )
-    if (
-        scoped_lowering_inputs is not None
-        and module_name in scoped_lowering_inputs.known_func_kinds_by_module
-    ):
-        scoped_known_func_kinds = scoped_lowering_inputs.known_func_kinds_by_module[
-            module_name
-        ]
-    else:
-        scoped_known_func_kinds = _scoped_known_func_kinds(
-            module_name,
-            module_deps=module_deps,
-            known_func_kinds=known_func_kinds,
-            module_dep_closures=module_dep_closures,
-        )
+    scoped_module_functions = _scoped_module_functions(
+        module_name,
+        module_deps=module_deps,
+        module_functions=module_functions,
+        module_dep_closures=module_dep_closures,
+    )
     if (
         scoped_lowering_inputs is not None
         and module_name in scoped_lowering_inputs.native_callable_exports_by_module
@@ -620,8 +537,7 @@ def _scoped_lowering_input_view(
     return _ScopedLoweringInputView(
         known_modules=scoped_known_modules,
         direct_call_modules=scoped_direct_call_modules,
-        known_func_defaults=scoped_known_func_defaults,
-        known_func_kinds=scoped_known_func_kinds,
+        module_functions=scoped_module_functions,
         native_callable_exports=scoped_native_callable_exports,
         native_python_exports=scoped_native_python_exports,
         body_selection=body_selection
@@ -673,8 +589,7 @@ def _module_lowering_execution_view(
     module_graph_metadata: _ModuleGraphMetadata,
     module_deps: dict[str, set[str]],
     known_modules: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     type_facts: TypeFacts | None,
     known_classes_snapshot: Mapping[ClassId, ClassModel],
     module_dep_closures: dict[str, frozenset[str]],
@@ -696,8 +611,7 @@ def _module_lowering_execution_view(
         module_deps=module_deps,
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
-        known_func_defaults=known_func_defaults,
-        known_func_kinds=known_func_kinds,
+        module_functions=module_functions,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
         type_facts=type_facts,
@@ -743,212 +657,7 @@ def _namespace_lowering_identity(
     return _namespace_premise_cache_identity(premise)
 
 
-# The typed dataclass projection reserves a new JSON tag. Old name maps did not
-# escape it, so do not decode those records under the extended codec.
-# 15: module function defaults carry their definer's symbol base.
-# 16: portable source/request identity; no host-path timestamps in the record.
-_MODULE_ANALYSIS_CACHE_SCHEMA_VERSION = 17
-
-
 _MODULE_LOWERING_CACHE_SCHEMA_VERSION = 14
-
-
-_MODULE_ANALYSIS_FUNC_KINDS = frozenset({"sync", "async", "gen", "asyncgen"})
-
-
-def _module_analysis_record_identity(
-    snapshot: PythonSourceSnapshot,
-    *,
-    module_name: str,
-    is_package: bool | None,
-    import_scan_mode: ImportScanMode,
-    target_python: TargetPythonVersion,
-    native_support_function_roots: tuple[str, ...] = (),
-) -> dict[str, object]:
-    """Portable analysis identity, separate from live source-path admission."""
-    return {
-        "version": _MODULE_ANALYSIS_CACHE_SCHEMA_VERSION,
-        "parser": [sys.implementation.name, sys.version],
-        "source_sha256": snapshot.sha256,
-        "size": len(snapshot.content),
-        "module_name": module_name,
-        "is_package": is_package,
-        "import_scan_mode": import_scan_mode,
-        "body_selection": ModuleBodySelection.from_requested_roots(
-            native_support_function_roots
-        ).payload(),
-        "target_python": target_python.tag,
-        "compiler_fingerprint": _frontend_semantic_tooling_fingerprint(),
-    }
-
-
-def _module_analysis_record_key(identity: Mapping[str, object]) -> str:
-    encoded = encode_frontend_payload(identity, sort_keys=True)
-    return hashlib.sha256(encoded).hexdigest()[:24]
-
-
-def _validate_persisted_module_analysis_payload(
-    payload: Mapping[str, Any] | None,
-    path: Path,
-    *,
-    identity: Mapping[str, object],
-    snapshot: PythonSourceSnapshot | None = None,
-) -> tuple[dict[str, dict[str, Any]], dict[str, str]] | None:
-    """Admit analysis only after schema, semantic and source checks pass."""
-    if payload is None:
-        return None
-    if snapshot is None:
-        try:
-            snapshot = PythonSourceSnapshot.capture(path)
-        except OSError:
-            return None
-    if snapshot.path.resolve() != path.resolve():
-        return None
-    if (
-        set(payload) != set(identity) | {"func_defaults", "func_kinds"}
-        or identity.get("source_sha256") != snapshot.sha256
-        or identity.get("size") != len(snapshot.content)
-        or any(
-            type(payload.get(name)) is not type(value) or payload.get(name) != value
-            for name, value in identity.items()
-        )
-    ):
-        return None
-    try:
-        raw_defaults = _decode_cached_json_value(payload.get("func_defaults"))
-        raw_kinds = _decode_cached_json_value(payload.get("func_kinds"))
-    except ValueError:
-        return None
-    if not isinstance(raw_defaults, dict):
-        return None
-    if not isinstance(raw_kinds, dict) or not all(
-        isinstance(name, str)
-        and isinstance(kind, str)
-        and kind in _MODULE_ANALYSIS_FUNC_KINDS
-        for name, kind in raw_kinds.items()
-    ):
-        return None
-    normalized: dict[str, dict[str, Any]] = {}
-    for func_name, func_payload in raw_defaults.items():
-        if not isinstance(func_name, str) or not isinstance(func_payload, dict):
-            return None
-        if not _validate_module_func_default_payload(func_payload):
-            return None
-        normalized[func_name] = func_payload
-    return normalized, dict(cast(dict[str, str], raw_kinds))
-
-
-@_source_tree_fingerprint_transaction()
-def _read_persisted_module_analysis(
-    path: Path,
-    *,
-    module_name: str,
-    is_package: bool,
-    import_scan_mode: ImportScanMode,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    snapshot: PythonSourceSnapshot | None = None,
-    native_support_function_roots: tuple[str, ...] = (),
-) -> tuple[dict[str, dict[str, Any]], dict[str, str]] | None:
-    if _frontend_lowering_cache_disabled():
-        return None
-    if snapshot is None:
-        try:
-            snapshot = PythonSourceSnapshot.capture(path)
-        except OSError:
-            return None
-    identity = _module_analysis_record_identity(
-        snapshot,
-        module_name=module_name,
-        is_package=is_package,
-        import_scan_mode=import_scan_mode,
-        target_python=target_python,
-        native_support_function_roots=native_support_function_roots,
-    )
-    key = _module_analysis_record_key(identity)
-    record = frontend_record_files().get(
-        "module-analysis", key, max_bytes=SOURCE_ANALYSIS_CACHE_MAX_BYTES
-    )
-    if record is None:
-        return None
-    try:
-        payload = decode_frontend_payload(record.payload)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    result = _validate_persisted_module_analysis_payload(
-        payload, path, identity=identity, snapshot=snapshot
-    )
-    if result is not None:
-        record.refresh()
-    return result
-
-
-@_source_tree_fingerprint_transaction()
-def _write_persisted_module_analysis(
-    path: Path,
-    *,
-    module_name: str,
-    is_package: bool,
-    import_scan_mode: ImportScanMode,
-    func_defaults: dict[str, dict[str, Any]],
-    func_kinds: dict[str, str],
-    snapshot: PythonSourceSnapshot,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    native_support_function_roots: tuple[str, ...] = (),
-) -> None:
-    if _frontend_lowering_cache_disabled():
-        return
-    stat = path.stat()
-    if snapshot.path.resolve() != path.resolve() or not _payload_source_matches(
-        {"size": len(snapshot.content), "source_sha256": snapshot.sha256}, path, stat
-    ):
-        return
-    identity = _module_analysis_record_identity(
-        snapshot,
-        module_name=module_name,
-        is_package=is_package,
-        import_scan_mode=import_scan_mode,
-        target_python=target_python,
-        native_support_function_roots=native_support_function_roots,
-    )
-    key = _module_analysis_record_key(identity)
-    payload = {
-        **identity,
-        "func_defaults": func_defaults,
-        "func_kinds": func_kinds,
-    }
-    frontend_record_files().put(
-        "module-analysis",
-        key,
-        _canonical_json_bytes(payload),
-    )
-
-
-def _validate_module_func_default_payload(payload: dict[str, Any]) -> bool:
-    kind = payload.get("kind")
-    if kind not in _MODULE_ANALYSIS_FUNC_KINDS:
-        return False
-    if not isinstance(payload.get("has_decorators"), bool):
-        return False
-    # Absent when the name has no unambiguous symbol (source_function_symbols).
-    symbol_base = payload.get("symbol_base")
-    if symbol_base is not None and not isinstance(symbol_base, str):
-        return False
-    has_vararg = payload.get("has_vararg", False)
-    if not isinstance(has_vararg, bool):
-        return False
-    if has_vararg:
-        return True
-    if not isinstance(payload.get("params"), int):
-        return False
-    if not isinstance(payload.get("defaults"), list):
-        return False
-    if not isinstance(payload.get("posonly"), int):
-        return False
-    if not isinstance(payload.get("kwonly"), int):
-        return False
-    return True
 
 
 def _decode_cached_json_value(value: Any) -> Any:
@@ -1054,169 +763,6 @@ def _known_classes_from_payload(value: object) -> dict[ClassId, ClassModel]:
     return cast(dict[ClassId, ClassModel], value)
 
 
-@_source_tree_fingerprint_transaction()
-def _load_module_analysis(
-    path: Path,
-    *,
-    module_name: str,
-    is_package: bool,
-    import_scan_mode: ImportScanMode,
-    namespace_premise: PythonNamespacePremise | None,
-    source: str | None,
-    source_snapshot: PythonSourceSnapshot | None = None,
-    logical_source_path: str,
-    resolution_cache: _ModuleResolutionCache,
-    project_root: Path | None,
-    path_stat: os.stat_result | None = None,
-    retain_source: bool = True,
-    retain_tree: bool = True,
-    roots: Sequence[Path] | None = None,
-    stdlib_root: Path | None = None,
-    stdlib_allowlist: set[str] | None = None,
-    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
-    runtime_import_custody: _RuntimeImportScanCustody | None = None,
-    native_support_function_roots: tuple[str, ...] = (),
-) -> tuple[
-    ast.AST | None,
-    tuple[str, ...],
-    dict[str, dict[str, Any]],
-    dict[str, str],
-    str | None,
-    bool,
-    os.stat_result | None,
-]:
-    if native_support_function_roots:
-        native_support_function_roots = canonical_native_support_roots(
-            native_support_function_roots
-        )
-    if source is not None:
-        # Caller-supplied text is an operation-local generation, not proof that
-        # the path still contains the bytes which produced it.
-        project_root = None
-    if runtime_import_custody is not None and not runtime_import_custody.owns(
-        module_name, path.resolve()
-    ):
-        runtime_import_custody = None
-    # An owner's scan is source-pure and its completion applies the live catalog,
-    # so owner analysis persists like any other; function metadata never
-    # depended on the catalog.
-    if path_stat is None and project_root is not None:
-        with contextlib.suppress(OSError):
-            path_stat = resolution_cache.path_stat(path)
-    # Function metadata can be persisted; resolved import edges cannot. Every
-    # analysis request completes its source-pure scan against the live graph.
-    loaded_scan = _load_module_import_scan(
-        path,
-        module_name=module_name,
-        is_package=is_package,
-        import_scan_mode=import_scan_mode,
-        purpose=SourceImportPurpose.INVENTORY,
-        namespace_premise=namespace_premise,
-        resolution_cache=resolution_cache,
-        project_root=project_root,
-        source=source,
-        source_snapshot=source_snapshot,
-        source_filename=logical_source_path,
-        retain_source=retain_source,
-        retain_tree=retain_tree,
-        roots=roots,
-        stdlib_root=stdlib_root,
-        stdlib_allowlist=stdlib_allowlist,
-        target_python=target_python,
-        runtime_import_custody=runtime_import_custody,
-        native_support_function_roots=native_support_function_roots,
-    )
-    imports = loaded_scan.scan.imports
-    snapshot = loaded_scan.snapshot
-    if source is None:
-        source = loaded_scan.source
-    persisted_analysis = (
-        _read_persisted_module_analysis(
-            path,
-            module_name=module_name,
-            is_package=is_package,
-            import_scan_mode=import_scan_mode,
-            target_python=target_python,
-            snapshot=snapshot,
-            native_support_function_roots=native_support_function_roots,
-        )
-        if project_root is not None
-        else None
-    )
-    persisted_defaults = (
-        persisted_analysis[0] if persisted_analysis is not None else None
-    )
-    persisted_kinds = persisted_analysis[1] if persisted_analysis is not None else None
-    if persisted_defaults is not None and persisted_kinds is not None:
-        return (
-            loaded_scan.tree if retain_tree else None,
-            imports,
-            persisted_defaults,
-            persisted_kinds,
-            source if retain_source else None,
-            loaded_scan.cache_hit,
-            path_stat,
-        )
-
-    if source is None:
-        source = (
-            snapshot.text_for_filename(logical_source_path)
-            if snapshot is not None
-            else resolution_cache.read_module_source(path, retain=retain_source)
-        )
-
-    tree = loaded_scan.tree
-    if tree is None:
-        parsed = resolution_cache.parse_module_ast(
-            path,
-            source,
-            filename=logical_source_path,
-            retain=retain_tree,
-            target_python=target_python,
-        )
-        tree = parsed.tree
-        if native_support_function_roots:
-            if not isinstance(tree, ast.Module):
-                raise ValueError("native support selection requires a module AST")
-            selected, _source_pruned = resolution_cache.native_support_view(
-                path,
-                tree,
-                ModuleBodySelection.from_requested_roots(native_support_function_roots),
-                ast_digest_admission=parsed.admission,
-                target_python=target_python,
-            )
-            tree = selected.tree
-    func_defaults = persisted_defaults
-    if func_defaults is None:
-        func_defaults = _collect_func_defaults(tree)
-    func_kinds = persisted_kinds
-    if func_kinds is None:
-        func_kinds = _collect_func_kinds(tree)
-    if persisted_defaults is None or persisted_kinds is None:
-        if project_root is not None and snapshot is not None:
-            with contextlib.suppress(OSError):
-                _write_persisted_module_analysis(
-                    path,
-                    module_name=module_name,
-                    is_package=is_package,
-                    import_scan_mode=import_scan_mode,
-                    func_defaults=func_defaults,
-                    func_kinds=func_kinds,
-                    snapshot=snapshot,
-                    target_python=target_python,
-                    native_support_function_roots=native_support_function_roots,
-                )
-    return (
-        tree if retain_tree else None,
-        imports,
-        func_defaults,
-        func_kinds,
-        source if retain_source else None,
-        False,
-        path_stat,
-    )
-
-
 def _normalize_backend_ir_functions(
     functions: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -1283,8 +829,7 @@ def _module_lowering_context_payload(
     known_modules: Collection[str],
     direct_call_modules: Collection[str] | None = None,
     stdlib_allowlist: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
@@ -1314,8 +859,7 @@ def _module_lowering_context_payload(
             module_deps=module_deps,
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
-            known_func_defaults=known_func_defaults,
-            known_func_kinds=known_func_kinds,
+            module_functions=module_functions,
             native_callable_exports=native_callable_exports,
             native_python_exports=native_python_exports,
             native_support_function_roots_by_module=(
@@ -1331,8 +875,7 @@ def _module_lowering_context_payload(
     direct_call_modules_sorted = scoped_inputs.direct_call_modules
     if stdlib_allowlist_sorted is None:
         stdlib_allowlist_sorted = tuple(sorted(stdlib_allowlist))
-    scoped_known_func_defaults = scoped_inputs.known_func_defaults
-    scoped_known_func_kinds = scoped_inputs.known_func_kinds
+    scoped_module_functions = scoped_inputs.module_functions
     scoped_native_callable_exports = scoped_inputs.native_callable_exports
     scoped_native_python_exports = scoped_inputs.native_python_exports
     if scoped_known_classes is None:
@@ -1349,7 +892,7 @@ def _module_lowering_context_payload(
     return {
         # The context owns the captured bytes, not a later file stat/hash.
         # Inline text and raw path bytes are distinct source generations.
-        "version": 9,
+        "version": 10,
         "module_name": module_name,
         "logical_source_path": logical_source_path,
         "is_package": is_package,
@@ -1376,8 +919,7 @@ def _module_lowering_context_payload(
         # values stay in generator side tables, never in this payload.
         "known_classes": scoped_known_classes,
         "stdlib_allowlist": stdlib_allowlist_sorted,
-        "known_func_defaults": scoped_known_func_defaults,
-        "known_func_kinds": scoped_known_func_kinds,
+        "module_functions": scoped_module_functions,
         "native_callable_exports": scoped_native_callable_exports,
         "native_python_exports": scoped_native_python_exports,
         "body_selection": scoped_inputs.body_selection.payload(),
@@ -1476,6 +1018,9 @@ class _LoweringCacheDisposition(StrEnum):
     BODIES = "bodies"
 
 
+_MODULE_DECLARATION_ENCODER = msgspec.json.Encoder(order="deterministic")
+
+
 def _module_lowering_context(payload: dict[str, Any]) -> _ModuleLoweringContext | None:
     try:
         body_selection = (
@@ -1488,7 +1033,14 @@ def _module_lowering_context(payload: dict[str, Any]) -> _ModuleLoweringContext 
                 payload, known_classes=_known_classes_digest(payload["known_classes"])
             )
         facts = tuple(
-            (name, hashlib.sha256(_canonical_json_bytes(payload[name])).hexdigest())
+            (
+                name,
+                hashlib.sha256(
+                    _MODULE_DECLARATION_ENCODER.encode(payload[name])
+                    if name == "module_functions"
+                    else _canonical_json_bytes(payload[name])
+                ).hexdigest(),
+            )
             for name in sorted(payload)
         )
         digest = hashlib.sha256(
@@ -1569,8 +1121,7 @@ def _module_lowering_context_digest_for_module(
     known_modules: Collection[str],
     direct_call_modules: Collection[str] | None = None,
     stdlib_allowlist: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
@@ -1608,8 +1159,7 @@ def _module_lowering_context_digest_for_module(
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
         stdlib_allowlist=stdlib_allowlist,
-        known_func_defaults=known_func_defaults,
-        known_func_kinds=known_func_kinds,
+        module_functions=module_functions,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
         native_support_function_roots_by_module=(
@@ -1920,8 +1470,7 @@ def _load_cached_module_lowering_result(
     known_modules: Collection[str],
     direct_call_modules: Collection[str] | None = None,
     stdlib_allowlist: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
@@ -1962,8 +1511,7 @@ def _load_cached_module_lowering_result(
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
             stdlib_allowlist=stdlib_allowlist,
-            known_func_defaults=known_func_defaults,
-            known_func_kinds=known_func_kinds,
+            module_functions=module_functions,
             native_callable_exports=native_callable_exports,
             native_python_exports=native_python_exports,
             native_support_function_roots_by_module=(
@@ -2035,8 +1583,7 @@ def _module_worker_payload(
     direct_call_modules: Collection[str] | None = None,
     known_classes_snapshot: dict[ClassId, ClassModel],
     stdlib_allowlist_sorted: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
@@ -2064,8 +1611,7 @@ def _module_worker_payload(
             module_deps=module_deps,
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
-            known_func_defaults=known_func_defaults,
-            known_func_kinds=known_func_kinds,
+            module_functions=module_functions,
             native_callable_exports=native_callable_exports,
             native_python_exports=native_python_exports,
             native_support_function_roots_by_module=(
@@ -2107,8 +1653,7 @@ def _module_worker_payload(
         "direct_call_modules": scoped_inputs.direct_call_modules_payload,
         "known_classes": scoped_known_classes,
         "stdlib_allowlist": stdlib_allowlist_payload,
-        "known_func_defaults": scoped_inputs.known_func_defaults,
-        "known_func_kinds": scoped_inputs.known_func_kinds,
+        "module_functions": scoped_inputs.module_functions,
         "native_callable_exports": scoped_inputs.native_callable_exports_payload,
         "native_python_exports": scoped_inputs.native_python_exports_payload,
         "body_selection": scoped_inputs.body_selection.payload(),

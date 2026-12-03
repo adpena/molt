@@ -1580,13 +1580,13 @@ pub(crate) fn molt_function_init_metadata_packed_attached_body(
     })
 }
 
-pub(crate) fn molt_class_code_compiled_attached_body(
+pub(crate) fn molt_namespace_code_compiled_attached_body(
     py: &PyToken<'_>,
     code_id: u64,
     declaration: u64,
     locations: u64,
 ) -> u64 {
-    compiled_declaration::class_code(py, code_id, declaration, locations)
+    compiled_declaration::namespace_code(py, code_id, declaration, locations)
 }
 
 #[allow(clippy::too_many_arguments, reason = "compiler/runtime call ABI")]

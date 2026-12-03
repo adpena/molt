@@ -5,9 +5,6 @@ from __future__ import annotations
 from molt.compiler_analysis.python_imports import is_compiler_intrinsics_module
 
 import ast
-from typing import (
-    Any,
-)
 
 from molt.frontend._types import (
     MoltOp,
@@ -22,7 +19,7 @@ from molt.frontend.lowering.runtime_references import (
 )
 from molt.frontend.sema import parse_stateful_function_type_hint
 from molt.compiler_analysis.python_function_kind import (
-    FunctionKind,
+    STATEFUL_FUNCTION_KINDS,
     normalize_function_kind,
 )
 from molt.frontend._mixin_base import GeneratorMixinBase
@@ -36,19 +33,6 @@ class CallModuleDispatchMixin(GeneratorMixinBase):
         if module_name == "molt.stdlib" or module_name.startswith("molt.stdlib."):
             return False
         return module_name == "molt" or module_name.startswith("molt.")
-
-    @staticmethod
-    def _known_module_func_kind(info: dict[str, Any] | None) -> FunctionKind | None:
-        if info is None:
-            return None
-        kind = normalize_function_kind(info.get("kind"))
-        if kind in {
-            FunctionKind.ASYNC,
-            FunctionKind.ASYNC_GENERATOR,
-            FunctionKind.GENERATOR,
-        }:
-            return kind
-        return None
 
     def _emit_call_bind_for_known_module_func(
         self,
@@ -145,26 +129,19 @@ class CallModuleDispatchMixin(GeneratorMixinBase):
         *,
         needs_bind: bool,
     ) -> MoltValue | None:
-        info = self._lookup_func_defaults(target_module, func_id)
-        kind = self._known_module_func_kind(info)
-        if kind is None:
-            raw_kind = self._lookup_func_kind(target_module, func_id)
-            if raw_kind in {
-                FunctionKind.ASYNC,
-                FunctionKind.ASYNC_GENERATOR,
-                FunctionKind.GENERATOR,
-            }:
-                kind = raw_kind
-        if kind is None:
+        declaration = self._module_function_declaration(target_module, func_id)
+        if (
+            declaration is None
+            or normalize_function_kind(declaration.kind) not in STATEFUL_FUNCTION_KINDS
+        ):
             return None
-        decorated = info is not None and bool(info.get("has_decorators"))
         callee = self.visit(node.func)
         if callee is None:
             raise FrontendRejection(Diagnostic.CALL_TARGET, "Unsupported call target")
         return self._emit_stateful_callable_call(
             callee,
             node,
-            needs_bind=needs_bind or decorated,
+            needs_bind=needs_bind or declaration.decorated,
         )
 
     def _try_emit_imported_module_direct_or_task_call(

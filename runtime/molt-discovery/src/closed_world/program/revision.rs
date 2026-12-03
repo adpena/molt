@@ -256,7 +256,7 @@ mod tests {
 
     fn parse(text: &str) -> Tree {
         let parsed = parse_module(text, TargetMinor::Py315).unwrap();
-        lower::lower_module(parsed.parsed.syntax(), text)
+        lower::lower_module(parsed.parsed.syntax(), text, parsed.target)
     }
 
     #[test]

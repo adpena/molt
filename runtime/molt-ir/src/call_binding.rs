@@ -42,6 +42,11 @@ pub struct PythonSignature {
 }
 
 impl PythonSignature {
+    /// A full-arity positional call fits the physical entry without binding.
+    pub fn direct_shape(&self) -> bool {
+        !self.var_positional && !self.var_keyword && self.keyword_only.is_empty()
+    }
+
     /// The compiled entry's Python parameters (closure excluded).
     pub fn parameter_count(&self) -> usize {
         self.positional.len()

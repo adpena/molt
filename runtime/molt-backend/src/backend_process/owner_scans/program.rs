@@ -252,17 +252,18 @@ impl OwnerSession {
                     .is_some_and(|a| a.revision == request.revision)
             })
         {
+            let initializers = self.publish_initializers(
+                target,
+                request.target_sys_platform.as_deref(),
+                request.initializers.as_ref(),
+            )?;
             let (projection_hits, layout_hits) = self.program.projections.apply(request);
             return Ok(wire::ProgramRevisionResponse {
                 revision: request.revision,
                 projection_hits,
                 layout_hits,
                 splices: splices::admit(request, target),
-                initializers: self.publish_initializers(
-                    target,
-                    request.target_sys_platform.as_deref(),
-                    request.initializers.as_ref(),
-                )?,
+                initializers,
                 entries: request
                     .entries
                     .iter()
@@ -327,7 +328,12 @@ impl OwnerSession {
             };
             solved.push((entry.name.clone(), answer, rows));
         }
-        // Source and selected results advance together after all roots solve.
+        let initializers = self.publish_initializers(
+            target,
+            request.target_sys_platform.as_deref(),
+            request.initializers.as_ref(),
+        )?;
+        // Publish the revision only after every root and initializer is ready.
         self.program.sources = sources;
         self.program.revision = Some(request.revision);
         self.program.target = Some(policy);
@@ -361,11 +367,7 @@ impl OwnerSession {
             projection_hits,
             layout_hits,
             splices: splices::admit(request, target),
-            initializers: self.publish_initializers(
-                target,
-                request.target_sys_platform.as_deref(),
-                request.initializers.as_ref(),
-            )?,
+            initializers,
             entries: request
                 .entries
                 .iter()

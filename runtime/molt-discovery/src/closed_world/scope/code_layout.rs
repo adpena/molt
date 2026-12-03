@@ -5,12 +5,17 @@ use indexmap::IndexSet;
 
 use super::{ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::lexical::AnnotationExecution;
+use crate::symtable::ClassCells;
 use crate::{Node, NodeId, TargetMinor, Tree};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct CodeNameLayout<'a> {
     pub variables: Vec<&'a str>,
     pub names: Vec<&'a str>,
+    pub freevars: Vec<&'a str>,
+    pub class_cells: ClassCells,
+    pub setup_annotations: bool,
+    pub shared_annotation_state: bool,
 }
 
 impl ScopeTree {
@@ -19,6 +24,8 @@ impl ScopeTree {
         tree: &'a Tree,
         owner: ScopeId,
         target: TargetMinor,
+        class_cells: ClassCells,
+        freevars: &'a [Box<str>],
     ) -> Option<CodeNameLayout<'a>> {
         let scope = self.scope(owner);
         let (namespace, body, parameters) = match (scope.kind, tree.node(scope.node)) {
@@ -38,13 +45,28 @@ impl ScopeTree {
             scopes: self,
             owner,
             namespace,
+            freevars,
             inlined: Vec::new(),
             variables: parameters.iter().map(Box::as_ref).collect(),
             names: IndexSet::new(),
             namespace_annotations: false,
+            setup_annotations: false,
             deferred_annotation: false,
         };
-        if scope.kind == ScopeKind::Module
+        let class_scope = scope.kind == ScopeKind::Class;
+        if class_scope {
+            layout
+                .names
+                .extend(["__name__", "__module__", "__qualname__"]);
+            if target.minor() >= 13 {
+                layout.names.insert("__firstlineno__");
+            }
+            if matches!(tree.node(scope.node), Node::ClassDef { type_params, .. } if !type_params.is_empty())
+            {
+                layout.names.insert("__type_params__");
+            }
+        }
+        if namespace
             && body
                 .first()
                 .is_some_and(|&first| tree.statement_docstring(first).is_some())
@@ -52,16 +74,37 @@ impl ScopeTree {
             layout.names.insert("__doc__");
         }
         layout.visit_all(body);
-        if target.minor() >= 14 && layout.namespace_annotations {
+        let shared_annotation_state =
+            scope.kind == ScopeKind::Module && target.minor() >= 14 && layout.namespace_annotations;
+        if shared_annotation_state {
             layout.names.shift_remove("__conditional_annotations__");
             layout.names.shift_insert(0, "__conditional_annotations__");
         }
         if layout.deferred_annotation {
-            layout.names.insert("__annotate__");
+            layout.names.insert(if class_scope {
+                "__annotate_func__"
+            } else {
+                "__annotate__"
+            });
+        }
+        if class_scope {
+            if target.minor() >= 13 {
+                layout.names.insert("__static_attributes__");
+            }
+            if class_cells.namespace {
+                layout.names.insert("__classdictcell__");
+            }
+            if class_cells.class {
+                layout.names.insert("__classcell__");
+            }
         }
         Some(CodeNameLayout {
             variables: layout.variables.into_iter().collect(),
             names: layout.names.into_iter().collect(),
+            class_cells,
+            freevars: freevars.iter().map(Box::as_ref).collect(),
+            setup_annotations: layout.setup_annotations,
+            shared_annotation_state,
         })
     }
 }
@@ -71,10 +114,12 @@ struct Layout<'a> {
     scopes: &'a ScopeTree,
     owner: ScopeId,
     namespace: bool,
+    freevars: &'a [Box<str>],
     inlined: Vec<&'a [Box<str>]>,
     variables: IndexSet<&'a str>,
     names: IndexSet<&'a str>,
     namespace_annotations: bool,
+    setup_annotations: bool,
     deferred_annotation: bool,
 }
 
@@ -86,7 +131,11 @@ impl<'a> Layout<'a> {
             .any(|locals| locals.iter().any(|local| local.as_ref() == name))
         {
             self.variables.insert(name);
-        } else {
+        } else if self
+            .freevars
+            .binary_search_by(|free| free.as_ref().cmp(name))
+            .is_err()
+        {
             match self.scopes.storage(self.owner, name) {
                 Storage::Fast => {
                     self.variables.insert(name);
@@ -153,6 +202,7 @@ impl<'a> Layout<'a> {
                         if scopes.annotation_execution == AnnotationExecution::Deferred {
                             self.deferred_annotation = true;
                         } else {
+                            self.setup_annotations = true;
                             self.names.insert("__annotations__");
                         }
                     }

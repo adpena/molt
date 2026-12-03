@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
+
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWrites
 from molt.cli.module_graph_cache import _decode_namespace_premise_cache_identity
@@ -128,10 +130,7 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
     direct_call_modules = set(cast(list[str], payload["direct_call_modules"]))
     known_classes = _known_classes_from_payload(payload["known_classes"])
     stdlib_allowlist = set(cast(list[str], payload["stdlib_allowlist"]))
-    known_func_defaults = cast(
-        dict[str, dict[str, dict[str, Any]]], payload["known_func_defaults"]
-    )
-    known_func_kinds = cast(dict[str, dict[str, str]], payload["known_func_kinds"])
+    module_functions = cast(ModuleFunctionIndex, payload["module_functions"])
     native_callable_exports = cast(
         dict[str, dict[str, Any]], payload.get("native_callable_exports", {})
     )
@@ -204,8 +203,7 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
         direct_call_modules=direct_call_modules,
         known_classes=known_classes,
         stdlib_allowlist=stdlib_allowlist,
-        known_func_defaults=known_func_defaults,
-        known_func_kinds=known_func_kinds,
+        module_functions=module_functions,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
         module_body_selection=body_selection,
@@ -374,8 +372,7 @@ def _module_frontend_generator(
         direct_call_modules=set(scoped_inputs.direct_call_modules_set),
         known_classes=scoped_known_classes,
         stdlib_allowlist=set(stdlib_allowlist),
-        known_func_defaults=scoped_inputs.known_func_defaults,
-        known_func_kinds=scoped_inputs.known_func_kinds,
+        module_functions=scoped_inputs.module_functions,
         native_callable_exports=scoped_inputs.native_callable_exports,
         native_python_exports=set(scoped_inputs.native_python_exports_set),
         module_body_selection=scoped_inputs.body_selection,
@@ -442,8 +439,7 @@ def _lower_module_serial_with_context(
         module_deps=lowering_context.module_deps,
         known_modules=lowering_context.known_modules,
         direct_call_modules=lowering_context.direct_call_modules,
-        known_func_defaults=lowering_context.known_func_defaults,
-        known_func_kinds=lowering_context.known_func_kinds,
+        module_functions=lowering_context.module_functions,
         native_callable_exports=lowering_context.native_callable_exports,
         native_python_exports=lowering_context.native_python_exports,
         type_facts=lowering_context.type_facts,
@@ -491,8 +487,7 @@ def _lower_module_serial_with_context(
             known_modules=lowering_context.known_modules,
             direct_call_modules=lowering_context.direct_call_modules,
             stdlib_allowlist=lowering_context.stdlib_allowlist,
-            known_func_defaults=lowering_context.known_func_defaults,
-            known_func_kinds=lowering_context.known_func_kinds,
+            module_functions=lowering_context.module_functions,
             native_callable_exports=lowering_context.native_callable_exports,
             native_python_exports=lowering_context.native_python_exports,
             module_deps=lowering_context.module_deps,
@@ -707,8 +702,7 @@ def _prepare_frontend_parallel_batch(
     known_modules: Collection[str],
     direct_call_modules: Collection[str] | None = None,
     stdlib_allowlist: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] = (),
     module_deps: dict[str, set[str]],
@@ -757,8 +751,7 @@ def _prepare_frontend_parallel_batch(
             module_deps=module_deps,
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
-            known_func_defaults=known_func_defaults,
-            known_func_kinds=known_func_kinds,
+            module_functions=module_functions,
             native_callable_exports=native_callable_exports,
             native_python_exports=native_python_exports,
             type_facts=type_facts,
@@ -797,8 +790,7 @@ def _prepare_frontend_parallel_batch(
                 known_modules=known_modules,
                 direct_call_modules=direct_call_modules,
                 stdlib_allowlist=stdlib_allowlist,
-                known_func_defaults=known_func_defaults,
-                known_func_kinds=known_func_kinds,
+                module_functions=module_functions,
                 native_callable_exports=native_callable_exports,
                 native_python_exports=native_python_exports,
                 module_deps=module_deps,
@@ -838,8 +830,7 @@ def _prepare_frontend_parallel_batch(
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
             stdlib_allowlist=stdlib_allowlist,
-            known_func_defaults=known_func_defaults,
-            known_func_kinds=known_func_kinds,
+            module_functions=module_functions,
             native_callable_exports=native_callable_exports,
             native_python_exports=native_python_exports,
             module_deps=module_deps,
@@ -885,8 +876,7 @@ def _prepare_frontend_parallel_batch(
                     known_classes_snapshot=known_classes_snapshot,
                     stdlib_allowlist_sorted=stdlib_allowlist_sorted,
                     stdlib_allowlist_payload=stdlib_allowlist_payload,
-                    known_func_defaults=known_func_defaults,
-                    known_func_kinds=known_func_kinds,
+                    module_functions=module_functions,
                     native_callable_exports=native_callable_exports,
                     native_python_exports=native_python_exports,
                     module_deps=module_deps,

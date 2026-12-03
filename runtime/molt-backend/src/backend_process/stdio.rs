@@ -76,7 +76,16 @@ impl StdioSession {
         &mut self,
         request: &super::protocol::schema_generated::LinkPrepareRequest,
     ) -> Result<super::protocol::schema_generated::LinkPrepareResponse, String> {
-        let (document, input) = super::read_captured_msgpack(Some(&request.ir_path))
+        let (document, input) =
+            super::read_captured_mixed_msgpack(Some(&request.ir_path), |lease| {
+                self.owners.take_initializers(
+                    lease
+                        .digests()
+                        .iter()
+                        .copied()
+                        .filter(|digest| !lease.ships(digest)),
+                )
+            })
             .map_err(|error| error.to_string())?;
         self.prepared.prepare(request, Box::new(document), input)
     }

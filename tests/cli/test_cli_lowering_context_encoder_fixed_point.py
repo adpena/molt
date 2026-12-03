@@ -79,7 +79,7 @@ def _round_trip(value: object) -> object:
 _NODE = ast.parse("optionalRelease + 1", mode="eval").body
 
 # Every value type ``_json_ir_default`` can emit, plus nestings that occur in
-# real context payloads (known_func_defaults, known_classes, type_facts).
+# real context payloads (known_classes, type_facts).
 _FIXED_POINT_CASES: dict[str, object] = {
     "complex": complex(1.5, -2.0),
     "ellipsis": ...,
@@ -98,7 +98,7 @@ _FIXED_POINT_CASES: dict[str, object] = {
     ),
     "tuple_of_ast": (_NODE, "s"),
     "set_in_tuple": (frozenset({1, 2}), 3),
-    "func_defaults_shape": {
+    "nested_metadata": {
         "f": {"a": (1, 2), "b": frozenset({1, 2}), "c": b"xy", "d": 3 + 4j, "e": ...}
     },
     "known_classes_shape": {
@@ -173,7 +173,7 @@ def test_context_digest_is_provenance_invariant_over_full_payload() -> None:
     payload = {
         "module_name": "pkg.mod",
         "known_classes": _FIXED_POINT_CASES["known_classes_shape"],
-        "known_func_defaults": _FIXED_POINT_CASES["func_defaults_shape"],
+        "constant_metadata": _FIXED_POINT_CASES["nested_metadata"],
         "type_facts": {"modules": {"pkg.mod": (1, 2, 3)}},
         "native_python_exports": frozenset({"a", "b"}),
     }

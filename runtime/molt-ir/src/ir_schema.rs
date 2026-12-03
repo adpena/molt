@@ -201,7 +201,7 @@ pub fn validate_op_shape(
         crate::OpKind::Call
             | crate::OpKind::CallInternal
             | crate::OpKind::CodeSlotSet
-            | crate::OpKind::ClassCodeCompiled
+            | crate::OpKind::NamespaceCodeCompiled
             | crate::OpKind::FunctionInitCompiled
             | crate::OpKind::ModuleSlot
     ) && value.is_some()
@@ -249,7 +249,7 @@ pub fn validate_program_slot_symbol(
     if matches!(
         kind,
         crate::OpKind::CodeSlotSet
-            | crate::OpKind::ClassCodeCompiled
+            | crate::OpKind::NamespaceCodeCompiled
             | crate::OpKind::FunctionInitCompiled
             | crate::OpKind::TraceEnterSlot
     ) && symbol.is_none_or(str::is_empty)

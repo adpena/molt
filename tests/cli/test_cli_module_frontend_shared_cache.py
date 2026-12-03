@@ -11,30 +11,21 @@ from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 
 import os
 import ast
-import time
 import sqlite3
 import json
 from pathlib import Path
-from typing import Literal
 
 import pytest
 
 from molt.cli import module_cache as MC
-from molt.cli.frontend_record_files import (
-    FrontendRecordFiles,
-    FrontendRecordKind,
-    frontend_record_files,
-)
 from molt.frontend import SimpleTIRGenerator
 from molt.cli.source_record_store import (
     SourceRecord,
     SourceRecordStore,
     shared_source_records,
 )
-from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from tests.source_record_test_support import source_records, replace_source_record
-from molt.cli.module_source import PythonSourceSnapshot, _ModuleSourceLease
-from molt.cli.module_resolution import _ModuleResolutionCache
+from molt.cli.module_source import _ModuleSourceLease
 
 
 # --------------------------------------------------------------------------
@@ -101,196 +92,6 @@ def _age_record(kind, key) -> SourceRecord:
 # --------------------------------------------------------------------------
 # Shared-slot identity: session-independent, and separating build identities.
 # --------------------------------------------------------------------------
-
-
-def test_analysis_record_key_is_session_independent(tmp_path, monkeypatch):
-    path = _write_module(tmp_path, "m", "def f(a, b=1):\n    return a\n")
-    options = dict(
-        module_name="m",
-        is_package=False,
-        import_scan_mode="module_init",
-        target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-    )
-    _use_session(monkeypatch, "alpha")
-    alpha = MC._module_analysis_record_key(
-        MC._module_analysis_record_identity(
-            MC.PythonSourceSnapshot.capture(path), **options
-        )
-    )
-    _use_session(monkeypatch, "beta")
-    assert (
-        MC._module_analysis_record_key(
-            MC._module_analysis_record_identity(
-                MC.PythonSourceSnapshot.capture(path), **options
-            )
-        )
-        == alpha
-    )
-
-
-def test_analysis_reuses_undo_and_relocation_from_one_admitted_snapshot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = "def f(value=11): return value\nasync def g(): return 29\n"
-    path = _write_module(tmp_path, "app", source)
-    collected: list[str] = []
-    collect_defaults = MC._collect_func_defaults
-
-    def collect(tree: ast.AST) -> dict[str, dict[str, object]]:
-        collected.append(ast.dump(tree))
-        return collect_defaults(tree)
-
-    monkeypatch.setattr(MC, "_collect_func_defaults", collect)
-
-    def analyze(path: Path) -> tuple[object, ...]:
-        snapshot = PythonSourceSnapshot.capture(path)
-        capture = PythonSourceSnapshot.capture
-
-        def capture_other(source_path: Path) -> PythonSourceSnapshot:
-            if source_path.resolve() == path.resolve():
-                pytest.fail("recaptured admitted source")
-            return capture(source_path)
-
-        with monkeypatch.context() as admitted:
-            admitted.setattr(
-                PythonSourceSnapshot,
-                "capture",
-                staticmethod(capture_other),
-            )
-            return MC._load_module_analysis(
-                path,
-                module_name="app",
-                is_package=False,
-                import_scan_mode="full",
-                namespace_premise=None,
-                source=None,
-                source_snapshot=snapshot,
-                logical_source_path=str(path),
-                resolution_cache=_ModuleResolutionCache(),
-                project_root=path.parent,
-                roots=(path.parent,),
-                stdlib_root=path.parent / "stdlib",
-                stdlib_allowlist=set(),
-                retain_source=False,
-                retain_tree=False,
-            )
-
-    first = analyze(path)
-    assert first[2]["f"]["defaults"] == [{"const": True, "value": 11}]
-    assert first[3] == {"f": "sync", "g": "async"}
-    path.write_text(source.replace("11", "17"), encoding="utf-8")
-    changed = analyze(path)
-    assert changed[2]["f"]["defaults"] == [{"const": True, "value": 17}]
-    assert len(collected) == 2, "changed bytes require fresh analysis"
-    path.write_text(source, encoding="utf-8")
-    assert analyze(path)[2:4] == first[2:4]
-    assert len(collected) == 2, "undo must reuse the existing A summary"
-    relocated = tmp_path / "relocated"
-    relocated.mkdir()
-    moved = _write_module(relocated, "app", source)
-    os.utime(moved, (1_000_000_000, 1_000_000_000))
-    assert analyze(moved)[2:4] == first[2:4]
-    assert len(collected) == 2, "relocation must reuse the existing summary"
-    snapshot = PythonSourceSnapshot.capture(moved)
-    key = MC._module_analysis_record_key(
-        MC._module_analysis_record_identity(
-            snapshot,
-            module_name="app",
-            is_package=False,
-            import_scan_mode="full",
-            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        )
-    )
-    record = frontend_record_files().get(
-        "module-analysis", key, max_bytes=MC.SOURCE_ANALYSIS_CACHE_MAX_BYTES
-    )
-    assert record is not None
-    published = record.payload
-    assert "mtime_ns" not in json.loads(published)
-    MC._write_persisted_module_analysis(
-        moved,
-        module_name="app",
-        is_package=False,
-        import_scan_mode="full",
-        func_defaults=first[2],
-        func_kinds=first[3],
-        snapshot=snapshot,
-    )
-    rewritten = frontend_record_files().get(
-        "module-analysis", key, max_bytes=MC.SOURCE_ANALYSIS_CACHE_MAX_BYTES
-    )
-    assert rewritten is not None and rewritten.payload == published
-    moved.unlink()
-    assert (
-        MC._read_persisted_module_analysis(
-            moved,
-            module_name="app",
-            is_package=False,
-            import_scan_mode="full",
-        )
-        is None
-    )
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("parser", ["other", "parser"]),
-        ("module_name", "other"),
-        ("is_package", 0),
-        ("target_python", "other"),
-        ("body_selection", {"kind": "native_support", "roots": ["f"]}),
-        ("compiler_fingerprint", "other"),
-        ("source_sha256", "00" * 32),
-    ],
-)
-def test_analysis_payload_admits_exact_request_identity(
-    tmp_path: Path,
-    field: Literal[
-        "parser",
-        "module_name",
-        "is_package",
-        "target_python",
-        "body_selection",
-        "compiler_fingerprint",
-        "source_sha256",
-    ],
-    value: object,
-) -> None:
-    path = _write_module(tmp_path, "m", "def f(value=11): return value\n")
-    snapshot = PythonSourceSnapshot.capture(path)
-    MC._write_persisted_module_analysis(
-        path,
-        module_name="m",
-        is_package=False,
-        import_scan_mode="full",
-        func_defaults=MC._collect_func_defaults(ast.parse(snapshot.text)),
-        func_kinds={"f": "sync"},
-        snapshot=snapshot,
-    )
-    key = MC._module_analysis_record_key(
-        MC._module_analysis_record_identity(
-            snapshot,
-            module_name="m",
-            is_package=False,
-            import_scan_mode="full",
-            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        )
-    )
-    payload = source_records("module-analysis")[key]
-    assert payload is not None
-    payload[field] = value
-    replace_source_record("module-analysis", key, payload)
-    assert (
-        MC._read_persisted_module_analysis(
-            path,
-            module_name="m",
-            is_package=False,
-            import_scan_mode="full",
-            snapshot=snapshot,
-        )
-        is None
-    )
 
 
 def test_lowering_records_separate_context_digests(tmp_path):
@@ -383,65 +184,6 @@ def test_lowering_writer_refuses_missing_producer_selection(tmp_path):
 # --------------------------------------------------------------------------
 # Reuse (teeth): session B reads session A's admitted row -> no re-run.
 # --------------------------------------------------------------------------
-
-
-def test_analysis_reuse_across_sessions_uses_same_row(tmp_path, monkeypatch):
-    path = _write_module(tmp_path, "m", "def f(a, b=2):\n    return a + b\n")
-    _use_session(monkeypatch, "A")
-    MC._write_persisted_module_analysis(
-        path,
-        module_name="m",
-        is_package=False,
-        import_scan_mode="module_init",
-        func_defaults={
-            "f": {
-                "kind": "sync",
-                "has_decorators": False,
-                "params": 2,
-                "defaults": [2],
-                "posonly": 0,
-                "kwonly": 0,
-            }
-        },
-        func_kinds={"f": "sync"},
-        snapshot=PythonSourceSnapshot.capture(path),
-    )
-    key = MC._module_analysis_record_key(
-        MC._module_analysis_record_identity(
-            MC.PythonSourceSnapshot.capture(path),
-            module_name="m",
-            is_package=False,
-            import_scan_mode="module_init",
-            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        )
-    )
-    # Module analyses are immutable record files (cache frontier step 2): a
-    # hit in another session reads the same blob, republishes nothing and
-    # renews the blob's mtime once it is an hour stale.
-    files = frontend_record_files()
-    assert files.save()
-    record = FrontendRecordFiles(files.cache_root).get(
-        "module-analysis", key, max_bytes=2**31
-    )
-    assert record is not None and record.path is not None
-    blob = record.path
-    payload = blob.read_bytes()
-    stale = time.time() - 2 * 3600
-    os.utime(blob, (stale, stale))
-    _use_session(monkeypatch, "B")
-    monkeypatch.setattr(
-        FrontendRecordFiles,
-        "put",
-        lambda *_a, **_k: pytest.fail("cache hit republished a record"),
-    )
-    result = MC._read_persisted_module_analysis(
-        path, module_name="m", is_package=False, import_scan_mode="module_init"
-    )
-    assert result is not None
-    defaults, kinds = result
-    assert kinds == {"f": "sync"} and defaults["f"]["defaults"] == [2]
-    assert blob.read_bytes() == payload
-    assert blob.stat().st_mtime > stale + 3600
 
 
 def test_lowered_body_reports_the_changed_input_before_decoding(
@@ -708,8 +450,7 @@ _LOWERING_CTX = dict(
     enable_phi=True,
     known_modules=("m",),
     stdlib_allowlist=(),
-    known_func_defaults={},
-    known_func_kinds={},
+    module_functions={},
     module_deps={"m": set()},
     module_chunking=False,
     module_chunk_max_ops=0,
@@ -719,7 +460,6 @@ _LOWERING_CTX = dict(
 
 @pytest.mark.parametrize("stdlib", [False, True])
 def test_lowering_product_restores_metadata(tmp_path: Path, stdlib: bool) -> None:
-    import ast
     from molt.cli.frontend_worker import _module_frontend_payload
     from molt.logical_source_paths import toolchain_logical_path
 
@@ -992,47 +732,6 @@ def test_mtime_only_change_still_reuses_lowering_from_shared(
     # An admitted row hit does not republish despite the new source mtime.
 
 
-def test_mtime_only_change_still_reuses_analysis_from_shared(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The analysis cache must also reuse a byte-identical, mtime-reset module."""
-    project_root = tmp_path / "proj"
-    project_root.mkdir()
-    path = _write_module(project_root, "m", "def f(a, b=2):\n    return a + b\n")
-
-    _use_session(monkeypatch, "A")
-    MC._write_persisted_module_analysis(
-        path,
-        module_name="m",
-        is_package=False,
-        import_scan_mode="module_init",
-        func_defaults={
-            "f": {
-                "kind": "sync",
-                "has_decorators": False,
-                "params": 2,
-                "defaults": [2],
-                "posonly": 0,
-                "kwonly": 0,
-            }
-        },
-        func_kinds={"f": "sync"},
-        snapshot=PythonSourceSnapshot.capture(path),
-    )
-
-    _use_session(monkeypatch, "B")
-    _bump_mtime(path)
-    result = MC._read_persisted_module_analysis(
-        path,
-        module_name="m",
-        is_package=False,
-        import_scan_mode="module_init",
-    )
-    assert result is not None
-    _, kinds = result
-    assert kinds == {"f": "sync"}
-
-
 def test_same_size_different_content_is_not_reused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1162,50 +861,6 @@ def test_changed_source_content_is_not_reused_from_shared(
     assert reused is None
 
 
-def test_changed_tooling_fingerprint_is_not_reused_from_shared(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project_root = tmp_path / "proj"
-    project_root.mkdir()
-    path = _write_module(project_root, "m", "def f(a, b=1):\n    return a\n")
-
-    _use_session(monkeypatch, "A")
-    MC._write_persisted_module_analysis(
-        path,
-        module_name="m",
-        is_package=False,
-        import_scan_mode="module_init",
-        func_defaults={
-            "f": {
-                "kind": "sync",
-                "has_decorators": False,
-                "params": 2,
-                "defaults": [1],
-                "posonly": 0,
-                "kwonly": 0,
-            }
-        },
-        func_kinds={"f": "sync"},
-        snapshot=PythonSourceSnapshot.capture(path),
-    )
-
-    # Session B with a DIFFERENT tooling fingerprint (a compiler/frontend change).
-    _use_session(monkeypatch, "B")
-    monkeypatch.setattr(
-        MC, "_frontend_semantic_tooling_fingerprint", lambda: "different-tooling-fp"
-    )
-
-    # The shared slot for the NEW fingerprint identity must be a different slot,
-    # and no entry exists there -> cold miss (no cross-identity reuse).
-    result = MC._read_persisted_module_analysis(
-        path,
-        module_name="m",
-        is_package=False,
-        import_scan_mode="module_init",
-    )
-    assert result is None
-
-
 def test_changed_target_python_is_not_reused_from_shared(tmp_path, monkeypatch):
     from molt.target_python import TargetPythonVersion
 
@@ -1262,29 +917,12 @@ def test_module_cache_publishes_once_without_file_hydration(tmp_path, monkeypatc
     path = _write_module(tmp_path, "m", "pass\n")
     calls = []
     put = SourceRecordStore.put
-    put_file = FrontendRecordFiles.put
 
     def publish(store, kind, key, payload, *, generation):
         calls.append((kind, key))
         return put(store, kind, key, payload, generation=generation)
 
-    def publish_file(
-        files: FrontendRecordFiles, kind: FrontendRecordKind, key: str, payload: bytes
-    ) -> bool:
-        calls.append((kind, key))
-        return put_file(files, kind, key, payload)
-
     monkeypatch.setattr(SourceRecordStore, "put", publish)
-    monkeypatch.setattr(FrontendRecordFiles, "put", publish_file)
-    MC._write_persisted_module_analysis(
-        path,
-        module_name="m",
-        is_package=False,
-        import_scan_mode="full",
-        func_defaults={},
-        func_kinds={},
-        snapshot=PythonSourceSnapshot.capture(path),
-    )
     MC._write_persisted_module_lowering(
         path,
         module_name="m",
@@ -1296,11 +934,8 @@ def test_module_cache_publishes_once_without_file_hydration(tmp_path, monkeypatc
             "functions": [],
         },
     )
-    assert [kind for kind, _ in calls] == ["module-analysis", "module-lowering"]
+    assert [kind for kind, _ in calls] == ["module-lowering"]
     before = list(calls)
-    assert MC._read_persisted_module_analysis(
-        path, module_name="m", is_package=False, import_scan_mode="full"
-    ) == ({}, {})
     assert (
         MC._read_persisted_module_lowering(
             path,
@@ -1312,7 +947,6 @@ def test_module_cache_publishes_once_without_file_hydration(tmp_path, monkeypatc
         is not None
     )
     assert calls == before
-    assert not list(tmp_path.rglob("module_analysis"))
     assert not list(tmp_path.rglob("module_lowering"))
 
 
@@ -1478,7 +1112,6 @@ def test_refused_shared_lowering_does_not_refresh_recency(tmp_path, monkeypatch)
 def test_actual_frontend_sidecar_survives_cache_and_refuses_invalid_ownership(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str | None
 ) -> None:
-    import ast
     from copy import deepcopy
     from molt.frontend import SimpleTIRGenerator
 
@@ -1659,7 +1292,6 @@ def test_lowering_record_persists_and_restores_a_dataclass_projection(
 ):
     """HF-777: a module that defines a dataclass writes its lowering record on a
     cold build and reads the initializer projection back exactly on a warm one."""
-    import ast
 
     from molt.frontend import ClassId, SimpleTIRGenerator
 

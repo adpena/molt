@@ -833,7 +833,6 @@ macro_rules! attached_symbol {
     ("molt_class_apply_set_name") => { "molt_class_apply_set_name__molt_context_66fa900595616b00" };
     ("molt_class_body_builtins") => { "molt_class_body_builtins__molt_context_66fa900595616b00" };
     ("molt_class_builder_check") => { "molt_class_builder_check__molt_context_66fa900595616b00" };
-    ("molt_class_code_compiled") => { "molt_class_code_compiled__molt_context_66fa900595616b00" };
     ("molt_class_def_namespace") => { "molt_class_def_namespace__molt_context_66fa900595616b00" };
     ("molt_class_finish_statement") => { "molt_class_finish_statement__molt_context_66fa900595616b00" };
     ("molt_class_frame_enter") => { "molt_class_frame_enter__molt_context_66fa900595616b00" };
@@ -844,6 +843,7 @@ macro_rules! attached_symbol {
     ("molt_class_prepare_statement") => { "molt_class_prepare_statement__molt_context_66fa900595616b00" };
     ("molt_class_set_base") => { "molt_class_set_base__molt_context_66fa900595616b00" };
     ("molt_class_set_definition") => { "molt_class_set_definition__molt_context_66fa900595616b00" };
+    ("molt_class_verify_cell") => { "molt_class_verify_cell__molt_context_66fa900595616b00" };
     ("molt_classmethod_builtin") => { "molt_classmethod_builtin__molt_context_66fa900595616b00" };
     ("molt_classmethod_get") => { "molt_classmethod_get__molt_context_66fa900595616b00" };
     ("molt_classmethod_init") => { "molt_classmethod_init__molt_context_66fa900595616b00" };
@@ -2426,6 +2426,7 @@ macro_rules! attached_symbol {
     ("molt_multiprocessing_codec_dumps") => { "molt_multiprocessing_codec_dumps__molt_context_66fa900595616b00" };
     ("molt_multiprocessing_codec_loads") => { "molt_multiprocessing_codec_loads__molt_context_66fa900595616b00" };
     ("molt_namedtuple_validate_fields") => { "molt_namedtuple_validate_fields__molt_context_66fa900595616b00" };
+    ("molt_namespace_code_compiled") => { "molt_namespace_code_compiled__molt_context_66fa900595616b00" };
     ("molt_namespace_del") => { "molt_namespace_del__molt_context_66fa900595616b00" };
     ("molt_namespace_entry_get") => { "molt_namespace_entry_get__molt_context_66fa900595616b00" };
     ("molt_namespace_get") => { "molt_namespace_get__molt_context_66fa900595616b00" };

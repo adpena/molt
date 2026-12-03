@@ -10,7 +10,7 @@ functions can retain their encoded body through final assembly.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 import hashlib
 from typing import Any, Generic, TypeVar
@@ -36,9 +36,9 @@ class FunctionDigestSeed:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FunctionWireSeed(FunctionDigestSeed):
-    """A producer that owns the complete function can ship these exact bytes."""
+    """Exact wire bytes, or the same producer on demand when it holds the body."""
 
-    encoded: bytes
+    encoded: bytes | Callable[[], bytes]
 
 
 class _FunctionRecord(
@@ -79,6 +79,14 @@ _VIEW_DECODER = msgspec.msgpack.Decoder(LoweringRecord[msgspec.Raw])
 _RECORD_DECODER = msgspec.msgpack.Decoder(_PublishedRecord)
 _FIELDS_DECODER = msgspec.msgpack.Decoder(dict[str, msgspec.Raw])
 _BODY_DECODER = msgspec.msgpack.Decoder(dict[str, Any])
+
+
+def published_operations(encoded: bytes) -> msgspec.Raw:
+    """The original operations without opening their elements."""
+    ops = _FIELDS_DECODER.decode(encoded).get("ops")
+    if ops is None:
+        raise ValueError("published source function has no operations")
+    return ops
 
 
 def read_published_function(

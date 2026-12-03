@@ -1,16 +1,16 @@
 //! Complete source initializers for the ordinary module-body publisher.
 
 use super::{OwnerSession, wire};
-use crate::backend_process::syntax_facts::{
-    content_digest, is_sha256, text_key, write_record_bytes,
-};
+use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
     ImportHook, ModuleImportPolicy, ModuleInitializerInput, ModuleInvocation, NamedEntry,
     SourceOperationFacts, lower_module_initializer,
 };
 use molt_discovery::TargetMinor;
-use molt_discovery::module_names::literal_initializer;
-use molt_ir::addressed_program::FunctionDigest;
+use molt_discovery::module_names::InitializerShape;
+use molt_ir::addressed_program::{AddressedProgram, FunctionDigest};
+use molt_ir::call_binding::PythonSignature;
+use molt_ir::content_digest::bytes_to_lower_hex;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::validate_function_transport_execution;
 use molt_ir::tir::dominators::SimpleExecutionDominance;
@@ -18,6 +18,8 @@ use molt_ir::{FunctionIR, OpIR, OpKind};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+mod symbols;
 
 #[derive(Serialize)]
 struct InitializerStore<'a> {
@@ -33,11 +35,12 @@ struct InitializerStore<'a> {
 struct InitializerAssembly<'a> {
     module_object_index: usize,
     stores: Vec<InitializerStore<'a>>,
+    declarations: BTreeMap<&'a str, &'a PythonSignature>,
 }
 
 /// This destination consumes the initializer's original body, so these
 /// coordinates never name a different CFG or post-assembly body.
-fn literal_assembly<'a>(
+fn initializer_assembly<'a>(
     function: &'a FunctionIR,
     namespace: &str,
     dominance: &SimpleExecutionDominance,
@@ -58,6 +61,7 @@ fn literal_assembly<'a>(
     let mut assembly = InitializerAssembly {
         module_object_index,
         stores: Vec::new(),
+        declarations: BTreeMap::new(),
     };
     let mut facts = SourceOperationFacts::default();
     let mut definitions: HashMap<&str, &OpIR> = HashMap::default();
@@ -65,6 +69,15 @@ fn literal_assembly<'a>(
         facts.observe(index, op);
         if let Some(out) = op.out.as_deref() {
             definitions.insert(out, op);
+        }
+        if op.kind == OpKind::FuncNew
+            && let Some((symbol, signature)) = op
+                .s_value
+                .as_deref()
+                .zip(op.cold().python_signature.as_ref())
+            && assembly.declarations.insert(symbol, signature).is_some()
+        {
+            return Err(format!("initializer declares {symbol} multiple times"));
         }
         if op.kind == OpKind::ModuleSetAttr
             && let Some([receiver, name, value]) = op.args.as_deref()
@@ -74,7 +87,7 @@ fn literal_assembly<'a>(
                 .get(name.as_str())
                 .filter(|name| name.kind == OpKind::ConstStr)
                 .and_then(|name| name.s_value.as_deref())
-                .ok_or("literal initializer store lost its canonical name")?;
+                .ok_or("initializer store lost its canonical name")?;
             let unconditional = !normal_returns.is_empty()
                 && normal_returns
                     .iter()
@@ -92,6 +105,67 @@ fn literal_assembly<'a>(
     Ok((facts, assembly))
 }
 
+pub(super) struct HeldInitializer {
+    pub(super) program: AddressedProgram,
+    pub(super) authority: wire::ProgramInitializerReceipt,
+}
+
+fn publish_body(store: &Path, digest: FunctionDigest, bytes: &[u8]) -> Result<u64, String> {
+    let name = digest.to_string();
+    let path = store
+        .join("module-bodies")
+        .join(&name[..2])
+        .join(format!("{name}.msgpack"));
+    write_record_bytes(&path, bytes)
+        .map_err(|error| format!("initializer body publication: {error}"))?;
+    Ok(bytes.len() as u64)
+}
+
+/// Record the existing assembly projection over each admitted operation array.
+fn project_body(
+    function: &FunctionIR,
+    digest: FunctionDigest,
+    initializer: Option<(&str, &SimpleExecutionDominance)>,
+    header: Option<serde_json::Value>,
+) -> Result<wire::ProgramInitializerBody, String> {
+    let count = function.ops.len();
+    let encoded = if let Some((namespace, dominance)) = initializer {
+        let (facts, assembly) = initializer_assembly(function, namespace, dominance)?;
+        rmp_serde::to_vec_named(&(
+            (0_i64, count, facts.kinds, facts.string_operands, assembly),
+            header,
+        ))
+    } else {
+        let mut facts = SourceOperationFacts::default();
+        for (index, operation) in function.ops.iter().enumerate() {
+            facts.observe(index, operation);
+        }
+        rmp_serde::to_vec_named(&((0_i64, count, facts.kinds, facts.string_operands), header))
+    }
+    .map_err(|error| error.to_string())?;
+    Ok(wire::ProgramInitializerBody {
+        digest: digest.to_string(),
+        assembly: bytes_to_lower_hex(&encoded),
+        wire_size: None,
+    })
+}
+
+fn function_headers(
+    document: &mut molt_ir::ir::BackendIrDocument,
+) -> Result<Vec<serde_json::Value>, String> {
+    document
+        .ir
+        .functions
+        .iter_mut()
+        .map(|function| {
+            let ops = std::mem::take(&mut function.ops);
+            let header = serde_json::to_value(&*function);
+            function.ops = ops;
+            header.map_err(|error| error.to_string())
+        })
+        .collect()
+}
+
 impl OwnerSession {
     pub(super) fn publish_initializers(
         &mut self,
@@ -102,17 +176,29 @@ impl OwnerSession {
         let Some(request) = request else {
             return Ok(Vec::new());
         };
+        if request.hold_for_link && !cfg!(feature = "native-backend") {
+            return Err("this compiler cannot hold an initializer for linking".into());
+        }
         let store = Path::new(&request.store);
         if !store.is_absolute() {
             return Err("initializer store requires an absolute path".into());
         }
+        let materialize = if let Some(text) = request.materialize.as_deref() {
+            let digests = FunctionDigest::parse_concatenated_hex(text)?;
+            let [digest] = digests.as_slice() else {
+                return Err("materialization requires one exact body digest".into());
+            };
+            Some(*digest)
+        } else {
+            None
+        };
+        if materialize.is_some() && (request.hold_for_link || request.modules.len() != 1) {
+            return Err("materialization requires one initializer source and no link hold".into());
+        }
         let mut names = BTreeSet::new();
         let mut results = Vec::with_capacity(request.modules.len());
+        let mut candidates = Vec::new();
         let fixed_rows = BTreeMap::new();
-        let imports = ModuleImportPolicy {
-            fixed_rows: &fixed_rows,
-            hook: ImportHook::Canonical,
-        };
         for row in &request.modules {
             let module = &row.context;
             let input = &row.source;
@@ -133,7 +219,31 @@ impl OwnerSession {
             else {
                 return Err(format!("initializer source changed: {}", module.module));
             };
-            if !literal_initializer(revision.source.tree()) {
+            let shape = revision.source.initializer_shape();
+            if shape == InitializerShape::Unsupported {
+                continue;
+            }
+            let authority = wire::ProgramInitializerReceipt {
+                source_key: input.key.clone(),
+                context: module.clone(),
+                target_minor: target.minor(),
+                target_sys_platform: platform.map(str::to_owned),
+            };
+            if let Some(digest) = materialize
+                && let Some(held) = self.held_initializers.get(&module.module)
+                && held.authority == authority
+                && held.program.ships(&digest)
+            {
+                let bytes = held.program.encode_compiler_body(&digest)?;
+                results.push(wire::ProgramInitializerResult {
+                    publication: authority,
+                    bodies: vec![wire::ProgramInitializerBody {
+                        digest: digest.to_string(),
+                        assembly: String::new(),
+                        wire_size: Some(publish_body(store, digest, &bytes)?),
+                    }],
+                    source_parsed,
+                });
                 continue;
             }
             let invocation = match module.mode {
@@ -151,6 +261,22 @@ impl OwnerSession {
                     },
                 },
             };
+            let Some(symbols) = symbols::reserve(revision.source.tree(), &module.function_prefix)
+            else {
+                continue;
+            };
+            let code_symbols = symbols
+                .iter()
+                .map(|(site, symbol)| (*site, symbol.as_str()))
+                .collect();
+            // Ordered source can run arbitrary import hooks and frame writers
+            // before reaching the next statement. Use the live protocol until
+            // the corresponding program proof is available to this owner.
+            let imports = ModuleImportPolicy {
+                fixed_rows: &fixed_rows,
+                hook: ImportHook::ObserveFrame,
+            };
+            let frame_locals_may_be_written = shape == InitializerShape::Ordered;
             let Ok(initializer) = lower_module_initializer(
                 &revision.source,
                 ModuleInitializerInput {
@@ -158,69 +284,172 @@ impl OwnerSession {
                     symbol: &module.symbol,
                     filename: &module.filename,
                     invocation,
-                    function_symbols: &BTreeMap::new(),
+                    code_symbols: &code_symbols,
                     imports,
                     global_layout: &module.global_layout,
-                    frame_locals_may_be_written: false,
+                    frame_locals_may_be_written,
                 },
             ) else {
                 continue;
             };
             let namespace = initializer.namespace.clone();
-            let document = initializer
-                .into_document(imports, &module.global_layout, false)
+            let mut document = initializer
+                .into_document(imports, &module.global_layout, frame_locals_may_be_written)
                 .map_err(|error| {
                     format!("initializer publication for {}: {error:?}", module.module)
                 })?;
-            let [function] = document.ir.functions.as_slice() else {
-                return Err("literal initializer unexpectedly publishes callable bodies".into());
+            let mut headers = if request.hold_for_link {
+                function_headers(&mut document)?
+            } else {
+                Vec::new()
+            }
+            .into_iter();
+            let project = |function: &FunctionIR,
+                           digest: FunctionDigest,
+                           dominance: Option<&SimpleExecutionDominance>,
+                           header| {
+                let initializer = if function.name == module.symbol {
+                    Some((
+                        namespace.as_str(),
+                        dominance.ok_or("initializer lost its local execution frame")?,
+                    ))
+                } else {
+                    None
+                };
+                project_body(function, digest, initializer, header)
             };
-            let dominance = validate_function_transport_execution(function)?
-                .ok_or("initializer transport lost its local execution frame")?;
-            let bytes = rmp_serde::to_vec_named(function).map_err(|error| error.to_string())?;
-            let digest = FunctionDigest::of_body(&bytes).to_string();
-            let path = store
-                .join("module-bodies")
-                .join(&digest[..2])
-                .join(format!("{digest}.msgpack"));
-            write_record_bytes(&path, &bytes).map_err(|error| {
-                format!(
-                    "initializer body publication for {}: {error}",
-                    module.module
-                )
-            })?;
-            let receipt = wire::ProgramInitializerReceipt {
-                source_key: input.key.clone(),
-                context: module.clone(),
-                target_minor: target.minor(),
-                target_sys_platform: platform.map(str::to_owned),
-                digest,
-                size: bytes.len() as u64,
+            let (program, bodies) = if request.hold_for_link {
+                let (program, bodies) =
+                    AddressedProgram::from_compiler_document_projected(document, |f, d, dom| {
+                        project(f, d, dom, headers.next())
+                    })?;
+                (Some(program), bodies)
+            } else {
+                let mut bodies = Vec::with_capacity(document.ir.functions.len());
+                for function in &document.ir.functions {
+                    let dominance = validate_function_transport_execution(function)?;
+                    let bytes =
+                        rmp_serde::to_vec_named(function).map_err(|error| error.to_string())?;
+                    let digest = FunctionDigest::of_body(&bytes);
+                    let body = if let Some(required) = materialize {
+                        if required != digest {
+                            continue;
+                        }
+                        wire::ProgramInitializerBody {
+                            digest: digest.to_string(),
+                            assembly: String::new(),
+                            wire_size: None,
+                        }
+                    } else {
+                        project(function, digest, dominance.as_ref(), None)?
+                    };
+                    bodies.push(wire::ProgramInitializerBody {
+                        wire_size: Some(publish_body(store, digest, &bytes)?),
+                        ..body
+                    });
+                }
+                if materialize.is_some() && bodies.is_empty() {
+                    return Err("requested body no longer belongs to the exact module".into());
+                }
+                (None, bodies)
             };
-            let (facts, assembly) = literal_assembly(function, &namespace, &dominance)?;
-            let facts = (
-                0_i64,
-                function.ops.len(),
-                facts.kinds,
-                facts.string_operands,
-                assembly,
-            );
-            let encoded =
-                rmp_serde::to_vec_named(&(receipt, facts)).map_err(|error| error.to_string())?;
-            let receipt = content_digest(&encoded);
-            let path = store
-                .join("module-initializers")
-                .join(&receipt[..2])
-                .join(format!("{receipt}.msgpack"));
-            write_record_bytes(&path, &encoded)
-                .map_err(|error| format!("initializer receipt for {}: {error}", module.module))?;
+            if let Some(program) = program {
+                candidates.push(HeldInitializer {
+                    program,
+                    authority: authority.clone(),
+                });
+            }
             results.push(wire::ProgramInitializerResult {
-                module: module.module.clone(),
-                source_key: input.key.clone(),
-                receipt,
+                publication: authority,
+                bodies,
                 source_parsed,
             });
         }
+        if request.hold_for_link {
+            self.replace_initializers(&names, candidates)?;
+        }
         Ok(results)
+    }
+}
+
+#[cfg(all(test, feature = "native-backend"))]
+mod tests {
+    use super::*;
+
+    fn initializer(module: &str, source: &str) -> wire::ProgramInitializer {
+        wire::ProgramInitializer {
+            source: wire::SyntaxFactsSource {
+                key: text_key(source),
+                path: None,
+                text: Some(source.to_owned()),
+                package: None,
+                support_roots: Vec::new(),
+            },
+            context: wire::ProgramInitializerContext {
+                module: module.to_owned(),
+                symbol: format!("pyinit.{module}"),
+                function_prefix: format!("py.{module}."),
+                filename: format!("{module}.py"),
+                mode: wire::ProgramInitializerMode::Imported,
+                package_directory: None,
+                global_layout: vec!["value".to_owned()],
+            },
+        }
+    }
+
+    #[test]
+    fn a_rejected_initializer_batch_leaves_the_published_revision_available() {
+        let mut owners = OwnerSession::default();
+        let mut request = wire::ProgramRevisionRequest {
+            operation: 1,
+            revision: 1,
+            previous: None,
+            target_minor: 15,
+            target_sys_platform: None,
+            changed: Vec::new(),
+            withdrawn: Vec::new(),
+            entries: Vec::new(),
+            projections: None,
+            splices: None,
+            initializers: Some(wire::ProgramInitializers {
+                store: std::env::temp_dir().to_str().unwrap().to_owned(),
+                modules: vec![initializer("provider", "value = 7\n")],
+                hold_for_link: true,
+                materialize: None,
+            }),
+        };
+        let prior = owners.settle_program(&request).unwrap();
+        let previous_digest =
+            FunctionDigest::parse_concatenated_hex(&prior.initializers[0].bodies[0].digest)
+                .unwrap()[0];
+
+        let mut invalid = initializer("invalid", "value = 9\n");
+        invalid.source.key.clear();
+        request.revision = 2;
+        request.previous = Some(1);
+        request.initializers.as_mut().unwrap().modules =
+            vec![initializer("provider", "value = 8\n"), invalid];
+        assert!(matches!(
+            owners.settle_program(&request),
+            Err(error) if error == "invalid initializer source for invalid"
+        ));
+        assert!(owners.holds_initializer(&previous_digest));
+
+        request.initializers.as_mut().unwrap().modules.pop();
+        let replacement = owners.settle_program(&request).unwrap();
+        let replaced_digest =
+            FunctionDigest::parse_concatenated_hex(&replacement.initializers[0].bodies[0].digest)
+                .unwrap()[0];
+        assert_ne!(previous_digest, replaced_digest);
+        assert!(!owners.holds_initializer(&previous_digest));
+        assert!(owners.holds_initializer(&replaced_digest));
+
+        request.revision = 3;
+        request.previous = Some(2);
+        request.initializers.as_mut().unwrap().modules =
+            vec![initializer("provider", "if False:\n    pass\n")];
+        let withdrawal = owners.settle_program(&request).unwrap();
+        assert!(withdrawal.initializers.is_empty());
+        assert!(!owners.holds_initializer(&replaced_digest));
     }
 }

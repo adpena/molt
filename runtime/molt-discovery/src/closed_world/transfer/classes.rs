@@ -429,7 +429,9 @@ impl<'a> Evaluator<'a> {
         definition: NodeId,
     ) -> ResultId {
         let key = self.tree.source_key(definition);
-        let sync = crate::closed_world::scan::declaration(self.tree, self.table, definition)
+        let sync = self
+            .table
+            .callable_declaration(self.tree, definition)
             .is_none_or(|declaration| {
                 declaration.kind == crate::closed_world::scan::FunctionKind::Sync
             });

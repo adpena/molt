@@ -64,6 +64,19 @@ impl PrivateNames<'_> {
         self.tree.nodes[id.index()] = node;
     }
 
+    fn resolve_definition(&mut self, id: NodeId, name: &str) {
+        let Some(mangled) = self.mangle(name) else {
+            return;
+        };
+        let (Node::ClassDef { name, .. } | Node::FunctionDef { name, .. }) =
+            &mut self.tree.nodes[id.index()]
+        else {
+            unreachable!("definition name belongs to a class or function");
+        };
+        let original = std::mem::replace(name, mangled);
+        self.tree.definition_names.insert(id, original);
+    }
+
     fn generic(&mut self, id: NodeId) {
         for child in self.tree.children(id) {
             self.visit(child);
@@ -129,11 +142,7 @@ impl PrivateNames<'_> {
                 type_params,
             } => {
                 let private: Box<str> = name;
-                self.resolve_node(id, |this, node| {
-                    if let Node::ClassDef { name, .. } = node {
-                        this.resolve(name);
-                    }
-                });
+                self.resolve_definition(id, &private);
                 self.visit_all(&decorator_list);
                 let previous = (self.private.take(), self.type_parameters.take());
                 self.private = previous.0.clone();
@@ -156,6 +165,7 @@ impl PrivateNames<'_> {
                 (self.private, self.type_parameters) = previous;
             }
             Node::FunctionDef {
+                name,
                 args,
                 body,
                 decorator_list,
@@ -163,11 +173,7 @@ impl PrivateNames<'_> {
                 type_params,
                 ..
             } => {
-                self.resolve_node(id, |this, node| {
-                    if let Node::FunctionDef { name, .. } = node {
-                        this.resolve(name);
-                    }
-                });
+                self.resolve_definition(id, &name);
                 self.visit_all(&decorator_list);
                 self.defaults(args);
                 self.type_parameter_bindings(&type_params);

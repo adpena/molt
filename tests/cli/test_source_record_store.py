@@ -2145,7 +2145,7 @@ def test_every_connection_bounds_the_wal_it_leaves(tmp_path: Path) -> None:
     store.close()
 
 
-@pytest.mark.parametrize("moved", ["import-scan", "module-analysis"])
+@pytest.mark.parametrize("moved", ["import-scan", "activation-classes"])
 def test_the_table_refuses_a_kind_that_moved_to_record_files(
     tmp_path: Path, moved: str
 ) -> None:

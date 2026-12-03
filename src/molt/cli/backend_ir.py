@@ -2388,6 +2388,7 @@ def materialize_tir_closure(
     json_output: bool,
     mode: BodyMaterializationMode = "eager",
     defer_link_policy: bool = False,
+    hold_initializers: bool = False,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     """Lower and integrate the source closure under a single sealed plan."""
     state = frontend.materialization
@@ -2401,6 +2402,7 @@ def materialize_tir_closure(
         runtime_feedback_summary,
         json_output,
         defer_link_policy,
+        hold_initializers,
     )
     with state.lock:
         producer = state.request is None
@@ -2426,6 +2428,7 @@ def materialize_tir_closure(
                 json_output=json_output,
                 mode=mode,
                 defer_link_policy=defer_link_policy,
+                hold_initializers=hold_initializers,
             )
         except BaseException as exc:
             state.outcome.set_exception(exc)
@@ -2448,6 +2451,7 @@ def _run_tir_materialization(
     json_output: bool,
     mode: BodyMaterializationMode,
     defer_link_policy: bool,
+    hold_initializers: bool,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     from time import perf_counter
 
@@ -2455,7 +2459,7 @@ def _run_tir_materialization(
     from molt.cli.models import _FrontendModuleResultTimings
     from molt.cli.source_body_publication import (
         SourceBodyPublicationError,
-        publish_literal_module_initializers,
+        publish_module_initializers,
     )
     from molt.cli.syntax_facts import SyntaxFactsError, close_producer_host
 
@@ -2477,8 +2481,12 @@ def _run_tir_materialization(
         nonlocal frontend_s
         lowering_start = perf_counter()
         try:
-            initializers = publish_literal_module_initializers(
-                frontend, registry, entry_module, target_python
+            initializers = publish_module_initializers(
+                frontend,
+                registry,
+                entry_module,
+                target_python,
+                hold_for_link=hold_initializers,
             )
         except (SyntaxFactsError, SourceBodyPublicationError) as error:
             return fail(str(error), json_output, command="build")

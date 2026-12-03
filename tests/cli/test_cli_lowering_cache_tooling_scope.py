@@ -466,29 +466,6 @@ def test_unkeyed_edits_keep_the_key_and_keyed_edits_change_it(
     assert key() != previous
 
 
-def test_module_analysis_record_key_uses_the_declared_key(declared_tree: Path) -> None:
-    module_path = declared_tree.parents[1] / "program.py"
-    module_path.write_text("VALUE = 1\n", encoding="utf-8")
-
-    def analysis_key() -> str:
-        return MC._module_analysis_record_key(
-            MC._module_analysis_record_identity(
-                MC.PythonSourceSnapshot.capture(module_path),
-                module_name="program",
-                is_package=False,
-                import_scan_mode="full",
-                target_python=MC._DEFAULT_TARGET_PYTHON_VERSION,
-            )
-        )
-
-    before = analysis_key()
-    _edit(declared_tree / "toolchain_identity.py")
-    _edit(declared_tree / "cli" / "build_diagnostics.py")
-    assert analysis_key() == before
-    _edit(declared_tree / "cli" / "frontend_pipeline.py")
-    assert analysis_key() != before
-
-
 def test_semantic_fingerprint_differs_from_broad_on_real_tree() -> None:
     assert (
         CF._frontend_semantic_tooling_fingerprint() != CF._cache_tooling_fingerprint()
@@ -576,8 +553,7 @@ def _lowering_context(module_path: Path, **changes: object) -> str | None:
         "known_modules": {"main", "alpha"},
         "direct_call_modules": set(),
         "stdlib_allowlist": set(),
-        "known_func_defaults": {},
-        "known_func_kinds": {},
+        "module_functions": {},
         "native_callable_exports": None,
         "module_deps": {"main": {"alpha"}, "alpha": set()},
         "module_chunking": False,

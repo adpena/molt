@@ -1,17 +1,4 @@
-"""Top-level function-metadata analysis (doc 44 §F2b: "function metadata —
-param counts / defaults shapes / generator-vs-async classification").
-
-Free functions over ``ast`` nodes — the ``cfg_analysis.py`` house shape.  Lifts
-``SimpleTIRGenerator._collect_module_func_kinds`` /
-``_collect_module_class_names`` / ``_collect_module_func_defaults`` and their
-pure dependencies. Parameter counts come from the shared Python signature.  These are pure functions of the AST today;
-``self`` was used only to call other pure helpers.
-
-The defaults table here is the AST-derived value.  The walk prefers an
-externally-supplied ``known_func_defaults`` override when present; that override
-is applied by the populate-shim (it is a runtime input, not an AST fact), so it
-deliberately does **not** live in this module.
-"""
+"""Module callable declarations and frame layout for stateful Python functions."""
 
 from __future__ import annotations
 
@@ -21,7 +8,6 @@ from molt.compiler_analysis.python_lexical_scope import (
 )
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
 from molt.compiler_analysis.python_function_kind import (
     FunctionKind,
     STATEFUL_FUNCTION_KINDS,
@@ -404,96 +390,46 @@ def async_generator_contains_return_value(node: ast.AsyncFunctionDef) -> bool:
     return False
 
 
-def _default_spec_for_expr(expr: ast.expr) -> dict[str, Any]:
-    if isinstance(expr, ast.Constant):
-        return {"const": True, "value": expr.value}
-    return {"const": False}
-
-
-def _default_specs_from_args(args: ast.arguments) -> list[dict[str, Any]]:
-    default_specs = [_default_spec_for_expr(expr) for expr in args.defaults]
-    if not args.kwonlyargs or not args.kw_defaults:
-        return default_specs
-    kwonly_names = [arg.arg for arg in args.kwonlyargs]
-    kwonly_pairs = list(zip(kwonly_names, args.kw_defaults))
-    suffix: list[tuple[str, ast.expr]] = []
-    for name, expr in reversed(kwonly_pairs):
-        if expr is None:
-            break
-        suffix.append((name, expr))
-    for name, expr in reversed(suffix):
-        spec = _default_spec_for_expr(expr)
-        spec["kwonly"] = True
-        spec["name"] = name
-        default_specs.append(spec)
-    return default_specs
-
-
-def collect_module_func_kinds(node: ast.Module) -> dict[str, FunctionKind]:
-    kinds: dict[str, FunctionKind] = {}
-    for stmt in node.body:
-        if isinstance(stmt, ast.AsyncFunctionDef):
-            kinds[stmt.name] = (
-                FunctionKind.ASYNC_GENERATOR
-                if function_contains_yield(stmt)
-                else FunctionKind.ASYNC
-            )
-        elif isinstance(stmt, ast.FunctionDef):
-            if function_contains_yield(stmt):
-                kinds[stmt.name] = FunctionKind.GENERATOR
-            else:
-                kinds[stmt.name] = FunctionKind.SYNC
-    return kinds
-
-
 def collect_module_class_names(node: ast.Module) -> set[str]:
     return {stmt.name for stmt in node.body if isinstance(stmt, ast.ClassDef)}
 
 
-def collect_module_func_defaults(node: ast.Module) -> dict[str, dict[str, Any]]:
-    from molt.compiler_analysis.source_function_symbols import (
-        unambiguous_symbol_bases,
-    )
+@dataclass(frozen=True, slots=True)
+class LocalFunctionDeclaration:
+    """Local call facts for an AST lowered without an admitted Rust source."""
 
-    # A caller in another module links to this base only (the definer's
-    # reserved symbol); an ambiguous name publishes none.
+    kind: FunctionKind
+    parameter_count: int
+    positional_only: int
+    keyword_only: int
+    variadic: bool
+    decorated: bool
+    unambiguous_symbol: bool
+
+
+def local_function_declarations(
+    node: ast.Module,
+) -> dict[str, LocalFunctionDeclaration]:
+    from molt.compiler_analysis.source_function_symbols import unambiguous_symbol_bases
+
     bases = unambiguous_symbol_bases(node)
-    defaults: dict[str, dict[str, Any]] = {}
+    declarations = {}
     for stmt in node.body:
         if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        yields = function_contains_yield(stmt)
         if isinstance(stmt, ast.AsyncFunctionDef):
-            kind = (
-                FunctionKind.ASYNC_GENERATOR
-                if function_contains_yield(stmt)
-                else FunctionKind.ASYNC
-            )
+            kind = FunctionKind.ASYNC_GENERATOR if yields else FunctionKind.ASYNC
         else:
-            kind = (
-                FunctionKind.GENERATOR
-                if function_contains_yield(stmt)
-                else FunctionKind.SYNC
-            )
-        has_decorators = bool(stmt.decorator_list)
-        if stmt.args.vararg or stmt.args.kwarg:
-            defaults[stmt.name] = {
-                "has_vararg": True,
-                "kind": kind,
-                "has_decorators": has_decorators,
-            }
-            if stmt.name in bases:
-                defaults[stmt.name]["symbol_base"] = bases[stmt.name]
-            continue
+            kind = FunctionKind.GENERATOR if yields else FunctionKind.SYNC
         signature = PythonSignature.from_arguments(stmt.args)
-        default_specs = _default_specs_from_args(stmt.args)
-        defaults[stmt.name] = {
-            "params": signature.parameter_count(),
-            "defaults": default_specs,
-            "posonly": signature.positional_only,
-            "kwonly": len(signature.keyword_only),
-            "kind": kind,
-            "has_decorators": has_decorators,
-        }
-        if stmt.name in bases:
-            defaults[stmt.name]["symbol_base"] = bases[stmt.name]
-    return defaults
+        declarations[stmt.name] = LocalFunctionDeclaration(
+            kind=kind,
+            parameter_count=signature.parameter_count(),
+            positional_only=signature.positional_only,
+            keyword_only=len(signature.keyword_only),
+            variadic=stmt.args.vararg is not None or stmt.args.kwarg is not None,
+            decorated=bool(stmt.decorator_list),
+            unambiguous_symbol=stmt.name in bases,
+        )
+    return declarations

@@ -53,7 +53,7 @@ def test_records_are_blobs_named_by_their_bytes_and_shared_when_equal(
     files = FrontendRecordFiles(tmp_path)
     assert files.put("import-scan", _KEY, b'{"scan": 1}')
     assert files.put("import-scan", _OTHER, b'{"scan": 1}')
-    assert files.put("module-analysis", _KEY, b'{"analysis": 2}')
+    assert files.put("activation-classes", _KEY, b'{"analysis": 2}')
     blobs = _blobs(tmp_path)
     assert blobs == {
         hashlib.sha256(data).hexdigest(): data
@@ -70,12 +70,12 @@ def test_records_are_blobs_named_by_their_bytes_and_shared_when_equal(
     assert entries == {
         ("import-scan", _KEY): hashlib.sha256(b'{"scan": 1}').hexdigest(),
         ("import-scan", _OTHER): hashlib.sha256(b'{"scan": 1}').hexdigest(),
-        ("module-analysis", _KEY): hashlib.sha256(b'{"analysis": 2}').hexdigest(),
+        ("activation-classes", _KEY): hashlib.sha256(b'{"analysis": 2}').hexdigest(),
     }
     peer = FrontendRecordFiles(tmp_path)
     assert _read(peer, "import-scan", _OTHER, max_bytes=_LIMIT) == b'{"scan": 1}'
-    assert _read(peer, "module-analysis", _KEY, max_bytes=_LIMIT) == b'{"analysis": 2}'
-    assert _read(peer, "module-analysis", _OTHER, max_bytes=_LIMIT) is None
+    assert _read(peer, "activation-classes", _KEY, max_bytes=_LIMIT) == b'{"analysis": 2}'
+    assert _read(peer, "activation-classes", _OTHER, max_bytes=_LIMIT) is None
 
 
 @pytest.mark.parametrize("damage", ["flipped", "truncated", "missing", "oversized"])
@@ -238,10 +238,10 @@ def test_retention_merges_many_index_files_without_foreground_compaction(
     monkeypatch.setattr(records, "_MERGE_INDEX_FILES", 4)
     writer = FrontendRecordFiles(tmp_path)
     for index in range(6):
-        assert writer.put("module-analysis", f"{index:024x}", f"[{index}]".encode())
+        assert writer.put("activation-classes", f"{index:024x}", f"[{index}]".encode())
     assert len(_index_files(tmp_path)) == 6
     reader = FrontendRecordFiles(tmp_path)
-    assert _read(reader, "module-analysis", f"{5:024x}", max_bytes=_LIMIT) == b"[5]"
+    assert _read(reader, "activation-classes", f"{5:024x}", max_bytes=_LIMIT) == b"[5]"
     assert len(_index_files(tmp_path)) == 6
     from molt.cache_eviction import _prune_locked
 
@@ -258,7 +258,7 @@ def test_retention_merges_many_index_files_without_foreground_compaction(
     assert all(
         _read(
             FrontendRecordFiles(tmp_path),
-            "module-analysis",
+            "activation-classes",
             f"{index:024x}",
             max_bytes=_LIMIT,
         )
@@ -273,7 +273,7 @@ def test_seek_resolves_variable_width_rows_without_decoding_unasked_entries(
     files = FrontendRecordFiles(tmp_path)
     monkeypatch.setattr(files, "_pinned_by_operation", lambda: True)
     keys = [f"{value:0{16 + value % 49}x}" for value in range(257)]
-    for kind in ("import-scan", "module-analysis"):
+    for kind in ("import-scan", "activation-classes"):
         for key in keys:
             assert files.put(kind, key, f"{kind} {key}".encode())
     assert files.save()
@@ -283,7 +283,7 @@ def test_seek_resolves_variable_width_rows_without_decoding_unasked_entries(
 
     monkeypatch.setattr(records, "parse_index", unexpected_full_scan)
     reader = FrontendRecordFiles(tmp_path)
-    for kind in ("import-scan", "module-analysis"):
+    for kind in ("import-scan", "activation-classes"):
         for key in keys:
             assert (
                 _read(reader, kind, key, max_bytes=_LIMIT) == f"{kind} {key}".encode()
@@ -357,7 +357,7 @@ def test_cache_eviction_sees_each_blob_and_index_file(tmp_path: Path) -> None:
 
     files = FrontendRecordFiles(tmp_path)
     assert files.put("import-scan", _KEY, b"[1]")
-    assert files.put("module-analysis", _KEY, b"[2]")
+    assert files.put("activation-classes", _KEY, b"[2]")
     expected = {
         files.blob_path(hashlib.sha256(data).hexdigest()) for data in (b"[1]", b"[2]")
     } | set(_index_files(tmp_path))
@@ -374,7 +374,7 @@ def test_fragmented_index_skips_proven_absences_and_seeks_prefix_collisions(
     monkeypatch.setattr(records, "_ROUTE_AFTER_LOOKUPS", 3)
     writer = FrontendRecordFiles(tmp_path)
     assert writer.put("import-scan", _KEY, b"a")
-    assert writer.put("module-analysis", _OTHER, b"b")
+    assert writer.put("activation-classes", _OTHER, b"b")
     reader = FrontendRecordFiles(tmp_path)
     calls = 0
     seek = records._seek_index
@@ -396,7 +396,7 @@ def test_fragmented_index_skips_proven_absences_and_seeks_prefix_collisions(
     # Prefix collisions for another key or kind go through the usual search.
     assert reader.digest("import-scan", "aaaaaaaa" + "1" * 16) is None
     assert calls == prior + 1
-    assert _read(reader, "module-analysis", _OTHER, max_bytes=_LIMIT) == b"b"
+    assert _read(reader, "activation-classes", _OTHER, max_bytes=_LIMIT) == b"b"
     assert reader.digest("import-scan", _OTHER) is None
     # The peer can add precisely the key this generation ruled out.
     assert writer.put("import-scan", "e" * 24, b"new")

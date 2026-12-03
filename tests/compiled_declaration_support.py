@@ -15,6 +15,8 @@ class Declaration:
     varnames: tuple[str, ...]
     freevars: tuple[str, ...]
     cellvars: tuple[str, ...]
+    filename: str
+    module_scope: bool
 
 
 def compiled_declaration(value: bytes) -> Declaration:
@@ -46,10 +48,10 @@ def compiled_declaration(value: bytes) -> Declaration:
             items.append(item)
         return tuple(items)
 
-    name, qualname, _, _ = (text() for _ in range(4))
+    name, qualname, filename, _ = (text() for _ in range(4))
     varnames, _, freevars, cellvars = (names() for _ in range(4))
     assert offset == len(value)
-    assert name is not None and qualname is not None
+    assert name is not None and qualname is not None and filename is not None
     return Declaration(
         first_line,
         name,
@@ -60,4 +62,6 @@ def compiled_declaration(value: bytes) -> Declaration:
         varnames,
         freevars,
         cellvars,
+        filename,
+        bool(value[17] & 0b1000),
     )

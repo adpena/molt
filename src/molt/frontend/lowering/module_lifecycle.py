@@ -10,6 +10,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from molt._compiled_declaration_generated import encode as encode_compiled_declaration
+from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.frontend._mixin_base import GeneratorMixinBase
 from molt.compiler_analysis.python_binding_facts import PythonBindingIndex
 from molt.compiler_analysis.python_imports import (
@@ -245,54 +247,41 @@ class ModuleLifecycleMixin(GeneratorMixinBase):
         globals_dict = self._emit_module_globals_dict()
         if not self.module_frame_emitted:
             self.module_frame_emitted = True
-            filename = self.source_path or "<unknown>"
-            first_line = 1
-            if node.body:
-                first_line = int(getattr(node.body[0], "lineno", 1) or 1)
-            file_val = MoltValue(self.next_var(), type_hint="str")
-            self.emit(MoltOp(kind="CONST_STR", args=[filename], result=file_val))
-            line_val = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[first_line], result=line_val))
-            name_val = MoltValue(self.next_var(), type_hint="str")
-            self.emit(MoltOp(kind="CONST_STR", args=["<module>"], result=name_val))
-            linetable_val = MoltValue(self.next_var(), type_hint="None")
-            self.emit(MoltOp(kind="CONST_NONE", args=[], result=linetable_val))
-            varnames_val = MoltValue(self.next_var(), type_hint="tuple")
-            self.emit(MoltOp(kind="TUPLE_NEW", args=[], result=varnames_val))
-            names_vals: list[MoltValue] = []
-            for code_name in self._collect_code_names_for_body(
-                node.body,
-                varnames=[],
-                free_vars=[],
+            declaration = encode_compiled_declaration(
+                first_line=1,
+                posonly=0,
+                positional=0,
+                keyword_only=0,
+                execution=FunctionKind.SYNC,
+                vararg=False,
+                varkw=False,
+                future_annotations=self.future_annotations,
                 module_scope=True,
-            ):
-                name_item = MoltValue(self.next_var(), type_hint="str")
-                self.emit(MoltOp(kind="CONST_STR", args=[code_name], result=name_item))
-                names_vals.append(name_item)
-            names_tuple = MoltValue(self.next_var(), type_hint="tuple")
-            self.emit(MoltOp(kind="TUPLE_NEW", args=names_vals, result=names_tuple))
-            argcount_val = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[0], result=argcount_val))
-            posonly_val = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[0], result=posonly_val))
-            kwonly_val = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[0], result=kwonly_val))
+                method=False,
+                has_docstring=False,
+                name="<module>",
+                qualname="<module>",
+                filename=self.source_path or "<unknown>",
+                doc=None,
+                varnames=(),
+                code_names=tuple(
+                    self._collect_code_names_for_body(
+                        node.body, varnames=[], free_vars=[], module_scope=True
+                    )
+                ),
+                freevars=(),
+                cellvars=(),
+            )
             code_val = MoltValue(self.next_var(), type_hint="code")
             self.emit(
                 MoltOp(
-                    kind="CODE_NEW",
+                    kind="NAMESPACE_CODE_COMPILED",
                     args=[
-                        file_val,
-                        name_val,
-                        line_val,
-                        linetable_val,
-                        varnames_val,
-                        names_tuple,
-                        argcount_val,
-                        posonly_val,
-                        kwonly_val,
+                        self._emit_const_value(declaration),
+                        self._emit_const_value(None),
                     ],
                     result=code_val,
+                    metadata={"code_symbol": code_symbol, "code_first_line": 1},
                 )
             )
             self.emit(

@@ -63,19 +63,19 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     # `global Y` declares Y in the module table without assigning it there.
     assert a.initializer_bindings == {"os", "X", "f"}
     assert not a.has_star_import
-    assert not a.literal_initializer
+    assert a.initializer == "ordered"
     assert a.callable_candidates == ()
     b = table.names(sources["b"], PY315)
     assert b is not None and "self" not in b.universe and "super" in b.universe
     c = table.names(sources["c"], PY315)
     assert c is not None and {"alpha", "beta", "doc"} <= c.universe
-    assert c.has_star_import
+    assert c.has_star_import and c.initializer == "unsupported"
     literal = table.names(sources["literal"], PY315)
-    assert literal is not None and literal.literal_initializer
+    assert literal is not None and literal.initializer == "literal"
     immutable_tuple = table.names(sources["immutable_tuple"], PY315)
-    assert immutable_tuple is not None and not immutable_tuple.literal_initializer
+    assert immutable_tuple is not None and immutable_tuple.initializer == "ordered"
     mutable_tuple = table.names(sources["mutable_tuple"], PY315)
-    assert mutable_tuple is not None and mutable_tuple.literal_initializer
+    assert mutable_tuple is not None and mutable_tuple.initializer == "literal"
     # Answers come from the table: no further wave, and one decoded value per
     # source, so every premise built from a universe shares one frozenset.
     assert table.names(sources["a"], PY315) is a

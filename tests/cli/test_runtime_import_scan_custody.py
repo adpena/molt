@@ -972,22 +972,23 @@ def test_custody_generations_share_one_owner_scan(tmp_path: Path) -> None:
     ) == set(widened.modules)
 
 
-def test_owner_analysis_persists_source_pure_and_completes_each_catalog(
+def test_owner_inventory_persists_source_pure_and_completes_each_catalog(
     tmp_path: Path,
 ) -> None:
-    from molt.cli import module_cache, module_graph_cache
+    from molt.cli import module_graph_discovery, module_graph_cache
 
     owner, custody = _custody(tmp_path)
     widened = _widened(custody, tmp_path)
 
     def analyze(generation: _RuntimeImportScanCustody):
-        return module_cache._load_module_analysis(
+        return module_graph_discovery._load_module_import_scan(
             owner,
             module_name="pkg.entry",
             is_package=False,
             import_scan_mode="full",
             source=None,
-            logical_source_path=str(owner),
+            source_filename=str(owner),
+            purpose=SourceImportPurpose.INVENTORY,
             resolution_cache=_ModuleResolutionCache(),
             project_root=tmp_path,
             runtime_import_custody=generation,
@@ -995,11 +996,11 @@ def test_owner_analysis_persists_source_pure_and_completes_each_catalog(
         )
 
     first = analyze(custody)
-    assert set(first[1]) == set(custody.modules)
-    assert first[5] is False, "the first analysis scans the owner"
+    assert set(first.scan.imports) == set(custody.modules)
+    assert not first.cache_hit, "the first analysis scans the owner"
     second = analyze(widened)
-    assert second[5] is True, "a later custody generation reuses the persisted scan"
-    assert set(second[1]) == set(widened.modules)
+    assert second.cache_hit, "a later custody generation reuses the persisted scan"
+    assert set(second.scan.imports) == set(widened.modules)
     record = module_graph_cache._read_import_scan_record(
         module_graph_cache._import_scan_cache_key(
             owner,

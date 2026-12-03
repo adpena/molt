@@ -233,10 +233,13 @@ def test_len_lowering():
     kinds = _op_kinds(ir)
     assert 5 in _const_values(ir)
     assert "len" not in kinds
-    # The folded source literal must disappear. Code-owned location metadata
-    # remains bytes, identified by its constructor operand rather than a name.
-    location_tables = {op["args"][3] for op in _ops_by_kind(ir, "code_new")}
-    assert all(op["out"] in location_tables for op in _ops_by_kind(ir, "const_bytes"))
+    # Only code declaration and location metadata remain after folding.
+    code_metadata = {
+        operand
+        for op in _ops_by_kind(ir, "namespace_code_compiled")
+        for operand in op["args"]
+    }
+    assert all(op["out"] in code_metadata for op in _ops_by_kind(ir, "const_bytes"))
 
 
 @pytest.mark.parametrize(

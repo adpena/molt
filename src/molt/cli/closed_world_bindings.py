@@ -39,6 +39,7 @@ from typing import Any
 from molt.source_callable_bodies import (
     may_contain_operations,
     published_initializer_facts,
+    published_facts,
 )
 from molt._intrinsic_symbols import INTRINSIC_DEFAULTS, INTRINSIC_SIGNATURES
 from molt._public_objects_generated import PUBLIC_DIRECT_CALL_BINDINGS
@@ -680,14 +681,20 @@ class ClosedWorldBinder:
         """The function with its proven sites rewritten, or None if unchanged.
         Every op loses the frontend's module guess."""
         if published_initializer_facts(func) is not None:
-            # Literal source can only read the prologue's own module dictionary.
+            # The Rust initializer already owns its global-slot placement.
             return None
         # A Rust source record carries no module guess. Both inferred foreign
         # attributes and intrinsic candidates require a live module-global read.
         if not may_contain_operations(func, {"module_get_global", "module_get_attr"}):
             return None
-        ops = func.get("ops", ())
         replaced = self._runtime_call_candidates(user, func)
+        if (
+            not replaced
+            and (source_facts := published_facts(func)) is not None
+            and _ATTRIBUTE_READ not in source_facts.kinds
+        ):
+            return None
+        ops = func.get("ops", ())
         if not any(
             MODULE_ATTRIBUTE_FIELD in op or op.get("kind") == _ATTRIBUTE_READ
             for op in ops

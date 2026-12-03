@@ -127,7 +127,7 @@ fn rust_summaries_equal_recorded_python_summaries() {
         // A recorded case the producer cannot answer fails: no case returns early.
         let parsed =
             parse_module(source, target).unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
-        let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
+        let mut tree = lower::lower_module(parsed.parsed.syntax(), source, parsed.target);
         canonical::canonicalize(&mut tree);
         if !roots.is_empty() {
             support_slice::prune_support_slice(&mut tree, &roots)

@@ -1187,7 +1187,7 @@ fields = [
   { name = "positional", kind = "u32" },
   { name = "keyword_only", kind = "u32" },
   { name = "execution", kind = "execution_kind" },
-  { name = "variadic", kind = "flags", bits = { vararg = 0, varkw = 1 } },
+  { name = "flags", kind = "flags", bits = { vararg = 0, varkw = 1, future_annotations = 2, module_scope = 3, method = 4, has_docstring = 5 } },
   { name = "name", kind = "string" },
   { name = "qualname", kind = "string" },
   { name = "filename", kind = "string" },
@@ -1313,6 +1313,12 @@ runtime_name = "molt_class_finish_statement"
 callable_arity = 3
 
 [[import]]
+name = "class_verify_cell"
+type = 4
+runtime_name = "molt_class_verify_cell"
+callable_arity = 3
+
+[[import]]
 name = "class_builder_check"
 type = 0
 runtime_name = "molt_class_builder_check"
@@ -1325,7 +1331,7 @@ runtime_name = "molt_class_body_builtins"
 callable_arity = 1
 
 [[import]]
-name = "class_code_compiled"
+name = "namespace_code_compiled"
 type = 4
 return_contract = "owned_object"
 

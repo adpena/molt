@@ -164,19 +164,19 @@ pub unsafe extern "C" fn molt_function_init_metadata_packed(
         bind_kind_bits,
     )
 }
-#[unsafe(export_name = "molt_class_code_compiled__molt_context_66fa900595616b00")]
+#[unsafe(export_name = "molt_namespace_code_compiled__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_class_code_compiled(
+pub unsafe extern "C" fn molt_namespace_code_compiled(
     __context: u64,
     code_id: u64,
     declaration: u64,
     locations: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_class_code_compiled,
+        molt_runtime_core::call_census::id::molt_namespace_code_compiled,
     );
     let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_class_code_compiled_attached_body(_py, code_id, declaration, locations)
+    molt_namespace_code_compiled_attached_body(_py, code_id, declaration, locations)
 }
 #[unsafe(export_name = "molt_function_init_compiled__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]

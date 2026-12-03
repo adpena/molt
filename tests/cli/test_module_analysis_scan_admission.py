@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import sys
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
+from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 
 import ast
 from pathlib import Path
@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 
-from molt.cli.source_record_store import SourceRecordStore
 from tests.source_record_test_support import source_records
 
 from molt.cli import (
@@ -23,8 +22,7 @@ from molt.cli import (
 )
 from molt.cli.models import _ModuleGraphScanAuthority, _ModuleSourceScanAuthority
 from molt.cli.module_resolution import _ModuleResolutionCache
-from molt.cli.module_source import PythonSourceSnapshot
-from molt.target_python import TargetPythonVersion, _DEFAULT_TARGET_PYTHON_VERSION
+from molt.target_python import TargetPythonVersion
 
 
 @pytest.fixture(autouse=True)
@@ -40,14 +38,15 @@ def isolated_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _analyze(path: Path, **overrides: Any) -> tuple[Any, ...]:
+def _inventory(path: Path, **overrides: Any):
     options: dict[str, Any] = {
         "module_name": "app",
         "is_package": False,
         "import_scan_mode": "full",
         "namespace_premise": None,
         "source": None,
-        "logical_source_path": str(path),
+        "source_filename": str(path),
+        "purpose": SourceImportPurpose.INVENTORY,
         "resolution_cache": _ModuleResolutionCache(),
         "project_root": path.parent,
         "roots": (path.parent,),
@@ -55,7 +54,7 @@ def _analyze(path: Path, **overrides: Any) -> tuple[Any, ...]:
         "stdlib_allowlist": set(),
     }
     options.update(overrides)
-    return module_cache._load_module_analysis(path, **options)
+    return module_graph_discovery._load_module_import_scan(path, **options)
 
 
 @pytest.fixture
@@ -72,7 +71,7 @@ def native_support_source(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
-def test_native_selection_keeps_imports_and_function_facts_in_one_cache_scope(
+def test_native_selection_keeps_import_inventory_in_one_cache_scope(
     native_support_source: Path,
     newline: str,
 ) -> None:
@@ -83,30 +82,22 @@ def test_native_selection_keeps_imports_and_function_facts_in_one_cache_scope(
     path.write_bytes(source.replace("\n", newline).encode("utf-8"))
     original = path.read_bytes()
     cases = (
-        (("later",), ("beta",), {"later": "async"}),
-        (("first",), ("alpha",), {"first": "sync"}),
-        (("first", "later"), ("alpha", "beta"), {"first": "sync", "later": "async"}),
-        ((), ("alpha", "beta", "excluded"), {"first": "sync", "later": "async"}),
+        (("later",), ("beta",)),
+        (("first",), ("alpha",)),
+        (("first", "later"), ("alpha", "beta")),
+        ((), ("alpha", "beta", "excluded")),
     )
-    for index, (roots, imports, kinds) in enumerate((*cases, *cases)):
-        result = _analyze(path, native_support_function_roots=roots)
-        assert set(result[1]) == set(imports)
-        assert result[3] == kinds
-        assert set(result[2]) == set(kinds)
-        if "later" in kinds:
-            assert result[2]["later"]["defaults"] == [{"const": True, "value": 29}]
-            assert result[2]["later"]["has_decorators"] is (not roots)
-        assert result[4] == source
+    for index, (roots, imports) in enumerate((*cases, *cases)):
+        result = _inventory(path, native_support_function_roots=roots)
+        assert set(result.scan.imports) == set(imports)
+        assert result.source == source
         assert path.read_bytes() == original
-        assert result[5] is (index >= len(cases))
-    # The wire must retain the distinction even when a support slice includes
-    # every definition: complete source also executes imports and decorators.
-    for kind in ("module-analysis", "import-scan"):
-        selections = [
-            record["body_selection"] for record in source_records(kind).values()
-        ]
-        assert {"kind": "complete_source", "roots": []} in selections
-        assert {"kind": "native_support", "roots": ["first", "later"]} in selections
+        assert result.cache_hit is (index >= len(cases))
+    selections = [
+        record["body_selection"] for record in source_records("import-scan").values()
+    ]
+    assert {"kind": "complete_source", "roots": []} in selections
+    assert {"kind": "native_support", "roots": ["first", "later"]} in selections
 
 
 @pytest.mark.parametrize(
@@ -133,7 +124,7 @@ def test_native_selection_reuses_cached_scan_for_missing_syntax_facts(
 ) -> None:
     path = native_support_source
     cache = _ModuleResolutionCache()
-    _analyze(
+    _inventory(
         path,
         resolution_cache=cache,
         native_support_function_roots=("later",),
@@ -143,87 +134,23 @@ def test_native_selection_reuses_cached_scan_for_missing_syntax_facts(
         key: ast.dump(record.tree, include_attributes=True)
         for key, record in cache.ast_cache.items()
     }
-    admissions = []
-    load_scan = module_cache._load_module_import_scan
 
-    def record(path: Path, **kwargs: Any) -> Any:
-        loaded = load_scan(path, **kwargs)
-        admissions.append((loaded.cache_hit, loaded.tree))
-        return loaded
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("a warm support inventory must not open its Python AST")
 
-    monkeypatch.setattr(module_cache, "_load_module_import_scan", record)
-    monkeypatch.setattr(
-        module_cache, "_read_persisted_module_analysis", lambda *a, **k: None
-    )
-    result = _analyze(
+    monkeypatch.setattr(cache, "parse_module_ast", forbidden)
+    result = _inventory(
         path,
         resolution_cache=cache,
         native_support_function_roots=("later",),
+        retain_tree=False,
     )
-    assert admissions == [(True, None)]
-    assert result[1] == ("beta",)
-    assert result[3] == {"later": "async"}
-    assert isinstance(result[0], ast.Module)
-    assert [
-        node.name for node in result[0].body if isinstance(node, ast.AsyncFunctionDef)
-    ] == ["later"]
+    assert result.cache_hit and result.tree is None
+    assert result.scan.imports == ("beta",)
     assert original_trees == {
         key: ast.dump(record.tree, include_attributes=True)
         for key, record in cache.ast_cache.items()
     }
-
-
-@pytest.mark.parametrize("other_roots", [(), ("first",)])
-def test_native_selection_payload_rejects_other_root_scope(
-    native_support_source: Path, other_roots: tuple[str, ...]
-) -> None:
-    path = native_support_source
-    _analyze(path, native_support_function_roots=("later",))
-    key = module_cache._module_analysis_record_key(
-        module_cache._module_analysis_record_identity(
-            module_cache.PythonSourceSnapshot.capture(path),
-            module_name="app",
-            is_package=False,
-            import_scan_mode="full",
-            native_support_function_roots=("later",),
-            target_python=_DEFAULT_TARGET_PYTHON_VERSION,
-        )
-    )
-    payload = source_records("module-analysis")[key]
-    assert payload is not None
-    snapshot = PythonSourceSnapshot.capture(path)
-    assert (
-        module_cache._validate_persisted_module_analysis_payload(
-            payload,
-            path,
-            identity=module_cache._module_analysis_record_identity(
-                module_cache.PythonSourceSnapshot.capture(path),
-                module_name="app",
-                is_package=False,
-                import_scan_mode="full",
-                target_python=module_cache._DEFAULT_TARGET_PYTHON_VERSION,
-                native_support_function_roots=("later",),
-            ),
-            snapshot=snapshot,
-        )
-        is not None
-    )
-    assert (
-        module_cache._validate_persisted_module_analysis_payload(
-            payload,
-            path,
-            identity=module_cache._module_analysis_record_identity(
-                module_cache.PythonSourceSnapshot.capture(path),
-                module_name="app",
-                is_package=False,
-                import_scan_mode="full",
-                target_python=module_cache._DEFAULT_TARGET_PYTHON_VERSION,
-                native_support_function_roots=other_roots,
-            ),
-            snapshot=snapshot,
-        )
-        is None
-    )
 
 
 def test_frontend_analysis_uses_admitted_native_selection(
@@ -262,8 +189,11 @@ def test_frontend_analysis_uses_admitted_native_selection(
         target_python=TargetPythonVersion(3, 12, 0),
     )
     assert error is None and analysis is not None
-    assert analysis.known_func_kinds == {"app": {"later": "async"}}
-    assert set(analysis.known_func_defaults["app"]) == {"later"}
+    from tests.source_declaration_support import module_function
+
+    assert analysis.module_functions == {
+        "app": {"later": module_function("later", kind="async", parameter_count=1)}
+    }
 
 
 def test_discovery_tree_is_reused_readonly_by_unretained_analysis(
@@ -304,22 +234,20 @@ def test_discovery_tree_is_reused_readonly_by_unretained_analysis(
         key: (record, ast.dump(record.tree, include_attributes=True))
         for key, record in cache.ast_cache.items()
     }
-    result = _analyze(
+    result = _inventory(
         helper,
         module_name="helper",
-        logical_source_path="/__molt__/stdlib/helper.py",
+        source_filename="/__molt__/stdlib/helper.py",
         project_root=None,
         resolution_cache=cache,
         retain_source=False,
         retain_tree=False,
     )
     assert sorted(parsed) == sorted((str(entry), str(helper)))
-    # Full analysis still admits deferred imports and function facts. Reuse
-    # cannot substitute discovery's module-init-only projection for this scan.
-    assert result[0] is None and result[4] is None
-    assert result[1] == ("leaf",)
-    assert result[2]["f"]["params"] == 1
-    assert result[3] == {"f": "sync"}
+    # Full inventory still admits deferred imports. Discovery's module-init
+    # projection cannot satisfy this query.
+    assert result.tree is None and result.source is None
+    assert result.scan.imports == ("leaf",)
     assert cache.ast_cache.keys() == retained.keys()
     for key, (record, before) in retained.items():
         assert cache.ast_cache[key] is record
@@ -422,29 +350,21 @@ def test_unretained_cold_parse_and_error_do_not_populate_caches(tmp_path: Path) 
     assert cache.ast_cache == {} and cache.ast_error_cache == {}
 
 
-def test_warm_function_facts_still_admit_live_scan_without_parsing(
+def test_warm_inventory_still_completes_live_scan_without_parsing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "app.py"
     path.write_text("import helper\ndef f(value=1): return value\n", encoding="utf-8")
-    first = _analyze(path)
-    admitted: list[Path] = []
-    load_scan = module_cache._load_module_import_scan
-
-    def record(path: Path, **kwargs: Any) -> Any:
-        admitted.append(path)
-        return load_scan(path, **kwargs)
+    first = _inventory(path)
 
     def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("warm pure scan and function facts must not parse")
+        raise AssertionError("warm inventory must not parse")
 
     cache = _ModuleResolutionCache()
-    monkeypatch.setattr(module_cache, "_load_module_import_scan", record)
     monkeypatch.setattr(cache, "parse_module_ast", forbidden)
-    second = _analyze(path, resolution_cache=cache)
-    assert admitted == [path]
-    assert second[1:4] == first[1:4]
-    assert second[5] is True
+    second = _inventory(path, resolution_cache=cache)
+    assert second.scan == first.scan
+    assert second.cache_hit
 
 
 def test_warm_analysis_resolves_changed_package_all_live(tmp_path: Path) -> None:
@@ -458,13 +378,12 @@ def test_warm_analysis_resolves_changed_package_all_live(tmp_path: Path) -> None
     path.write_text(
         "from pkg import *\ndef f(value=1): return value\n", encoding="utf-8"
     )
-    first = _analyze(path)
-    assert "pkg.a" in first[1] and "pkg.b" not in first[1]
+    first = _inventory(path)
+    assert "pkg.a" in first.scan.imports and "pkg.b" not in first.scan.imports
     initializer.write_text("__all__ = ['b']\n", encoding="utf-8")
-    second = _analyze(path)
-    assert "pkg.b" in second[1] and "pkg.a" not in second[1]
-    assert second[2:4] == first[2:4]
-    assert second[5] is True
+    second = _inventory(path)
+    assert "pkg.b" in second.scan.imports and "pkg.a" not in second.scan.imports
+    assert second.cache_hit
 
 
 def test_warm_analysis_recompletes_loader_target_presence(
@@ -479,131 +398,29 @@ def test_warm_analysis_recompletes_loader_target_presence(
     )
     target = tmp_path / "loaded.py"
     executions: list[tuple[tuple[str | None, Path], ...]] = []
-    load_scan = module_cache._load_module_import_scan
+    load_scan = module_graph_discovery._load_module_import_scan
 
     def record(path: Path, **kwargs: Any) -> Any:
         loaded = load_scan(path, **kwargs)
         executions.append(loaded.scan.source_executions)
         return loaded
 
-    monkeypatch.setattr(module_cache, "_load_module_import_scan", record)
-    _analyze(path)
+    monkeypatch.setattr(module_graph_discovery, "_load_module_import_scan", record)
+    _inventory(path)
     target.write_text("VALUE = 1\n", encoding="utf-8")
-    second = _analyze(path)
+    second = _inventory(path)
     target.unlink()
-    third = _analyze(path)
+    third = _inventory(path)
     assert executions == [(), (("loaded", target.resolve()),), ()]
-    assert second[5] is True and third[5] is True
+    assert second.cache_hit and third.cache_hit
 
 
-def test_explicit_source_never_uses_disk_function_metadata(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_explicit_source_never_reuses_the_disk_inventory(tmp_path: Path) -> None:
     path = tmp_path / "app.py"
-    path.write_text("import disk\ndef f(value=1): return value\n", encoding="utf-8")
-    _analyze(path)
-    supplied = "import supplied\ndef f(value=2): return value\n"
-
-    def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("supplied source must remain operation-local")
-
-    monkeypatch.setattr(module_cache, "_read_persisted_module_analysis", forbidden)
-    monkeypatch.setattr(module_cache, "_write_persisted_module_analysis", forbidden)
-    result = _analyze(path, source=supplied)
-    assert result[1] == ("supplied",)
-    assert result[2] == module_cache._collect_func_defaults(ast.parse(supplied))
-    assert result[4] == supplied
-    assert result[5] is False
-
-
-def test_changed_source_misses_despite_equal_function_facts(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "app.py"
-    path.write_text("def f(value=1): return 1\n", encoding="utf-8")
-    first = _analyze(path)
-    path.write_text("def f(value=1): return 2\n", encoding="utf-8")
-    second = _analyze(path)
-    assert first[2:4] == second[2:4]
-    assert second[5] is False
-
-
-def test_analysis_publication_rejects_a_changed_snapshot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "app.py"
-    path.write_text("VALUE = 1\n", encoding="utf-8")
-    snapshot = PythonSourceSnapshot.capture(path)
-    path.write_text("VALUE = 2\n", encoding="utf-8")
-
-    def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("changed source must not publish analysis metadata")
-
-    monkeypatch.setattr(SourceRecordStore, "put", forbidden)
-    module_cache._write_persisted_module_analysis(
-        path,
-        module_name="app",
-        is_package=False,
-        import_scan_mode="full",
-        func_defaults={},
-        func_kinds={},
-        snapshot=snapshot,
-    )
-
-
-@pytest.mark.parametrize("current_schema", [False, True])
-@pytest.mark.parametrize("has_imports", [False, True])
-@pytest.mark.parametrize("admitted_snapshot", [False, True])
-def test_function_metadata_payload_requires_current_schema_without_imports(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    current_schema: bool,
-    has_imports: bool,
-    admitted_snapshot: bool,
-) -> None:
-    path = tmp_path / "app.py"
-    path.write_text("VALUE = 1\n", encoding="utf-8")
-    snapshot = PythonSourceSnapshot.capture(path)
-    payload = {
-        "parser": [sys.implementation.name, sys.version],
-        "module_name": "app",
-        "is_package": False,
-        "target_python": module_cache._DEFAULT_TARGET_PYTHON_VERSION.tag,
-        "version": module_cache._MODULE_ANALYSIS_CACHE_SCHEMA_VERSION
-        - (0 if current_schema else 1),
-        "compiler_fingerprint": "scan-admission",
-        "import_scan_mode": "full",
-        "body_selection": {"kind": "complete_source", "roots": []},
-        "func_defaults": {},
-        "func_kinds": {},
-        "size": len(snapshot.content),
-        "source_sha256": snapshot.sha256,
-    }
-    options: dict[str, Any] = {
-        "module_name": "app",
-        "is_package": False,
-        "import_scan_mode": "full",
-        "path_stat": path.stat(),
-        "snapshot": snapshot if admitted_snapshot else None,
-    }
-    if admitted_snapshot:
-
-        def reread(*args, **kwargs):
-            raise AssertionError("captured byte admission must not reread the path")
-
-        monkeypatch.setattr(module_cache, "_payload_source_matches", reread)
-    if has_imports:
-        payload["imports"] = ["stale.child"]
-    result = module_cache._validate_persisted_module_analysis_payload(
-        payload,
-        path,
-        identity=module_cache._module_analysis_record_identity(
-            module_cache.PythonSourceSnapshot.capture(path),
-            module_name="app",
-            is_package=False,
-            import_scan_mode="full",
-            target_python=module_cache._DEFAULT_TARGET_PYTHON_VERSION,
-        ),
-        snapshot=options["snapshot"],
-    )
-    assert result == (({}, {}) if current_schema and not has_imports else None)
+    path.write_text("import disk\n", encoding="utf-8")
+    _inventory(path)
+    supplied = "import supplied\n"
+    result = _inventory(path, source=supplied)
+    assert result.scan.imports == ("supplied",)
+    assert result.source == supplied
+    assert not result.cache_hit

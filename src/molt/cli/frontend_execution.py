@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
+
 from dataclasses import dataclass
 
 import contextlib
@@ -95,8 +97,7 @@ class _FrontendLayerExecutionContext:
     known_modules: Collection[str]
     direct_call_modules: Collection[str]
     stdlib_allowlist: Collection[str]
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]]
-    known_func_kinds: dict[str, dict[str, str]]
+    module_functions: ModuleFunctionIndex
     native_callable_exports: Mapping[str, Mapping[str, Any]]
     native_python_exports: Collection[str]
     module_deps: dict[str, set[str]]
@@ -150,8 +151,7 @@ def _prepare_frontend_execution(
     known_modules: Collection[str],
     direct_call_modules: Collection[str],
     stdlib_allowlist: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]],
     native_python_exports: Collection[str] = (),
     module_deps: dict[str, set[str]],
@@ -192,8 +192,7 @@ def _prepare_frontend_execution(
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
         stdlib_allowlist=stdlib_allowlist,
-        known_func_defaults=known_func_defaults,
-        known_func_kinds=known_func_kinds,
+        module_functions=module_functions,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
         module_deps=module_deps,
@@ -223,8 +222,7 @@ def _prepare_frontend_execution(
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
         stdlib_allowlist=stdlib_allowlist,
-        known_func_defaults=known_func_defaults,
-        known_func_kinds=known_func_kinds,
+        module_functions=module_functions,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
         module_deps=module_deps,
@@ -450,8 +448,7 @@ def _run_frontend_parallel_layer_batches(
     known_modules: Collection[str],
     direct_call_modules: Collection[str],
     stdlib_allowlist: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
+    module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]],
     native_python_exports: Collection[str] = (),
     module_deps: dict[str, set[str]],
@@ -497,8 +494,7 @@ def _run_frontend_parallel_layer_batches(
                 known_modules=known_modules,
                 direct_call_modules=direct_call_modules,
                 stdlib_allowlist=stdlib_allowlist,
-                known_func_defaults=known_func_defaults,
-                known_func_kinds=known_func_kinds,
+                module_functions=module_functions,
                 native_callable_exports=native_callable_exports,
                 native_python_exports=native_python_exports,
                 module_deps=module_deps,
@@ -888,8 +884,7 @@ def _run_frontend_layer(
                 known_modules=execution_context.known_modules,
                 direct_call_modules=execution_context.direct_call_modules,
                 stdlib_allowlist=execution_context.stdlib_allowlist,
-                known_func_defaults=execution_context.known_func_defaults,
-                known_func_kinds=execution_context.known_func_kinds,
+                module_functions=execution_context.module_functions,
                 native_callable_exports=execution_context.native_callable_exports,
                 native_python_exports=execution_context.native_python_exports,
                 module_deps=execution_context.module_deps,

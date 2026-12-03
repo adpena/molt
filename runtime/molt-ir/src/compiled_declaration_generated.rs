@@ -16,6 +16,10 @@ pub struct CompiledDeclaration<'a> {
     pub execution: CodeExecutionKind,
     pub vararg: bool,
     pub varkw: bool,
+    pub future_annotations: bool,
+    pub module_scope: bool,
+    pub method: bool,
+    pub has_docstring: bool,
     pub name: &'a str,
     pub qualname: &'a str,
     pub filename: &'a str,
@@ -34,7 +38,14 @@ impl CompiledDeclaration<'_> {
         output.extend(self.positional.to_le_bytes());
         output.extend(self.keyword_only.to_le_bytes());
         output.push(self.execution as u8);
-        output.push(u8::from(self.vararg) | (u8::from(self.varkw) << 1));
+        output.push(
+            u8::from(self.vararg)
+                | (u8::from(self.varkw) << 1)
+                | (u8::from(self.future_annotations) << 2)
+                | (u8::from(self.module_scope) << 3)
+                | (u8::from(self.method) << 4)
+                | (u8::from(self.has_docstring) << 5),
+        );
         put_text(&mut output, Some(self.name))?;
         put_text(&mut output, Some(self.qualname))?;
         put_text(&mut output, Some(self.filename))?;

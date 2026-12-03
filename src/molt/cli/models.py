@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
+
 from molt.compiler_analysis.python_string_facts import (
     SourceStringArguments,
     encode_source_string_arguments,
@@ -573,8 +575,6 @@ class RuntimeFeedbackSummary:
 class _ScopedLoweringInputs:
     known_modules_by_module: dict[str, tuple[str, ...]]
     direct_call_modules_by_module: dict[str, tuple[str, ...]]
-    known_func_defaults_by_module: dict[str, dict[str, dict[str, Any]]]
-    known_func_kinds_by_module: dict[str, dict[str, dict[str, str]]]
     native_callable_exports_by_module: dict[str, dict[str, dict[str, Any]]]
     native_python_exports_by_module: dict[str, tuple[str, ...]]
     native_support_function_roots_by_module: dict[str, tuple[str, ...]]
@@ -585,8 +585,7 @@ class _ScopedLoweringInputs:
 @dataclass(frozen=True)
 class _ScopedLoweringInputView:
     known_modules: tuple[str, ...]
-    known_func_defaults: dict[str, dict[str, Any]]
-    known_func_kinds: dict[str, dict[str, str]]
+    module_functions: ModuleFunctionIndex
     type_facts: TypeFacts | None
     direct_call_modules: tuple[str, ...] = ()
     native_callable_exports: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -796,8 +795,7 @@ class _SerialFrontendLoweringContext:
     known_modules: Collection[str]
     direct_call_modules: Collection[str]
     stdlib_allowlist: Collection[str]
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]]
-    known_func_kinds: dict[str, dict[str, str]]
+    module_functions: ModuleFunctionIndex
     native_callable_exports: Mapping[str, Mapping[str, Any]]
     native_python_exports: Collection[str]
     module_deps: dict[str, set[str]]

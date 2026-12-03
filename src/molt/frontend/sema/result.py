@@ -23,9 +23,16 @@ facts, and mis-classifying one is a miscompile (doc 44 risk #1).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, TYPE_CHECKING
 
-from molt.compiler_analysis.python_function_kind import FunctionKind
+from molt.frontend.sema.funcmeta import LocalFunctionDeclaration
+
+if TYPE_CHECKING:
+    from molt.backend_protocol_generated import ModuleFunctionFacts
+
+
+type SourceFunctionDeclaration = ModuleFunctionFacts | LocalFunctionDeclaration
 
 
 @dataclass(frozen=True)
@@ -41,22 +48,10 @@ class ClassFacts:
 
 @dataclass(frozen=True)
 class FunctionMeta:
-    """Per-top-level-function metadata computed pre-walk.
+    """Module-scope declarations for the local lowering walk."""
 
-    * ``declared_funcs`` maps each top-level ``def``/``async def`` name to its
-      canonical :class:`FunctionKind`.
-    * ``declared_classes`` is the set of top-level ``class`` names.
-    * ``defaults`` maps each top-level function name to its default/param-shape
-      spec (param count, default specs, posonly/kwonly counts, function kind,
-      decorator presence, or the ``{"has_vararg": True}`` marker).  This
-      mirrors the AST-derived value the walk computes; an externally-supplied
-      ``known_func_defaults`` override is applied by the populate-shim, not
-      here.
-    """
-
-    declared_funcs: dict[str, FunctionKind]
+    functions: Mapping[str, SourceFunctionDeclaration]
     declared_classes: set[str]
-    defaults: dict[str, dict[str, Any]]
 
 
 @dataclass(frozen=True)

@@ -2664,6 +2664,7 @@ dependencies = [
  "num-traits",
  "petgraph",
  "ruff_python_ast",
+ "ruff_python_codegen",
  "ruff_python_parser",
  "ruff_source_file",
  "ruff_text_size",
@@ -4267,6 +4268,30 @@ dependencies = [
  "rustc-hash 2.1.3",
  "thin-vec",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ruff_python_codegen"
+version = "0.0.23"
+source = "git+https://github.com/astral-sh/ruff?rev=a7ba68b4919e56b6af949a42b2da38fe4eec67a9#a7ba68b4919e56b6af949a42b2da38fe4eec67a9"
+dependencies = [
+ "ruff_python_ast",
+ "ruff_python_literal",
+ "ruff_python_parser",
+ "ruff_source_file",
+ "ruff_text_size",
+]
+
+[[package]]
+name = "ruff_python_literal"
+version = "0.0.23"
+source = "git+https://github.com/astral-sh/ruff?rev=a7ba68b4919e56b6af949a42b2da38fe4eec67a9#a7ba68b4919e56b6af949a42b2da38fe4eec67a9"
+dependencies = [
+ "bitflags 2.13.2",
+ "icu_normalizer",
+ "icu_properties",
+ "itertools 0.15.0",
+ "ruff_python_ast",
 ]
 
 [[package]]

@@ -676,6 +676,7 @@ pub enum RuntimeCallable {
     molt_class_new = 0xFFFFFFEF9D0BB4F8,
     molt_class_prepare_statement = 0xFFFFFF989D54028F,
     molt_class_set_base = 0xFFFFFF415A643EC8,
+    molt_class_verify_cell = 0xFFFFFF23F1B5DAB6,
     molt_classmethod_get = 0xFFFFFFFAD6DE981B,
     molt_classmethod_init = 0xFFFFFF9F1AB0C76E,
     molt_classmethod_new = 0xFFFFFFD5E3964BAD,
@@ -3853,6 +3854,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_class_new.key() == runtime_callable_key("molt_class_new"));
     assert!(RuntimeCallable::molt_class_prepare_statement.key() == runtime_callable_key("molt_class_prepare_statement"));
     assert!(RuntimeCallable::molt_class_set_base.key() == runtime_callable_key("molt_class_set_base"));
+    assert!(RuntimeCallable::molt_class_verify_cell.key() == runtime_callable_key("molt_class_verify_cell"));
     assert!(RuntimeCallable::molt_classmethod_get.key() == runtime_callable_key("molt_classmethod_get"));
     assert!(RuntimeCallable::molt_classmethod_init.key() == runtime_callable_key("molt_classmethod_init"));
     assert!(RuntimeCallable::molt_classmethod_new.key() == runtime_callable_key("molt_classmethod_new"));

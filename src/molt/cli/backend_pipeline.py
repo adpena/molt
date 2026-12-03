@@ -29,7 +29,8 @@ from molt.cli import runtime_features as _runtime_features
 from molt.cli.backend_artifact_contract import resolve_backend_artifact_contract
 from molt.cli.backend_cache import _stdlib_modules
 from molt.cli.function_references import FunctionReferenceIndex
-from molt.cli.link_preparation import prepare_backend_link
+from molt.cli.syntax_facts import _PinnedLinkHost
+from molt.cli.link_preparation import HeldBackendProgram, prepare_backend_link
 from molt.cli.required_features import required_link_features as project_link_features
 from molt.cli.syntax_facts import SyntaxFactsError
 from molt.cli.backend_execution import _write_backend_ir_lease
@@ -110,6 +111,7 @@ def _run_backend_pipeline(
     bolt_training_cmd: str | None = None,
     fact_graph_request: FactGraphRequest | None = None,
     link_scope: contextlib.ExitStack | None = None,
+    link_host: _PinnedLinkHost | None = None,
 ) -> int:
 
     def return_after_build_diagnostics(result: int) -> int:
@@ -197,6 +199,7 @@ def _run_backend_pipeline(
                 entry_module=resolved_build_entry.entry_module,
                 stdlib_modules=_stdlib_modules(metadata),
                 cache=cache,
+                link_host=link_host,
             )
         except (OSError, ValueError, SyntaxFactsError) as exc:
             return return_after_build_diagnostics(
@@ -223,7 +226,7 @@ def _run_backend_pipeline(
             )
             prepared_frontend_run_ticket.frontend_parallel_details[
                 "backend_link_projection"
-            ] = "held" if held_program is not None else "memo"
+            ] = "held" if isinstance(held_program, HeldBackendProgram) else "memo"
         feature_issue = _backend_ir._reachability_feature_refusal(
             reached,
             stdlib_profile=stdlib_profile,
@@ -404,7 +407,7 @@ def _run_backend_pipeline(
         if prepared_backend_setup_error is not None:
             return return_after_build_diagnostics(prepared_backend_setup_error)
         assert prepared_backend_setup is not None
-        if held_program is not None:
+        if isinstance(held_program, HeldBackendProgram):
             # Cache setup is the final Python reader of the finalized bodies.
             # The held receiver already owns their complete admitted document.
             program.release_serialized_bodies()

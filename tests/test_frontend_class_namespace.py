@@ -67,7 +67,7 @@ def test_class_lambda_does_not_capture_namespace_ssa() -> None:
 def test_prepared_namespace_probes_names_never_assigned_by_body() -> None:
     ir = compile_to_tir("class Subject(metaclass=Meta):\n    observed = injected\n")
     main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
-    assert "injected" in _probed_names(main)
+    assert _probed_names(main)[:2] == ["__name__", "injected"]
 
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])

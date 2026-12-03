@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
+
 from molt.cli.source_body_publication import SourceBodyPublication
 from molt.backend_protocol_generated import SyntaxFactsSource
-from molt.compilation_target import Target, is_wasm_target
+from molt.compilation_target import (
+    Target,
+    TargetKind,
+    artifact_triple,
+    is_wasm_target,
+    resolve_artifact_target,
+)
 from molt.cli.syntax_facts import (
     SyntaxFactsTable,
     build_syntax_facts_table,
@@ -55,10 +63,9 @@ from molt.cli.external_native import (
     _resolve_import_admission_policy,
 )
 from molt.cli.models import ModuleSyntaxErrorInfo
-from molt.cli.module_cache import (
-    _build_scoped_lowering_inputs,
-    _load_module_analysis,
-)
+from molt.cli.module_cache import _build_scoped_lowering_inputs
+from molt.cli.module_graph_discovery import _load_module_import_scan
+from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.cli.module_graph import (
     _build_module_graph_metadata,
     _materialize_import_plan,
@@ -132,8 +139,7 @@ class _PreparedFrontendAnalysis:
     module_graph_metadata: _ModuleGraphMetadata
     module_deps: dict[str, set[str]]
     module_source_catalog: _ModuleSourceCatalog
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]]
-    known_func_kinds: dict[str, dict[str, str]]
+    module_functions: ModuleFunctionIndex
     syntax_error_modules: dict[str, "ModuleSyntaxErrorInfo"]
     module_order: list[str]
     reverse_module_deps: dict[str, set[str]]
@@ -326,8 +332,7 @@ def _prepare_frontend_analysis(
     module_source_leases: dict[str, _ModuleSourceLease] = {}
     namespace_declarations: dict[str, SourceModuleNames] = {}
     namespace_own_writes: dict[str, PythonOwnNamespaceWrites] = {}
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]] = {}
-    known_func_kinds: dict[str, dict[str, str]] = {}
+    module_functions: ModuleFunctionIndex = {}
     syntax_error_modules: dict[str, ModuleSyntaxErrorInfo] = {}
     # One wave describes every module of the graph; most are already in the
     # operation's table from discovery.
@@ -335,6 +340,7 @@ def _prepare_frontend_analysis(
     snapshots: dict[str, PythonSourceSnapshot] = {}
     source_body_publications: dict[str, SourceBodyPublication] = {}
     initializer_sources: dict[str, SyntaxFactsSource] = {}
+    literal_initializers: set[str] = set()
     module_is_package = module_graph_metadata.module_is_package_by_module
     for module_name, module_path in module_graph.items():
         try:
@@ -366,6 +372,7 @@ def _prepare_frontend_analysis(
             module_source_leases[module_name] = _ModuleSourceLease.path_backed(
                 module_path, snapshot=snapshot
             )
+            authority = source_authorities[module_name]
             if names := syntax_facts.names(
                 snapshot.text,
                 target_python,
@@ -373,8 +380,12 @@ def _prepare_frontend_analysis(
                 utf8_file=snapshot.utf8_file,
             ):
                 namespace_declarations[module_name] = names
-                if not source_authorities[module_name].body_selection.roots:
-                    if names.literal_initializer:
+                if not authority.body_selection.roots:
+                    if names.initializer == "literal" or (
+                        names.initializer == "ordered" and module_name != entry_module
+                    ):
+                        if names.initializer == "literal":
+                            literal_initializers.add(module_name)
                         initializer_sources[module_name] = (
                             syntax_facts.initializer_source(
                                 snapshot.text,
@@ -398,12 +409,11 @@ def _prepare_frontend_analysis(
                             snapshot.sha256,
                             module_source_leases[module_name].path,
                         )
-            authority = source_authorities[module_name]
             if authority.namespace_own_line is not None:
                 namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
                     authority.namespace_own_names
                 )
-            elif module_name in initializer_sources:
+            elif module_name in literal_initializers:
                 # A complete literal initializer has no deferred writers.
                 namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
                     frozenset()
@@ -423,36 +433,45 @@ def _prepare_frontend_analysis(
                     namespace_own_writes[module_name] = PythonOwnNamespaceWrites.of(
                         own_summary
                     )
-            if module_name in initializer_sources:
+            if authority.body_selection.roots:
+                functions = syntax_facts.selected_functions(
+                    snapshot.text,
+                    target_python,
+                    snapshot.path,
+                    utf8_file=snapshot.utf8_file,
+                    package=python_package_name(
+                        module_name, is_package=module_is_package[module_name]
+                    ),
+                    support_roots=authority.body_selection.roots,
+                )
+                refusal = "native_support_selection_refused"
+            else:
+                functions = names.functions if names is not None else None
+                refusal = "source_declarations_refused"
+            if functions is None:
+                counts = syntax_facts.stats.module_declaration_refusals
+                counts[refusal] = counts.get(refusal, 0) + 1
+            else:
+                syntax_facts.stats.module_declaration_rows += len(functions)
+                module_functions[module_name] = {
+                    function.name: function for function in functions
+                }
+            if module_name in literal_initializers:
                 # The admitted Rust source fact proves this complete module
                 # has no imports or callable declarations to inventory.
                 module_deps[module_name] = set()
-                known_func_defaults[module_name] = {}
-                known_func_kinds[module_name] = {}
                 continue
-            (
-                _,
-                module_imports,
-                func_defaults,
-                func_kinds,
-                _,
-                _,
-                _,
-            ) = _load_module_analysis(
+            inventory = _load_module_import_scan(
                 module_path,
                 module_name=module_name,
-                is_package=module_graph_metadata.module_is_package_by_module[
-                    module_name
-                ],
+                is_package=module_is_package[module_name],
                 import_scan_mode="full",
-                namespace_premise=source_authorities[module_name].namespace_premise,
+                purpose=SourceImportPurpose.INVENTORY,
+                namespace_premise=authority.namespace_premise,
                 runtime_import_custody=runtime_import_scan_custody,
-                native_support_function_roots=source_authorities[
-                    module_name
-                ].body_selection.roots,
-                source=None,
+                native_support_function_roots=authority.body_selection.roots,
                 source_snapshot=snapshot,
-                logical_source_path=module_graph_metadata.logical_source_path_by_module[
+                source_filename=module_graph_metadata.logical_source_path_by_module[
                     module_name
                 ],
                 resolution_cache=module_resolution_cache,
@@ -473,8 +492,7 @@ def _prepare_frontend_analysis(
                 )
             syntax_error_modules[module_name] = _syntax_error_info_from_exception(exc)
             module_deps[module_name] = set()
-            known_func_defaults[module_name] = {}
-            known_func_kinds[module_name] = {}
+            module_functions.pop(module_name, None)
             continue
         except (OSError, PythonSourceChangedError) as exc:
             return None, _fail(
@@ -485,11 +503,9 @@ def _prepare_frontend_analysis(
         module_deps[module_name] = _module_dependencies_from_imports(
             module_name,
             module_graph,
-            module_imports,
+            inventory.scan.imports,
             known_modules=dependency_known_modules,
         )
-        known_func_defaults[module_name] = func_defaults
-        known_func_kinds[module_name] = func_kinds
     (
         module_order,
         reverse_module_deps,
@@ -510,8 +526,7 @@ def _prepare_frontend_analysis(
         module_graph_metadata=module_graph_metadata,
         module_deps=module_deps,
         module_source_catalog=module_source_catalog,
-        known_func_defaults=known_func_defaults,
-        known_func_kinds=known_func_kinds,
+        module_functions=module_functions,
         syntax_error_modules=syntax_error_modules,
         module_order=module_order,
         reverse_module_deps=reverse_module_deps,
@@ -537,8 +552,6 @@ def _prepare_frontend_lowering_config(
     has_back_edges: bool,
     known_modules: Collection[str],
     direct_call_modules: Collection[str],
-    known_func_defaults: dict[str, dict[str, dict[str, Any]]],
-    known_func_kinds: dict[str, dict[str, str]],
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
@@ -602,8 +615,6 @@ def _prepare_frontend_lowering_config(
         module_dep_closures=module_dep_closures,
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
-        known_func_defaults=known_func_defaults,
-        known_func_kinds=known_func_kinds,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
         native_support_function_roots_by_module=(
@@ -872,6 +883,11 @@ def _prepare_frontend_stage_state(
             rust_cpu=prepared_build_preamble.rust_cpu,
             cargo_timeout=prepared_build_config.cargo_timeout,
             cache_root=_default_molt_cache(),
+            daemon_target_triple=(
+                artifact_triple(resolve_artifact_target(target))
+                if target is not TargetKind.MLIR and emit not in {"jit", "obj"}
+                else None
+            ),
         )
     )
     # Admit the backend compiler before discovery holds any graph state: its
@@ -1141,8 +1157,6 @@ def _prepare_frontend_stage_state(
             has_back_edges=prepared_frontend_analysis.has_back_edges,
             known_modules=set(import_plan.known_modules),
             direct_call_modules=set(import_plan.direct_call_modules),
-            known_func_defaults=prepared_frontend_analysis.known_func_defaults,
-            known_func_kinds=prepared_frontend_analysis.known_func_kinds,
             native_callable_exports=(
                 import_plan.native_artifact_plan.native_callable_exports_by_qualified_name()
             ),
@@ -1387,8 +1401,7 @@ def _prepare_frontend_pipeline(
         known_modules=set(import_plan.known_modules),
         direct_call_modules=set(import_plan.direct_call_modules),
         stdlib_allowlist=set(import_plan.stdlib_allowlist),
-        known_func_defaults=prepared_frontend_analysis.known_func_defaults,
-        known_func_kinds=prepared_frontend_analysis.known_func_kinds,
+        module_functions=prepared_frontend_analysis.module_functions,
         native_callable_exports=(
             import_plan.native_artifact_plan.native_callable_exports_by_qualified_name()
         ),

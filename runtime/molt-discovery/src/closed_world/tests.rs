@@ -22,7 +22,7 @@ use crate::{TargetMinor, canonical, lexical, lower, parse_module};
 pub(super) fn tree_of(source: &str, minor: u8) -> Tree {
     let target = TargetMinor::from_minor(minor).expect("a supported minor");
     let parsed = parse_module(source, target).expect("the source parses");
-    let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
+    let mut tree = lower::lower_module(parsed.parsed.syntax(), source, parsed.target);
     canonical::canonicalize(&mut tree);
     tree
 }
@@ -1133,7 +1133,7 @@ fn table_cost() {
     let mut trees = Vec::new();
     for source in &sources {
         if let Ok(parsed) = parse_module(source, target) {
-            let mut tree = lower::lower_module(parsed.parsed.syntax(), source);
+            let mut tree = lower::lower_module(parsed.parsed.syntax(), source, parsed.target);
             canonical::canonicalize(&mut tree);
             trees.push(tree);
         }

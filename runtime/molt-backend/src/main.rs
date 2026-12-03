@@ -119,7 +119,8 @@ fn compile_ir_document(request: BackendCompileArgs<'_>) -> io::Result<()> {
     backend_process::origin::initialize_scope(request.emission_scope)?;
     #[cfg(feature = "native-backend")]
     let (document, captured_input) = if request.capture_origin.is_some() {
-        let (document, input) = read_captured_msgpack(request.ir_file_path)?;
+        let (document, input) =
+            read_captured_mixed_msgpack(request.ir_file_path, |_| Ok(Vec::new()))?;
         (document, Some(input))
     } else {
         (

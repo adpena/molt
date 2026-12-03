@@ -94,7 +94,7 @@ impl Emitter<'_> {
                             value = self.emit_value(OpKind::ModuleImportFrom, [value, name], pos);
                         }
                     }
-                    self.store_module_attribute(&module, tree.import_binding(alias), value, pos);
+                    self.store_source_name(&module, tree.import_binding(alias), value, pos);
                 }
             }
             Node::ImportFrom {
@@ -102,7 +102,14 @@ impl Emitter<'_> {
                 names,
                 level,
                 is_lazy: false,
-            } if imported.as_deref() != Some("__future__") => {
+            } => {
+                if imported.as_deref() == Some("__future__")
+                    && names.iter().any(|&alias| !matches!(tree.node(alias), Node::Alias { name, .. } if name.as_ref() == "annotations"))
+                {
+                    // Other feature flags must preserve their own compilation
+                    // and code-object semantics before entering this owner.
+                    return Err(BodyRefusal::ImportDecision);
+                }
                 if imported
                     .as_deref()
                     .is_some_and(is_compiler_intrinsics_module)
@@ -134,12 +141,7 @@ impl Emitter<'_> {
                         let member = self.string(member);
                         let member =
                             self.emit_value(OpKind::ModuleImportFrom, [value.clone(), member], pos);
-                        self.store_module_attribute(
-                            &module,
-                            tree.import_binding(alias),
-                            member,
-                            pos,
-                        );
+                        self.store_source_name(&module, tree.import_binding(alias), member, pos);
                     }
                 }
             }
@@ -168,7 +170,10 @@ impl Emitter<'_> {
             decision,
         });
         let runtime = match decision {
-            ModuleImportDecision::LiveHook => RuntimeFn::ImportlibImportStatement,
+            ModuleImportDecision::LiveHook => {
+                self.check_fromlist_identity(members)?;
+                RuntimeFn::ImportlibImportStatement
+            }
             ModuleImportDecision::Transaction => RuntimeFn::ImportlibImportTransaction,
             ModuleImportDecision::Fixed { prepare_fromlist } => {
                 let mut result = self.import_fixed_row(name, pos);

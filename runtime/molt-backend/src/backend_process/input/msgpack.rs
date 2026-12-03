@@ -29,31 +29,20 @@ pub(super) fn read_msgpack_backend_ir_document(
     decode(&mut io::BufReader::with_capacity(1 << 20, bounded))
 }
 
-/// Only the requested origin consumer pays for observing the complete frame.
-#[cfg(feature = "native-backend")]
-pub(crate) fn read_captured_msgpack(
-    ir_file_path: Option<&str>,
-) -> io::Result<(
-    molt_backend::BackendIrDocument,
-    super::content::AddressedInputIdentity,
-)> {
-    read_captured_mixed_msgpack(ir_file_path, [])
-}
-
 /// Admit one addressed input with held compiler bodies. The lease observation
 /// retains the actual received bytes, and the body digest sequence binds the
 /// full input to code generation after the held bodies have been admitted.
 #[cfg(feature = "native-backend")]
 pub(crate) fn read_captured_mixed_msgpack(
     ir_file_path: Option<&str>,
-    fragments: impl IntoIterator<Item = AddressedProgram>,
+    fragments: impl FnOnce(&AddressedProgram) -> Result<Vec<AddressedProgram>, String>,
 ) -> io::Result<(
     molt_backend::BackendIrDocument,
     super::content::AddressedInputIdentity,
 )> {
     fn observed(
         reader: impl io::Read,
-        fragments: impl IntoIterator<Item = AddressedProgram>,
+        fragments: impl FnOnce(&AddressedProgram) -> Result<Vec<AddressedProgram>, String>,
     ) -> io::Result<(
         molt_backend::BackendIrDocument,
         super::content::AddressedInputIdentity,
@@ -61,6 +50,7 @@ pub(crate) fn read_captured_mixed_msgpack(
         let mut reader = super::content::ContentReader::new(reader);
         let mut program = AddressedProgram::from_msgpack_reader(&mut reader)
             .map_err(|error| invalid_ir("msgpack IR", error))?;
+        let fragments = fragments(&program).map_err(|error| invalid_ir("msgpack IR", error))?;
         program
             .supply_fragments(fragments)
             .map_err(|error| invalid_ir("msgpack IR", error))?;

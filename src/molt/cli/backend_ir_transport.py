@@ -103,6 +103,15 @@ class BackendIrProgram:
         self._ir = None
         self._function_digests.release_bodies()
 
+    def positions_to_ship_for_link(self) -> tuple[int, ...] | None:
+        functions = self._functions
+        positions = tuple(
+            index
+            for index, function in enumerate(functions)
+            if not self._function_digests.resident(function)
+        )
+        return positions if len(positions) != len(functions) else None
+
     def write(self, handle: ByteSink, shipped: Collection[int] | None = None) -> None:
         """Stream the lease, shipping the bodies at ``shipped`` (every body when None).
 

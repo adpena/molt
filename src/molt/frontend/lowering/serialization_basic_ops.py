@@ -826,7 +826,7 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
                 }
             )
         elif op.kind in {
-            FrontendKinds.CLASS_CODE_COMPILED,
+            FrontendKinds.NAMESPACE_CODE_COMPILED,
             FrontendKinds.FUNCTION_INIT_COMPILED,
         }:
             metadata = op.metadata or {}

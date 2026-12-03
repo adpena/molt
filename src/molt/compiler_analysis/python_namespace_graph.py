@@ -14,7 +14,11 @@ import ast
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from molt.backend_protocol_generated import InitializerShape, ModuleFunctionFacts
+
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
     MemberMask,
@@ -315,7 +319,8 @@ class SourceModuleNames:
     isolate_spawn_line: int | None
     callable_candidates: tuple[tuple[PythonSourceKey, str], ...]
     has_star_import: bool
-    literal_initializer: bool
+    initializer: InitializerShape
+    functions: tuple[ModuleFunctionFacts, ...] | None = None
 
 
 def python_namespace_binding_policy[P: PythonBindingFlowPolicy](

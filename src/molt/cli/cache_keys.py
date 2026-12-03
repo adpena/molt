@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import msgspec
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, TextIO
 
@@ -324,7 +325,7 @@ class FunctionDigests:
 
     def __init__(self, seeds: Iterable[FunctionDigestSeed] = ()) -> None:
         admitted: dict[int, tuple[dict[str, Any], bytes]] = {}
-        wire_bodies: dict[int, bytes] = {}
+        wire_bodies: dict[int, bytes | Callable[[], bytes]] = {}
         for seed in seeds:
             if (
                 not isinstance(seed, FunctionDigestSeed)
@@ -338,14 +339,29 @@ class FunctionDigests:
             if previous is not None and previous[1] != seed.digest:
                 raise ValueError("conflicting function digest seeds")
             if isinstance(seed, function_records.FunctionWireSeed):
-                if function_records.function_body_digest(seed.encoded) != seed.digest:
+                encoded = seed.encoded
+                if callable(encoded) and (
+                    not isinstance(
+                        seed.function, function_records.PublishedSourceFunction
+                    )
+                    or not seed.function.opaque
+                ):
+                    continue
+                if (
+                    isinstance(encoded, bytes)
+                    and function_records.function_body_digest(encoded) != seed.digest
+                ):
                     raise ValueError("function wire body digest mismatch")
-                wire_bodies[identity] = seed.encoded
+                wire_bodies[identity] = encoded
             admitted[identity] = (seed.function, seed.digest)
         if os.environ.get("MOLT_VERIFY_FUNCTION_DIGESTS") == "1":
             for identity, (function, digest) in admitted.items():
                 actual = function_records.encode_function_body(function)
                 wire = wire_bodies.get(identity)
+                if wire is not None and not isinstance(wire, bytes):
+                    wire = wire()
+                    if function_records.function_body_digest(wire) != digest:
+                        raise ValueError("function wire body digest mismatch")
                 if wire is None:
                     matches = function_records.function_body_digest(actual) == digest
                 else:
@@ -365,9 +381,28 @@ class FunctionDigests:
         self._by_identity.clear()
         self._wire_bodies.clear()
 
+    def resident(self, function: dict[str, Any]) -> bool:
+        """The untouched publisher already owns this body at the other end."""
+        if (
+            not isinstance(function, function_records.PublishedSourceFunction)
+            or not function.opaque
+        ):
+            return False
+        return callable(self._wire_bodies.get(id(function)))
+
     def encoded_body(self, function: dict[str, Any]) -> bytes:
         """Use the admitted bytes while assembly preserves the function identity."""
-        held = self._wire_bodies.get(id(function))
+        identity = id(function)
+        held = self._wire_bodies.get(identity)
+        if held is not None and not isinstance(held, bytes):
+            body = held()
+            if (
+                function_records.function_body_digest(body)
+                != self._by_identity[identity][1]
+            ):
+                raise ValueError("function wire body digest mismatch")
+            self._wire_bodies[identity] = body
+            return body
         if held is not None:
             return held
         return function_records.encode_function_body(function)

@@ -496,3 +496,32 @@ fn bodies_pass_their_own_contract_on_admission_and_programs_on_assembly() {
         .unwrap();
     assert!(error.contains("invalid SimpleIR contract"), "{error}");
 }
+
+#[test]
+fn compiler_fragment_moves_only_the_requested_functions() {
+    let program = three_functions();
+    let expected = contracts(&program.ir.functions);
+    let lease = encode_lease(&program, |position| position == 1).unwrap();
+    let mut destination = decode(&lease).unwrap();
+    let mut source = AddressedProgram::from_compiler_document(program).unwrap();
+    let digests = source.digests().to_vec();
+    let unknown = FunctionDigest::of_body(b"this body was never admitted");
+    assert!(
+        source
+            .take_compiler_fragment(&[digests[0], unknown].into())
+            .is_err()
+    );
+    assert_eq!(source.digests(), digests);
+    assert!(source.ships(&digests[0]));
+
+    let fragment = source
+        .take_compiler_fragment(&[digests[2], digests[0]].into())
+        .unwrap();
+    assert_eq!(fragment.digests(), [digests[0], digests[2]]);
+    assert_eq!(source.digests(), [digests[1]]);
+    assert!(!source.ships(&digests[0]));
+    assert!(source.ships(&digests[1]));
+    destination.supply_fragments([fragment]).unwrap();
+    let assembled = destination.into_complete_document().unwrap();
+    assert_eq!(contracts(&assembled.ir.functions), expected);
+}

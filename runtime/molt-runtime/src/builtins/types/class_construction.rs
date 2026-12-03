@@ -876,6 +876,69 @@ pub(crate) fn molt_class_finish_statement_attached_body(
     })
 }
 
+pub(crate) fn molt_class_verify_cell_attached_body(
+    py: &PyToken<'_>,
+    name: u64,
+    cell: u64,
+    result: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(py, py, {
+        let none = MoltObject::none().bits();
+        if !obj_from_bits(result)
+            .as_ptr()
+            .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_TYPE })
+        {
+            return none;
+        }
+        // The original cell can be consumed by the metaclass. Its current
+        // value also needs an owned reference while either repr can call Python.
+        let owner = crate::object::cells::molt_cell_get_attached_body(py, cell);
+        let _owner = obj_from_bits(owner)
+            .as_ptr()
+            .map(|ptr| crate::PtrDropGuard::new(py, ptr));
+        if exception_pending(py) || owner == result {
+            return none;
+        }
+        let append_repr = |value, message: &mut Vec<u8>| {
+            let repr = crate::object::ops_convert::molt_repr_from_obj_attached_body(py, value);
+            let text = (!exception_pending(py))
+                .then(|| crate::object::ops_format::string_obj_bytes(obj_from_bits(repr)))
+                .flatten();
+            dec_ref_bits(py, repr);
+            let Some(text) = text else {
+                return false;
+            };
+            message.extend(text);
+            true
+        };
+        let empty = crate::is_missing_bits(py, owner);
+        let mut message = if empty {
+            b"__class__ not set defining ".to_vec()
+        } else {
+            let mut message = b"__class__ set to ".to_vec();
+            if !append_repr(owner, &mut message) {
+                return none;
+            }
+            message.extend_from_slice(b" defining ");
+            message
+        };
+        if !append_repr(name, &mut message) {
+            return none;
+        }
+        message.extend_from_slice(b" as ");
+        if !append_repr(result, &mut message) {
+            return none;
+        }
+        let kind = if empty {
+            message.extend_from_slice(b". Was __classcell__ propagated to type.__new__?");
+            BuiltinExc::RuntimeError
+        } else {
+            BuiltinExc::TypeError
+        };
+        crate::builtins::exceptions::raise_exception_bytes(py, kind, &message)
+    })
+}
+
 pub(crate) fn molt_types_new_class_attached_body(
     _py: &crate::PyToken<'_>,
     args_bits: u64,

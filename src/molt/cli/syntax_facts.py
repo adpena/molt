@@ -21,6 +21,7 @@ import atexit
 import hashlib
 from itertools import count
 import os
+import socket
 import subprocess
 import tempfile
 import threading
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
+from molt.backend_daemon_custody import BackendDaemonIdentity
 from molt.cli.owner_scans import ResidentOwnerScans
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
@@ -40,6 +42,7 @@ from molt.backend_protocol_generated import (
     OwnerScansRequest,
     OwnerScansResponse,
     OwnerScanPremise,
+    ModuleFunctionFacts,
     ModuleNamesFacts,
     ModuleSyntaxFacts,
     NamespaceSummaryFacts,
@@ -77,6 +80,7 @@ from molt.typed_cache import typed_cache
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from typing import BinaryIO
 
     from molt.backend_executable_names import CodegenBackend
     from molt.cli.rust_cpu_policy import RustCpuPolicy
@@ -110,23 +114,43 @@ _ENCODER = msgspec.json.Encoder()
 _RESPONSE = msgspec.json.Decoder(_Response)
 
 
-class _StdioHost:
-    """One ``molt-backend --stdio`` child: a request line in, a response line out.
+class _CompilerHost:
+    """The compiler connection that owns a source operation and prepared link."""
 
-    The producer slot owns it for an entire request."""
-
-    def __init__(self, binary: Path) -> None:
-        # A file, not a pipe: the child's diagnostics can never fill a buffer
-        # this process is not reading.
+    def __init__(self, producer: SyntaxFactsProducer) -> None:
         self.program_head: tuple[int, int] | None = None
         self._held_link_supported: bool | None = None
+        self._daemon = producer.daemon
+        self._socket: socket.socket | None = None
+        self._process: subprocess.Popen[bytes] | None = None
+        self._stderr: BinaryIO | None = None
+        if self._daemon is not None:
+            stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                stream.settimeout(1.0)
+                stream.connect(os.fspath(self._daemon.socket_path))
+            except OSError:
+                # The admitted daemon may retire before a source has been sent.
+                stream.close()
+                self._daemon = None
+            except BaseException:
+                stream.close()
+                raise
+            else:
+                self._socket = stream
+                return
+        # The producer's diagnostics cannot fill a pipe during a query.
         self._stderr = tempfile.TemporaryFile()
-        self._process = subprocess.Popen(
-            [str(binary), "--stdio"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self._stderr,
-        )
+        try:
+            self._process = subprocess.Popen(
+                [str(producer.binary), "--stdio"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr,
+            )
+        except BaseException:
+            self._stderr.close()
+            raise
 
     def request(
         self, request: SyntaxFactsRequest
@@ -213,22 +237,43 @@ class _StdioHost:
         return response, len(line), received
 
     def _exchange_line(self, line: bytes) -> tuple[_Response, int]:
-        process = self._process
-        assert process.stdin is not None and process.stdout is not None
-        try:
-            process.stdin.write(line)
-            process.stdin.flush()
-            raw = process.stdout.readline()
-        except OSError as exc:
-            raise SyntaxFactsError(f"the syntax facts producer failed: {exc}") from exc
-        if not raw:
-            process.wait()
-            self._stderr.seek(0)
-            stderr = self._stderr.read()
-            raise SyntaxFactsError(
-                "the syntax facts producer exited: "
-                + stderr.decode("utf-8", "replace").strip()
+        raw: bytes | bytearray
+        if self._socket is not None:
+            from molt.cli.backend_execution import read_backend_daemon_frame
+
+            assert self._daemon is not None
+            frame, error = read_backend_daemon_frame(
+                self._socket,
+                line,
+                socket_path=self._daemon.socket_path,
+                shutdown_write=False,
+                daemon_identity=self._daemon,
             )
+            if frame is None or not frame.endswith(b"\n"):
+                raise SyntaxFactsError(
+                    error or "the compiler ended its connection mid-frame"
+                )
+            raw = frame
+        else:
+            process = self._process
+            assert process is not None and self._stderr is not None
+            assert process.stdin is not None and process.stdout is not None
+            try:
+                process.stdin.write(line)
+                process.stdin.flush()
+                raw = process.stdout.readline()
+            except OSError as exc:
+                raise SyntaxFactsError(
+                    f"the syntax facts producer failed: {exc}"
+                ) from exc
+            if not raw:
+                process.wait()
+                self._stderr.seek(0)
+                stderr = self._stderr.read()
+                raise SyntaxFactsError(
+                    "the syntax facts producer exited: "
+                    + stderr.decode("utf-8", "replace").strip()
+                )
         response = _RESPONSE.decode(raw)
         if not response.ok:
             raise SyntaxFactsError(
@@ -237,7 +282,11 @@ class _StdioHost:
         return response, len(raw)
 
     def close(self) -> None:
+        if self._socket is not None:
+            self._socket.close()
+            return
         process = self._process
+        assert process is not None and self._stderr is not None
         if process.stdin is not None:
             process.stdin.close()
         try:
@@ -248,46 +297,48 @@ class _StdioHost:
         self._stderr.close()
 
     def close_inherited_streams(self) -> None:
-        # In the forked process only close its copies. The child still belongs
-        # to the parent, which will wait for it.
-        for stream in (self._process.stdin, self._process.stdout, self._stderr):
-            if stream is not None:
-                stream.close()
+        # Drop this process's copies without shutting down the parent connection.
+        if self._socket is not None:
+            self._socket.close()
+        if self._process is not None:
+            for stream in (self._process.stdin, self._process.stdout, self._stderr):
+                if stream is not None:
+                    stream.close()
 
 
 class _HostSlot:
-    """The process's one producer child, keyed by (backend binary, record
-    root). Every table shares it: tools and tests build many tables, and a
-    child per table outlived its table (2,550 children in one test cohort).
-    A table that needs another key closes the old child first, and the
-    process closes the last one at exit."""
+    """One owned compiler connection for the selected binary and record store.
+
+    Tables can share that connection until the executable or daemon changes.
+    A compiler that holds the prepared link stays pinned until codegen exits.
+    """
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.available = threading.Condition(self.lock)
-        self.pinned: _StdioHost | None = None
+        self.pinned: _CompilerHost | None = None
         self.close_when_unpinned = False
-        self.key: tuple[Path, Path | None] | None = None
-        self.host: _StdioHost | None = None
+        self.key: tuple[Path, Path | None, BackendDaemonIdentity | None] | None = None
+        self.host: _CompilerHost | None = None
 
 
 _HOST_SLOT = _HostSlot()
 
 
-def _locked_host(slot: _HostSlot, producer: SyntaxFactsProducer) -> _StdioHost:
-    key = (producer.binary, producer.store)
+def _locked_host(slot: _HostSlot, producer: SyntaxFactsProducer) -> _CompilerHost:
+    key = (producer.binary, producer.store, producer.daemon)
     while slot.pinned is not None and slot.key != key:
         slot.available.wait()
     if slot.host is None or slot.key != key:
         if slot.host is not None:
             slot.host.close()
         slot.key, slot.host = key, None
-        slot.host = _StdioHost(producer.binary)
+        slot.host = _CompilerHost(producer)
     return slot.host
 
 
 @contextmanager
-def _producer_host(producer: SyntaxFactsProducer) -> Generator[_StdioHost]:
+def _producer_host(producer: SyntaxFactsProducer) -> Generator[_CompilerHost]:
     """Hold the slot until the caller finishes using its child."""
     slot = _HOST_SLOT
     with slot.lock:
@@ -297,10 +348,14 @@ def _producer_host(producer: SyntaxFactsProducer) -> Generator[_StdioHost]:
 class _PinnedLinkHost:
     """Hold a generation across phases without holding the source query lock."""
 
-    def __init__(self, slot: _HostSlot, host: _StdioHost) -> None:
+    def __init__(self, slot: _HostSlot, host: _CompilerHost) -> None:
         self._slot = slot
         self._host = host
         self._generation: int | None = None
+
+    @property
+    def uses_resident_daemon(self) -> bool:
+        return self._host._daemon is not None
 
     def supports_held_link(self) -> bool:
         with self._slot.lock:
@@ -411,6 +466,8 @@ class SyntaxFactsStats:
     request_bytes: int = 0
     response_bytes: int = 0
     source_body_write_errors: int = 0
+    module_declaration_rows: int = 0
+    module_declaration_refusals: dict[str, int] = field(default_factory=dict)
     round_trip_s: float = 0.0
     resent_text: int = 0
     owner_waves: int = 0
@@ -455,6 +512,10 @@ class SyntaxFactsStats:
             "request_bytes": self.request_bytes,
             "response_bytes": self.response_bytes,
             "source_body_write_errors": self.source_body_write_errors,
+            "module_declaration_rows": self.module_declaration_rows,
+            "module_declaration_refusals": dict(
+                sorted(self.module_declaration_refusals.items())
+            ),
             "round_trip_ms": round(self.round_trip_s * 1000, 3),
             "resent_text": self.resent_text,
         }
@@ -519,7 +580,8 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
             for candidate in names.callable_candidates
         ),
         names.has_star_import,
-        names.literal_initializer,
+        names.initializer,
+        names.functions,
     )
 
 
@@ -530,6 +592,7 @@ class SyntaxFactsProducer:
     binary: Path
     store: Path | None
     cache_compiler_fingerprint: str | None = None
+    daemon: BackendDaemonIdentity | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,6 +637,9 @@ class SyntaxFactsTable:
         # Declarations do not depend on the package or selection: the first
         # record of a text answers for all of them.
         self._wire_names: dict[_TextSlot, ModuleNamesFacts | None] = {}
+        self._selected_functions: dict[
+            _Slot, tuple[ModuleFunctionFacts, ...] | None
+        ] = {}
         self._source_body_records: dict[_TextSlot, StoredSourceBody] = {}
         self._wire_summaries: dict[_Slot, NamespaceSummaryFacts | None] = {}
         # One decoded value per source: premises built from a universe keep
@@ -675,6 +741,27 @@ class SyntaxFactsTable:
         decoded = None if wire is None else _decode_names(wire)
         self._names[slot] = decoded
         return decoded
+
+    def selected_functions(
+        self,
+        text: str,
+        target_python: TargetPythonVersion,
+        path: Path,
+        *,
+        utf8_file: bool,
+        package: str | None,
+        support_roots: tuple[str, ...],
+    ) -> tuple[ModuleFunctionFacts, ...] | None:
+        """The retained native support definitions for this exact source view."""
+        slot = self._record(
+            text,
+            target_python,
+            path,
+            utf8_file=utf8_file,
+            package=package,
+            support_roots=support_roots,
+        )
+        return self._selected_functions.get(slot)
 
     def namespace_summary(
         self,
@@ -937,6 +1024,9 @@ class SyntaxFactsTable:
         target: TargetPythonVersion,
         platform: str | None,
         modules: tuple[ProgramInitializer, ...],
+        *,
+        hold_for_link: bool = False,
+        materialize: str | None = None,
     ) -> tuple[Path, tuple[ProgramInitializerResult, ...]] | None:
         if not modules:
             return None
@@ -949,16 +1039,23 @@ class SyntaxFactsTable:
         published = self._program_step(
             target,
             platform,
-            initializers=ProgramInitializers(store=str(store), modules=modules),
+            initializers=ProgramInitializers(
+                store=str(store),
+                modules=modules,
+                hold_for_link=hold_for_link,
+                materialize=materialize,
+            ),
         ).initializers
         requested = {module.context.module: module.source.key for module in modules}
         seen: set[str] = set()
         for row in published:
-            if requested.get(row.module) != row.source_key or row.module in seen:
+            authority = row.publication
+            module = authority.context.module
+            if requested.get(module) != authority.source_key or module in seen:
                 raise SyntaxFactsError(
                     "the compiler published an unrelated initializer"
                 )
-            seen.add(row.module)
+            seen.add(module)
         return store, published
 
     def source_splices(
@@ -1035,6 +1132,14 @@ class SyntaxFactsTable:
         if self._resolved is None:
             self._resolved = self._producer()
         return self._resolved.cache_compiler_fingerprint
+
+    def uses_resident_daemon(self) -> bool:
+        if self._resolved is None:
+            self._resolved = self._producer()
+        if self._resolved.daemon is None:
+            return False
+        with _producer_host(self._resolved) as host:
+            return host._daemon is not None
 
     @contextmanager
     def pinned_link_host(self) -> Generator[_PinnedLinkHost]:
@@ -1113,6 +1218,8 @@ class SyntaxFactsTable:
                 slot = (minor, source.key, source.package, source.support_roots)
                 if not self._answered(slot):
                     self._wire_summaries[slot] = facts.namespace
+                    if source.support_roots:
+                        self._selected_functions[slot] = facts.selected_functions
                 text_slot = (minor, source.key)
                 if text_slot not in self._owner_candidates:
                     self._owner_candidates[text_slot] = (
@@ -1138,13 +1245,16 @@ def build_syntax_facts_table(
     rust_cpu: RustCpuPolicy,
     cargo_timeout: float | None,
     cache_root: Path,
+    daemon_target_triple: str | None = None,
 ) -> SyntaxFactsTable:
     """The table of one build: the exact backend compiler the build selects
     (so discovery admits no second variant) and the build's cache."""
     from molt.cli.backend_compile import (
+        _backend_daemon_enabled,
         _ensure_selected_backend_binary,
         _select_backend_binary,
     )
+    from molt.cli.backend_execution import resident_backend_daemon
     from molt.default_paths import syntax_facts_store_root
 
     def producer() -> SyntaxFactsProducer:
@@ -1163,10 +1273,24 @@ def build_syntax_facts_table(
         )
         if not result or result.binary is None:
             raise SyntaxFactsError(result.message)
+        daemon = (
+            resident_backend_daemon(
+                project_root=molt_root,
+                cargo_profile=selection.cargo_profile,
+                target_triple=daemon_target_triple,
+                backend_features=selection.features,
+                backend_bin=result.binary,
+                compiler_fingerprint=result.cache_compiler_fingerprint,
+                backend_binary_observation=result.binary_observation,
+            )
+            if daemon_target_triple is not None and _backend_daemon_enabled()
+            else None
+        )
         return SyntaxFactsProducer(
             result.binary,
             syntax_facts_store_root(cache_root),
             result.cache_compiler_fingerprint,
+            daemon,
         )
 
     return SyntaxFactsTable(producer)

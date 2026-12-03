@@ -52,6 +52,8 @@ from molt.compiler_analysis.python_function_kind import (
     normalize_function_kind,
 )
 
+from molt.frontend.sema.result import SourceFunctionDeclaration
+
 _MARK_SOURCE_CALL_KINDS_1: frozenset[FrontendOpKind] = frozenset(
     {"CALL_INDIRECT", "CALL_BIND"}
 )
@@ -444,6 +446,10 @@ class FunctionMetadataMixin(GeneratorMixinBase):
                 execution=execution_kind,
                 vararg=vararg is not None,
                 varkw=varkw is not None,
+                future_annotations=self.future_annotations,
+                module_scope=False,
+                method=False,
+                has_docstring=self.target_python >= (3, 14) and docstring is not None,
                 name=name,
                 qualname=qualname,
                 filename=trace_filename or self.source_path or "<unknown>",
@@ -527,39 +533,14 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         varkw = args.kwarg.arg if args.kwarg else None
         return posonly, pos_or_kw, kwonly, vararg, varkw
 
-    def _lookup_func_defaults(
+    def _module_function_declaration(
         self, module_name: str | None, func_id: str
-    ) -> dict[str, Any] | None:
-        if module_name is None:
-            module_name = self.module_name
-        normalized = normalize_stdlib_module_name(module_name)
-        if normalized is not None:
-            module_name = normalized
-        module_defaults = self.known_func_defaults.get(module_name)
-        if module_defaults is None and module_name == self.module_name:
-            module_defaults = self.module_func_defaults
-        if module_defaults is None:
-            return None
-        return module_defaults.get(func_id)
-
-    @staticmethod
-    def _normalize_func_kind(kind: object) -> FunctionKind | None:
-        return normalize_function_kind(kind)
-
-    def _lookup_func_kind(
-        self, module_name: str | None, func_id: str
-    ) -> FunctionKind | None:
-        if module_name is None:
-            module_name = self.module_name
-        normalized = normalize_stdlib_module_name(module_name)
-        if normalized is not None:
-            module_name = normalized
-        module_kinds = self.known_func_kinds.get(module_name)
-        if module_kinds is None and module_name == self.module_name:
-            module_kinds = self.module_declared_funcs
-        if module_kinds is None:
-            return None
-        return self._normalize_func_kind(module_kinds.get(func_id))
+    ) -> SourceFunctionDeclaration | None:
+        name = module_name or self.module_name
+        name = normalize_stdlib_module_name(name) or name
+        if name == self.module_name:
+            return self.source_module_functions.get(func_id)
+        return self.module_functions.get(name, {}).get(func_id)
 
     def _known_function_symbol_target(self, func_symbol: str) -> tuple[str, str] | None:
         """The (module, function) a linkable module-function symbol names.
@@ -572,12 +553,12 @@ class FunctionMetadataMixin(GeneratorMixinBase):
     def _known_function_kind(
         self, module_name: str, func_id: str
     ) -> FunctionKind | None:
-        """The declared execution kind of a linkable module function: its
-        module's kind table, else its recorded default specification. None
-        when neither declares one; no kind is ever inferred."""
-        info = self._lookup_func_defaults(module_name, func_id)
-        info_kind = self._normalize_func_kind(info.get("kind")) if info else None
-        return self._lookup_func_kind(module_name, func_id) or info_kind
+        declaration = self._module_function_declaration(module_name, func_id)
+        return (
+            normalize_function_kind(declaration.kind)
+            if declaration is not None
+            else None
+        )
 
     def _entry_adopts_symbol(self, symbol: str) -> bool:
         """Whether a statically named call target's direct entry adopts.
@@ -655,11 +636,10 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         """The code symbol the defining module reserved for its function
         ``func_id``, or None when the name has no unambiguous symbol
         (``source_function_symbols``); the caller keeps the generic call."""
-        info = self._lookup_func_defaults(module_name, func_id)
-        base = info.get("symbol_base") if info is not None else None
-        if not isinstance(base, str):
+        declaration = self._module_function_declaration(module_name, func_id)
+        if declaration is None or not declaration.unambiguous_symbol:
             return None
-        symbol = compiled_symbols.module_function_symbol(module_name, base)
+        symbol = compiled_symbols.module_function_symbol(module_name, func_id)
         self.module_function_symbol_targets[symbol] = (module_name, func_id)
         return symbol
 
@@ -673,11 +653,10 @@ class FunctionMetadataMixin(GeneratorMixinBase):
             module_name = normalized
         if not self._is_linkable_module_function_symbol(module_name, func_id):
             return None
-        info = self._lookup_func_defaults(module_name, func_id)
-        if info is not None and info.get("has_decorators"):
+        declaration = self._module_function_declaration(module_name, func_id)
+        if declaration is None or declaration.decorated:
             return None
-        # A static callable identity requires the target's declared kind.
-        kind = self._known_function_kind(module_name, func_id)
+        kind = normalize_function_kind(declaration.kind)
         if kind is None:
             return None
         func_symbol = self._module_function_symbol(module_name, func_id)
@@ -685,8 +664,7 @@ class FunctionMetadataMixin(GeneratorMixinBase):
             return None
         if kind == FunctionKind.SYNC:
             return f"Func:{func_symbol}"
-        total_params = info.get("params") if info is not None else None
-        param_count = total_params if isinstance(total_params, int) else 0
+        param_count = 0 if declaration.variadic else declaration.parameter_count
         frame_plan = stateful_function_frame_plan(
             kind=kind,
             poll_symbol=f"{func_symbol}_poll",

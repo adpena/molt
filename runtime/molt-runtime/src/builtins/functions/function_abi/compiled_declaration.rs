@@ -8,8 +8,9 @@ use super::{
 };
 use crate::object::backing::{tracked_vec_box_from_raw, tracked_vec_box_with_capacity};
 use crate::object::layout::{
-    code_declaration_is_published, code_doc_bits, code_name_bits, code_qualname_bits,
-    function_code_bits, prepare_function_code_bits,
+    CO_FUTURE_ANNOTATIONS, CO_HAS_DOCSTRING, CO_METHOD, code_declaration_is_published,
+    code_doc_bits, code_name_bits, code_publish_policy, code_qualname_bits, function_code_bits,
+    prepare_function_code_bits,
 };
 use crate::object::seq_access::{
     PinnedSequenceItem, PinnedSequenceSnapshot, with_immutable_tuple_slice,
@@ -51,6 +52,9 @@ impl Names<'_> {
 
 impl Declaration<'_> {
     fn parameter_layout(&self) -> Option<(usize, usize)> {
+        if self.module_scope {
+            return None;
+        }
         let positional = self.positional as usize;
         let keyword_only = self.keyword_only as usize;
         let extent = positional
@@ -69,7 +73,7 @@ impl Declaration<'_> {
     ) -> Option<Owned<'a, 'py>> {
         let filename = own_ptr(py, alloc_string(py, self.filename))?;
         let names = self.code_names.allocate(py)?;
-        own_ptr(
+        let code = own_ptr(
             py,
             alloc_code_obj(
                 py,
@@ -83,10 +87,27 @@ impl Declaration<'_> {
                 u64::from(self.posonly),
                 u64::from(self.keyword_only),
             ),
-        )
+        )?;
+        let code_ptr = obj_from_bits(code.bits()).as_ptr().expect("owned code");
+        let mut flags = if self.future_annotations {
+            CO_FUTURE_ANNOTATIONS
+        } else {
+            0
+        };
+        if self.method {
+            flags |= CO_METHOD;
+        }
+        if self.has_docstring {
+            flags |= CO_HAS_DOCSTRING;
+        }
+        // Creating the code happens before its first external edge, so the
+        // complete execution policy can be published here without ambiguity.
+        unsafe { code_publish_policy(code_ptr, self.execution, flags) }
+            .expect("fresh compiled code");
+        Some(code)
     }
 
-    fn create_class_code<'a, 'py>(
+    fn create_namespace_code<'a, 'py>(
         &self,
         py: &'a PyToken<'py>,
         locations: u64,
@@ -99,8 +120,22 @@ impl Declaration<'_> {
         let varnames = self.varnames.allocate(py)?;
         let code = self.allocate_code(py, name.bits(), varnames.bits(), locations)?;
         let ptr = obj_from_bits(code.bits()).as_ptr().expect("owned code");
+        if self.freevars.len != 0 || self.cellvars.len != 0 {
+            let freevars = self.freevars.allocate(py)?;
+            let cellvars = self.cellvars.allocate(py)?;
+            if !unsafe {
+                crate::code_publish_lexical_metadata(py, ptr, freevars.bits(), cellvars.bits())
+            } {
+                return None;
+            }
+        }
         unsafe {
-            code_set_scope_kind(ptr, CodeScopeKind::ClassBody);
+            let scope = if self.module_scope {
+                CodeScopeKind::Module
+            } else {
+                CodeScopeKind::ClassBody
+            };
+            code_set_scope_kind(ptr, scope);
             code_publish_declaration_metadata(py, ptr, qualname.bits(), MoltObject::none().bits())
                 .ok()?;
         }
@@ -282,17 +317,37 @@ fn with_declaration(py: &PyToken<'_>, bits: u64, run: impl FnOnce(Declaration<'_
     }
 }
 
-pub(super) fn class_code(py: &PyToken<'_>, code_id: u64, declaration: u64, locations: u64) -> u64 {
+pub(super) fn namespace_code(
+    py: &PyToken<'_>,
+    code_id: u64,
+    declaration: u64,
+    locations: u64,
+) -> u64 {
     let none = MoltObject::none().bits();
     let Some(slot) = compiled_slot(py, code_id) else {
         return none;
     };
     let published = slot.acquire_code(py);
     if published != 0 {
-        return published;
+        let published = unsafe { Owned::from_owned_bits(py, published) };
+        let ptr = obj_from_bits(published.bits())
+            .as_ptr()
+            .expect("published namespace code");
+        if unsafe { crate::object::layout::code_scope_kind(ptr) }
+            == crate::object::layout::CodeScopeKind::ClassBody
+        {
+            return published.into_bits();
+        }
     }
     with_declaration(py, declaration, |declaration| {
-        let Some(code) = declaration.create_class_code(py, locations) else {
+        if declaration.module_scope {
+            // Reentering a module after import failure starts a fresh activation
+            // and publishes its code in the ordinary module initializer slot.
+            return declaration
+                .create_namespace_code(py, locations)
+                .map_or(none, Owned::into_bits);
+        }
+        let Some(code) = declaration.create_namespace_code(py, locations) else {
             return none;
         };
         // Allocating the metadata can run a finalizer which evaluates this
@@ -370,6 +425,20 @@ mod tests {
             .iter()
             .map(|byte| u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn code_policy_flags_share_the_existing_compiled_declaration_word() {
+        let mut data = fixture();
+        // First line and the three parameter counts, then execution kind.
+        data[17] |= 0b0011_1100;
+        let declaration = Declaration::read(&data).expect("known code-policy flags");
+        assert!(declaration.future_annotations);
+        assert!(declaration.module_scope);
+        assert!(declaration.method);
+        assert!(declaration.has_docstring);
+        data[17] |= 0b1000_0000;
+        assert!(Declaration::read(&data).is_none());
     }
 
     #[test]

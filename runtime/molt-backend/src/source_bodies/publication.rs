@@ -112,7 +112,15 @@ impl FrameLocations {
     }
 
     pub(super) fn from_body(ops: &[SourceOp]) -> Self {
-        Self::new(ops.iter().filter_map(position))
+        Self::from_rows(ops.iter())
+    }
+
+    pub(super) fn from_rows<'a>(ops: impl Iterator<Item = &'a SourceOp>) -> Self {
+        Self::new(ops.filter_map(position))
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.last = None;
     }
 
     pub(super) fn code_table(&self, first_line: i64) -> Vec<u8> {

@@ -140,10 +140,7 @@ class ImportLoweringMixin(GeneratorMixinBase):
             return False
         return (
             normalized == self.module_name or normalized in self.direct_call_modules
-        ) and (
-            self._lookup_func_kind(normalized, func_id) is not None
-            or self._lookup_func_defaults(normalized, func_id) is not None
-        )
+        ) and self._module_function_declaration(normalized, func_id) is not None
 
     def _imported_module_binding_target(self, binding_name: str) -> str | None:
         if self._local_name_shadows_import_binding(binding_name):

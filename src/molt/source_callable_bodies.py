@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
@@ -10,6 +10,7 @@ from time import perf_counter_ns
 
 import msgspec
 
+from molt.compiler_analysis.python_signature import SignatureWire
 from molt.compiler_analysis.python_source_keys import (
     PythonSourceKey,
     decode_python_source_key,
@@ -114,6 +115,7 @@ class SourceInitializerAssembly(
 ):
     module_object_index: int
     stores: tuple[SourceInitializerStore, ...]
+    declarations: dict[str, SignatureWire] = msgspec.field(default_factory=dict)
 
 
 class SourceAssemblyFacts(msgspec.Struct, frozen=True, array_like=True):
@@ -125,7 +127,11 @@ class SourceAssemblyFacts(msgspec.Struct, frozen=True, array_like=True):
     string_operands: tuple[tuple[int, str, int | None, str], ...]
 
 
-class SourceInitializerFacts(SourceAssemblyFacts, frozen=True):
+class SourceModuleBodyFacts(SourceAssemblyFacts, frozen=True):
+    """Executable body whose module-global slots were fixed by the Rust issuer."""
+
+
+class SourceInitializerFacts(SourceModuleBodyFacts, frozen=True):
     initializer: SourceInitializerAssembly
 
 
@@ -137,7 +143,10 @@ class PublishedSourceFunction(dict[str, Any]):
     """
 
     def __init__(
-        self, header: dict[str, Any], ops: msgspec.Raw, facts: SourceAssemblyFacts
+        self,
+        header: dict[str, Any],
+        ops: msgspec.Raw | Callable[[], msgspec.Raw],
+        facts: SourceAssemblyFacts,
     ):
         super().__init__(header, ops=ops)
         self.facts = facts
@@ -150,7 +159,9 @@ class PublishedSourceFunction(dict[str, Any]):
 
     def __getitem__(self, key: str, /) -> object:
         value = super().__getitem__(key)
-        if key == "ops" and isinstance(value, msgspec.Raw):
+        if key == "ops" and (isinstance(value, msgspec.Raw) or callable(value)):
+            if callable(value):
+                value = value()
             started = perf_counter_ns()
             value = _OPS_DECODER.decode(value)
             self.decode_ns += perf_counter_ns() - started
@@ -164,7 +175,8 @@ class PublishedSourceFunction(dict[str, Any]):
 
     @property
     def opaque(self) -> bool:
-        return isinstance(dict.__getitem__(self, "ops"), msgspec.Raw)
+        value = dict.__getitem__(self, "ops")
+        return isinstance(value, msgspec.Raw) or callable(value)
 
 
 def published_facts(function: Mapping[str, Any]) -> SourceAssemblyFacts | None:

@@ -915,7 +915,7 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                 direct_ok = intrinsic_target or target_name in self.func_default_specs
                 if not direct_ok:
                     func_name = self.func_symbol_names.get(target_name)
-                    if func_name and self._lookup_func_defaults(None, func_name):
+                    if func_name and self._module_function_declaration(None, func_name):
                         direct_ok = True
                     elif self._known_function_symbol_target(target_name) is not None:
                         direct_ok = True
@@ -1018,10 +1018,12 @@ class CallNamedDispatchMixin(GeneratorMixinBase):
                         )
                         return res
                     if imported_from:
-                        imported_info = self._lookup_func_defaults(
+                        imported_info = self._module_function_declaration(
                             imported_from, func_id
                         )
-                        if imported_info is None or imported_info.get("kwonly"):
+                        if imported_info is None or (
+                            not imported_info.variadic and imported_info.keyword_only
+                        ):
                             return self._emit_runtime_bound_call(
                                 node, callee, result_hint="Any"
                             )

@@ -103,24 +103,31 @@ impl DaemonCache {
     pub(crate) fn admit_program(
         &self,
         program: &AddressedProgram,
-    ) -> Result<Vec<AdmittedWireBody>, Vec<usize>> {
+        compiler_holds: impl Fn(&FunctionDigest) -> bool,
+    ) -> Result<(Vec<AdmittedWireBody>, Vec<FunctionDigest>), Vec<usize>> {
         let mut lru = lock(&self.lru);
         let mut pinned = Vec::new();
+        let mut held = Vec::new();
         let mut missing = Vec::new();
         for (position, digest) in program.digests().iter().enumerate() {
-            if !program.ships(digest) {
-                match lru.get_function(*digest) {
-                    Some(wire) if missing.is_empty() => pinned.push(wire),
-                    Some(_) => (),
-                    None => missing.push(position),
-                }
+            if program.ships(digest) {
+                continue;
+            }
+            if compiler_holds(digest) {
+                held.push(*digest);
+                continue;
+            }
+            match lru.get_function(*digest) {
+                Some(wire) if missing.is_empty() => pinned.push(wire),
+                Some(_) => (),
+                None => missing.push(position),
             }
         }
         for (digest, wire) in program.shipped_wire() {
             lru.insert_function(digest, wire.clone());
         }
         if missing.is_empty() {
-            Ok(pinned)
+            Ok((pinned, held))
         } else {
             Err(missing)
         }

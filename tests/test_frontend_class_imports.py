@@ -6,7 +6,7 @@ import pytest
 
 from molt.compat import CompatibilityError
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
-from molt.frontend.sema.funcmeta import collect_module_func_defaults
+from tests.source_declaration_support import module_function
 
 
 IMPORT_BINDINGS = (
@@ -295,15 +295,8 @@ def _function_ir(
         module_execution_kind="imported",
         known_modules={module_name, "helper", "pkg.helper"},
         direct_call_modules={"helper", "pkg.helper"},
-        known_func_kinds={
-            "helper": {"compute": "sync"},
-            "pkg.helper": {"compute": "sync"},
-        },
-        # Each definer's facts, including the symbol it reserves for `compute`.
-        known_func_defaults={
-            module: collect_module_func_defaults(
-                ast.parse("def compute(value):\n    return value\n")
-            )
+        module_functions={
+            module: {"compute": module_function("compute", parameter_count=1)}
             for module in ("helper", "pkg.helper")
         },
     )

@@ -551,6 +551,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
 ) -> None:
     from molt.backend_protocol_generated import (
         ProgramInitializer,
+        ProgramInitializerBody,
         ProgramInitializerContext,
         ProgramInitializerReceipt,
         ProgramInitializerResult,
@@ -560,17 +561,22 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         ModuleNamespaceFacts,
         summarize_module_initializer,
     )
-    from molt.cli.static_module_cells import StaticCellPlan, prove_resolved_calls
     from molt.cli.module_source import _ModuleSourceLease
-    from molt.source_callable_bodies import (
-        SourceInitializerAssembly,
-        SourceInitializerFacts,
-        SourceInitializerStore,
-        PublishedSourceFunction,
-    )
     from molt.cli.source_body_publication import (
         SourceBodyPublicationError,
         read_module_initializer,
+    )
+    from molt.cli.static_module_cells import (
+        StaticCellPlan,
+        propagate_init_once_values,
+        prove_resolved_calls,
+    )
+    from molt.source_callable_bodies import (
+        PublishedSourceFunction,
+        SourceInitializerAssembly,
+        SourceModuleBodyFacts,
+        SourceInitializerFacts,
+        SourceInitializerStore,
     )
 
     path = tmp_path / "fixture.py"
@@ -579,6 +585,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     context = ProgramInitializerContext(
         module="fixture",
         symbol="pyinit.fixture",
+        function_prefix="py.fixture.",
         filename="fixture.py",
         mode="imported",
         package_directory=None,
@@ -602,6 +609,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         {"kind": "const_str", "s_value": "value", "out": "v3"},
         {"kind": "module_set_attr", "args": ["v1", "v3", "v2"]},
         {"kind": "call_func", "args": ["v1"], "out": "unused"},
+        {"kind": "code_slot_set", "s_value": "pyinit.fixture", "args": ["v1", "v1"]},
         {"kind": "ret_void"},
     ]
     function = _function() | {
@@ -616,32 +624,34 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         context=context,
         target_minor=15,
         target_sys_platform="darwin",
-        digest=body_digest,
-        size=len(body),
     )
     facts = SourceInitializerFacts(
         0,
         len(operations),
         tuple(op["kind"] for op in operations),
-        ((0, "const_str", None, "fixture"), (3, "const_str", None, "value")),
+        (
+            (0, "const_str", None, "fixture"),
+            (3, "const_str", None, "value"),
+            (6, "code_slot_set", None, "pyinit.fixture"),
+        ),
         SourceInitializerAssembly(
             module_object_index=1,
             stores=(SourceInitializerStore(4, "value", "v2", None, True, producer),),
         ),
     )
-    encoded_receipt = msgspec.msgpack.encode((receipt, facts))
-    receipt_digest = hashlib.sha256(encoded_receipt).hexdigest()
-    for family, digest, content in (
-        ("module-bodies", body_digest, body),
-        ("module-initializers", receipt_digest, encoded_receipt),
-    ):
-        directory = tmp_path / family / digest[:2]
-        directory.mkdir(parents=True)
-        (directory / f"{digest}.msgpack").write_bytes(content)
+    directory = tmp_path / "module-bodies" / body_digest[:2]
+    directory.mkdir(parents=True)
+    body_path = directory / f"{body_digest}.msgpack"
+    body_path.write_bytes(body)
     result = ProgramInitializerResult(
-        module="fixture",
-        source_key=old_source_key,
-        receipt=receipt_digest,
+        publication=receipt,
+        bodies=(
+            ProgramInitializerBody(
+                digest=body_digest,
+                assembly=msgspec.msgpack.encode((facts, None)).hex(),
+                wire_size=len(body),
+            ),
+        ),
         source_parsed=False,
     )
     source = _ModuleSourceLease.path_backed(path)
@@ -670,23 +680,181 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         read_module_initializer(
             tmp_path, request, result, source, target_minor=12, platform="darwin"
         )
+    from io import BytesIO
+
+    from molt.cli.backend_ir_transport import BackendIrProgram
+
+    header = {**function, "ops": []}
+    held_result = msgspec.structs.replace(
+        result,
+        bodies=(
+            msgspec.structs.replace(
+                result.bodies[0],
+                assembly=msgspec.msgpack.encode((facts, header)).hex(),
+                wire_size=None,
+            ),
+        ),
+    )
+    reads: list[str] = []
+
+    def materialize(digest: str) -> bytes:
+        reads.append(digest)
+        return body
+
+    body_path.unlink()
+    held = read_module_initializer(
+        tmp_path,
+        request,
+        held_result,
+        source,
+        target_minor=15,
+        platform="darwin",
+        materialize=materialize,
+    )
+    held_function = held["functions"][0]
+    seeds = held["function_digest_seeds"]
+    program = BackendIrProgram({"functions": [held_function]}, FunctionDigests(seeds))
+    untouched = program.positions_to_ship_for_link()
+    assert untouched == ()
+    lease = BytesIO()
+    program.write(lease, shipped=untouched)
+    wire = msgspec.msgpack.decode(lease.getvalue())
+    assert wire["function_bodies"] == []
+    assert wire["function_digests"] == bytes.fromhex(body_digest)
+    assert reads == []
+    held_function["ops"][0]["s_value"] = "edited"
+    edited = FunctionDigests(seeds)
+    assert not edited.resident(held_function)
+    assert edited.digest(held_function) != bytes.fromhex(body_digest)
+    assert reads == [body_digest]
+    # Taking the provider's declaration alongside its initializer neither
+    # opens the siblings nor substitutes a different paused code owner.
+    declared_symbol = "py.fixture.read"
+    declared_header = {
+        **header,
+        "name": declared_symbol,
+        "params": ["arg", "opt"],
+        "return_abi": "value",
+    }
+    signature = {
+        "positional": ["arg"],
+        "positional_only": 1,
+        "keyword_only": ["opt"],
+        "positional_defaults": 0,
+        "keyword_only_defaults": ["opt"],
+        "var_positional": False,
+        "var_keyword": False,
+    }
+    declared_operations = [
+        {"kind": "const_str", "s_value": "value", "out": "key"},
+        {"kind": "module_get_global", "args": ["self_module", "key"], "out": "global"},
+        {"kind": "ret", "args": ["global"]},
+    ]
+    declared_body = records.encode_function_body(
+        declared_header | {"ops": declared_operations}
+    )
+    combined_facts = msgspec.structs.replace(
+        facts,
+        string_operands=(
+            *facts.string_operands,
+            (7, "code_slot_set", None, declared_symbol),
+        ),
+        op_count=facts.op_count + 1,
+        initializer=msgspec.structs.replace(
+            facts.initializer, declarations={declared_symbol: signature}
+        ),
+    )
+    declaration_facts = SourceModuleBodyFacts(
+        0,
+        len(declared_operations),
+        tuple(op["kind"] for op in declared_operations),
+        ((0, "const_str", None, "value"),),
+    )
+    sibling = ProgramInitializerBody(
+        digest=records.function_body_digest(declared_body).hex(),
+        assembly=msgspec.msgpack.encode((declaration_facts, declared_header)).hex(),
+        wire_size=None,
+    )
+    combined = msgspec.structs.replace(
+        held_result,
+        bodies=(
+            msgspec.structs.replace(
+                held_result.bodies[0],
+                assembly=msgspec.msgpack.encode((combined_facts, header)).hex(),
+            ),
+            sibling,
+        ),
+    )
+
+    def materialize_declared(digest: str) -> bytes:
+        assert digest == sibling.digest
+        reads.append(digest)
+        return declared_body
+
+    admitted_module = read_module_initializer(
+        tmp_path,
+        request,
+        combined,
+        source,
+        target_minor=15,
+        platform="darwin",
+        materialize=materialize_declared,
+    )
+    assert admitted_module["func_code_ids"] == {"pyinit.fixture": 0, declared_symbol: 1}
+    declaration = admitted_module["function_metadata"][declared_symbol][
+        "callable_declaration"
+    ]
+    assert declaration["positional_only"] == ["arg"]
+    assert declaration["keyword_defaults"] == ["opt"]
+    assert admitted_module["source_lowering_counts"]["rust_bodies"] == 2
+    initializer, declared_function = admitted_module["functions"]
+    assert initializer.opaque and declared_function.opaque
+    assert reads == [body_digest]
+    module_functions = [initializer, declared_function]
+    modules = {"fixture": module_functions.copy()}
+    plan = StaticCellPlan(init_once={"fixture": {}})
+    assert not prove_resolved_calls(
+        module_functions,
+        modules,
+        plan,
+        namespaces={"fixture": ModuleNamespaceFacts(frozenset(), None)},
+    )
+    assert propagate_init_once_values(module_functions, modules, plan) == 0
+    assert reads == [body_digest]
+    assert declared_function["ops"] == declared_operations
+    assert initializer.opaque
+    assert reads == [body_digest, sibling.digest]
+    with pytest.raises(
+        SourceBodyPublicationError, match="lost its exact code ownership"
+    ):
+        read_module_initializer(
+            tmp_path,
+            request,
+            msgspec.structs.replace(combined, bodies=combined.bodies[:1]),
+            source,
+            target_minor=15,
+            platform="darwin",
+            materialize=materialize_declared,
+        )
     before = path.stat()
     path.write_text("value = 8\n", encoding="utf-8")
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-    edited = path.stat()
-    assert (edited.st_size, edited.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    edited_path = path.stat()
+    assert (edited_path.st_size, edited_path.st_mtime_ns) == (
+        before.st_size,
+        before.st_mtime_ns,
+    )
     new_key = hashlib.sha256(path.read_bytes()).hexdigest()
     new_request = msgspec.structs.replace(
         request, source=msgspec.structs.replace(request.source, key=new_key)
     )
-    mislabeled_prior_result = msgspec.structs.replace(result, source_key=new_key)
     with pytest.raises(
         SourceBodyPublicationError, match="different source or execution"
     ):
         read_module_initializer(
             tmp_path,
             new_request,
-            mislabeled_prior_result,
+            result,
             _ModuleSourceLease.path_backed(path),
             target_minor=15,
             platform="darwin",

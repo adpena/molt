@@ -15,6 +15,7 @@ name = "molt_discovery"
 # Ruff 0.17.6 release commit (2026-11-19, MIT); provenance and license duty in
 # runtime/molt-discovery/PROVENANCE.md.
 ruff_python_ast = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+ruff_python_codegen = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
 ruff_python_parser = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
 ruff_source_file = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
 ruff_text_size = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }

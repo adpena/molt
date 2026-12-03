@@ -111,7 +111,7 @@ fn handle_versioned_request(
         }
         let _slot = state.compile_slot();
         let _scope = backend_environment::enter(Arc::clone(&req.environment));
-        let report = prepare_daemon_link(prepared, request, &state.cache);
+        let report = prepare_daemon_link(prepared, request, &state.cache, owners);
         return match report {
             Ok(report) => {
                 let mut response =

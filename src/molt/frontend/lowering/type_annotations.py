@@ -858,13 +858,17 @@ class TypeAnnotationMixin(GeneratorMixinBase):
         # Deferred evaluators use the same named lexical-cell custody as every
         # other callable. Compiler-only transports have stable non-source names
         # so tuple position and co_freevars can never diverge.
-        candidates = set(
-            self._lexical_dependencies()
-            .project(
-                tuple(expr for _name, expr, _exec_id in items),
-                implicit_class_cell=True,
+        candidates = (
+            set()
+            if stringize
+            else set(
+                self._lexical_dependencies()
+                .project(
+                    tuple(expr for _name, expr, _exec_id in items),
+                    implicit_class_cell=True,
+                )
+                .lexical
             )
-            .lexical
         )
         if exec_map_name and self.current_func_name != "molt_main":
             candidates.add(exec_map_name)
@@ -1134,7 +1138,7 @@ class TypeAnnotationMixin(GeneratorMixinBase):
             self._emit_attach_type_params(func_val, type_param_vals)
             return
         annotated_items = [(name, expr, idx) for idx, (name, expr) in enumerate(items)]
-        if not self.future_annotations and not self.eager_annotations:
+        if not self.eager_annotations:
             annotate_val = self._emit_annotate_function_obj(
                 items=annotated_items,
                 exec_map_name=None,

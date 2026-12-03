@@ -179,7 +179,7 @@ fn main() -> io::Result<()> {
         match parse_module(&source, target) {
             Err(_) => writeln!(out, "REFUSED")?,
             Ok(parsed) => {
-                let tree = lower::lower_module(parsed.parsed.syntax(), &source);
+                let tree = lower::lower_module(parsed.parsed.syntax(), &source, parsed.target);
                 let mut text = String::new();
                 dump(&tree, Tree::ROOT, &mut text);
                 out.write_all(text.as_bytes())?;
