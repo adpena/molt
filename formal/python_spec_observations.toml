@@ -207,7 +207,15 @@ id = "exception.group-partition-metadata"
 description = "Derived built-in split and subgroup results copy notes without aliasing and retain traceback, cause and context."
 model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
 checker = "formal/tests/check_python_exception_group.py"
-next = "Verify the exact compiled fixture. Its custom derive and failing notes callbacks are outside this exact-type model."
+next = "Verify the exact compiled fixture; note transfer through custom derive has a separate executable observation."
+
+[[fixtures.observations]]
+id = "exception.derived-group-note-custody"
+description = "Whole matches reuse the original group without metadata reads. Derived groups obtain independent shallow note lists; non-sequences leave prior notes intact, and lookup, sequence or setter errors stop before processing the next subset."
+model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
+checker = "formal/tests/check_python_exception_group_notes.py"
+reference_operation = "exception.group_notes_custody"
+next = "Exercise the product path on compiled targets; model of custom derive is bounded to this hook contract."
 
 [[fixtures]]
 path = "tests/differential/basic/exceptiongroup_rethrow_ordering.py"

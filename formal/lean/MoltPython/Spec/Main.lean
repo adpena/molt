@@ -115,6 +115,7 @@ private def response (args : Json) : Except String Json := do
     | "generator.async_awaitable" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorOutputs
     | "generator.async_cancellation" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorCancellationOutputs
     | "generator.async_finalization" => args.getObjValAs? (List Json) "inputs" >>= asyncGeneratorFinalizationOutputs
+    | "exception.group_notes_custody" => args.getObjValAs? (List Json) "inputs" >>= exceptionGroupNotesOutputs
     | "exception.group_partition" => args.getObjValAs? (List Json) "inputs" >>= exceptionGroupOutputs
     | "exception.group_reintegration" => args.getObjValAs? (List Json) "inputs" >>= exceptionReintegrationOutputs
     | "exception.group_naked" => args.getObjValAs? (List Json) "inputs" >>= nakedExceptionOutputs

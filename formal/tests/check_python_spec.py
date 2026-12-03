@@ -42,6 +42,7 @@ def main() -> None:
                          "check_python_generator_control.py", "check_python_delegation.py",
                          "check_python_async_generator.py", "check_python_async_cancellation.py",
                          "check_python_async_finalization.py", "check_python_exception_group.py",
+                         "check_python_exception_group_notes.py",
                          "check_python_exception_reintegration.py",
                          "check_python_except_star_naked.py",
                          "check_python_except_star_dispatch.py",

@@ -130,6 +130,82 @@ private def probeExceptionGroup (row : Lean.Json) : Except String Lean.Json := d
 def exceptionGroupOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeExceptionGroup
 
+/-! Note copying only on freshly derived subsets. Reuse the partition tree,
+not a second selection algorithm. The input describes the existing
+attribute/sequence protocol observation, not a Python object model. -/
+private inductive GroupNotes where
+  | absent | nonSequence | list | tuple | text | sequence | empty
+  | getterError | iterationError | setterError
+
+private def noteShape : String → Except String GroupNotes
+  | "absent" => pure .absent
+  | "iter-only" => pure .nonSequence
+  | "list" => pure .list
+  | "tuple" => pure .tuple
+  | "text" => pure .text
+  | "sequence" => pure .sequence
+  | "empty" => pure .empty
+  | "getter-error" => pure .getterError
+  | "iteration-error" => pure .iterationError
+  | "setter-error" => pure .setterError
+  | _ => throw "unknown group note source"
+
+private def copyGroupNotes (notes : GroupNotes) : List String × Option String :=
+  match notes with
+  | .absent | .nonSequence => (["get"], some "unchanged")
+  | .list | .tuple => (["get", "set"], some "fresh/same-element")
+  | .text => (["get", "set"], some "fresh/text-items")
+  | .empty => (["get", "set"], some "fresh/empty")
+  | .sequence => (["get", "iter", "length", "set"], some "fresh/same-element")
+  | .getterError => (["get"], none)
+  | .iterationError => (["get", "iter"], none)
+  | .setterError => (["get", "set"], none)
+
+private def observeDerived (notes : GroupNotes) :
+    Option ExceptionTree → List String × Option String
+  | none => ([], some "absent")
+  | some (.leaf _) => ([], some "leaf")
+  | some (.group _ true _) => ([], some "original")
+  | some (.group _ false children) =>
+    let (callbacks, result) := copyGroupNotes notes
+    let first := children.head?.map (fun x => (leafKind x.label).getD x.label)
+    (("derive-" ++ first.getD "empty") :: callbacks, result)
+
+private theorem matched_group_keeps_notes_without_lookup (name : String)
+    (members : List ExceptionTree) (notes : GroupNotes) :
+    observeDerived notes (some (.group name true members)) = ([], some "original") := rfl
+
+private theorem notes_read_failure_never_requests_copy :
+    copyGroupNotes .getterError = (["get"], none) := rfl
+
+private theorem arbitrary_iterable_does_not_copy :
+    copyGroupNotes .nonSequence = (["get"], some "unchanged") := rfl
+
+private def probeGroupNotes (row : Lean.Json) : Except String Lean.Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
+  let action ← row.getObjValAs? String "action"
+  if action != "split" && action != "subgroup" then throw "unknown group operation"
+  let selector ← row.getObjValAs? String "selector"
+  if !["ValueError", "Exception", "KeyboardInterrupt"].contains selector then
+    throw "unknown group note selector"
+  let notes ← row.getObjValAs? String "source" >>= noteShape
+  let input := ExceptionTree.group "source" true [.leaf "v0", .leaf "t0"]
+  let (matched, rest, _) := partitionTree 16 (.kind selector) input
+  let (first, m) := observeDerived notes matched
+  let failure := ["raise", "RuntimeError", "same-exception"]
+  let (events, result) := match m with
+    | none => (first, failure)
+    | some left =>
+      if action == "subgroup" then (first, ["return", left])
+      else
+        let (second, r) := observeDerived notes rest
+        (first ++ second, r.map (fun right => ["return", left, right]) |>.getD failure)
+  return Lean.Json.arr #[Lean.toJson events, Lean.toJson result]
+
+def exceptionGroupNotesOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
+  inputs.mapM probeGroupNotes
+
 /-! Bounded ordered except-star custody. Naked reraises and the residual
 project back into the original tree. Explicit subgroup raises are new
 branches because raising adds traceback; they are not projected back. -/

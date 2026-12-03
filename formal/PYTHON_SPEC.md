@@ -2129,3 +2129,14 @@ The same list receives the original string object even if a setter installs
 a different list. Getter and setter errors retain their identity. This
 checker does not establish traceback rendering, group derivation, or
 compiled product conformance.
+
+`exception.group_notes_custody` uses the existing exception-group partition
+rule to decide whether to reuse or derive a subset. Read `__notes__` from
+the source only when a subset is derived. Copy a sequence to a distinct
+list per subset, preserving element identity; an iterable without sequence
+admission leaves the derived object's own notes untouched. Record getter,
+sequence and setter callbacks in order, including when a failure stops
+processing. This checks a bounded custom `derive` contract, not arbitrary
+subclass behavior. See [PEP 654](https://peps.python.org/pep-0654/) and
+[PEP 678](https://peps.python.org/pep-0678/), plus CPython's
+`exceptiongroup_subset` in `Objects/exceptions.c`.
