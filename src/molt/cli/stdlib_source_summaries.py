@@ -29,7 +29,11 @@ from molt.cli.module_graph_cache import (
 from molt.cli.module_source import PythonSourceSnapshot
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
-from molt.cli.syntax_facts import default_syntax_facts_table
+from molt.cli.syntax_facts import (
+    SyntaxFactsTable,
+    default_syntax_facts_table,
+    operation_syntax_facts_table,
+)
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_source_keys import (
     PythonAstLineIdentity,
@@ -117,6 +121,8 @@ def _write_initializers(
 @_source_tree_fingerprint_transaction()
 def encode_stdlib_source_summaries(
     source_roots: Mapping[TargetPythonVersion, Path],
+    *,
+    syntax_facts: SyntaxFactsTable | None = None,
 ) -> bytes:
     """Produce source scan records for each target's selected library root."""
     from molt.cli.module_resolution import _module_name_from_relative_parts
@@ -146,7 +152,11 @@ def encode_stdlib_source_summaries(
             (PythonSourceSnapshot.capture(path), path.relative_to(root).parts, targets)
             for path in paths
         )
-    syntax_facts = default_syntax_facts_table()
+    syntax_facts = (
+        default_syntax_facts_table()
+        if syntax_facts is None
+        else operation_syntax_facts_table(syntax_facts)
+    )
     for captured, relative, targets in inputs:
         package = ".".join(relative[:-1])
         for target in targets:

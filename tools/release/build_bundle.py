@@ -170,6 +170,7 @@ def _bundle_molt(
         "tree": snapshot.tree_sha,
     }:
         raise ValueError("runtime cells were not produced from the bundle source")
+    _copy_file(compiler, root / record["path"], executable=True)
     source = materialize_sources(
         root,
         repo_root=ROOT,
@@ -179,7 +180,6 @@ def _bundle_molt(
         wasm_facts=facts,
         runtime=runtime,
     )
-    _copy_file(compiler, root / record["path"], executable=True)
     _copy_file(launcher, root / entry["path"], executable=True)
     _copy_file(wasm_facts, root / facts["path"], executable=True)
     for cell in runtime["cells"]:
