@@ -1054,9 +1054,12 @@ Neither ordinary nor callable weak proxies are hashable in the pinned
 CPython implementations. The model never enters the target's hash hook,
 including while the target is alive. The oracle verifies both proxy types
 before and after referent death. Neither this model nor its exact CPython
-comparison records verify compiled Molt. The optional product differential
-case is not attached to the existing proxy attribute-forwarding fixture:
-its bytes do not contain the new observation.
+comparison records verify compiled Molt. The existing proxy fixture is
+linked only to the live plain field read and immediate bound method call.
+The executable rule also covers expired proxies, which raise before
+touching the referent. The fixture observes neither expired access, hashing,
+nor mixed comparison. Retained bound methods and arbitrary descriptors are
+outside this rule.
 
 ### Import-from missing-name diagnostics
 

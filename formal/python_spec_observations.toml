@@ -1277,3 +1277,15 @@ model = "formal/lean/MoltPython/Spec/TaskCancellation.lean"
 checker = "formal/tests/check_python_cancelled_observers.py"
 reference_operation = "asyncio.cancelled_observers"
 next = "Run the existing compiled fixture; it does not check exception identity or every observer order."
+
+[[fixtures]]
+path = "tests/differential/stdlib/weakref_extended.py"
+sha256 = "454f7ae2a63c8a0896158e5beef7ac70293ea4e5e0eb824aa6e936e2f23eaa1f"
+
+[[fixtures.observations]]
+id = "stdlib.weakref-proxy-live-attribute"
+reference_operation = "stdlib.weakref_proxy"
+description = "A live weak proxy forwards a plain field read and an immediate bound method call; the fixture does not observe expired attribute access, hash, or mixed comparison."
+model = "formal/lean/MoltPython/Spec/WeakrefObservation.lean"
+checker = "formal/tests/check_python_weakref_proxy.py"
+next = "Run the same existing fixture at linux-x86_64-py315-cpython-language-gil-native-dev; dead proxy access, hash and mixed comparison require a separate fixture and product receipt."

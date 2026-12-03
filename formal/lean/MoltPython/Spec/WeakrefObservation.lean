@@ -87,9 +87,22 @@ private def proxyHash (_callable _alive : Bool) : Json := proxyError "TypeError"
 private theorem proxy_hash_precedes_referent_effects (callable alive : Bool) :
     proxyHash callable alive = proxyAnswer [] (tagged "error" (toJson "TypeError")) := rfl
 
+private def proxyAttribute (alive invoke : Bool) (value : Nat) : Json :=
+  if !alive then proxyError "ReferenceError"
+  else if invoke then
+    proxyAnswer [toJson ["bump"]] (tagged "return" (toJson (value + 1)))
+  else proxyAnswer [] (tagged "return" (toJson value))
+
+private theorem dead_proxy_attribute_precedes_referent_effects (invoke : Bool) (value : Nat) :
+    proxyAttribute false invoke value = proxyError "ReferenceError" := rfl
+
 private def proxyProbe (row : List String) : Except String Json := do
   let [dispatch, operation, lifetime] := row
     | throw "expected three weak proxy inputs"
+  if dispatch == "attribute" then
+    if !["read", "invoke"].contains operation then throw "unknown weak proxy attribute operation"
+    if !["live", "proxy-dead"].contains lifetime then throw "unknown weak proxy lifetime"
+    return proxyAttribute (lifetime == "live") (operation == "invoke") 1
   if operation == "hash" then
     if !["proxy", "callable-proxy"].contains dispatch then throw "unknown weak proxy kind"
     if !["live", "proxy-dead"].contains lifetime then throw "unknown weak proxy lifetime"

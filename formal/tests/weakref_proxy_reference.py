@@ -17,8 +17,38 @@ def cases():
         )
     )
 
+    yield from (
+        ("attribute", operation, lifetime)
+        for operation, lifetime in itertools.product(("read", "invoke"), ("live", "proxy-dead"))
+    )
+
+
+def observe_attribute(operation, lifetime):
+    trace = []
+
+    class Target:
+        def __init__(self):
+            self.v = 1
+
+        def bump(self):
+            trace.append(["bump"])
+            self.v += 1
+            return self.v
+
+    target = Target()
+    proxy = weakref.proxy(target)
+    if lifetime == "proxy-dead":
+        target = None
+    try:
+        result = proxy.v if operation == "read" else proxy.bump()
+    except ReferenceError:
+        return [trace, ["error", "ReferenceError"]]
+    return [trace, ["return", result]]
+
 
 def observe(dispatch, operation, lifetime):
+    if dispatch == "attribute":
+        return observe_attribute(operation, lifetime)
     trace = []
     token = object()
 

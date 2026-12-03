@@ -27,7 +27,7 @@ def main():
         expected = [observe(*row) for row in rows]
         compare_rows(checker, op, rows, expected, reply)
         for invalid in (["ref-direct", "eq"], ["ref-left", "eq", "unknown"],
-                        ["proxy", "hash", True]):
+                        ["proxy", "hash", True], ["attribute", "hash", "live"]):
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
     script = Path(__file__).resolve()
@@ -38,7 +38,7 @@ def main():
         spec_sources / "WeakrefObservation.lean",
     ])
     print(f"{len(rows)} weak proxy observations matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          "4 invalid requests rejected")
 
 
 if __name__ == "__main__":
