@@ -10526,9 +10526,9 @@ def test_entry_source_identity_survives_json_and_explicit_main_registry_alias() 
         module_order=["application"],
         runtime_import_dispatch_roots=(),
         native_module_init_specs=(),
-        generated_native_init_modules=(),
         spawn_enabled=False,
         global_layouts={},
+        module_namespace_facts={},
         import_redirects=NO_IMPORT_REDIRECTS,
         module_source_role_by_module={
             name: "user" for name in {"application": Path("/virtual/application.py")}

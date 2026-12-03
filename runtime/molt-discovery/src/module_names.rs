@@ -47,6 +47,8 @@ pub struct ModuleNames {
     pub universe: BTreeSet<Box<str>>,
     /// Module symbols that are assigned, imported or define a namespace.
     pub initializer_bindings: BTreeSet<Box<str>>,
+    /// A star import can write bindings absent from the lexical symbols.
+    pub has_star_import: bool,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub isolate_spawn_line: Option<u32>,
     /// Undecorated top-level `def`s whose bodies only bind plainly.
@@ -83,6 +85,7 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
     }
     universe.extend(IMPLICIT_MODULE_NAMES.iter().map(|name| Box::from(*name)));
     let mut isolate_spawn_line: Option<u32> = None;
+    let mut has_star_import = false;
     let mut transfer_owners = Vec::new();
     for node in tree.walk(Tree::ROOT) {
         if matches!(
@@ -93,6 +96,7 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
             transfer_owners.push(tree.source_key(node));
         }
         match tree.node(node) {
+            Node::ImportFrom { .. } => has_star_import |= tree.star_import_alias(node).is_some(),
             Node::Constant {
                 value: Constant::Str(text),
             } => {
@@ -132,6 +136,7 @@ pub(crate) fn from_symbols(tree: &Tree, table: &SymbolTable) -> ModuleNames {
         transfer_owners,
         universe,
         initializer_bindings,
+        has_star_import,
         isolate_spawn_line,
         callable_candidates: flat_callable_declarations(tree),
     }

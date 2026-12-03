@@ -515,6 +515,7 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
             )
             for candidate in names.callable_candidates
         ),
+        names.has_star_import,
     )
 
 

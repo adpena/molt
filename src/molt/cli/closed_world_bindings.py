@@ -104,9 +104,22 @@ class ModuleNamespaceFacts:
     own_namespace_line: int | None = None
     initializer_bindings: frozenset[str] = frozenset()
     isolate_spawn_line: int | None = None
+    initializer_star_import: bool = False
 
     def stable_reason(self, name: str) -> str | None:
         return python_namespace_stability_reason(self.own_names, self.premise, name)
+
+    def import_path_probe_observable(self) -> bool:
+        """Can the import protocol see or run code while probing __path__?"""
+        return (
+            self.initializer_star_import
+            or bool(self.premise and self.premise.namespace_reflected)
+            or any(
+                name in self.initializer_bindings
+                or self.stable_reason(name) is not None
+                for name in ("__path__", "__getattr__")
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)

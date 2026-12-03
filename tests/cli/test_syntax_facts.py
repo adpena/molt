@@ -48,7 +48,7 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     sources = {
         "a": "import os\nX = 1\ndef f():\n    global Y\n    Y = len(X)\n",
         "b": "class C:\n    def m(self):\n        return super().m()\n",
-        "c": "'''doc''' \nkeys = ('alpha beta',)\n",
+        "c": "'''doc''' \nkeys = ('alpha beta',)\nfrom body import *\n",
     }
     for text in sources.values():
         table.expect(text, PY315)
@@ -59,11 +59,13 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     assert {"os", "X", "f", "Y", "len"} <= a.universe
     # `global Y` declares Y in the module table without assigning it there.
     assert a.initializer_bindings == {"os", "X", "f"}
+    assert not a.has_star_import
     assert a.callable_candidates == ()
     b = table.names(sources["b"], PY315)
     assert b is not None and "self" not in b.universe and "super" in b.universe
     c = table.names(sources["c"], PY315)
     assert c is not None and {"alpha", "beta", "doc"} <= c.universe
+    assert c.has_star_import
     # Answers come from the table: no further wave, and one decoded value per
     # source, so every premise built from a universe shares one frozenset.
     assert table.names(sources["a"], PY315) is a

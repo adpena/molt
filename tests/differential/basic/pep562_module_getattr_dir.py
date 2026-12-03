@@ -140,3 +140,11 @@ try:
 except AttributeError as exc:
     show("ga_miss_type", type(exc).__name__)
     show("ga_getattr_calls_after_miss", getattr_only._dir_probe_calls)
+
+# IMPORT_NAME checks the provider's __path__ even when the requested member
+# is already bound. A statically selected provider preserves this hook.
+before_from_import = getattr_only._dir_probe_calls
+from pep562_pkg.getattr_only import present
+
+show("ga_present_from_import", present)
+show("ga_path_probe", getattr_only._dir_probe_calls - before_from_import)

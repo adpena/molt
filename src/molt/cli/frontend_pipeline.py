@@ -1430,6 +1430,7 @@ def _prepare_frontend_pipeline(
             authority.namespace_own_line,
             names.initializer_bindings if names is not None else frozenset(),
             names.isolate_spawn_line if names is not None else None,
+            initializer_star_import=names is None or names.has_star_import,
         )
     integration_state.global_layouts = {
         module: module_global_layout(

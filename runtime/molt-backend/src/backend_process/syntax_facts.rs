@@ -467,6 +467,7 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
             .into_iter()
             .map(String::from)
             .collect(),
+        has_star_import: names.has_star_import,
         isolate_spawn_line: names.isolate_spawn_line,
         callable_candidates: names
             .callable_candidates

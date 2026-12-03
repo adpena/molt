@@ -70,7 +70,7 @@ from molt.cli.module_graph_cache import _namespace_premise_cache_identity
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_body_materialization import BodyMaterializationMode
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
-from molt.cli.closed_world_bindings import bind_closed_world_calls
+from molt.cli.closed_world_bindings import ModuleNamespaceFacts, bind_closed_world_calls
 from molt.cli.static_module_cells import (
     FunctionCells,
     StaticCellPlan,
@@ -81,7 +81,6 @@ from molt.cli.static_module_cells import (
 )
 from molt.cli.module_graph import ENTRY_OVERRIDE_SPAWN
 from molt.cli.module_registry import (
-    MODULE_FLAG_PACKAGE,
     ModuleRegistry,
     ModuleRegistryEntry,
     build_module_registry,
@@ -482,9 +481,9 @@ def _build_module_registry(
     module_order: Sequence[str],
     runtime_import_dispatch_roots: Collection[str],
     native_module_init_specs: Sequence[_ExternalNativeModuleInitSpec],
-    generated_native_init_modules: Collection[str],
     spawn_enabled: bool,
     global_layouts: Mapping[str, tuple[str, ...]],
+    module_namespace_facts: Mapping[str, ModuleNamespaceFacts],
     import_redirects: ImportRedirects,
 ) -> ModuleRegistry:
     """Derive the per-build ModuleRegistry from the binary-image closure plan.
@@ -502,6 +501,22 @@ def _build_module_registry(
     forced_init = {entry_module, "__main__"}
     if spawn_enabled:
         forced_init.add(ENTRY_OVERRIDE_SPAWN)
+
+    path_probe_names = {"__path__", "__getattr__"}
+    attached_path_publishers = {
+        spec.module
+        for spec in native_module_init_specs
+        if any(export.attr in path_probe_names for export in spec.module_attr_exports)
+        or any(export.name in path_probe_names for export in spec.direct_symbol_exports)
+    }
+
+    def import_path_probe_observable(module: str) -> bool:
+        facts = module_namespace_facts.get(module)
+        return (
+            module in attached_path_publishers
+            or facts is None
+            or facts.import_path_probe_observable()
+        )
 
     entries: list[ModuleRegistryEntry] = []
     module_order_set = set(module_order)
@@ -526,6 +541,7 @@ def _build_module_registry(
                 origin=logical_source_path_by_module[name],
                 globals=global_layouts.get(name, ()),
                 fixed=not import_redirects.closed_writers(name),
+                import_path_probe_observable=import_path_probe_observable(name),
             )
         )
     for alias, target in sorted(STDLIB_SUBMODULE_ALIASES.items()):
@@ -539,6 +555,7 @@ def _build_module_registry(
                     alias_of=target,
                     origin=f"<static:{alias}>",
                     fixed=not import_redirects.closed_writers(alias),
+                    import_path_probe_observable=import_path_probe_observable(alias),
                 )
             )
     for name, portions in sorted(namespace_portions_by_module.items()):
@@ -553,7 +570,6 @@ def _build_module_registry(
                 fixed=not import_redirects.closed_writers(name),
             )
         )
-    generated = set(generated_native_init_modules)
     external_package_names = {
         spec.module
         for spec in native_module_init_specs
@@ -563,9 +579,9 @@ def _build_module_registry(
         )
     }
     for spec in native_module_init_specs:
-        if spec.module in module_order_set or spec.module not in generated:
-            # The module is compiled from source (or another spec already
-            # owns the symbol); the source row above is the authority.
+        if spec.module in module_order_set:
+            # The source initializer owns this registry row, including when
+            # its body publishes exports from the native provider.
             continue
         if spec.is_alias:
             entries.append(
@@ -577,6 +593,9 @@ def _build_module_registry(
                     alias_of=spec.alias_of,
                     origin=f"<static:{spec.module}>",
                     fixed=not import_redirects.closed_writers(spec.module),
+                    import_path_probe_observable=import_path_probe_observable(
+                        spec.module
+                    ),
                 )
             )
             continue
@@ -595,6 +614,7 @@ def _build_module_registry(
                     )
                 ),
                 fixed=not import_redirects.closed_writers(spec.module),
+                import_path_probe_observable=True,
             )
         )
     if entry_module != "__main__":
@@ -614,6 +634,7 @@ def _build_module_registry(
                 origin=logical_source_path_by_module[entry_module],
                 globals=global_layouts.get(entry_module, ()),
                 fixed=not import_redirects.closed_writers("__main__"),
+                import_path_probe_observable=import_path_probe_observable(entry_module),
             )
         )
     return build_module_registry(entries)
@@ -816,37 +837,10 @@ def _closed_import_rows(
     return rows
 
 
-def _modules_storing_path(
-    module_functions: Mapping[str, Sequence[Mapping[str, Any]]],
-) -> frozenset[str]:
-    """Modules whose own code stores ``__path__`` (``os.py`` makes itself a
-    package this way): CPython's ``_handle_fromlist`` then runs for them."""
-    found: set[str] = set()
-    for module, funcs in module_functions.items():
-        for func in funcs:
-            if not may_contain_operations(func, {"module_set_attr"}):
-                continue
-            constants = {
-                op.get("out"): op.get("s_value")
-                for op in func.get("ops", ())
-                if op.get("kind") == "const_str"
-            }
-            if any(
-                op.get("kind") == "module_set_attr"
-                and len(op.get("args") or ()) == 3
-                and constants.get(op["args"][1]) == "__path__"
-                for op in func.get("ops", ())
-            ):
-                found.add(module)
-                break
-    return frozenset(found)
-
-
 def lower_import_names(
     functions: list[dict[str, Any]],
     registry: ModuleRegistry | None,
     import_redirects: ImportRedirects,
-    path_modules: Collection[str] = (),
 ) -> list[str]:
     """Lower every ``import_name`` (bedrock §13 D2, D3, IC3, IC9).
 
@@ -939,13 +933,10 @@ def lower_import_names(
                         f"{func.get('name')}: import {name}: protocol: {reason}"
                     )
                 continue
-            package_fromlist = bool(op.get("fromlist")) and (
-                rows[-1] in path_modules
-                or bool(
-                    registry is not None
-                    and (row := registry.row_of(rows[-1])) is not None
-                    and row.flags & MODULE_FLAG_PACKAGE
-                )
+            probe_fromlist_path = (
+                bool(op.get("fromlist"))
+                and registry is not None
+                and registry.requires_fromlist_path_probe(rows[-1])
             )
             lowered: list[SimpleIROp] = []
             for index, row_name in enumerate(rows):
@@ -957,7 +948,7 @@ def lower_import_names(
                     row_name, out=target, next_var=next_var
                 )
                 lowered.extend(row_ops)
-            if package_fromlist:
+            if probe_fromlist_path:
                 # CPython's _handle_fromlist: a package imports each listed
                 # child it lacks; operands are the prelude's name and tuple.
                 lowered.append(
@@ -2421,10 +2412,17 @@ def _run_tir_materialization(
         target_python=target_python,
         stdlib_profile=stdlib_profile,
     )
-    frontend_error = _run_frontend_pipeline(prepared_frontend_run_ticket=ticket)
-    stages["run_frontend_pipeline"] = round((perf_counter() - started) * 1000.0, 6)
-    if frontend_error is not None:
-        return None, frontend_error
+    sealing_s = perf_counter() - started
+    frontend_s = 0.0
+
+    def lower_frontend() -> _CliFailure | None:
+        nonlocal frontend_s
+        lowering_start = perf_counter()
+        issue = _run_frontend_pipeline(prepared_frontend_run_ticket=ticket)
+        frontend_s = perf_counter() - lowering_start
+        stages["run_frontend_pipeline"] = round((sealing_s + frontend_s) * 1000.0, 6)
+        return issue
+
     started = perf_counter()
     metadata = ticket.frontend_layer_execution_context.module_graph_metadata
     prepared, issue = _prepare_backend_ir(
@@ -2451,8 +2449,11 @@ def _run_tir_materialization(
         facts_target=frontend.output_layout.facts_target,
         native_artifact_plan=frontend.native_artifact_plan,
         defer_link_policy=defer_link_policy,
+        lower_frontend=lower_frontend,
     )
-    stages["prepare_backend_ir"] = round((perf_counter() - started) * 1000.0, 6)
+    stages["prepare_backend_ir"] = round(
+        (perf_counter() - started - frontend_s) * 1000.0, 6
+    )
     return (replace(prepared, plan_seal=seal) if prepared is not None else None), issue
 
 
@@ -2483,9 +2484,36 @@ def _prepare_backend_ir(
         _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
     ),
     defer_link_policy: bool = False,
+    lower_frontend: Callable[[], _CliFailure | None] | None = None,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     catalog_lane = _module_registry_target_enabled(target)
     module_table_lane = catalog_lane
+    # Source membership, global layout and native specs have already been
+    # admitted. Registry planning reads those facts before body lowering.
+    native_module_init_specs = native_artifact_plan.native_module_init_specs()
+    module_registry: ModuleRegistry | None = None
+    registry_failure: ValueError | None = None
+    if catalog_lane:
+        try:
+            module_registry = _build_module_registry(
+                entry_module=entry_module,
+                module_graph=module_graph,
+                logical_source_path_by_module=logical_source_path_by_module,
+                namespace_portions_by_module=namespace_portions_by_module,
+                module_source_role_by_module=module_source_role_by_module,
+                module_order=module_order,
+                runtime_import_dispatch_roots=runtime_import_dispatch_roots,
+                native_module_init_specs=native_module_init_specs,
+                spawn_enabled=spawn_enabled,
+                global_layouts=integration_state.global_layouts,
+                module_namespace_facts=integration_state.module_namespace_facts,
+                import_redirects=integration_state.import_redirects,
+            )
+        except ValueError as exc:
+            registry_failure = exc
+    if lower_frontend is not None:
+        if (issue := lower_frontend()) is not None:
+            return None, issue
     native_callable_conflicts = (
         native_artifact_plan.native_callable_contract_conflicts()
     )
@@ -2558,9 +2586,8 @@ def _prepare_backend_ir(
             command="build",
         )
 
-    native_module_init_specs = native_artifact_plan.native_module_init_specs()
     try:
-        generated_native_init_modules = _append_static_native_module_init_functions(
+        _append_static_native_module_init_functions(
             functions,
             function_metadata=integration_state.function_metadata,
             specs=native_module_init_specs,
@@ -2661,7 +2688,6 @@ def _prepare_backend_ir(
     # Class calls the frontend could not allocate inline name their refused
     # fact here, beside the other closed-world fallbacks.
     binding_diagnostics.extend(integration_state.constructor_fallbacks)
-    module_registry: ModuleRegistry | None = None
     static_cells = StaticCellPlan()
     function_cells = FunctionCells()
     if catalog_lane:
@@ -2669,27 +2695,13 @@ def _prepare_backend_ir(
         # molt_isolate_import string_eq dispatch chain.  Cold dispatch is the
         # MODULE_INIT_TABLE relocation column of the registry blob; literal
         # import sites retain symbolic module_slot owners until final emission.
-        try:
-            module_registry = _build_module_registry(
-                entry_module=entry_module,
-                module_graph=module_graph,
-                logical_source_path_by_module=logical_source_path_by_module,
-                namespace_portions_by_module=namespace_portions_by_module,
-                module_source_role_by_module=module_source_role_by_module,
-                module_order=module_order,
-                runtime_import_dispatch_roots=runtime_import_dispatch_roots,
-                native_module_init_specs=native_module_init_specs,
-                generated_native_init_modules=generated_native_init_modules,
-                spawn_enabled=spawn_enabled,
-                global_layouts=integration_state.global_layouts,
-                import_redirects=integration_state.import_redirects,
-            )
-        except ValueError as exc:
+        if registry_failure is not None:
             return None, fail(
-                f"module registry construction failed: {exc}",
+                f"module registry construction failed: {registry_failure}",
                 json_output,
                 command="build",
             )
+        assert module_registry is not None
         # Compiled global slot sites (call_anatomy.md 4.5): the registry row
         # carries each module's layout, so only registered modules are stamped.
         # Cell-eligible modules keep their globals in static cells (4.5a).
@@ -2723,12 +2735,7 @@ def _prepare_backend_ir(
             if rewrite_issue is not None:
                 return None, fail(rewrite_issue, json_output, command="build")
         binding_diagnostics.extend(
-            lower_import_names(
-                functions,
-                module_registry,
-                integration_state.import_redirects,
-                _modules_storing_path(integration_state.module_functions),
-            )
+            lower_import_names(functions, module_registry, integration_state.import_redirects)
         )
     else:
         binding_diagnostics.extend(

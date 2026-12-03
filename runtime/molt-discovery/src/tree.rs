@@ -914,6 +914,17 @@ impl Tree {
         }
     }
 
+    /// The binding of an import-all statement, when present.
+    pub fn star_import_alias(&self, statement: NodeId) -> Option<NodeId> {
+        let Node::ImportFrom { names, .. } = self.node(statement) else {
+            return None;
+        };
+        names
+            .iter()
+            .copied()
+            .find(|&alias| matches!(self.node(alias), Node::Alias { name, .. } if &**name == "*"))
+    }
+
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
         self.parents[id.index()]
     }

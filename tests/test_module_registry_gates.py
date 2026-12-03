@@ -30,7 +30,7 @@ import json
 import re
 import struct
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -685,9 +685,9 @@ def test_module_registry_file_provenance_uses_existing_namespace_plan() -> None:
         module_order=list(graph),
         runtime_import_dispatch_roots=set(graph),
         native_module_init_specs=(),
-        generated_native_init_modules=(),
         spawn_enabled=False,
         global_layouts={},
+        module_namespace_facts={},
         import_redirects=NO_IMPORT_REDIRECTS,
     )
     for name in ("entry", "__main__", "sys"):
@@ -733,9 +733,9 @@ def test_registry_provider_role_comes_from_resolved_source_not_module_or_path_sp
             module_order=list(graph),
             runtime_import_dispatch_roots=set(graph),
             native_module_init_specs=(),
-            generated_native_init_modules=(),
             spawn_enabled=False,
             global_layouts={},
+            module_namespace_facts={},
             import_redirects=NO_IMPORT_REDIRECTS,
         )
         assert (
@@ -806,6 +806,7 @@ def _prepare_binary_ir(
     gc_ops: list[dict] | None = None,
     builtins_ops: list[dict] | None = None,
     dispatch_roots: set[str] | None = None,
+    lower_frontend: Callable[[], None] | None = None,
 ):
     from molt.cli import backend_ir as BACKEND_IR
 
@@ -873,10 +874,37 @@ def _prepare_binary_ir(
         facts_target=_runtime_facts_target(
             _select_codegen_backend(target, "auto", build_profile="release")[0]
         ),
+        lower_frontend=lower_frontend,
     )
     assert error is None, error
     assert prepared is not None
     return prepared
+
+
+def test_program_registry_is_planned_once_before_frontend_lowering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.cli import backend_ir
+
+    build_registry = backend_ir._build_module_registry
+    planned: list[ModuleRegistry] = []
+    seen: list[ModuleRegistry] = []
+
+    def record_registry(**kwargs: Any) -> ModuleRegistry:
+        registry = build_registry(**kwargs)
+        planned.append(registry)
+        return registry
+
+    def lower_frontend() -> None:
+        (registry,) = planned
+        assert registry.ensure_lane_id("gc") is not None
+        seen.append(registry)
+
+    monkeypatch.setattr(backend_ir, "_build_module_registry", record_registry)
+    prepared = _prepare_binary_ir(tmp_path, lower_frontend=lower_frontend)
+    (registry,) = seen
+    assert prepared.module_registry is registry
+    assert planned == seen
 
 
 def _ensure_call_module_name(ops: list, ensure_call: dict) -> str | None:
@@ -1275,6 +1303,75 @@ def test_a_closed_package_from_import_keeps_fromlist_preparation() -> None:
     assert all(op.get("kind") != "tuple_new" for op in ops)
 
 
+def test_closed_from_import_uses_early_namespace_proof_for_path_probe() -> None:
+    from dataclasses import replace
+
+    from molt.cli import backend_ir
+    from molt.cli.closed_world_bindings import ModuleNamespaceFacts
+    from molt.cli.models import (
+        _ExternalNativeModuleAttrPublishSpec,
+        _ExternalNativeModuleInitSpec,
+    )
+    from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
+
+    premise = PythonNamespacePremise(
+        foreign_writes=(),
+        member_writes=0,
+        entry_member_writes=0,
+        noncanonical_imports=(),
+    )
+    plain = ModuleNamespaceFacts(frozenset(), premise)
+    facts = {
+        "plain": plain,
+        "native_path": plain,
+        "native_getter": plain,
+        "native_unrelated": plain,
+        "getter": replace(plain, initializer_bindings=frozenset({"__getattr__"})),
+        "_math_integer": plain,
+        "path_writer": replace(plain, own_names=frozenset({"__path__"})),
+        "star_source": replace(plain, initializer_star_import=True),
+        "external_writer": replace(
+            plain, premise=replace(premise, foreign_writes=("__getattr__",))
+        ),
+    }
+    graph = {name: Path(f"/virtual/{name}.py") for name in facts}
+    registry = backend_ir._build_module_registry(
+        entry_module="plain",
+        module_graph=graph,
+        logical_source_path_by_module={name: str(path) for name, path in graph.items()},
+        namespace_portions_by_module={},
+        module_source_role_by_module={name: "user" for name in graph},
+        module_order=tuple(graph),
+        runtime_import_dispatch_roots=tuple(graph),
+        native_module_init_specs=tuple(
+            _ExternalNativeModuleInitSpec(
+                module=module,
+                module_attr_exports=(_ExternalNativeModuleAttrPublishSpec("ext", attr),),
+            )
+            for module, attr in (
+                ("native_path", "__path__"),
+                ("native_getter", "__getattr__"),
+                ("native_unrelated", "different_attr"),
+            )
+        ),
+        spawn_enabled=False,
+        global_layouts={},
+        module_namespace_facts=facts,
+        import_redirects=NO_IMPORT_REDIRECTS,
+    )
+    for target in facts:
+        ops, _ = _lower(_import_name_site(target, fromlist=("present",)), registry)
+        assert _closed_rows(ops) == [target]
+        assert any(
+            op.get("s_value") == "molt_importlib_prepare_fromlist" for op in ops
+        ) == (target not in {"plain", "native_unrelated"})
+    alias = registry.row_of("math.integer")
+    assert alias is not None and alias.alias_target == registry.id_of("_math_integer")
+    ops, _ = _lower(_import_name_site("math.integer", fromlist=("present",)), registry)
+    assert _closed_rows(ops) == ["math.integer"]
+    assert any(op.get("s_value") == "molt_importlib_prepare_fromlist" for op in ops)
+
+
 def test_without_a_registry_every_site_keeps_the_protocol() -> None:
     ops, _ = _lower(_import_name_site("demo"), None)
     assert len(_protocol_calls(ops)) == 1
@@ -1386,6 +1483,11 @@ def test_frontend_plain_imports_carry_their_protocol_operands(module: str) -> No
     assert site["value"] == 0 and site["fromlist"] == []
     assert site["import_form"] == "dunder"
     assert len(site["args"]) == 5
+    fromlist = site["args"][3]
+    assert any(
+        op.get("out") == fromlist and op.get("kind") == "const_none"
+        for op in original["ops"]
+    )
     assert all(
         op.get("s_value") != "molt_importlib_import_transaction"
         for op in original["ops"]
