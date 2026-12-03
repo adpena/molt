@@ -2188,3 +2188,13 @@ payload; clean exhaustion synthesizes `StopIteration`. Other errors and
 a successfully returned `None` are not exhaustion.
 Compare [CPython builtins](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c)
 and Molt's [shared iteration entry](../runtime/molt-runtime/src/object/ops_iter.rs).
+
+`builtin.parallel_map_resume` follows four explicit calls to `next` on the
+same map object. The shared lockstep probe now accepts one cursor per input.
+After a short row or an error, already delivered items stay consumed. A
+strict tail probe also consumes the first excess item before raising. Neither
+mismatch nor callback-raised `StopIteration` permanently latches the map:
+a later call starts from the physical remaining cursors. Versioned
+`strict` admission, original callback exceptions, exact shorter/longer
+messages, and the absence of callback execution on incomplete rows are
+checked separately. This is reference coverage, not a runtime or guest pass.

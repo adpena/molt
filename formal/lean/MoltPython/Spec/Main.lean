@@ -73,6 +73,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.parallel_zip" => args.getObjValAs? (List Json) "inputs" >>= parallelZipOutputs
     | "builtin.parallel_map" => args.getObjValAs? (List Json) "inputs" >>= parallelMapOutputs
     | "builtin.parallel_map_state" => args.getObjValAs? (List Json) "inputs" >>= parallelMapStateOutputs
+    | "builtin.parallel_map_resume" => args.getObjValAs? (List Json) "inputs" >>= parallelMapResumeOutputs
     | "builtin.next_protocol" => args.getObjValAs? (List Json) "inputs" >>= NextProtocol.outputs
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
     | "builtin.int_conversion" => args.getObjValAs? (List Json) "inputs" >>= IntConversion.outputs

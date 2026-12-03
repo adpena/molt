@@ -333,42 +333,48 @@ private def pull (source : Source) (step : Nat) (fault : Position) : Pull :=
 private inductive Round where
   | stop | fault | mismatch | row (items : List Position)
 
-private def probeTail (step : Nat) (fault : Position) :
+private def probeTail (cursor : Nat → Nat) (fault : Position) :
     List Source → List Position × Round
   | [] => ([], .stop)
   | source :: tail =>
+    let step := cursor source.1
     let position := (source.1, step)
     match pull source step fault with
     | .exhausted =>
-      let (later, state) := probeTail step fault tail
+      let (later, state) := probeTail cursor fault tail
       (position :: later, state)
     | .failure => ([position], .fault)
     | .value _ => ([position], .mismatch)
 
-private def round (strict atStart : Bool) (step : Nat) (fault : Position) :
+private def roundAt (strict atStart : Bool) (cursor : Nat → Nat) (fault : Position) :
     List Source → List Position × Round
   | [] => ([], .row [])
   | source :: tail =>
+    let step := cursor source.1
     let position := (source.1, step)
     match pull source step fault with
     | .failure => ([position], .fault)
     | .exhausted =>
       if !strict then ([position], .stop)
       else if atStart then
-        let (probes, state) := probeTail step fault tail
+        let (probes, state) := probeTail cursor fault tail
         (position :: probes, state)
       else ([position], .mismatch)
     | .value item =>
-      let (later, state) := round strict false step fault tail
+      let (later, state) := roundAt strict false cursor fault tail
       (position :: later, match state with
         | .row values => .row (item :: values)
         | _ => state)
+
+private def round (strict atStart : Bool) (step : Nat) (fault : Position)
+    (sources : List Source) : List Position × Round :=
+  roundAt strict atStart (fun _ => step) fault sources
 
 private theorem nonstrict_exhaustion_skips_tail (source : Source) (tail : List Source)
     (atStart : Bool) (step : Nat) (fault : Position)
     (stopped : pull source step fault = .exhausted) :
     (round false atStart step fault (source :: tail)).1 = [(source.1, step)] := by
-  simp [round, stopped]
+  simp [round, roundAt, stopped]
 
 private def rounds (strict : Bool) (sources : List Source) (fault : Position) :
     Nat → Nat → List Position × List (List Position) × Round
@@ -483,6 +489,69 @@ def mapStateProbe (row : Json) : Except String Json := do
   return .arr #[reduction startStrict, toJson outcome, reduction strict,
     toJson (events ++ rest), toJson results, toJson endState]
 
+/-- The detailed mismatch is determined by the first and final attempted
+    pulls, not by declared source lengths or a preflight length check. -/
+private def mismatchText (sources : List Source) (fault : Position)
+    (positions : List Position) : String :=
+  let first := positions.headD (0, 0)
+  let last := positions.getLastD first
+  let longer := pull (sources[first.1]?.getD first) first.2 fault == .exhausted
+  let comparison := if last.1 <= 1 then "argument 1" else s!"arguments 1-{last.1}"
+  s!"map() argument {last.1 + 1} is {if longer then "longer" else "shorter"} than {comparison}"
+
+/-- Advance only where a pull produced an owned element, including a
+    discarded partial row and the first extra item consumed by a tail probe. -/
+private def commitCursors (sources : List Source) (fault : Position)
+    (cursors : List Nat) (positions : List Position) : List Nat :=
+  positions.foldl (fun state (i, step) =>
+    match pull (sources[i]?.getD (i, step)) step fault with
+    | .value _ => state.set i (step + 1)
+    | _ => state) cursors
+
+private theorem discarded_tail_value_still_advances :
+    commitCursors [(0, 0), (1, 0), (2, 2)] (3, 3) [0, 0, 0] [(0, 0), (1, 0), (2, 0)] =
+      [0, 0, 1] := rfl
+
+private def resumeMap (strict : Bool) (sources : List Source) (fault : Position)
+    (callback : String) : Nat → List Nat → List Json
+  | 0, _ => []
+  | fuel + 1, cursors =>
+    let (positions, result) := roundAt strict true (fun i => cursors[i]?.getD 0) fault sources
+    let pulls := positions.map fun (i, n) => toJson ["next", toString i, toString n]
+    let raised (name detail : String) := toJson ["raise", name, detail]
+    let (trace, outcome) := match result with
+      | .row items =>
+        let observed := pulls ++ [toJson ["call"]]
+        if callback == "error" then (observed, raised "LookupError" "same-call")
+        else if callback == "stop" then (observed, raised "StopIteration" "same-stop")
+        else (observed, toJson ["return", toString ((items.map (fun (item : Position) => item.2 + 1)).sum)])
+      | .stop => (pulls, raised "StopIteration" "")
+      | .fault => (pulls, raised "LookupError" "same-input")
+      | .mismatch => (pulls, raised "ValueError" (mismatchText sources fault positions))
+    .arr #[toJson trace, outcome] ::
+      resumeMap strict sources fault callback fuel (commitCursors sources fault cursors positions)
+
+def mapResumeProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let keyword ← row.getObjValAs? String "keyword"
+  let callback ← row.getObjValAs? String "callback"
+  let lengths ← row.getObjValAs? (List Nat) "lengths"
+  let bad ← row.getObjValAs? Nat "fault"
+  let when ← row.getObjValAs? Nat "when"
+  if minor < 12 || minor > 15 || !["omitted", "false", "true", "bool-error"].contains keyword ||
+      !["normal", "error", "stop"].contains callback ||
+      lengths.length != 3 || lengths.any (· > 2) || bad > 3 || when > 3 then
+    throw "unsupported repeated map observation"
+  if minor < 14 && keyword != "omitted" then
+    return .arr #[.arr #[], .arr #[], toJson ["raise", "TypeError", "map() takes no keyword arguments"]]
+  let truth := if keyword == "omitted" then [] else [toJson ["strict-bool"]]
+  if keyword == "bool-error" then
+    return .arr #[toJson truth, .arr #[], toJson ["raise", "LookupError", "same-flag"]]
+  let sources := lengths.zipIdx.map fun (n, i) => (i, n)
+  let acquires := sources.map fun (i, _) => toJson ["iter", toString i]
+  let attempts := resumeMap (keyword == "true") sources (bad, when) callback 4 [0, 0, 0]
+  return .arr #[toJson (truth ++ acquires), toJson attempts, Json.null]
+
 end ParallelZip
 
 def parallelZipOutputs (inputs : List Json) : Except String (List Json) :=
@@ -493,5 +562,8 @@ def parallelMapOutputs (inputs : List Json) : Except String (List Json) :=
 
 def parallelMapStateOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM ParallelZip.mapStateProbe
+
+def parallelMapResumeOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ParallelZip.mapResumeProbe
 
 end MoltPython.Spec
