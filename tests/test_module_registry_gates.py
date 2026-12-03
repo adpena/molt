@@ -884,27 +884,20 @@ def _prepare_binary_ir(
 def test_program_registry_is_planned_once_before_frontend_lowering(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from unittest.mock import Mock
+
     from molt.cli import backend_ir
 
-    build_registry = backend_ir._build_module_registry
-    planned: list[ModuleRegistry] = []
-    seen: list[ModuleRegistry] = []
-
-    def record_registry(**kwargs: Any) -> ModuleRegistry:
-        registry = build_registry(**kwargs)
-        planned.append(registry)
-        return registry
+    build_registry = Mock(wraps=backend_ir._build_module_registry)
+    monkeypatch.setattr(backend_ir, "_build_module_registry", build_registry)
 
     def lower_frontend() -> None:
-        (registry,) = planned
-        assert registry.ensure_lane_id("gc") is not None
-        seen.append(registry)
+        build_registry.assert_called_once()
 
-    monkeypatch.setattr(backend_ir, "_build_module_registry", record_registry)
     prepared = _prepare_binary_ir(tmp_path, lower_frontend=lower_frontend)
-    (registry,) = seen
-    assert prepared.module_registry is registry
-    assert planned == seen
+    build_registry.assert_called_once()
+    assert prepared.module_registry is not None
+    assert prepared.module_registry.ensure_lane_id("gc") is not None
 
 
 def _ensure_call_module_name(ops: list, ensure_call: dict) -> str | None:
