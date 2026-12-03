@@ -1876,6 +1876,15 @@ does not convert a binding failure into a result. The checker also
 observes class-level lookup, live replacement of the slot between
 calls, and the legacy 50-byte type name limit in the diagnostic.
 
+The defaulted `anext` wrapper admits the user awaitable again for each
+iterator operation. If it returns a fresh iterator, two sends can each
+suspend and retire a different iterator, whereas direct await retains
+the first iterator through resumption. Close and throw also reenter
+admission on the wrapper. StopAsyncIteration during admission still
+propagates; replacement by the default is limited to advancing the
+admitted iterator. This describes the tested user-defined wrapper, not
+a new requirement to repeat side-effect-free native coroutine work.
+
 ### Forward sequence iterator state
 
 `builtin.forward_sequence_state` covers the old sequence fallback for

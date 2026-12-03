@@ -181,6 +181,56 @@ private def nextDescriptorDiagnostic (minor : Nat) (name slot : String) : Json :
     else ("LookupError", "lookup failed")
   .arr #[toJson kind,toJson message,toJson true,toJson true]
 
+private inductive AnextDriverBoundary where
+  | admission | iteration
+  deriving DecidableEq
+
+private def usesDefault (useDefault stopping : Bool) (phase : AnextDriverBoundary) : Bool :=
+  useDefault && stopping && decide (phase = .iteration)
+
+private theorem no_default_on_admission (stop : Bool) :
+    usesDefault true stop .admission = false := by
+  cases stop <;> decide
+
+private theorem iteration_stop_uses_default :
+    usesDefault true true .iteration = true := by decide
+
+private def anextWrapperObservation (minor : Nat) (useDefault : Bool)
+    (scenario : String) : Except String Json := do
+  let err kind text same := Json.arr #[
+    toJson "await-error",
+    .arr #[toJson (kind : String), toJson (text : String), toJson (same : Bool), toJson false, toJson false]]
+  let result verb value := Json.arr #[toJson (verb : String), toJson (value : String)]
+  let admitted := ["anext", "await-admission"]
+  let driven := admitted ++ ["drive-first"]
+  let finalized := driven ++ ["drive-finally"]
+  let retired := if useDefault then finalized ++ ["await-admission"] else finalized
+  let stop (phase : AnextDriverBoundary) :=
+    if usesDefault useDefault true phase then result "return" "fallback"
+    else err "StopAsyncIteration" "stop" true
+  let (event,trace) ← match scenario with
+    | "admission-stop" => pure (stop .admission,admitted)
+    | "admission-error" => pure (err "LookupError" "error" true,admitted)
+    | "drive-stop" => pure (stop .iteration,finalized)
+    | "drive-error" => pure (err "LookupError" "error" true,finalized)
+    | "nonawaitable" =>
+      let message := if minor >= 14 then "'int' object can't be awaited"
+        else "object int can't be used in 'await' expression"
+      pure (err "TypeError" message false,["anext"])
+    | "bad-result" =>
+      let message := if minor >= 15 then "observe.<locals>.Gate.__await__() must return an iterator, not int"
+        else "__await__() returned non-iterator of type 'int'"
+      pure (err "TypeError" message false,admitted)
+    | "resume" =>
+      if useDefault then
+        pure (.arr #[toJson "yield-again",toJson "suspend",toJson "suspend"],
+           retired ++ ["drive-first","drive-finally","await-admission"])
+      else pure (result "return" "ready",driven ++ ["drive-resume","drive-finally"])
+    | "close" => pure (result "closed" "suspend",retired)
+    | "throw" => pure (err "LookupError" "error" true,retired)
+    | _ => throw "unknown anext wrapper scenario"
+  return .arr #[event,toJson (trace : List String)]
+
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   let route ← row.getObjValAs? String "route"
@@ -192,6 +242,8 @@ private def observe (row : Json) : Except String Json := do
     callIterator minor scenario qualified
   | "loop" => loopObservation minor scenario
   | "admission" => admissionObservation minor scenario
+  | "anext-wrapper" =>
+    anextWrapperObservation minor (← row.getObjValAs? Bool "default") scenario
   | "next-descriptor" =>
     observeNextDescriptor minor (← row.getObjValAs? String "call") scenario
   | "next-descriptor-diagnostic" =>
