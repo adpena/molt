@@ -49,17 +49,17 @@ pub(in crate::object::ops_arith) fn format_receiver(
     // The counted export prevents a callback from resizing the format storage.
     inc_ref_bits(py, receiver);
     let owner = PtrDropGuard::new(py, ptr);
-    let source = if bytearray {
+    let result = if bytearray {
         let export =
             unsafe { crate::object::buffer_exports::ScopedBuffer::physical_byte_storage(py, ptr) };
         match export {
-            Ok(export) => PercentSource::Bytearray(export),
+            Ok(export) => percent_format_impl(py, PercentSource::Bytearray(&export), args),
             Err(error) => return error.raise(py, "bytearray format buffer"),
         }
     } else {
-        PercentSource::Bytes(unsafe { std::slice::from_raw_parts(bytes_data(ptr), bytes_len(ptr)) })
+        let bytes = unsafe { std::slice::from_raw_parts(bytes_data(ptr), bytes_len(ptr)) };
+        percent_format_impl(py, PercentSource::Bytes(bytes), args)
     };
-    let result = percent_format_impl(py, source, args);
     drop(owner);
     let Some(out) = result else {
         return none;

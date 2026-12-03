@@ -1200,7 +1200,7 @@ impl FormatKind {
 enum PercentSource<'a, 'py> {
     Unicode(&'a [u8], u64),
     Bytes(&'a [u8]),
-    Bytearray(crate::object::buffer_exports::ScopedBuffer<'a, 'py>),
+    Bytearray(&'a crate::object::buffer_exports::ScopedBuffer<'a, 'py>),
 }
 
 impl<'a> PercentSource<'a, '_> {
