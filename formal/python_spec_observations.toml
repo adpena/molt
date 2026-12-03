@@ -7,6 +7,7 @@ sha256 = "485947acc772b0d5aedfda888d2b80495aca122a7213ab0d5330ec4e443d3e2f"
 
 [[fixtures.observations]]
 id = "cell.empty-and-shared-write"
+reference_operation = "state.closure_cell"
 description = "Distinguish empty from None; observe writes through shared cell bindings."
 model = "formal/lean/MoltPython/Spec/CellStore.lean"
 checker = "formal/tests/check_python_cell_spec.py"
@@ -30,6 +31,7 @@ sha256 = "bf0987f0b64dea5bfb760512aca1f48f4fc9c8f59580b32ab072424db713f093"
 
 [[fixtures.observations]]
 id = "list.alias-and-full-copy"
+reference_operation = "state.exact_list"
 description = "Observe append through an alias and isolate mutations of a full-slice copy."
 model = "formal/lean/MoltPython/Spec/ListStore.lean"
 checker = "formal/tests/check_python_list_spec.py"
@@ -75,6 +77,7 @@ sha256 = "7ee7d1edfe10b12f9925ce60799475e29812e39809eae526c5fe575f414042c4"
 
 [[fixtures.observations]]
 id = "call.positional-and-keyword-slots"
+reference_operation = "call.bind"
 description = "Bind evaluated arguments to declared slots, apply defaults, and reject forbidden binding with TypeError."
 model = "formal/lean/MoltPython/Spec/CallBinding.lean"
 checker = "formal/tests/check_python_call_spec.py"
@@ -95,6 +98,7 @@ sha256 = "1a98eecf89c22d1f909dd52979a4cc3140fd35b81ca990506134f942daf42b1d"
 
 [[fixtures.observations]]
 id = "call.mapping-duplicate-before-value"
+reference_operation = "call.expand_keywords"
 description = "Reject an overlapping keyword before fetching its value."
 model = "formal/lean/MoltPython/Spec/KeywordExpansion.lean"
 checker = "formal/tests/check_python_keyword_spec.py"
@@ -107,6 +111,7 @@ next = "Connect the positional iterable protocol and the complete mapping key it
 
 [[fixtures.observations]]
 id = "call.single-star-size-callback-order"
+reference_operation = "call.expand_positionals"
 description = "Observe receiver and order of generic iterator and size callbacks across target minors."
 model = "formal/lean/MoltPython/Spec/PositionalExpansion.lean"
 checker = "formal/tests/check_python_positional_spec.py"
@@ -126,6 +131,7 @@ sha256 = "d89448a2899c6e7e7d43454c96eee6b5be5ff29567d9ba4d5fdd18f4c47225ef"
 
 [[fixtures.observations]]
 id = "call.preparation-aborts-later-effects"
+reference_operation = "call.expand_mixed"
 description = "Do not evaluate later arguments or enter the target after preparation fails."
 model = "formal/lean/MoltPython/Spec/MixedExpansion.lean"
 checker = "formal/tests/check_python_mixed_spec.py"
@@ -142,6 +148,7 @@ sha256 = "b1ab0c54d681b50663a7fce88ecf0e3293d8f62426e99e2135f34b59c270ae17"
 
 [[fixtures.observations]]
 id = "comprehension.materialized-filter-failure"
+reference_operation = "comprehension.materialized"
 description = "Propagate a filter failure out of a list, set, or dictionary comprehension without executing later leaf effects."
 model = "formal/lean/MoltPython/Spec/Comprehension.lean"
 checker = "formal/tests/check_python_comprehension_spec.py"
@@ -149,6 +156,7 @@ next = "Run the exact admitted native and Wasm fixtures; the current reference a
 
 [[fixtures.observations]]
 id = "comprehension.generator-filter-failure"
+reference_operation = "comprehension.generator"
 description = "Propagate generator expression filter failure during consumption."
 model = "formal/lean/MoltPython/Spec/Comprehension.lean"
 checker = "formal/tests/check_python_genexpr_spec.py"
@@ -160,6 +168,7 @@ sha256 = "810f09a58b85a41b7a7425989240333e5ce1146a9639de58510474bf5c47ee67"
 
 [[fixtures.observations]]
 id = "generator.close-rejects-yield"
+reference_operation = "generator.control"
 description = "The public close method raises RuntimeError if a synchronous generator yields instead of terminating."
 model = "formal/lean/MoltPython/Spec/GeneratorProtocol.lean"
 checker = "formal/tests/check_python_generator_control.py"
@@ -171,6 +180,7 @@ sha256 = "b1e74f6fbe2625082ed67afe33cb37d2ca7d15a3cc1a516d0025d42d52817e53"
 
 [[fixtures.observations]]
 id = "generator.delegation-generic-close"
+reference_operation = "generator.delegation"
 description = "Close a live generic delegate before executing the outer finally suite."
 model = "formal/lean/MoltPython/Spec/Delegation.lean"
 checker = "formal/tests/check_python_delegation.py"
@@ -182,6 +192,7 @@ sha256 = "2f3418a39620ce76eff815f8c6610468ad50364793f96d4747a608bbad89b335"
 
 [[fixtures.observations]]
 id = "generator.async-awaitable-single-use"
+reference_operation = "generator.async_awaitable"
 description = "A completed async generator awaitable rejects reuse; other awaitables can continue the generator."
 model = "formal/lean/MoltPython/Spec/AsyncGenerator.lean"
 checker = "formal/tests/check_python_async_generator.py"
@@ -193,6 +204,7 @@ sha256 = "10baffe899d626518cac5573ff6e4a2ab34e21c324c77e14fa8158308bda11fd"
 
 [[fixtures.observations]]
 id = "generator.async-explicit-close-cleanup"
+reference_operation = "generator.async_finalization"
 description = "Explicitly closing a suspended async generator runs its finally suite to completion."
 model = "formal/lean/MoltPython/Spec/AsyncGenerator.lean"
 checker = "formal/tests/check_python_async_finalization.py"
@@ -223,6 +235,7 @@ sha256 = "198abc3ae74fe788017c047412c8136f731045ee409765bf23246f0258410dbe"
 
 [[fixtures.observations]]
 id = "exception.group-reintegration-reraise-order"
+reference_operation = "exception.group_reintegration"
 description = "After multiple except-star handlers, naked reraises retain the original exception tree order."
 model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
 checker = "formal/tests/check_python_exception_reintegration.py"
@@ -234,6 +247,7 @@ sha256 = "8dd7810c72d65ca556eadf38d07a5f01853a3f9a19b4abcfb9021124ec1430d2"
 
 [[fixtures.observations]]
 id = "exception.group-naked-wrapper"
+reference_operation = "exception.group_naked"
 description = "A matching except-star clause wraps an originally ungrouped exception in an anonymous group."
 model = "formal/lean/MoltPython/Spec/ExceptionGroup.lean"
 checker = "formal/tests/check_python_except_star_naked.py"
@@ -245,6 +259,7 @@ sha256 = "b3809f8a7844fc4ce403b87a0c050fb6db8f3c2c8e1de551540af6554e3d4fed"
 
 [[fixtures.observations]]
 id = "context.target-failure-protected"
+reference_operation = "context.manager_lifecycle"
 description = "An exception while binding the as-target reaches the exit callback without entering the body."
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_context_protocol.py"
@@ -256,6 +271,7 @@ sha256 = "40dec080e0d9c747a1c6a7621712092ec2fa8cc0edeca7aab1cbb6360b0aa632"
 
 [[fixtures.observations]]
 id = "context.exception-exit-suppression"
+reference_operation = "context.manager_lifecycle"
 description = "Truthy exit suppresses a body exception; entry failure does not enter the body."
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_context_protocol.py"
@@ -267,6 +283,7 @@ sha256 = "259e4bd9057d0b66917fb87cdb9ad6179ea56cb979bfbf03481a4715dece01bb"
 
 [[fixtures.observations]]
 id = "context.exit-failure-context"
+reference_operation = "context.manager_lifecycle"
 description = "A raised exit callback propagates its replacement with the original body exception as context."
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_context_protocol.py"
@@ -278,6 +295,7 @@ sha256 = "08dfa43368badea912cf53da878029fc39a1aace1c8e3c7f1aa78f158dc70280"
 
 [[fixtures.observations]]
 id = "context.manager-stack-callback-order"
+reference_operation = "context.manager_stack"
 description = "Enter outer then inner, and unwind their exit callbacks in reverse order."
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_context_nesting.py"
@@ -289,6 +307,7 @@ sha256 = "4cdd7f0df7f1abebacbcfafff4ae0641c964c50cdbf40fbd360e7c8ca6c88e4e"
 
 [[fixtures.observations]]
 id = "context.async-exit-active-across-await"
+reference_operation = "context.async_manager_lifecycle"
 description = "A pending body failure stays the active exception through suspension and resume inside awaited exit."
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_async_context.py"
@@ -296,6 +315,7 @@ next = "Run the exact compiled fixture. This is not a claim about the surroundin
 
 [[fixtures.observations]]
 id = "context.async-captured-exit"
+reference_operation = "context.async_manager_lifecycle"
 description = "The exit callable captured before entry still runs when entry mutates the class exit method."
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_async_context.py"

@@ -2151,3 +2151,12 @@ callbacks in last-in-first-out order, including a callback registered
 during that drain. An already emptied stack stays empty on repeat close.
 See [Python contextlib](https://docs.python.org/3.15/library/contextlib.html)
 and the supported versions' `Lib/contextlib.py`.
+
+The inventory's `operation_link_worklist` reads the executable dispatcher
+rather than maintaining a second list of spec operations. It distinguishes
+registered operations with current, stale or no explicit fixture links.
+Each target coordinate retains all applicable equivalence programs, including
+expected failures and programs with no observations. It counts current
+reference receipts only for the coordinate's exact CPython patch.
+Operation links and receipts are review leads, not proof that the fixture's
+whole behavior is modeled or that a native or Wasm binary conforms.

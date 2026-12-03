@@ -5,7 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from python_spec_inventory import associate_observations, project, read_reference_passes
+from python_spec_inventory import (
+    associate_observations, operation_catalog, plan_operation_links, project,
+    read_reference_passes,
+)
 
 
 class ObservationJoinTests(unittest.TestCase):
@@ -35,6 +38,50 @@ class ObservationJoinTests(unittest.TestCase):
         self.assertGreater(report["summary"]["cpython_equivalence_programs"], 0)
         self.assertGreater(report["summary"]["observations_by_source_association"]
                            .get("modeled_reference", 0), 0)
+
+    def test_dispatcher_catalog_requires_unique_unambiguous_arms(self):
+        arm = '    | "shape.trace" => pure []'
+        for body in (arm + "\n" + arm, '    | first | second => pure []', ''):
+            with self.assertRaises(ValueError):
+                operation_catalog('    match operation with\n' + body
+                                  + '\n    | _ => throw "operation is not covered by this spec"')
+        source = ('    match operation with\n' + arm
+                  + '\n    | "x.y" => do\n      pure []'
+                  + '\n    | _ => throw "operation is not covered by this spec"')
+        self.assertEqual(operation_catalog(source), ("shape.trace", "x.y"))
+
+    def test_coordinate_links_leave_expected_failures_and_stale_or_unmapped_rows_visible(self):
+        note = {
+            "id": "one", "reference_operation": "shape.trace", "model": "formal/model.lean",
+            "checker": "formal/checker.py", "source_association": "modeled_reference",
+            "cpython_receipts": [{"version": "3.15.2"}],
+        }
+        self.records[0].update(observations=[note], expected_failure_coordinates=["wasm"])
+        self.records[1].update(observations=[], expected_failure_coordinates=[])
+        self.records.append({
+            "path": "c.py", "role": "program", "scope": "cpython_equivalence",
+            "applicable_coordinates": ["native"], "expected_failure_coordinates": [],
+            "observations": [{**note, "id": "stale", "reference_operation": "shape.old",
+                              "source_association": "fixture_changed"},
+                             {**note, "id": "unknown", "reference_operation": "typo"}],
+        })
+        cells = [
+            {"id": "native", "target": {"reference_python": "3.15.2"}},
+            {"id": "wasm", "target": {"reference_python": "3.14.10"}},
+        ]
+        plan = plan_operation_links(self.records, cells, ("shape.trace", "shape.old", "unlinked"))
+        self.assertEqual(plan["registered_operations_by_fixture_link"], {
+            "with_current_fixture_link": ["shape.trace"],
+            "with_only_stale_fixture_links": ["shape.old"],
+            "without_fixture_link": ["unlinked"],
+        })
+        self.assertEqual(plan["unresolvable_links"][0]["id"], "unknown")
+        native, wasm = (plan["coordinates"][identity] for identity in ("native", "wasm"))
+        self.assertEqual(native["programs_with_current_exact_oracle_reference"], 1)
+        self.assertEqual(wasm["programs_with_current_exact_oracle_reference"], 0)
+        self.assertEqual(wasm["expected_failure_programs_by_link"], {"current_declared_link": 1})
+        self.assertEqual(wasm["programs_by_link"]["no_observation"], 1)
+        self.assertEqual(native["programs_by_link"]["stale_declared_link"], 1)
 
     def test_keeps_unclassified_and_partial_rows(self):
         report = associate_observations(self.records, self.spec, {"core": {"b.py"}}, self.root)

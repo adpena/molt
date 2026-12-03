@@ -141,6 +141,94 @@ def associate_observations(records, spec, lanes, repo_root, reference_passes=())
     }
 
 
+_DISPATCH_START = "    match operation with"
+_DISPATCH_FALLBACK = '    | _ => throw "operation is not covered by this spec"'
+_DISPATCH_ARM = re.compile(r'^    \| "([a-z0-9_.]+)" =>(?: .*)?$')
+
+
+def operation_catalog(source: str) -> tuple[str, ...]:
+    """Read the exact, deliberately restricted declaration style of Main.lean."""
+    lines = source.splitlines()
+    if lines.count(_DISPATCH_START) != 1 or lines.count(_DISPATCH_FALLBACK) != 1:
+        raise ValueError("unrecognized python_spec operation dispatch")
+    lo, hi = lines.index(_DISPATCH_START), lines.index(_DISPATCH_FALLBACK)
+    operations = []
+    for text in lines[lo + 1 : hi]:
+        if arm := _DISPATCH_ARM.fullmatch(text):
+            operations.append(arm[1])
+        elif text.strip() and not text.startswith("      "):
+            raise ValueError("unrecognized python_spec operation arm")
+    if not operations or len(operations) != len(set(operations)):
+        raise ValueError("missing or duplicate python_spec operations")
+    return tuple(sorted(operations))
+
+
+def plan_operation_links(records, coordinates, registered_operations):
+    """Index declared paths to possible next work, never infer supported behavior."""
+    operations = dict.fromkeys(registered_operations)
+    fresh = defaultdict(list)
+    stale = defaultdict(list)
+    invalid = []
+    by_coordinate = {
+        row["id"]: {
+            "expected_cpython": row["target"]["reference_python"],
+            "programs_by_link": Counter(),
+            "expected_failure_programs_by_link": Counter(),
+            "programs_with_current_exact_oracle_reference": 0,
+        }
+        for row in coordinates
+    }
+    for record in records:
+        if record["role"] != "program" or record["scope"] != "cpython_equivalence":
+            continue
+        observations = record["observations"]
+        exact_versions = set()
+        current = False
+        stale_only = False
+        for observation in observations:
+            operation = observation.get("reference_operation")
+            if operation is None:
+                continue
+            item = {"path": record["path"], "id": observation["id"], "operation": operation}
+            if operation not in operations or not observation.get("model") or not observation.get("checker"):
+                invalid.append(item)
+                continue
+            state = observation["source_association"]
+            if state == "fixture_changed":
+                stale[operation].append(item)
+                stale_only = True
+                continue
+            if state == "modeled_reference":
+                fresh[operation].append(item)
+                current = True
+                exact_versions.update(receipt["version"] for receipt in observation["cpython_receipts"])
+        state = ("current_declared_link" if current else "stale_declared_link" if stale_only
+                 else "observation_without_current_operation" if observations else "no_observation")
+        failures = set(record["expected_failure_coordinates"])
+        for identity in record["applicable_coordinates"]:
+            cell = by_coordinate[identity]
+            cell["programs_by_link"][state] += 1
+            if identity in failures:
+                cell["expected_failure_programs_by_link"][state] += 1
+            if cell["expected_cpython"] in exact_versions:
+                cell["programs_with_current_exact_oracle_reference"] += 1
+    states = {
+        "with_current_fixture_link": sorted(fresh),
+        "with_only_stale_fixture_links": sorted(set(stale) - set(fresh)),
+        "without_fixture_link": sorted(set(operations) - set(fresh) - set(stale)),
+    }
+    return {
+        "evidence": "planning_only_not_full_surface_coverage",
+        "registered_operations_by_fixture_link": states,
+        "current_links": {op: sorted(rows, key=lambda row: (row["path"], row["id"]))
+                          for op, rows in sorted(fresh.items())},
+        "stale_links": {op: sorted(rows, key=lambda row: (row["path"], row["id"]))
+                        for op, rows in sorted(stale.items())},
+        "unresolvable_links": sorted(invalid, key=lambda row: (row["path"], row["id"])),
+        "coordinates": by_coordinate,
+    }
+
+
 def project(reference_evidence_dir: Path | None = None) -> dict:
     validation = validate_manifest(repo_root=ROOT)
     coordinates = []
@@ -188,6 +276,19 @@ def project(reference_evidence_dir: Path | None = None) -> dict:
     coverage = associate_observations(records, spec, {
         "core": core, "stdlib": stdlib, "pyperformance": pyperformance,
     }, ROOT, reference_passes)
+    dispatcher = ROOT / "formal/lean/MoltPython/Spec/Main.lean"
+    dispatcher_raw = dispatcher.read_bytes()
+    operation_links = plan_operation_links(
+        records, coordinates, operation_catalog(dispatcher_raw.decode("utf-8")),
+    )
+    operation_links["dispatcher_sha256"] = sha256(dispatcher_raw).hexdigest()
+    if dispatcher.read_bytes() != dispatcher_raw:
+        raise ValueError("python_spec dispatch changed during inventory projection")
+    coverage["registered_operations_by_fixture_link"] = {
+        key: len(value)
+        for key, value in operation_links["registered_operations_by_fixture_link"].items()
+    }
+    coverage["unresolvable_operation_links"] = len(operation_links["unresolvable_links"])
     validation.verify_unchanged()
     if reference_evidence_dir is not None:
         current = sum(x["current_sources"] for x in reference_passes)
@@ -208,6 +309,7 @@ def project(reference_evidence_dir: Path | None = None) -> dict:
             **coverage,
         },
         "coordinates": coordinates,
+        "operation_link_worklist": operation_links,
         "sources": sorted(records, key=lambda row: row["path"]),
     }
 
