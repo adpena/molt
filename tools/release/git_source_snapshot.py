@@ -6,10 +6,12 @@ from molt.temporary_artifacts import OwnedTemporaryDirectory
 
 from dataclasses import dataclass
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from typing import Callable, Iterator, Mapping, Sequence, TypeVar
 
@@ -36,11 +38,12 @@ _BlobResult = TypeVar("_BlobResult")
 _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_RELEASE")
 
 
-# The source interpreter has no site imports or ambient import roots. Project
-# modules compile only their captured source, even if a staged cache or native
-# extension could otherwise take precedence over the matching .py file.
+# The source interpreter skips site startup and ambient import roots. Only the
+# selected build interpreter's installed dependency directories are appended.
+# Project modules still compile exclusively from staged .py files.
 _SOURCE_PYTHON_BOOTSTRAP = """
 import importlib.machinery
+import json
 from pathlib import Path
 import sys
 _staged_root = Path(sys.argv[1]).resolve(strict=True)
@@ -58,8 +61,9 @@ def _staged_source_hook(path):
     )
 sys.path_hooks.insert(0, _staged_source_hook)
 sys.path[:0] = [str(_staged_root / 'tools'), str(_staged_root / 'src'), str(_staged_root)]
-_staged_script = _staged_root / sys.argv[2]
-sys.argv = [str(_staged_script), *sys.argv[3:]]
+sys.path.extend(json.loads(sys.argv[2]))
+_staged_script = _staged_root / sys.argv[3]
+sys.argv = [str(_staged_script), *sys.argv[4:]]
 __file__ = str(_staged_script)
 __spec__ = None
 exec(compile(_staged_script.read_bytes(), __file__, 'exec', dont_inherit=True), globals())
@@ -74,12 +78,15 @@ def run_git_source_python(
     environment: ProcessEnvironment,
     timeout: int,
 ) -> subprocess.CompletedProcess[str]:
-    """Execute captured Python source without ambient imports or bytecode caches.
+    """Execute captured source with the selected interpreter's dependencies.
 
     Callers own snapshot capture, materialization and post-execution verification.
     This isolates imports; it is not a sandbox for the captured program.
     """
     relative = portable_relative_path(script).as_posix()
+    dependencies = dict.fromkeys(
+        str(Path(sysconfig.get_path(kind)).resolve()) for kind in ("purelib", "platlib")
+    )
     return _COMMANDS.run(
         [
             sys.executable,
@@ -89,6 +96,7 @@ def run_git_source_python(
             "-c",
             _SOURCE_PYTHON_BOOTSTRAP,
             str(root),
+            json.dumps(list(dependencies)),
             relative,
             *arguments,
         ],

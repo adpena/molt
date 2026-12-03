@@ -1152,6 +1152,43 @@ def _prepare_release_source(
     return snapshot
 
 
+def test_release_source_python_admits_dependencies_without_site_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "staged"
+    source.mkdir()
+    dependencies = tmp_path / "dependencies"
+    dependencies.mkdir()
+    ambient = tmp_path / "ambient"
+    ambient.mkdir()
+    (dependencies / "selected_dependency.py").write_text("value = 42\n")
+    (dependencies / "exec-on-site.pth").write_text(
+        "import sys; sys.exit('unexpected site startup')\n"
+    )
+    (ambient / "ambient_dependency.py").write_text("value = 0\n")
+    (source / "main.py").write_text(
+        "import importlib.util\n"
+        "from selected_dependency import value\n"
+        "assert importlib.util.find_spec('ambient_dependency') is None\n"
+        "print(value)\n"
+    )
+    monkeypatch.setattr(
+        git_source_snapshot.sysconfig, "get_path", lambda _: dependencies
+    )
+    result = git_source_snapshot.run_git_source_python(
+        source,
+        "main.py",
+        [],
+        environment=ProcessEnvironment(os.environ).updated(
+            {"PYTHONPATH": str(ambient)}
+        ),
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "42\n"
+    assert not (dependencies / "__pycache__").exists()
+
+
 def test_compiler_snapshot_excludes_only_development_evidence_before_blob_reads(
     tmp_path, monkeypatch
 ):
