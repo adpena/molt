@@ -56,7 +56,7 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
     for text in sources.values():
         table.expect(text, PY315)
     table.flush()
-    assert table.stats.waves == 1 and table.stats.sources == 4
+    assert table.stats.waves == 1 and table.stats.sources == len(sources)
     a = table.names(sources["a"], PY315)
     assert a is not None
     assert {"os", "X", "f", "Y", "len"} <= a.universe
