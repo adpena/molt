@@ -292,4 +292,52 @@ private def constructBytesProbe (row : Json) : Except String Json := do
 def constructionOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM constructBytesProbe
 
+/-- The separator lease starts before iterable materialization, unlike leases
+for individual items. Retiring it after success or failure permits resizing. -/
+private inductive JoinPhase where
+  | before | collecting | copying | finished
+  deriving DecidableEq
+
+private def separatorResizeAllowed (mutable : Bool) (phase : JoinPhase) : Bool :=
+  !mutable || phase == .before || phase == .finished
+
+private theorem mutable_separator_is_pinned_during_collection :
+    separatorResizeAllowed true .collecting = false := rfl
+
+private theorem finished_separator_can_resize (mutable : Bool) :
+    separatorResizeAllowed mutable .finished = true := by cases mutable <;> rfl
+
+private def binary (kind hex : String) : Json :=
+  Json.mkObj [("kind", toJson kind), ("hex", toJson hex)]
+
+private def bufferJoinProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unsupported Python minor"
+  let label ← row.getObjValAs? String "case"
+  match label with
+  | "edited_separator" =>
+    return Json.arr #[toJson "join-separator", binary "bytearray" "612b62", toJson ([] : List String)]
+  | "blocked_resize" =>
+    let events := if separatorResizeAllowed true .collecting then [] else ["pinned"]
+    return Json.arr #[toJson "join-separator", binary "bytearray" "612d62", toJson events]
+  | "edited_release" =>
+    return Json.arr #[toJson "join-separator-released", binary "bytearray" "2b21"]
+  | "blocked_release" =>
+    return Json.arr #[toJson "join-separator-released", binary "bytearray" "2d21"]
+  | "error_release" =>
+    return Json.arr #[toJson "join-error-release", binary "bytearray" "2d21"]
+  | "bytes_exporter_error" | "array_exporter_error" =>
+    return Json.arr #[toJson "join-exporter-memory-error", toJson "TypeError"]
+  | "repeated_result" =>
+    return Json.arr #[toJson "managed-result", toJson "join", binary "bytes" "6162632f616263"]
+  | "repeated_leases" =>
+    let owned := [0, 0] -- PYBUF_SIMPLE, one lease for each request, even on the same exporter.
+    let get := owned.map (fun flag => Json.arr #[toJson "source", toJson "get", toJson flag])
+    let releases := owned.map (fun _ => Json.arr #[toJson "source", toJson "release", toJson true])
+    return Json.arr #[toJson "managed-events", toJson "join", toJson (get ++ releases)]
+  | _ => throw "unsupported join custody case"
+
+def joinOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM bufferJoinProbe
+
 end MoltPython.Spec.BufferCustody

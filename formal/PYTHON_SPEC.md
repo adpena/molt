@@ -2051,3 +2051,23 @@ failure. This model checks selected callbacks and exception identity,
 not detailed hash table probe order, concurrent mutation or release
 of iterator-owned objects. See [CPython's disjointness protocol](https://github.com/python/cpython/blob/v3.15.2/Objects/setobject.c#L1911).
 Compiled native and Wasm results require separate witnesses.
+
+### Bytes join and borrowed buffer leases
+
+`builtin.bytes_join_custody` extends the existing buffer model with a
+consumer-specific lifetime. A mutable separator is exported before
+iterable materialization. Its fixed-length edits appear in the result,
+but attempts to resize it during acquisition fail. The separator can
+be resized again after either success or item-validation failure.
+The generic join acquires a simple buffer per occurrence, even for
+the same exporter, and returns the acquired views in acquisition order.
+An item's exporter failure is reported as a bad bytes-like object;
+this is not a claim about the join's own allocation failures.
+
+The reference checker captures the original observations from the
+[existing guest witness](../tests/differential/basic/bytes_constructors.py),
+without adding a second fixture. This boundary does not replace the
+shared iterator-materialization or buffer model, nor verify concurrent
+mutation, overflow, or compiled guests. Sources:
+[CPython bytewise join](https://github.com/python/cpython/blob/v3.15.2/Objects/stringlib/join.h)
+and [Python buffer callbacks](https://peps.python.org/pep-0688/).

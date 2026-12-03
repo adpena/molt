@@ -861,6 +861,14 @@ checker = "formal/tests/check_python_bytes_construction.py"
 reference_operation = "builtin.bytes_construction"
 next = "Run existing count controls in compiled guests; route richer one-source cases separately."
 
+[[fixtures.observations]]
+id = "bytes.join-consumer-export-custody"
+description = "A mutable separator is exported before iteration; an item exporter receives a simple lease for each occurrence, with exact acquisition and release order."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_bytes_join.py"
+reference_operation = "builtin.bytes_join_custody"
+next = "Verify compiled native and Wasm, and extend the existing buffer model to separately scoped failure cleanup with multiple acquired exporters."
+
 [[fixtures]]
 path = "tests/differential/basic/class_inline_construction.py"
 sha256 = "77ee688fdfa7825818ceee73715682bea61578560d425d30693c1d318c3a68ca"
