@@ -49,6 +49,20 @@ private def execute (views : List View) (bytesIO : Bool)
     let (events, finalBytes) := execute views bytesIO bytes next rest
     (event :: events, finalBytes)
 
+-- A slice and its cast are backing siblings, not direct exports from each
+-- other. Each explicit export blocks only its own origin view.
+private def castExportTail : List (String × View) :=
+  [("grandchild", ⟨2, none, 1⟩), ("root-export", ⟨3, some 0, 0⟩),
+   ("cast-export", ⟨4, some 2, 1⟩)]
+
+private theorem slice_can_release_while_both_exports_are_live :
+    release (castExportTail.map Prod.snd) [0, 1, 2, 3, 4] 1 =
+      (true, [0, 2, 3, 4]) := by decide
+
+private theorem releasing_root_export_does_not_unblock_cast :
+    release (castExportTail.map Prod.snd) [0, 2, 4] 2 =
+      (false, [0, 2, 4]) := by decide
+
 private def probe (row : Json) : Except String Json := do
   let owner ← row.getObjValAs? String "owner"
   let relation ← row.getObjValAs? String "relation"
@@ -57,12 +71,13 @@ private def probe (row : Json) : Except String Json := do
   let root : View := ⟨0, none, 0⟩
   let child : View ← match relation with
     | "alias" => pure root
-    | "slice" | "export-of-child" => pure ⟨1, none, 1⟩
+    | "slice" | "export-of-child" | "cast-export-chain" => pure ⟨1, none, 1⟩
     | "cast" | "clone" => pure ⟨1, none, 0⟩
     | "export" => pure ⟨1, some 0, 0⟩
     | _ => throw "unknown buffer relation"
   let names := [("root", root), ("child", child)] ++
-    (if relation == "export-of-child" then [("grandchild", ⟨2, some 1, 1⟩)] else [])
+    (if relation == "export-of-child" then [("grandchild", ⟨2, some 1, 1⟩)]
+     else if relation == "cast-export-chain" then castExportTail else [])
   let some firstView := names.find? (fun v => v.1 == first)
     | throw "unknown first release"
   let order := firstView :: (names.filter (fun v => v.1 != first)) ++ names.reverse

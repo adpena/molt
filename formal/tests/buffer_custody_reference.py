@@ -12,6 +12,11 @@ def cases():
     ):
         if first != "grandchild" or relation == "export-of-child":
             yield dict(owner=owner, relation=relation, first=first)
+    for owner, first in product(
+        ("bytearray", "array", "bytesio"),
+        ("root", "child", "grandchild", "root-export", "cast-export"),
+    ):
+        yield dict(owner=owner, relation="cast-export-chain", first=first)
 
 
 def observe(row):
@@ -42,7 +47,7 @@ def observe(row):
     views = {"root": root}
     if relation == "alias":
         views["child"] = root
-    elif relation in ("slice", "export-of-child"):
+    elif relation in ("slice", "export-of-child", "cast-export-chain"):
         views["child"] = root[1:]
     elif relation == "cast":
         views["child"] = root.cast("B")
@@ -52,6 +57,11 @@ def observe(row):
         views["child"] = root.__buffer__(0)
     if relation == "export-of-child":
         views["grandchild"] = views["child"].__buffer__(0)
+    if relation == "cast-export-chain":
+        cast = views["child"].cast("b")
+        views["grandchild"] = cast
+        views["root-export"] = root.__buffer__(0)
+        views["cast-export"] = cast.__buffer__(0)
     events = []
     first = row["first"]
     order = [first] + [name for name in views if name != first] + list(reversed(views))
