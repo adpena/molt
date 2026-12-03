@@ -29,6 +29,7 @@ import pytest
 
 import molt.wasm_artifact as wasm_artifact
 from molt.cli import backend_binary as cli_backend_binary
+from molt.cli import cargo_execution as CARGO_EXEC
 from molt.cli import runtime_native_build as RUNTIME_NATIVE_BUILD
 from molt.cli.models import _RuntimeArtifactState
 from molt.cli.product_store import ProductStore
@@ -220,9 +221,7 @@ def test_runtime_wasm_cargo_build_preserves_stale_candidates_and_uses_reported_a
             b"",
         )
 
-    monkeypatch.setattr(
-        RUNTIME_WASM_BUILD_SUPPORT, "_build_slot", lambda: contextlib.nullcontext(None)
-    )
+    monkeypatch.setattr(CARGO_EXEC, "_build_slot", lambda: contextlib.nullcontext(None))
     monkeypatch.setattr(
         RUNTIME_WASM_BUILD_SUPPORT, "_run_subprocess_captured_to_tempfiles", fake_run
     )
@@ -289,9 +288,7 @@ def test_runtime_wasm_cargo_build_does_not_fallback_to_old_artifact_without_repo
             b"",
         )
 
-    monkeypatch.setattr(
-        RUNTIME_WASM_BUILD_SUPPORT, "_build_slot", lambda: contextlib.nullcontext(None)
-    )
+    monkeypatch.setattr(CARGO_EXEC, "_build_slot", lambda: contextlib.nullcontext(None))
     monkeypatch.setattr(
         RUNTIME_WASM_BUILD_SUPPORT, "_run_subprocess_captured_to_tempfiles", fake_run
     )
@@ -356,9 +353,7 @@ def test_runtime_wasm_cargo_build_accepts_cargo_fresh_primary_artifact(
             b"",
         )
 
-    monkeypatch.setattr(
-        RUNTIME_WASM_BUILD_SUPPORT, "_build_slot", lambda: contextlib.nullcontext(None)
-    )
+    monkeypatch.setattr(CARGO_EXEC, "_build_slot", lambda: contextlib.nullcontext(None))
     monkeypatch.setattr(
         RUNTIME_WASM_BUILD_SUPPORT, "_run_subprocess_captured_to_tempfiles", fake_run
     )
@@ -425,9 +420,7 @@ def test_runtime_wasm_cargo_build_preserves_staticlibs_and_uses_reported_staticl
             b"",
         )
 
-    monkeypatch.setattr(
-        RUNTIME_WASM_BUILD_SUPPORT, "_build_slot", lambda: contextlib.nullcontext(None)
-    )
+    monkeypatch.setattr(CARGO_EXEC, "_build_slot", lambda: contextlib.nullcontext(None))
     monkeypatch.setattr(
         RUNTIME_WASM_BUILD_SUPPORT, "_run_subprocess_captured_to_tempfiles", fake_run
     )
@@ -546,9 +539,7 @@ def test_cpython_abi_build_requires_and_fingerprints_only_reported_staticlib(
             "MOLT_TEST_RUNTIME_INPUT": os.environ["MOLT_TEST_RUNTIME_INPUT"],
         },
     )
-    monkeypatch.setattr(
-        RUNTIME_WASM_BUILD_SUPPORT, "_build_slot", lambda: contextlib.nullcontext(None)
-    )
+    monkeypatch.setattr(CARGO_EXEC, "_build_slot", lambda: contextlib.nullcontext(None))
     monkeypatch.setattr(
         RUNTIME_WASM_BUILD_SUPPORT, "_run_subprocess_captured_to_tempfiles", fake_run
     )
@@ -690,7 +681,7 @@ def test_cpython_abi_failures_publish_consumable_evidence_in_json_mode(
     monkeypatch.setattr(
         support, "_build_lock", lambda *_a, **_kw: contextlib.nullcontext()
     )
-    monkeypatch.setattr(support, "_build_slot", lambda: contextlib.nullcontext())
+    monkeypatch.setattr(CARGO_EXEC, "_build_slot", lambda: contextlib.nullcontext())
     # The plan's environment selects the runtime build Python (c9b4c0aa2).
     monkeypatch.setattr(
         support,
