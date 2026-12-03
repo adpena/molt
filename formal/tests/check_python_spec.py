@@ -131,6 +131,7 @@ def main() -> None:
                          "check_python_open_path_custody.py",
                          "check_python_fd_custody.py",
                          "check_python_directory_error_fields.py",
+                         "check_python_exception_notes.py",
                          "check_python_buffer_strided_write.py",
                          "check_python_optional_attribute.py",
                          "check_python_attribute_fallback_capture.py",

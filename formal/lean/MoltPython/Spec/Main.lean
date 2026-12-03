@@ -30,6 +30,7 @@ import MoltPython.Spec.GeneratorProtocol
 import MoltPython.Spec.Delegation
 import MoltPython.Spec.AsyncGenerator
 import MoltPython.Spec.ExceptionGroup
+import MoltPython.Spec.ExceptionNotes
 import MoltPython.Spec.ContextProtocol
 import MoltPython.Spec.TaskCancellation
 import MoltPython.Spec.ContextToken
@@ -94,6 +95,7 @@ private def response (args : Json) : Except String Json := do
     | "stdlib.fspath" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.outputs
     | "stdlib.open_path_custody" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.openOutputs
     | "stdlib.fd_custody" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.descriptorOutputs
+    | "exception.notes_custody" => args.getObjValAs? (List Json) "inputs" >>= ExceptionNotes.outputs
     | "stdlib.directory_error_fields" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.directoryErrorOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs

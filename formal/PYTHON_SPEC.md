@@ -2119,3 +2119,13 @@ Both retain the exact supplied integer, string or bytes for direct inputs.
 The checker compares errno symbol, object identity and the absence of a
 second filename separately from the two stored exception arguments. This
 does not model arbitrary `OSError` construction or Windows behavior.
+
+`exception.notes_custody` models the [PEP 678](https://peps.python.org/pep-0678/)
+note append boundary. Invalid arguments fail before attribute lookup, with
+distinct diagnostics through 3.13 and from 3.14. The existing list (including
+a list subclass) is appended directly without calling its Python `append`
+override. For a missing attribute, the setter sees the new list empty.
+The same list receives the original string object even if a setter installs
+a different list. Getter and setter errors retain their identity. This
+checker does not establish traceback rendering, group derivation, or
+compiled product conformance.

@@ -1105,3 +1105,27 @@ model = "formal/lean/MoltPython/Spec/PathProtocol.lean"
 checker = "formal/tests/check_python_directory_error_fields.py"
 reference_operation = "stdlib.directory_error_fields"
 next = "Connect the observed filename payload to native Rust error construction and separately verify compiled output and policy bounds."
+
+[[fixtures]]
+path = "tests/differential/basic/exception_notes_basic.py"
+sha256 = "9ff92ecc123c981c165f55436c5e7d6db1986842429348665d96dc0072a3105a"
+
+[[fixtures.observations]]
+id = "exception.notes-list-custody"
+description = "Note insertion keeps the original note and list identity, publishes an empty list before appending, and propagates attribute callback failures."
+model = "formal/lean/MoltPython/Spec/ExceptionNotes.lean"
+checker = "formal/tests/check_python_exception_notes.py"
+reference_operation = "exception.notes_custody"
+next = "Check actual compiled targets, and separately verify traceback rendering and ExceptionGroup derivation."
+
+[[fixtures]]
+path = "tests/differential/basic/exception_add_note_type_error.py"
+sha256 = "b3751b9c561062132753fe2dabc1c100a6cae2c2d9cff0a439505c8790ad2fc3"
+
+[[fixtures.observations]]
+id = "exception.notes-argument-before-lookup"
+description = "Invalid note types stop before attribute callbacks, with versioned diagnostics."
+model = "formal/lean/MoltPython/Spec/ExceptionNotes.lean"
+checker = "formal/tests/check_python_exception_notes.py"
+reference_operation = "exception.notes_custody"
+next = "Check actual compiled targets, and separately verify traceback rendering and ExceptionGroup derivation."
