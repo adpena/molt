@@ -270,9 +270,55 @@ private theorem exit_await_precedes_truth (choice : ExitChoice) :
     ((asyncExitTrace true false choice).drop 1).take 3 = awaitEvents "exit" true := by
   cases choice <;> rfl
 
+/-! Nested async exits preserve separate handled states for the suspended
+coroutine and its caller. A replacement extends the active context chain,
+including on a normal exit when another exception is being handled. -/
+private def leaveAsyncCustody (manager : Manager) (pending : PendingChain) :
+    List Lean.Json × PendingChain :=
+  let active := pending.headD "ambient"
+  let (testsTruth, decision) := resolveExit (!pending.isEmpty) manager.exit
+  let events := [
+    Lean.Json.arr #[Lean.toJson "exit", Lean.toJson manager.name, Lean.toJson active,
+      Lean.toJson pending.head?, Lean.toJson true, Lean.toJson true],
+    Lean.toJson ["caller-yield", manager.name, "caller"],
+    Lean.toJson ["resume", manager.name, active]
+  ]
+  let truth := if testsTruth then [Lean.toJson ["truth", manager.name, active]] else []
+  let chain := match decision with
+    | .resume => []
+    | .preserve => pending
+    | .replace => manager.name :: (if pending.isEmpty then ["ambient", "caller"] else pending)
+  (events ++ truth, chain)
+
+private theorem suppression_releases_only_body_custody (name : String) :
+    (leaveAsyncCustody ⟨name, .suppress⟩ ["body", "ambient", "caller"]).2 = [] := rfl
+
+private theorem normal_async_exit_replacement_keeps_ambient (name : String) :
+    (leaveAsyncCustody ⟨name, .exitFails⟩ []).2 = [name, "ambient", "caller"] := rfl
+
+private def probeAsyncCustody (row : Lean.Json) : Except String Lean.Json := do
+  let bodyFault ← row.getObjValAs? Bool "body_fault"
+  let inner ← row.getObjValAs? String "inner" >>= parseExitChoice
+  let outer ← row.getObjValAs? String "outer" >>= parseExitChoice
+  let body := if bodyFault then ["body", "ambient", "caller"] else []
+  let (innerEvents, afterInner) := leaveAsyncCustody ⟨"inner", inner⟩ body
+  let middle := if afterInner.isEmpty then [Lean.toJson ["middle", "ambient"]] else []
+  let (outerEvents, afterOuter) := leaveAsyncCustody ⟨"outer", outer⟩ afterInner
+  let ending := match afterOuter with
+    | [] => Lean.toJson ["after", "ambient"]
+    | error :: _ => Lean.Json.arr #[Lean.toJson "caught", Lean.toJson error,
+        Lean.toJson error, Lean.toJson afterOuter]
+  return Lean.toJson ([
+      Lean.toJson ["enter", "outer", "ambient"], Lean.toJson ["enter", "inner", "ambient"],
+      Lean.toJson ["body", "ambient"]
+    ] ++ innerEvents ++ middle ++ outerEvents ++ [ending,
+      Lean.toJson ["restored", "ambient"], Lean.toJson ["leaving", "caller"],
+      Lean.toJson ["caller-done", "caller"]])
+
 private def probeAsyncContext (row : Lean.Json) : Except String Lean.Json := do
   let order ← row.getObjValAs? String "version" >>= parseContextLookupOrder
   let scenario ← row.getObjValAs? String "scenario"
+  if scenario == "exception-custody" then return ← probeAsyncCustody row
   let stage ← if scenario == "enter-await" then pure Scenario.normal else parseContextScenario scenario
   let exit ← row.getObjValAs? String "disposition" >>= parseExitChoice
   return Lean.toJson (asyncLifecycle order stage (scenario == "enter-await") exit)

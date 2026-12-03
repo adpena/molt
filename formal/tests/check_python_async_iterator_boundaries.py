@@ -58,6 +58,14 @@ def main():
         scenario, default, *observations = json.loads(line)
         rows.append({"minor": n, "route": "anext-wrapper", "case": scenario, "default": default})
         expected.append(observations)
+    wrapper_reuse_fixture = script.with_name("anext_default_wrapper_reuse_reference.py")
+    capture = io.StringIO()
+    with contextlib.redirect_stdout(capture):
+        runpy.run_path(str(wrapper_reuse_fixture), run_name="__main__")
+    for line in capture.getvalue().splitlines():
+        scenario, *observations = json.loads(line)
+        rows.append({"minor": n, "route": "anext-wrapper-reuse", "case": scenario})
+        expected.append(observations)
     # Scope names are a CPython-versioned observation, not a normalization.
     capture = io.StringIO()
     with contextlib.redirect_stdout(capture):
@@ -81,7 +89,7 @@ def main():
             require_equal(checker, op, invalid, 2, run([invalid]).returncode, kind="protocol_error")
     src = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, op, rows, expected, actual, [
-        script, *fixtures, *next_fixtures, wrapper_fixture, script.with_name("conformance_evidence.py"),
+        script, *fixtures, *next_fixtures, wrapper_fixture, wrapper_reuse_fixture, script.with_name("conformance_evidence.py"),
         src / "Main.lean", src / "AsyncIterationBoundary.lean",
     ])
     print(f"{len(rows)} async iterator boundary observations matched CPython {sys.version.split()[0]}")

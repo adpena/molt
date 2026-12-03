@@ -1885,6 +1885,13 @@ propagates; replacement by the default is limited to advancing the
 admitted iterator. This describes the tested user-defined wrapper, not
 a new requirement to repeat side-effect-free native coroutine work.
 
+The defaulted wrapper is its own iterator and await iterator. It does
+not replay a terminal outcome: a custom awaitable can authorize fresh
+results after completion or a later admission attempt after failure,
+while reusing a native coroutine retains that coroutine's own reuse
+error. Wrapper identity and the admitted iterator's custody are
+separate. The checker exercises repeated next after each outcome.
+
 ### Forward sequence iterator state
 
 `builtin.forward_sequence_state` covers the old sequence fallback for

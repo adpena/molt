@@ -231,6 +231,43 @@ private def anextWrapperObservation (minor : Nat) (useDefault : Bool)
     | _ => throw "unknown anext wrapper scenario"
   return .arr #[event,toJson (trace : List String)]
 
+private inductive WrapperAuthority where
+  | nativeCoroutine | freshAwaitable | failedAdmission
+  deriving DecidableEq
+
+private inductive WrapperDriverOutcome where
+  | ready | reusedNative | fresh (turn : Nat) | originalError
+  deriving DecidableEq
+
+private def wrapperStep (authority : WrapperAuthority) (turn : Nat) : WrapperDriverOutcome :=
+  match authority with
+  | .nativeCoroutine => if turn == 0 then .ready else .reusedNative
+  | .freshAwaitable => .fresh (turn * 2)
+  | .failedAdmission => .originalError
+
+private theorem custom_wrapper_has_no_terminal_replay :
+    wrapperStep .freshAwaitable 0 ≠ wrapperStep .freshAwaitable 1 := by decide
+
+private def wrapperResult : WrapperDriverOutcome → Json
+  | .ready => .arr #[toJson "return", toJson "ready"]
+  | .reusedNative => .arr #[toJson "raise", toJson "RuntimeError",
+      toJson "cannot reuse already awaited coroutine"]
+  | .fresh index => .arr #[toJson "return", toJson index]
+  | .originalError => .arr #[toJson "StopAsyncIteration", toJson "admission", toJson true]
+
+private def wrapperReuseObservation (scenario : String) : Except String Json := do
+  let authority ← match scenario with
+    | "native" => pure WrapperAuthority.nativeCoroutine
+    | "fresh" => pure WrapperAuthority.freshAwaitable
+    | "failing" => pure WrapperAuthority.failedAdmission
+    | _ => throw "unknown async wrapper reuse"
+  let turns := .arr ((#[0,1] : Array Nat).map fun index => wrapperResult (wrapperStep authority index))
+  return match authority with
+  | .nativeCoroutine => .arr #[.arr #[toJson "anext_awaitable",toJson true,toJson true],turns]
+  | .freshAwaitable => .arr #[turns, .arr ((#[0,1] : Array Nat).flatMap fun index =>
+      #[.arr #[toJson "admit",toJson (index * 2)],.arr #[toJson "advance",toJson (index * 2)]])]
+  | .failedAdmission => .arr #[turns,toJson (["admit","admit"] : List String)]
+
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   let route ← row.getObjValAs? String "route"
@@ -242,6 +279,7 @@ private def observe (row : Json) : Except String Json := do
     callIterator minor scenario qualified
   | "loop" => loopObservation minor scenario
   | "admission" => admissionObservation minor scenario
+  | "anext-wrapper-reuse" => wrapperReuseObservation scenario
   | "anext-wrapper" =>
     anextWrapperObservation minor (← row.getObjValAs? Bool "default") scenario
   | "next-descriptor" =>

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+from async_context_custody_reference import observe as observe_custody
 from conformance_evidence import compare_rows, read_reply, require_equal
 
 OP = "context.async_manager_lifecycle"
@@ -118,6 +119,10 @@ def main():
         raise SystemExit(f"unmodeled CPython {version}")
     inputs = [dict(version=version, scenario=s, disposition=d) for s, d in
               itertools.product(SCENARIOS, DISPOSITIONS)]
+    custody_inputs = [
+        dict(version=version, scenario="exception-custody", body_fault=body, inner=inner, outer=outer)
+        for body, inner, outer in itertools.product((False, True), DISPOSITIONS, DISPOSITIONS)
+    ]
     with tempfile.TemporaryDirectory(prefix="molt-async-context-") as temp:
         request = Path(temp) / "request.json"
 
@@ -128,11 +133,19 @@ def main():
 
         actual = read_reply(checker, OP, run(inputs), len(inputs))
         compare_rows(checker, OP, inputs, [observe(r["scenario"], r["disposition"]) for r in inputs], actual)
+        custody = read_reply(checker, OP, run(custody_inputs), len(custody_inputs))
+        compare_rows(checker, OP, custody_inputs, [
+            observe_custody(row["body_fault"], row["inner"], row["outer"])
+            for row in custody_inputs
+        ], custody)
+        for key in ("body_fault", "inner", "outer"):
+            invalid = dict(custody_inputs[0], **{key: "unknown"})
+            require_equal(checker, OP, invalid, 2, run([invalid]).returncode, kind="protocol_error")
         for key in ("version", "scenario", "disposition"):
             invalid = dict(inputs[0], **{key: "unknown"})
             require_equal(checker, OP, invalid, 2, run([invalid]).returncode, kind="protocol_error")
     print(f"{len(inputs)} async context traces matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          f"{len(custody_inputs)} nested custody traces matched; 6 invalid requests rejected")
 
 
 if __name__ == "__main__":
