@@ -13,7 +13,8 @@
 //! far as the summary knows. Parameter capture needs no callee summary: a call
 //! is a frame observer, which already captures every parameter.
 
-use molt_ir::{FunctionId, FunctionSet};
+use molt_ir::deterministic_hash::HashMap;
+use molt_ir::{FunctionId, FunctionSet, FunctionTable};
 
 use super::super::call_graph::CallGraph;
 use super::super::function::{TirFunction, TirModule};
@@ -43,9 +44,55 @@ pub struct FunctionSummary {
     pub no_alloc: bool,
 }
 
+/// Facts determined by an individual optimized body. The allocation answer
+/// either has a local blocker or depends on the listed callees in this module.
+/// The names bind again in each document, independently of its row order.
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct LocalFunctionSummary {
+    op_count: usize,
+    return_type: TirType,
+    noncapturing_parameters: Box<[bool]>,
+    allocation_dependencies: Option<Vec<String>>,
+}
+
+impl LocalFunctionSummary {
+    pub fn of_body(func: &TirFunction, table: &FunctionTable) -> Self {
+        let mut callees = Vec::new();
+        let admits_no_alloc = allocates_nothing(func, |callee| {
+            callees.push(table.symbol(callee).to_owned());
+            true
+        });
+        callees.sort_unstable();
+        callees.dedup();
+        Self {
+            op_count: spliced_op_count(func),
+            return_type: func.return_type.clone(),
+            noncapturing_parameters: super::escape_analysis::noncapturing_parameters(func)
+                .into_boxed_slice(),
+            allocation_dependencies: admits_no_alloc.then_some(callees),
+        }
+    }
+
+    fn bind(self, is_leaf: bool, no_alloc_callee: impl Fn(&str) -> bool) -> FunctionSummary {
+        let no_alloc = self
+            .allocation_dependencies
+            .is_some_and(|callees| callees.iter().all(|callee| no_alloc_callee(callee)));
+        FunctionSummary {
+            is_leaf,
+            op_count: self.op_count,
+            return_type: self.return_type,
+            noncapturing_parameters: self.noncapturing_parameters,
+            no_alloc,
+        }
+    }
+}
+
 /// Whether `func` allocates nothing itself, given which callees allocate
 /// nothing (module docs).
-fn allocates_nothing(func: &TirFunction, no_alloc_callee: impl Fn(FunctionId) -> bool) -> bool {
+fn allocates_nothing(
+    func: &TirFunction,
+    mut no_alloc_callee: impl FnMut(FunctionId) -> bool,
+) -> bool {
     use crate::tir::ops::OpCode;
     let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
     let mut forwards = false;
@@ -107,7 +154,18 @@ impl ModuleSummaries {
     /// Summarize every body, bottom-up over the call graph's strongly
     /// connected components (module docs).
     pub fn compute(module: &TirModule, call_graph: &CallGraph) -> ModuleSummaries {
+        Self::compute_with_local(module, call_graph, |_| None)
+    }
+
+    /// Rebind any available local facts, then solve current callee answers in
+    /// the same SCC order as a compile with no retained facts.
+    pub(in crate::tir) fn compute_with_local(
+        module: &TirModule,
+        call_graph: &CallGraph,
+        mut local_summary: impl FnMut(&TirFunction) -> Option<LocalFunctionSummary>,
+    ) -> ModuleSummaries {
         let mut summaries: Vec<Option<FunctionSummary>> = vec![None; module.table.len()];
+        let mut ids_by_symbol = None;
         let body_index = module.body_index();
         let body = |id: FunctionId| {
             body_index
@@ -123,24 +181,41 @@ impl ModuleSummaries {
                 .collect();
             let mut fresh = Vec::with_capacity(members.len());
             for &(id, func) in &members {
-                let no_alloc = allocates_nothing(func, |callee| {
+                let callee_allocates_nothing = |callee: FunctionId| {
                     !component.contains(&callee)
                         && summaries
                             .get(callee.index())
                             .and_then(Option::as_ref)
                             .is_some_and(|summary| summary.no_alloc)
-                });
+                };
+                let is_leaf = !call_graph.makes_any_call(id);
+                if let Some(local) = local_summary(func) {
+                    let ids = ids_by_symbol.get_or_insert_with(|| {
+                        module
+                            .table
+                            .ids()
+                            .map(|id| (module.table.symbol(id), id))
+                            .collect::<HashMap<_, _>>()
+                    });
+                    let summary = local.bind(is_leaf, |symbol| {
+                        ids.get(symbol)
+                            .copied()
+                            .is_some_and(callee_allocates_nothing)
+                    });
+                    fresh.push((id, summary));
+                    continue;
+                }
                 fresh.push((
                     id,
                     FunctionSummary {
-                        is_leaf: !call_graph.makes_any_call(id),
+                        is_leaf,
                         op_count: spliced_op_count(func),
                         return_type: func.return_type.clone(),
                         noncapturing_parameters: super::escape_analysis::noncapturing_parameters(
                             func,
                         )
                         .into_boxed_slice(),
-                        no_alloc,
+                        no_alloc: allocates_nothing(func, callee_allocates_nothing),
                     },
                 ));
             }
@@ -318,6 +393,71 @@ mod tests {
             !summaries.get(id("d")).unwrap().no_alloc,
             "its callee allocates"
         );
+    }
+
+    #[test]
+    fn retained_caller_facts_rebind_and_read_a_changed_provider() {
+        let caller = || func_calling("a", TirType::None, &["b"], 0);
+        let provider = || func_calling("b", TirType::None, &[], 0);
+        let outer = || func_calling("c", TirType::None, &["a"], 0);
+        let original = module(vec![caller(), provider(), outer()]);
+        let retained_callers = || {
+            original
+                .functions
+                .iter()
+                .filter(|func| func.name != "b")
+                .map(|func| {
+                    (
+                        func.name.clone(),
+                        LocalFunctionSummary::of_body(func, &original.table),
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let summaries = ModuleSummaries::compute(&original, &CallGraph::build(&original));
+        assert!(
+            summaries
+                .summaries
+                .iter()
+                .flatten()
+                .all(|summary| summary.no_alloc)
+        );
+
+        let mut allocating = provider();
+        let list = allocating.fresh_value();
+        allocating
+            .blocks
+            .get_mut(&allocating.entry_block)
+            .unwrap()
+            .ops
+            .push(TirOp::new(OpCode::BuildList, vec![], vec![list]));
+        let recursive = func_calling("b", TirType::None, &["a"], 0);
+        let equal_answer = func_calling("b", TirType::None, &[], 1);
+        for (provider, no_alloc) in [
+            (allocating, false),
+            (recursive, false),
+            (equal_answer, true),
+        ] {
+            let mut local = retained_callers();
+            // The provider and both callers get new document-local IDs.
+            let edited = module(vec![outer(), caller(), provider]);
+            let graph = CallGraph::build(&edited);
+            let replayed = ModuleSummaries::compute_with_local(&edited, &graph, |func| {
+                local.remove(&func.name)
+            });
+            assert!(local.is_empty());
+            assert_eq!(
+                replayed.summaries,
+                ModuleSummaries::compute(&edited, &graph).summaries
+            );
+            assert!(
+                replayed
+                    .summaries
+                    .iter()
+                    .flatten()
+                    .all(|summary| summary.no_alloc == no_alloc)
+            );
+        }
     }
 
     #[test]

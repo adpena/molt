@@ -19,8 +19,9 @@ use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::FunctionIrContractDigest;
 
 use super::cache::{CompilationCache, CompilationCacheWriteError};
-use super::drop_phase::{ArchiveTerminalLeaf, LocalTirAnswerDigest};
+use super::drop_phase::{ArchiveTerminalLeaf, LocalTirAnswer};
 use super::function::{TirFunction, TirModule};
+use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
 
 pub const TIR_OPTIMIZATION_BATCH_FUNCTION_LIMIT: usize = 128;
@@ -69,7 +70,7 @@ pub struct CachedTirCustody {
     target_info: TargetInfo,
     target_contract: String,
     optimized_tir_by_name: BTreeMap<String, TirFunction>,
-    archive_local_inputs: Option<BTreeMap<String, LocalTirAnswerDigest>>,
+    archive_local_inputs: Option<BTreeMap<String, LocalTirAnswer>>,
     finalization_cache: Option<CompilationCache>,
 }
 
@@ -100,7 +101,7 @@ impl CachedTirCustody {
         &mut self,
         name: String,
         tir_func: TirFunction,
-        local_answer: Option<LocalTirAnswerDigest>,
+        local_answer: Option<LocalTirAnswer>,
     ) {
         if let Some(inputs) = self.archive_local_inputs.as_mut() {
             if let Some(answer) = local_answer {
@@ -159,8 +160,8 @@ pub struct TirPipelineRunOptions<'a> {
     pub target_info: TargetInfo,
     pub cache_flavor: TirPipelineCacheFlavor,
     pub cache: TirCacheLocation,
-    /// Retain the canonical local wire digest for an application archive's
-    /// later preterminal body equality check.
+    /// Retain the local summary and canonical wire digest for an application
+    /// archive's module analysis and preterminal body equality checks.
     pub retain_archive_local_inputs: bool,
     pub process_externs: bool,
     pub tir_dump: bool,
@@ -679,8 +680,11 @@ where
         );
         let batch_count = work_batches.len();
         let tir_start = std::time::Instant::now();
-        let cache_prefix =
+        let mut cache_prefix =
             preparation_key_prefix(options.cache_flavor, &cached_tir_custody.target_contract);
+        if retain_local_inputs {
+            cache_prefix.field(b"archive-local-answer", b"summary-v1");
+        }
         // Pool workers serve concurrent compiles, so each work item runs
         // under its own compile's backend request scope.
         let request = backend_env::carry();
@@ -724,14 +728,25 @@ where
                     cache.read_many(
                         &keys,
                         |payload| {
-                            super::serialize::deserialize_tir_function(payload, &|symbol| {
-                                symbol_ids.get(symbol).copied()
-                            })
-                            .map(|body| {
-                                let answer = retain_local_inputs
-                                    .then(|| LocalTirAnswerDigest::of_wire(payload));
-                                (body, answer)
-                            })
+                            let (wire, summary) = if retain_local_inputs {
+                                // A fixed-width offset ends the local cache record.
+                                // Only the prefix is canonical TIR wire.
+                                let (record, offset) = payload.split_last_chunk::<8>()?;
+                                let offset = usize::try_from(u64::from_le_bytes(*offset)).ok()?;
+                                let (wire, summary) = record.split_at_checked(offset)?;
+                                (wire, Some(rmp_serde::from_slice(summary).ok()?))
+                            } else {
+                                (payload, None)
+                            };
+                            let body =
+                                super::serialize::deserialize_tir_function(wire, &|symbol| {
+                                    symbol_ids.get(symbol).copied()
+                                })?;
+                            Some((
+                                body,
+                                summary
+                                    .map(|facts| LocalTirAnswer::of_wire(wire).with_summary(facts)),
+                            ))
                         },
                         |indices, read| {
                             if indices.len() <= 1 {
@@ -787,36 +802,47 @@ where
                     );
                 }
             }
-            let results: Vec<TirOptimizationOutput> = tir_pool.install(|| {
+            let results: Vec<_> = tir_pool.install(|| {
                 misses
                     .into_par_iter()
                     .map(|input| {
                         request.enter(|| {
-                            optimize_tir_input(
+                            let output = optimize_tir_input(
                                 input,
                                 &cached_tir_custody.target_info,
                                 options.tir_dump,
                                 options.tir_stats,
-                            )
+                            );
+                            let summary = retain_local_inputs
+                                .then(|| LocalFunctionSummary::of_body(&output.tir_func, &table));
+                            (output, summary)
                         })
                     })
                     .collect()
             });
 
-            for output in results {
+            for (output, summary) in results {
                 let func_ir = &functions[output.index];
                 assert_eq!(
                     func_ir.return_abi, output.tir_func.return_abi,
                     "optimized TIR must preserve the authored function return ABI"
                 );
                 let name = func_ir.name.clone();
-                let bytes = super::serialize::serialize_tir_function(&output.tir_func, &table)
+                let mut bytes = super::serialize::serialize_tir_function(&output.tir_func, &table)
                     .unwrap_or_else(|error| {
                         panic!(
                             "cached TIR serialization failed for '{}': {error}",
                             output.tir_func.name
                         )
                     });
+                let local_answer = summary.map(|summary| {
+                    let answer = LocalTirAnswer::of_wire(&bytes);
+                    let offset = bytes.len() as u64;
+                    rmp_serde::encode::write_named(&mut bytes, &summary)
+                        .expect("local TIR summary serialization");
+                    bytes.extend_from_slice(&offset.to_le_bytes());
+                    answer.with_summary(summary)
+                });
                 if let Some(Err(error)) = tir_cache
                     .as_mut()
                     .map(|cache| cache.put(&output.content_hash, &bytes))
@@ -833,8 +859,6 @@ where
                         }
                     }
                 }
-                let local_answer =
-                    retain_local_inputs.then(|| LocalTirAnswerDigest::of_wire(&bytes));
                 cached_tir_custody.insert(name, output.tir_func, local_answer);
             }
         }

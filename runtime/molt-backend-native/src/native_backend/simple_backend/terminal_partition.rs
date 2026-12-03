@@ -66,19 +66,24 @@ enum TerminalWire {
     Cached(ArchiveTerminalLeaf),
 }
 
-impl TerminalWire {
-    fn bytes(&self) -> &[u8] {
+impl AsRef<[u8]> for TerminalWire {
+    fn as_ref(&self) -> &[u8] {
         match self {
             Self::Encoded(bytes) => bytes,
             Self::Cached(leaf) => leaf.wire(),
         }
     }
+}
 
-    fn into_bytes(self) -> Vec<u8> {
-        match self {
-            Self::Encoded(bytes) => bytes,
-            Self::Cached(leaf) => leaf.wire().to_vec(),
-        }
+impl serde::Serialize for TerminalWire {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.as_ref())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TerminalWire {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde_bytes::ByteBuf::deserialize(deserializer).map(|bytes| Self::Encoded(bytes.into_vec()))
     }
 }
 
@@ -100,7 +105,7 @@ pub struct NativeTerminalObject {
     target: Vec<u8>,
     pub declarations: Vec<FunctionIR>,
     checked: Vec<(FunctionId, CheckedProvider)>,
-    bodies: Vec<Option<serde_bytes::ByteBuf>>,
+    bodies: Vec<Option<TerminalWire>>,
 }
 
 impl NativeTerminalArchive {
@@ -214,7 +219,7 @@ impl NativeTerminalArchive {
             let body = self.bodies[row.id.index()]
                 .take()
                 .expect("validated terminal body");
-            bodies.push(Some(body.wire.into_bytes().into()));
+            bodies.push(Some(body.wire));
         }
         bodies.resize_with(declarations.len(), || None);
         Ok(NativeTerminalObject {
@@ -334,7 +339,7 @@ impl SimpleBackend {
                 let abi = linkage
                     .function_linkage_abi(clone)
                     .expect("private clone linkage");
-                let body_digest = CheckedProvider::body_digest(wire.bytes());
+                let body_digest = CheckedProvider::body_digest(wire.as_ref());
                 let entry =
                     CheckedProvider::entry_digest(&target, &origin, clone, &body_digest, abi);
                 let provider = CheckedProvider {
@@ -403,9 +408,9 @@ impl SimpleBackend {
                     .app_callable_manifest
                     .as_ref()
                     .is_some_and(|manifest| manifest.compiled_bodies.contains(&header.name))
-                || wire
-                    .as_ref()
-                    .is_some_and(|wire| CheckedProvider::body_digest(wire) != provider.body)
+                || wire.as_ref().is_some_and(|wire| {
+                    CheckedProvider::body_digest(wire.as_ref()) != provider.body
+                })
                 || CheckedProvider::entry_digest(
                     &object.target,
                     &provider.origin,
@@ -525,8 +530,25 @@ mod tests {
                 .map(|(index, _)| archive.externs[index].name.clone())
                 .collect::<Vec<_>>();
             let definitions = std::mem::take(&mut archive.definitions);
+            let source_wires: Vec<_> = definitions
+                .iter()
+                .map(|row| {
+                    archive.bodies[row.id.index()]
+                        .as_ref()
+                        .unwrap()
+                        .wire
+                        .as_ref()
+                        .as_ptr()
+                })
+                .collect();
             let object = archive.project(definitions).unwrap();
-            (retained, rmp_serde::to_vec_named(&object).unwrap())
+            for (body, source) in object.bodies.iter().zip(source_wires) {
+                assert_eq!(body.as_ref().unwrap().as_ref().as_ptr(), source);
+            }
+            let encoded = rmp_serde::to_vec_named(&object).unwrap();
+            let worker_object: NativeTerminalObject = rmp_serde::from_slice(&encoded).unwrap();
+            assert_eq!(rmp_serde::to_vec_named(&worker_object).unwrap(), encoded);
+            (retained, encoded)
         };
         let (retained, cold) = prepare(3, &root, true);
         assert!(retained.is_empty());
