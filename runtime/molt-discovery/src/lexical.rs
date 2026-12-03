@@ -9,7 +9,19 @@
 use std::collections::BTreeSet;
 
 use crate::TargetMinor;
-use crate::tree::{Node, NodeId, Tree};
+use crate::tree::{Ctx, Node, NodeId, Tree};
+
+/// The compiler refuses writes to the canonical debug constant for every target.
+pub fn reserved_name_write(name: &str, context: Ctx) -> Option<&'static str> {
+    if name != "__debug__" {
+        return None;
+    }
+    match context {
+        Ctx::Store => Some("cannot assign to __debug__"),
+        Ctx::Del => Some("cannot delete __debug__"),
+        Ctx::Load => None,
+    }
+}
 
 /// `DefinitionLexicalRegions.kind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

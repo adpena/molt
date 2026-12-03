@@ -199,7 +199,7 @@ impl FunctionSet {
 /// Requires: `functions` as the wire delivered them; an op that already
 /// carries `callee` came from an internal transport and is left as is.
 /// Ensures: I2 and I3 for every op.
-/// Raises: Err naming the function, the op kind and the unresolved symbol.
+/// Raises: Err for competing function owners or unresolved symbol references.
 pub fn resolve_function_references(functions: &mut [FunctionIR]) -> Result<(), String> {
     resolve_function_references_in(functions, OutsideSymbols::Reject)?;
     published::link_reads(functions);
@@ -232,6 +232,19 @@ pub fn resolve_function_references_in(
     outside: OutsideSymbols,
 ) -> Result<(), String> {
     let by_symbol = function_ids_by_symbol(functions);
+    if by_symbol.len() != functions.len() {
+        let duplicate = functions
+            .iter()
+            .enumerate()
+            .find(|(index, function)| {
+                by_symbol[function.name.as_str()] != FunctionId::from_index(*index)
+            })
+            .expect("a function symbol with multiple owners");
+        return Err(format!(
+            "compiled function symbol `{}` has multiple owners",
+            duplicate.1.name
+        ));
+    }
     let mut resolved: Vec<(usize, usize, FunctionId)> = Vec::new();
     for (function_index, function) in functions.iter().enumerate() {
         for (op_index, op) in function.ops.iter().enumerate() {

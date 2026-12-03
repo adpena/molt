@@ -9,8 +9,8 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ModuleContext, ScanUnit, UnitScan, scan_unit};
-use crate::closed_world::scope::ScopeId;
-use crate::closed_world::table::{ModuleTable, module_table};
+use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeTree};
+use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
 use crate::tree::{NodeId, SourceKey, Tree};
 use crate::{ParseRefusal, TargetMinor, canonical, lower, parse_module, symtable};
@@ -45,6 +45,7 @@ pub struct ModuleId(pub usize);
 pub struct ProgramSource {
     target: TargetMinor,
     tree: Tree,
+    scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
     call_sites: OnceLock<call_sites::CallSites>,
@@ -91,6 +92,7 @@ impl ProgramSyntax {
             Ok(_) => Ok(ProgramSource {
                 target: self.target,
                 tree: self.tree,
+                scopes: OnceLock::new(),
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
                 call_sites: OnceLock::new(),
@@ -112,6 +114,17 @@ impl ProgramSource {
         &self.tree
     }
 
+    pub fn target(&self) -> TargetMinor {
+        self.target
+    }
+
+    /// Code object names contributed by the source at `owner`. The declaration
+    /// publisher adds any implicit names for its module or class prologue.
+    pub fn code_name_layout(&self, owner: NodeId) -> Option<CodeNameLayout<'_>> {
+        let scopes = self.scopes();
+        scopes.code_name_layout(&self.tree, scopes.scope_of(owner)?, self.target)
+    }
+
     /// A support slice owns its pruned tree; a complete source stays resident.
     pub fn into_tree(self) -> Tree {
         self.tree
@@ -119,12 +132,17 @@ impl ProgramSource {
 
     pub fn table(&self) -> &ModuleTable {
         self.table
-            .get_or_init(|| module_table(&self.tree, self.target))
+            .get_or_init(|| module_table_with_scopes(&self.tree, Arc::clone(self.scopes())))
+    }
+
+    fn scopes(&self) -> &Arc<ScopeTree> {
+        self.scopes
+            .get_or_init(|| Arc::new(source_scopes(&self.tree, self.target)))
     }
 
     fn owner_index(&self) -> &owners::OwnerIndex {
         self.owners
-            .get_or_init(|| owners::OwnerIndex::new(&self.tree, self.table()))
+            .get_or_init(|| owners::OwnerIndex::new(&self.tree, self.scopes()))
     }
 }
 
@@ -588,6 +606,66 @@ mod tests {
             activation_arguments: &[],
             code_rebinding: CodeRebinding::Closed,
         }
+    }
+
+    #[test]
+    fn callable_publication_reuses_the_solver_scopes_without_building_flow() {
+        let source = ProgramSource::parse(
+            "class Model:\n    def method(self):\n        return lambda: self\n",
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+
+        let owners = source.callable_owners();
+        assert_eq!(
+            owners.iter().map(|(key, _)| key.kind).collect::<Vec<_>>(),
+            ["FunctionDef", "Lambda"],
+        );
+        assert!(source.table.get().is_none());
+        assert!(owners.iter().all(|(key, _)| source.has_owner(*key)));
+        assert!(Arc::ptr_eq(source.scopes(), &source.table().scopes));
+    }
+
+    #[test]
+    fn code_name_layout_uses_scope_and_evaluation_order() {
+        let source = ProgramSource::parse(
+            concat!(
+                "import os.path as path\n",
+                "result = wrapper(path.sep)\n",
+                "if flag:\n",
+                "    from collections import Counter as CounterAlias\n",
+                "class Model:\n",
+                "    marker = wrap(Base.value)\n",
+                "    def read(self, z):\n",
+                "        q = derive(z)\n",
+                "        return q.mark\n",
+            ),
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+
+        let module = source.code_name_layout(Tree::ROOT).unwrap();
+        assert!(module.variables.is_empty());
+        assert_eq!(
+            module.names,
+            [
+                "os.path",
+                "path",
+                "wrapper",
+                "sep",
+                "result",
+                "flag",
+                "collections",
+                "Counter",
+                "CounterAlias",
+                "Model",
+            ]
+        );
+        let method = source.callable_owners()[0].1.unwrap();
+        let method = source.code_name_layout(method).unwrap();
+        assert_eq!(method.variables, ["self", "z", "q"]);
+        assert_eq!(method.names, ["derive", "mark"]);
+        assert!(source.table.get().is_none());
     }
 
     #[test]

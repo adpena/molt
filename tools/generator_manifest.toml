@@ -718,6 +718,7 @@ outputs = [
   "runtime/molt-ir/src/python_builtin_callables_generated.rs",
   "runtime/molt-ir/src/runtime_callable_abi_generated.rs",
   "runtime/molt-ir/src/runtime_fn_generated.rs",
+  "runtime/molt-ir/src/compiled_declaration_generated.rs",
   "runtime/molt-runtime/src/builtins/functions/runtime_callables_generated.rs",
   "runtime/molt-runtime/src/builtins/functions/function_abi/declaration_wire_generated.rs",
   "src/molt/_compiled_declaration_generated.py",

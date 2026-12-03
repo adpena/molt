@@ -1,5 +1,6 @@
 //! Synchronous, revision-owned deferred source queries on the frontend carrier.
 
+mod initializers;
 mod program;
 pub(super) mod source_bodies;
 mod transfer;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use molt_discovery::closed_world::premise::CallbackWritable;
 use molt_discovery::closed_world::program::{
     OwnerEvaluationCache, OwnerQuery, OwnerTransferKind, ProgramModule, ProgramSource,
+    ProgramSourceRefusal,
 };
 use molt_discovery::closed_world::scan::ModuleContext;
 use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
@@ -83,13 +85,19 @@ impl From<&NamespaceSummary> for OwnerNamespace {
 pub(super) struct PreparedSource {
     program: ProgramSource,
     namespace: OwnerNamespace,
+    pub(super) may_publish_callables: bool,
 }
 
 impl PreparedSource {
-    pub(super) fn new(program: ProgramSource, summary: &NamespaceSummary) -> Self {
+    pub(super) fn new(
+        program: ProgramSource,
+        summary: &NamespaceSummary,
+        may_publish_callables: bool,
+    ) -> Self {
         Self {
             program,
             namespace: summary.into(),
+            may_publish_callables,
         }
     }
 }
@@ -116,6 +124,77 @@ struct SourceRevision {
     file_execution: Option<(Vec<String>, bool)>,
 }
 
+/// Each parsed generation stays with its source slot and target. Discovery
+/// and owner queries share the tree that the initializer can lower.
+#[derive(Default)]
+struct SourceRevisions {
+    slots: HashMap<(SourceSlot, TargetMinor), SourceRevision>,
+}
+
+impl SourceRevisions {
+    fn install(
+        &mut self,
+        target: TargetMinor,
+        source: &wire::SyntaxFactsSource,
+        program: ProgramSource,
+        namespace: Option<OwnerNamespace>,
+    ) {
+        let slot = (SourceSlot::from(source), target);
+        if let Some(prior) = self.slots.get_mut(&slot)
+            && prior.digest == source.key
+        {
+            if let Some(namespace) = namespace {
+                prior.namespaces.insert(source.package.clone(), namespace);
+            }
+            return;
+        }
+        self.slots.insert(
+            slot,
+            SourceRevision {
+                digest: source.key.clone(),
+                source: Arc::new(program),
+                file_execution: None,
+                namespaces: namespace
+                    .map(|namespace| (source.package.clone(), namespace))
+                    .into_iter()
+                    .collect(),
+            },
+        );
+    }
+
+    fn acquire(
+        &mut self,
+        target: TargetMinor,
+        input: &wire::SyntaxFactsSource,
+    ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
+        let slot = (SourceSlot::from(input), target);
+        let installed = |slot| {
+            self.slots
+                .get(slot)
+                .is_some_and(|row| row.digest == input.key)
+        };
+        let (slot, parsed) = if installed(&slot) {
+            (slot, false)
+        } else {
+            let inline = (SourceSlot::Inline(input.key.clone()), target);
+            if installed(&inline) {
+                (inline, false)
+            } else {
+                let Some(text) = source_text(input) else {
+                    return Ok(None);
+                };
+                let source = ProgramSource::parse(&text, target)?;
+                self.install(target, input, source, None);
+                (slot, true)
+            }
+        };
+        Ok(Some((
+            self.slots.get_mut(&slot).expect("the admitted revision"),
+            parsed,
+        )))
+    }
+}
+
 /// A stdio connection is request-serial. Each client operation owns exactly
 /// the source generations it uses, and replaces a changed path atomically.
 #[derive(Default)]
@@ -123,13 +202,13 @@ pub(super) struct OwnerSession {
     operation: Option<u64>,
     program: program::ProgramState,
     evaluation: OwnerEvaluationCache,
-    revisions: HashMap<(SourceSlot, TargetMinor), SourceRevision>,
+    revisions: SourceRevisions,
 }
 
 impl OwnerSession {
     pub(super) fn begin(&mut self, operation: u64) {
         if self.operation != Some(operation) {
-            self.revisions.clear();
+            self.revisions.slots.clear();
             self.program = program::ProgramState::default();
             self.evaluation = OwnerEvaluationCache::default();
             self.operation = Some(operation);
@@ -142,26 +221,8 @@ impl OwnerSession {
         source: &wire::SyntaxFactsSource,
         fresh: PreparedSource,
     ) {
-        let slot = (SourceSlot::from(source), target);
-        if let Some(prior) = self.revisions.get_mut(&slot)
-            && prior.digest == source.key
-        {
-            prior
-                .namespaces
-                .insert(source.package.clone(), fresh.namespace);
-            return;
-        }
-        self.revisions.insert(
-            slot,
-            SourceRevision {
-                digest: source.key.clone(),
-                source: Arc::new(fresh.program),
-                file_execution: None,
-                namespaces: [(source.package.clone(), fresh.namespace)]
-                    .into_iter()
-                    .collect(),
-            },
-        );
+        self.revisions
+            .install(target, source, fresh.program, Some(fresh.namespace));
     }
 
     pub(super) fn answer(
@@ -185,16 +246,6 @@ impl OwnerSession {
             return Err("owner scan source text does not match its content key".into());
         }
         self.begin(request.operation);
-        let mut revision_key = (SourceSlot::from(input), target);
-        let inline = (SourceSlot::Inline(input.key.clone()), target);
-        if self
-            .revisions
-            .get(&revision_key)
-            .is_none_or(|row| row.digest != input.key)
-            && self.revisions.contains_key(&inline)
-        {
-            revision_key = inline;
-        }
         let mut answer = wire::OwnerScansResponse {
             producer: molt_discovery::PRODUCER.into(),
             source_key: input.key.clone(),
@@ -205,25 +256,15 @@ impl OwnerSession {
             normal_result_reads: vec![0; 4],
             answers: Vec::new(),
         };
-        if self
+        let Some((revision, parsed)) = self
             .revisions
-            .get(&revision_key)
-            .is_none_or(|stored| stored.digest != input.key)
-        {
-            let Some(text) = source_text(input) else {
-                answer.source_missing = true;
-                return Ok(answer);
-            };
-            answer.source_parsed = true;
-            let source = ProgramSource::parse(&text, target)
-                .map_err(|err| format!("owner scan source refused: {err:?}"))?;
-            let summary = namespace_summary(source.tree(), input.package.as_deref(), target);
-            self.admit(target, input, PreparedSource::new(source, &summary));
-        }
-        let revision = self
-            .revisions
-            .get_mut(&revision_key)
-            .expect("the admitted revision");
+            .acquire(target, input)
+            .map_err(|err| format!("owner scan source refused: {err:?}"))?
+        else {
+            answer.source_missing = true;
+            return Ok(answer);
+        };
+        answer.source_parsed = parsed;
         answer
             .answers
             .resize_with(request.queries.len(), || wire::OwnerScanAnswer {

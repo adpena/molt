@@ -81,6 +81,18 @@ _FIELDS_DECODER = msgspec.msgpack.Decoder(dict[str, msgspec.Raw])
 _BODY_DECODER = msgspec.msgpack.Decoder(dict[str, Any])
 
 
+def read_published_function(
+    encoded: bytes, facts: SourceAssemblyFacts
+) -> PublishedSourceFunction:
+    """Read the function header and retain its original operations as wire bytes."""
+    fields = _FIELDS_DECODER.decode(encoded)
+    ops = fields.pop("ops", None)
+    if ops is None:
+        raise ValueError("published source function has no operations")
+    header = {key: msgspec.msgpack.decode(value) for key, value in fields.items()}
+    return PublishedSourceFunction(header, ops, facts)
+
+
 def source_wire_owners(metadata: object) -> frozenset[str]:
     """Names whose producer supplied an ordinary whole callable body."""
     if not isinstance(metadata, dict):
@@ -177,16 +189,9 @@ def decode_function_records(
                 facts, expected = record.facts
                 if _facts_digest(record.digest, facts) != expected:
                     raise ValueError("source assembly facts digest mismatch")
-                fields = _FIELDS_DECODER.decode(record.body)
-                ops = fields.pop("ops", None)
-                if ops is None:
-                    raise ValueError("published source function has no operations")
-                header = {
-                    key: msgspec.msgpack.decode(value) for key, value in fields.items()
-                }
-                if header.get("name") not in wire_owners:
+                function = read_published_function(record.body, facts)
+                if function.get("name") not in wire_owners:
                     raise ValueError("published source function has no module owner")
-                function = PublishedSourceFunction(header, ops, facts)
             if record.control is not None and record.control.op_count != len(
                 function.get("ops", ())
             ):

@@ -28,6 +28,9 @@ use std::collections::{BTreeSet, HashMap};
 use crate::lexical::{self, AnnotationExecution, Declarations, RegionKind, Regions};
 use crate::tree::{Ctx, Node, NodeId, Tree};
 
+mod code_layout;
+pub use code_layout::CodeNameLayout;
+
 /// A dense index of one scope in a [`ScopeTree`]; the module is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ScopeId(pub u32);

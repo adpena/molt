@@ -4,7 +4,11 @@ from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from molt.source_callable_bodies import may_contain_operations, published_facts
+from molt.source_callable_bodies import (
+    SourceInitializerFacts,
+    may_contain_operations,
+    published_facts,
+)
 from molt.frontend import ClassId, ClassModel, layout_definition_symbol
 from molt.cli.models import _FrontendIntegrationState
 from molt.cli.module_registry import is_dunder_name
@@ -68,6 +72,23 @@ def _plan_module_code_slots(
                 f"Legacy program entry 'molt_main' in module {module_name}"
             )
         facts = published_facts(func)
+        if isinstance(facts, SourceInitializerFacts):
+            if "code_slots_init" in facts.kinds:
+                raise ValueError(
+                    f"Module {module_name} cannot initialize program code slots"
+                )
+            for _, kind, _, symbol in facts.string_operands:
+                if kind in {"trace_enter_slot", "code_slot_set"}:
+                    if symbol not in local_symbols:
+                        raise ValueError(
+                            f"Missing canonical code owner {symbol!r} in module {module_name}"
+                        )
+                    code_symbols.setdefault(symbol, None)
+            if name not in code_symbols:
+                raise ValueError(
+                    f"Missing canonical code owner {name!r} in module {module_name}"
+                )
+            continue
         if facts is not None and not {
             "code_slots_init",
             "code_slot_set",
@@ -258,6 +279,10 @@ def stamp_global_slots(
         bind_site = module_object_site(module_name, funcs) if cells else None
         dominated = (init_dominated or {}).get(module_name, frozenset())
         for func in funcs:
+            facts = published_facts(func)
+            if not cells and isinstance(facts, SourceInitializerFacts):
+                # The Rust owner already revalidated these slots against this layout.
+                continue
             stamps: dict[int, dict[str, Any]] = {}
             for at, op, name in _global_name_sites(func):
                 index = index_of.get(name)
@@ -267,7 +292,8 @@ def stamp_global_slots(
                         stamp["cell"] = True
                         if (func.get("name", ""), at) in dominated:
                             stamp["init_once"] = True
-                    stamps[at] = stamp
+                    if op.get("global_slot") != stamp:
+                        stamps[at] = stamp
             binds = bind_site is not None and bind_site[0] == func.get("name")
             if (not stamps and not binds) or id(func) not in position:
                 continue

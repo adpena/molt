@@ -31,6 +31,11 @@ type NamespaceWriteConstruct = Literal[
 # Why one source's facts came from the store or were computed (a build diagnostic).
 type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record"]
 
+# How the admitted module enters the program.
+type ProgramInitializerMode = Literal[
+    "script", "imported", "main", "main_unless_spawning"
+]
+
 
 class SyntaxFactsSource(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
@@ -93,6 +98,8 @@ class ModuleNamesFacts(
     initializer_bindings: tuple[str, ...]
     # An import can write names absent from the initializer's lexical symbols.
     has_star_import: bool
+    # The complete source has only literal namespace writes and inert statements.
+    literal_initializer: bool
     # The first line whose string literal names the isolate spawn intrinsic.
     isolate_spawn_line: int | None
     # Sorted by source key, then name.
@@ -575,6 +582,62 @@ class ProgramSplice(
     release_sites: tuple[SourceKey, ...]
 
 
+class ProgramInitializer(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One admitted source offered for whole initializer lowering against the program layout."""
+
+    source: SyntaxFactsSource
+    context: ProgramInitializerContext
+
+
+class ProgramInitializerContext(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The logical owner and execution inputs of one initializer."""
+
+    module: str
+    symbol: str
+    filename: str
+    mode: ProgramInitializerMode
+    package_directory: str | None
+    global_layout: tuple[str, ...]
+
+
+class ProgramInitializers(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Batch of complete initializer requests, sharing one compiler generation."""
+
+    store: str
+    modules: tuple[ProgramInitializer, ...]
+
+
+class ProgramInitializerResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Address of the issuer's verified initializer receipt."""
+
+    module: str
+    source_key: str
+    receipt: str
+    # The initializer request parsed a source revision that the connection had not retained.
+    source_parsed: bool
+
+
+class ProgramInitializerReceipt(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Exact revision and execution context consumed by a separately addressed function body."""
+
+    source_key: str
+    context: ProgramInitializerContext
+    target_minor: int
+    target_sys_platform: str | None
+    digest: str
+    size: int
+
+
 class ProgramRevisionRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -590,6 +653,7 @@ class ProgramRevisionRequest(
     entries: tuple[ProgramEntryRequest, ...]
     projections: ProgramProjections | None
     splices: ProgramSpliceInputs | None
+    initializers: ProgramInitializers | None
 
 
 class ProgramModuleResult(
@@ -626,6 +690,7 @@ class ProgramRevisionResponse(
     projection_hits: tuple[ProgramProjectionHit, ...]
     layout_hits: tuple[ProgramLayoutHit, ...]
     splices: tuple[ProgramSplice, ...]
+    initializers: tuple[ProgramInitializerResult, ...]
 
 
 class LinkPrepareRequest(

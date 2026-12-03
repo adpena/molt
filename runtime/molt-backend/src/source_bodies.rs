@@ -1,11 +1,19 @@
 //! Lower complete synchronous source bodies from their admitted, canonical tree.
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
+mod module_initializer;
 mod publication;
-pub use publication::SourceFrameBody;
+use module_initializer::ImportDependency;
+pub use module_initializer::{
+    FixedImportRow, ImportHook, ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput,
+    ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal, NamedEntry,
+    lower_module_initializer,
+};
+pub use publication::{SourceFrameBody, SourceOperationFacts};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::{
     CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, TargetMinor, Tree, UnaryOp,
 };
@@ -28,8 +36,10 @@ pub enum BodyRefusal {
     Expression,
     NonParameterRead,
     CallBinding,
+    ImportDecision,
     LiteralRepresentation,
     AmbiguousOwner,
+    ReservedNameWrite,
 }
 
 pub struct CallableBodies {
@@ -104,28 +114,15 @@ impl Serialize for SourceOp {
     }
 }
 
-pub fn lower_callable_bodies(tree: &Tree, target: TargetMinor) -> CallableBodies {
+pub fn lower_callable_bodies(source: &ProgramSource) -> CallableBodies {
     let mut result = CallableBodies {
         admitted: Vec::new(),
         refused: BTreeMap::new(),
     };
-    let mut owners = BTreeMap::<SourceKey, Option<NodeId>>::new();
-    for index in 0..tree.len() {
-        let node = NodeId(index as u32);
-        if matches!(
-            tree.node(node),
-            Node::FunctionDef { .. } | Node::Lambda { .. }
-        ) {
-            owners
-                .entry(tree.source_key(node))
-                .and_modify(|id| *id = None)
-                .or_insert(Some(node));
-        }
-    }
-    for (owner, node) in owners {
+    for (owner, node) in source.callable_owners() {
         let body = node
             .ok_or(BodyRefusal::AmbiguousOwner)
-            .and_then(|node| Emitter::lower(tree, node, target));
+            .and_then(|node| Emitter::lower(source.tree(), node, source.target(), false));
         match body {
             Ok(body) => result.admitted.push(body),
             Err(reason) => *result.refused.entry(reason).or_default() += 1,
@@ -162,6 +159,12 @@ struct Emitter<'t> {
     captures: Vec<CaptureSite>,
     receivers: BTreeSet<usize>,
     max_call_stack: usize,
+    exception_label: i64,
+    module: Option<String>,
+    module_layout: Option<(&'t str, &'t [String])>,
+    used_global_slots: BTreeMap<String, Option<u32>>,
+    module_imports: Option<ModuleImportPolicy<'t>>,
+    used_module_imports: Vec<ImportDependency>,
 }
 
 fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<CaptureSite> {
@@ -192,7 +195,35 @@ fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<Capture
 type Lowered<T> = Result<T, BodyRefusal>;
 
 impl<'t> Emitter<'t> {
-    fn lower(tree: &'t Tree, owner: NodeId, target: TargetMinor) -> Lowered<CallableBody> {
+    fn new(tree: &'t Tree, slots: HashMap<String, usize>) -> Self {
+        Self {
+            tree,
+            slots,
+            operands: Vec::new(),
+            locals: Vec::new(),
+            assigned: BTreeSet::new(),
+            next_temp: 0,
+            current_line: None,
+            ops: Vec::new(),
+            reads: Vec::new(),
+            captures: Vec::new(),
+            receivers: BTreeSet::new(),
+            max_call_stack: 0,
+            exception_label: 1,
+            module: None,
+            module_layout: None,
+            used_global_slots: BTreeMap::new(),
+            module_imports: None,
+            used_module_imports: Vec::new(),
+        }
+    }
+
+    fn lower(
+        tree: &'t Tree,
+        owner: NodeId,
+        target: TargetMinor,
+        load_live_parameters: bool,
+    ) -> Lowered<CallableBody> {
         let arguments = match tree.node(owner) {
             Node::FunctionDef {
                 is_async: false,
@@ -218,20 +249,10 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(i, p)| (p.clone(), i))
             .collect();
-        let mut emitter = Self {
-            tree,
-            slots,
-            operands: Vec::new(),
-            locals: Vec::new(),
-            assigned: BTreeSet::new(),
-            next_temp: 0,
-            current_line: None,
-            ops: Vec::new(),
-            reads: Vec::new(),
-            captures: Vec::new(),
-            receivers: BTreeSet::new(),
-            max_call_stack: 0,
-        };
+        let mut emitter = Self::new(tree, slots);
+        if load_live_parameters {
+            emitter.assigned.extend(0..parameters.len());
+        }
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(2);
         for (slot, name) in parameters.iter().enumerate() {
@@ -325,7 +346,7 @@ impl<'t> Emitter<'t> {
         let checked = !kind_defers_source_exception_check(op.kind);
         self.push(op, pos);
         if checked {
-            self.check(1);
+            self.check(self.exception_label);
         }
     }
 
@@ -350,7 +371,7 @@ impl<'t> Emitter<'t> {
         self.push(ret, pos);
     }
 
-    fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
+    fn statement_line(&mut self, id: NodeId) -> Lowered<Position> {
         let pos = self.tree.position(id).ok_or(BodyRefusal::Statement)?;
         if self.current_line != Some(pos.line) {
             self.current_line = Some(pos.line);
@@ -364,6 +385,11 @@ impl<'t> Emitter<'t> {
                 }),
             );
         }
+        Ok(pos)
+    }
+
+    fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
+        let pos = self.statement_line(id)?;
         match self.tree.node(id) {
             Node::Expr { value } => {
                 self.expression(*value)?;
@@ -381,9 +407,16 @@ impl<'t> Emitter<'t> {
                 else {
                     return Err(BodyRefusal::Statement);
                 };
+                if molt_discovery::lexical::reserved_name_write(name, Ctx::Store).is_some() {
+                    return Err(BodyRefusal::ReservedNameWrite);
+                }
                 // Evaluate the RHS before replacing the frame home. A failing
                 // callback must see the previous binding at the assignment.
                 let operand = self.expression(*value)?;
+                if let Some(module) = self.module.clone() {
+                    self.store_module_attribute(&module, name, operand.name, Some(pos));
+                    return Ok(StatementExit::Normal);
+                }
                 let slot = match self.slots.get(name.as_ref()) {
                     Some(&slot) => slot,
                     None => {
@@ -428,12 +461,19 @@ impl<'t> Emitter<'t> {
                 )
             }
             Node::Return { value } => {
+                if self.module.is_some() {
+                    return Err(BodyRefusal::Statement);
+                }
                 let result = match value {
                     Some(value) => self.expression(*value)?,
                     None => self.literal(&Constant::None, Some(pos))?,
                 };
                 self.exit(result, Some(pos));
                 Ok(StatementExit::Return)
+            }
+            Node::Import { .. } | Node::ImportFrom { .. } if self.module.is_some() => {
+                self.module_import(id)?;
+                Ok(StatementExit::Normal)
             }
             _ => Err(BodyRefusal::Statement),
         }
@@ -452,7 +492,7 @@ impl<'t> Emitter<'t> {
             }
             let mut check = OpIR::new(OpKind::CheckException);
             check.exception_edge = Some(ExceptionEdgeKind::Unwind);
-            check.value = Some(1);
+            check.value = Some(self.exception_label);
             self.push(check, Some(pos));
         }
         Ok(exit)
@@ -574,6 +614,9 @@ impl<'t> Emitter<'t> {
                 id: name,
                 ctx: Ctx::Load,
             } => {
+                if let Some(module) = self.module.clone() {
+                    return self.load_module_global(module, name, pos);
+                }
                 let slot = *self
                     .slots
                     .get(name.as_ref())
@@ -758,6 +801,9 @@ impl<'t> Emitter<'t> {
             ctx: Ctx::Load,
         } = tree.node(func)
         else {
+            if self.module.is_some() {
+                return self.module_call(func, args, keywords, pos);
+            }
             return Err(BodyRefusal::CallBinding);
         };
         // The ordinary split owner specializes even an open receiver by
@@ -775,7 +821,7 @@ impl<'t> Emitter<'t> {
         load.var = Some(callable.clone());
         load.out = Some(self_or_null.clone());
         self.push(load, tree.position(func));
-        self.check(1);
+        self.check(self.exception_label);
         let mut operands = vec![callable, self_or_null];
         for arg in args {
             operands.push(self.captured_expression(*arg)?.name);
@@ -845,12 +891,11 @@ impl<'t> Emitter<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molt_discovery::closed_world::program::ProgramSource;
 
     fn bodies(text: &str, minor: u8) -> CallableBodies {
         let target = TargetMinor::from_minor(minor).unwrap();
         let program = ProgramSource::parse(text, target).unwrap();
-        lower_callable_bodies(program.tree(), target)
+        lower_callable_bodies(&program)
     }
 
     #[test]

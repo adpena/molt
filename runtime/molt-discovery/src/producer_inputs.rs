@@ -23,8 +23,12 @@ use std::path::{Path, PathBuf};
 
 const SOURCE_BODY_INPUTS: &[&str] = &[
     "runtime/molt-backend/src/source_bodies.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/declaration.rs",
+    "runtime/molt-backend/src/source_bodies/module_initializer/imports.rs",
     "runtime/molt-backend/src/source_bodies/publication.rs",
     "runtime/molt-ir/src/call_binding.rs",
+    "runtime/molt-ir/src/compiled_declaration_generated.rs",
     "runtime/molt-ir/src/frame_entry.rs",
     "runtime/molt-ir/src/ir.rs",
     "runtime/molt-ir/src/lib.rs",

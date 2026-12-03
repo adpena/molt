@@ -49,23 +49,33 @@ def test_one_wave_describes_every_expected_source(tmp_path: Path) -> None:
         "a": "import os\nX = 1\ndef f():\n    global Y\n    Y = len(X)\n",
         "b": "class C:\n    def m(self):\n        return super().m()\n",
         "c": "'''doc''' \nkeys = ('alpha beta',)\nfrom body import *\n",
+        "literal": '"""doc"""\nitems = ["ready", 7]\npass\n',
+        "immutable_tuple": "first = (1, 2)\nsecond = (1, 2)\n",
+        "mutable_tuple": "first = ([1],)\nsecond = ([1],)\n",
     }
     for text in sources.values():
         table.expect(text, PY315)
     table.flush()
-    assert table.stats.waves == 1 and table.stats.sources == 3
+    assert table.stats.waves == 1 and table.stats.sources == 4
     a = table.names(sources["a"], PY315)
     assert a is not None
     assert {"os", "X", "f", "Y", "len"} <= a.universe
     # `global Y` declares Y in the module table without assigning it there.
     assert a.initializer_bindings == {"os", "X", "f"}
     assert not a.has_star_import
+    assert not a.literal_initializer
     assert a.callable_candidates == ()
     b = table.names(sources["b"], PY315)
     assert b is not None and "self" not in b.universe and "super" in b.universe
     c = table.names(sources["c"], PY315)
     assert c is not None and {"alpha", "beta", "doc"} <= c.universe
     assert c.has_star_import
+    literal = table.names(sources["literal"], PY315)
+    assert literal is not None and literal.literal_initializer
+    immutable_tuple = table.names(sources["immutable_tuple"], PY315)
+    assert immutable_tuple is not None and not immutable_tuple.literal_initializer
+    mutable_tuple = table.names(sources["mutable_tuple"], PY315)
+    assert mutable_tuple is not None and mutable_tuple.literal_initializer
     # Answers come from the table: no further wave, and one decoded value per
     # source, so every premise built from a universe shares one frozenset.
     assert table.names(sources["a"], PY315) is a

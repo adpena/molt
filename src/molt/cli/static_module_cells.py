@@ -66,6 +66,7 @@ from __future__ import annotations
 from molt.source_callable_bodies import (
     may_contain_operations,
     published_facts,
+    published_initializer_facts,
     string_operands,
 )
 from molt.frontend.sema.funcmeta import (
@@ -217,6 +218,8 @@ def module_object_site(
     """The function and op index of the ``module_new`` that creates
     ``module``'s own module object in its init, where its cells bind."""
     for func in module_body_functions(module, funcs):
+        if (source := published_initializer_facts(func)) is not None:
+            return func["name"], source.module_object_index
         for index, op in enumerate(func.get("ops", ())):
             if op.get("kind") == "module_new" and isinstance(op.get("out"), str):
                 return func.get("name", ""), index
@@ -707,11 +710,18 @@ def init_dominance(
     cannot run a read early."""
     from molt.cli.frontend_integration import _global_name_sites
 
+    reads = [
+        function
+        for function in execution.functions
+        if may_contain_operations(function, {"module_get_global"})
+    ]
+    if not reads:
+        return InitDominance()
     module = execution.module
     chain, entries, body = execution.chain, execution.entries, execution.body
     dominated: set[tuple[str, int]] = set()
     diagnostics: list[str] = []
-    for func in execution.functions:
+    for func in reads:
         name = func.get("name", "")
         for index, op, global_name in _global_name_sites(func):
             fact = init_once.get(global_name)
@@ -1432,21 +1442,27 @@ def prove_resolved_calls(
     rewritten: dict[str, dict[str, Any]] = {}
     for module, current in views.items():
         for name, func in current.items():
-            if not may_contain_operations(
-                func,
-                {"module_get_global", "call_guarded", "call_func", "call_keywords"},
+            namespace = namespaces.get(module) if namespaces is not None else None
+            premise = namespace.premise if namespace is not None else None
+            can_bind_local_keyword = (
+                premise is not None
+                and not premise.code_rebinding
+                and is_module_body_function(module, func)
+                and may_contain_operations(func, {"call_keywords"})
+                and may_contain_operations(func, {"func_new"})
+            )
+            # The remaining rewrites all need an initialized global read.
+            # A generic call in an opaque body alone needs no editable IR.
+            if not can_bind_local_keyword and not may_contain_operations(
+                func, {"module_get_global"}
             ):
                 continue
             ops = func.get("ops", ())
             reads = _init_once_reads(ops)
             changed: dict[int, list[dict[str, object]]] = {}
-            namespace = namespaces.get(module) if namespaces is not None else None
-            premise = namespace.premise if namespace is not None else None
             local = (
                 _local_keyword_producers(ops, func.get("params", ()))
-                if premise is not None
-                and not premise.code_rebinding
-                and is_module_body_function(module, func)
+                if can_bind_local_keyword
                 else {}
             )
             names: set[str] | None = None

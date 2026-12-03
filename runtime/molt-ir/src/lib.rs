@@ -17,6 +17,8 @@ pub mod call_argument_form;
 pub mod call_binding;
 pub mod class_identity;
 pub mod code_slots;
+#[path = "compiled_declaration_generated.rs"]
+pub mod compiled_declaration;
 pub mod content_digest;
 pub mod debug_artifacts;
 pub mod deterministic_hash;

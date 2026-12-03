@@ -603,6 +603,7 @@ impl CodeTemperature {
 }
 
 #[derive(Debug, Default, Deserialize, Clone, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct FunctionIR {
     pub name: String,
     /// The Python module whose source owns this function, set by the frontend
@@ -1587,6 +1588,15 @@ fn validate_simple_ir_transport_contract(ir: &SimpleIR) -> Result<(), String> {
 /// content-addressed function store runs it once per body (HF-516); every
 /// assembled program still runs [`validate_program_transport_contract`].
 pub fn validate_function_transport_contract(func: &FunctionIR) -> Result<(), String> {
+    validate_function_transport_execution(func).map(|_| ())
+}
+
+/// Validate a function and return its executable dominance when Local frame
+/// validation computed it. Subsequent publication queries use the same body.
+pub fn validate_function_transport_execution(
+    func: &FunctionIR,
+) -> Result<Option<crate::tir::dominators::SimpleExecutionDominance>, String> {
+    let mut execution_points = None;
     ir_schema::validate_function_admission_op_shapes(func).map_err(|error| error.to_string())?;
     ir_schema::validate_function_param_types(
         &func.name,
@@ -1711,6 +1721,7 @@ pub fn validate_function_transport_contract(func: &FunctionIR) -> Result<(), Str
                         ));
                     }
                 }
+                execution_points = Some(execution);
             }
             ExecutionContextPolicy::Inherited => {
                 if let Some(lifecycle) = frame_ops.iter().find(|op| {
@@ -1763,7 +1774,8 @@ pub fn validate_function_transport_contract(func: &FunctionIR) -> Result<(), Str
             }
         }
     }
-    validate_source_call_forms(func)
+    validate_source_call_forms(func)?;
+    Ok(execution_points)
 }
 
 /// The transport facts that read more than one function: inherited execution

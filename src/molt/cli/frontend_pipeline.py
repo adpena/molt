@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from molt.cli.source_body_publication import SourceBodyPublication
+from molt.backend_protocol_generated import SyntaxFactsSource
 from molt.compilation_target import Target, is_wasm_target
 from molt.cli.syntax_facts import (
     SyntaxFactsTable,
@@ -10,7 +11,6 @@ from molt.cli.syntax_facts import (
 )
 from molt.default_paths import _default_molt_cache
 
-import ast
 import json
 import os
 import time
@@ -131,13 +131,9 @@ class _PreparedBuildModuleOutputs:
 class _PreparedFrontendAnalysis:
     module_graph_metadata: _ModuleGraphMetadata
     module_deps: dict[str, set[str]]
-    module_sources: dict[str, str]
     module_source_catalog: _ModuleSourceCatalog
-    namespace_declarations: Mapping[str, SourceModuleNames]
     known_func_defaults: dict[str, dict[str, dict[str, Any]]]
     known_func_kinds: dict[str, dict[str, str]]
-    module_trees: dict[str, ast.AST]
-    module_path_stats: dict[str, os.stat_result | None]
     syntax_error_modules: dict[str, "ModuleSyntaxErrorInfo"]
     module_order: list[str]
     reverse_module_deps: dict[str, set[str]]
@@ -197,9 +193,6 @@ class _PreparedFrontendPipelineBundle:
     artifacts_root: Path
     native_artifact_plan: _ExternalPackageNativeArtifactPlan
     syntax_facts: SyntaxFactsTable | None = None
-    namespace_declarations: Mapping[str, SourceModuleNames] = field(
-        default_factory=dict
-    )
     materialization: _FrontendMaterialization = field(
         default_factory=_FrontendMaterialization, compare=False, repr=False
     )
@@ -330,20 +323,18 @@ def _prepare_frontend_analysis(
     scan_authority.validate_graph(module_graph)
     source_authorities = scan_authority.by_module
     module_deps: dict[str, set[str]] = {}
-    module_sources: dict[str, str] = {}
     module_source_leases: dict[str, _ModuleSourceLease] = {}
     namespace_declarations: dict[str, SourceModuleNames] = {}
     namespace_own_writes: dict[str, PythonOwnNamespaceWrites] = {}
     known_func_defaults: dict[str, dict[str, dict[str, Any]]] = {}
     known_func_kinds: dict[str, dict[str, str]] = {}
-    module_trees: dict[str, ast.AST] = {}
-    module_path_stats: dict[str, os.stat_result | None] = {}
     syntax_error_modules: dict[str, ModuleSyntaxErrorInfo] = {}
     # One wave describes every module of the graph; most are already in the
     # operation's table from discovery.
     syntax_facts = module_resolution_cache.syntax_facts
     snapshots: dict[str, PythonSourceSnapshot] = {}
     source_body_publications: dict[str, SourceBodyPublication] = {}
+    initializer_sources: dict[str, SyntaxFactsSource] = {}
     module_is_package = module_graph_metadata.module_is_package_by_module
     for module_name, module_path in module_graph.items():
         try:
@@ -383,6 +374,18 @@ def _prepare_frontend_analysis(
             ):
                 namespace_declarations[module_name] = names
                 if not source_authorities[module_name].body_selection.roots:
+                    if names.literal_initializer:
+                        initializer_sources[module_name] = (
+                            syntax_facts.initializer_source(
+                                snapshot.text,
+                                snapshot.path,
+                                utf8_file=snapshot.utf8_file,
+                                package=python_package_name(
+                                    module_name,
+                                    is_package=module_is_package[module_name],
+                                ),
+                            )
+                        )
                     companion = syntax_facts.stored_source_body(
                         snapshot.text, target_python
                     )
@@ -395,28 +398,46 @@ def _prepare_frontend_analysis(
                             snapshot.sha256,
                             module_source_leases[module_name].path,
                         )
-            own_summary = syntax_facts.namespace_summary(
-                snapshot.text,
-                target_python,
-                snapshot.path,
-                utf8_file=snapshot.utf8_file,
-                package=python_package_name(
-                    module_name, is_package=module_is_package[module_name]
-                ),
-                support_roots=source_authorities[module_name].body_selection.roots,
-            )
-            if own_summary is not None:
-                namespace_own_writes[module_name] = PythonOwnNamespaceWrites.of(
-                    own_summary
+            authority = source_authorities[module_name]
+            if authority.namespace_own_line is not None:
+                namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
+                    authority.namespace_own_names
                 )
+            elif module_name in initializer_sources:
+                # A complete literal initializer has no deferred writers.
+                namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
+                    frozenset()
+                )
+            else:
+                own_summary = syntax_facts.namespace_summary(
+                    snapshot.text,
+                    target_python,
+                    snapshot.path,
+                    utf8_file=snapshot.utf8_file,
+                    package=python_package_name(
+                        module_name, is_package=module_is_package[module_name]
+                    ),
+                    support_roots=authority.body_selection.roots,
+                )
+                if own_summary is not None:
+                    namespace_own_writes[module_name] = PythonOwnNamespaceWrites.of(
+                        own_summary
+                    )
+            if module_name in initializer_sources:
+                # The admitted Rust source fact proves this complete module
+                # has no imports or callable declarations to inventory.
+                module_deps[module_name] = set()
+                known_func_defaults[module_name] = {}
+                known_func_kinds[module_name] = {}
+                continue
             (
-                tree,
+                _,
                 module_imports,
                 func_defaults,
                 func_kinds,
-                source,
-                _analysis_cache_hit,
-                path_stat,
+                _,
+                _,
+                _,
             ) = _load_module_analysis(
                 module_path,
                 module_name=module_name,
@@ -443,7 +464,6 @@ def _prepare_frontend_analysis(
                 stdlib_allowlist=stdlib_allowlist,
                 target_python=target_python,
             )
-            module_path_stats[module_name] = path_stat
         except SyntaxError as exc:
             if module_name == entry_module:
                 return None, _fail(
@@ -455,7 +475,6 @@ def _prepare_frontend_analysis(
             module_deps[module_name] = set()
             known_func_defaults[module_name] = {}
             known_func_kinds[module_name] = {}
-            module_path_stats[module_name] = None
             continue
         except (OSError, PythonSourceChangedError) as exc:
             return None, _fail(
@@ -463,8 +482,6 @@ def _prepare_frontend_analysis(
                 json_output,
                 command="build",
             )
-        if tree is not None:
-            module_trees[module_name] = tree
         module_deps[module_name] = _module_dependencies_from_imports(
             module_name,
             module_graph,
@@ -484,6 +501,7 @@ def _prepare_frontend_analysis(
     module_source_catalog = _ModuleSourceCatalog(
         leases=module_source_leases,
         source_body_publications=source_body_publications,
+        initializer_sources=initializer_sources,
         import_topology=module_resolution_cache.import_topology,
         namespace_declarations=namespace_declarations,
         namespace_own_writes=namespace_own_writes,
@@ -491,13 +509,9 @@ def _prepare_frontend_analysis(
     return _PreparedFrontendAnalysis(
         module_graph_metadata=module_graph_metadata,
         module_deps=module_deps,
-        module_sources=module_sources,
         module_source_catalog=module_source_catalog,
-        namespace_declarations=namespace_declarations,
         known_func_defaults=known_func_defaults,
         known_func_kinds=known_func_kinds,
-        module_trees=module_trees,
-        module_path_stats=module_path_stats,
         syntax_error_modules=syntax_error_modules,
         module_order=module_order,
         reverse_module_deps=reverse_module_deps,
@@ -1100,12 +1114,15 @@ def _prepare_frontend_stage_state(
             runtime_import_scan_custody=import_plan.runtime_import_scan_custody,
         )
     )
-    # Binary companions persist with the syntax records; the child can exit.
     frontend_parallel_details["syntax_facts"] = syntax_facts.stats.payload()
-    close_producer_host()
     if prepared_frontend_analysis_error is not None:
+        close_producer_host()
         return None, return_after_build_diagnostics(prepared_frontend_analysis_error)
     assert prepared_frontend_analysis is not None
+    # A whole initializer consumes this compiler's admitted source revision.
+    # Binary callable companions for the compatibility path are already durable.
+    if not prepared_frontend_analysis.module_source_catalog.initializer_sources:
+        close_producer_host()
     _progress.phase("ir_lowering")
     if diagnostics_enabled:
         phase_starts["ir_lowering"] = time.perf_counter()
@@ -1148,6 +1165,7 @@ def _prepare_frontend_stage_state(
         )
     )
     if prepared_frontend_lowering_config_error is not None:
+        close_producer_host()
         return None, return_after_build_diagnostics(
             prepared_frontend_lowering_config_error
         )
@@ -1422,8 +1440,11 @@ def _prepare_frontend_pipeline(
         frontend_layer_execution_context=frontend_layer_execution_context,
         frontend_layer_runtime_hooks=frontend_layer_runtime_hooks,
     )
+    namespace_declarations = (
+        prepared_frontend_analysis.module_source_catalog.namespace_declarations
+    )
     for module, authority in import_plan.scan_authority.by_module.items():
-        names = prepared_frontend_analysis.namespace_declarations.get(module)
+        names = namespace_declarations.get(module)
         integration_state.module_namespace_facts[module] = ModuleNamespaceFacts(
             authority.namespace_own_names,
             authority.namespace_premise,
@@ -1461,7 +1482,6 @@ def _prepare_frontend_pipeline(
             artifacts_root=artifacts_root,
             native_artifact_plan=import_plan.native_artifact_plan,
             syntax_facts=import_plan.module_resolution_cache.syntax_facts,
-            namespace_declarations=prepared_frontend_analysis.namespace_declarations,
         ),
         None,
     )
