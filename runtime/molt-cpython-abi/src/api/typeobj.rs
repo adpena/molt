@@ -4935,6 +4935,22 @@ unsafe fn comparison_bytes<'a>(
     None
 }
 
+/// Read bytes through the declaring storage, without consulting its buffer slot.
+///
+/// # Safety
+/// The caller owns a live reference and holds the runtime GIL. The reader
+/// must finish before that reference is released.
+pub unsafe fn with_declaring_bytes<T>(
+    object: *mut PyObject,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    if unsafe { crate::api::strings::PyBytes_Check(object) } == 0 {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return None;
+    }
+    unsafe { comparison_bytes(object, crate::abi_types::MoltTypeTag::Bytes) }.map(read)
+}
+
 unsafe fn bytes_declaring_richcompare(
     left: *mut PyObject,
     right: *mut PyObject,

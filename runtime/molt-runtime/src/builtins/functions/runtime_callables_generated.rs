@@ -815,6 +815,10 @@ pub(crate) mod targets {
     pub(crate) use crate::object::ops_arith::native_slots::bool_xor_slot;
     pub(crate) use crate::object::ops_arith::native_slots::bytearray_iadd_slot;
     pub(crate) use crate::object::ops_arith::native_slots::bytearray_imul_slot;
+    pub(crate) use crate::object::ops_arith::native_slots::bytearray_mod_slot;
+    pub(crate) use crate::object::ops_arith::native_slots::bytearray_rmod_slot;
+    pub(crate) use crate::object::ops_arith::native_slots::bytes_mod_slot;
+    pub(crate) use crate::object::ops_arith::native_slots::bytes_rmod_slot;
     pub(crate) use crate::object::ops_arith::native_slots::complex_abs_slot;
     pub(crate) use crate::object::ops_arith::native_slots::complex_add_slot;
     pub(crate) use crate::object::ops_arith::native_slots::complex_bool_slot;

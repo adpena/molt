@@ -10610,6 +10610,22 @@ name = "str_new"
 path = "crate::builtins::types::native_constructors::str_new"
 
 [[runtime_callable]]
+name = "bytes_mod_slot"
+path = "crate::object::ops_arith::native_slots::bytes_mod_slot"
+
+[[runtime_callable]]
+name = "bytes_rmod_slot"
+path = "crate::object::ops_arith::native_slots::bytes_rmod_slot"
+
+[[runtime_callable]]
+name = "bytearray_mod_slot"
+path = "crate::object::ops_arith::native_slots::bytearray_mod_slot"
+
+[[runtime_callable]]
+name = "bytearray_rmod_slot"
+path = "crate::object::ops_arith::native_slots::bytearray_rmod_slot"
+
+[[runtime_callable]]
 name = "string_mod_slot"
 path = "crate::object::ops_arith::native_slots::string_mod_slot"
 

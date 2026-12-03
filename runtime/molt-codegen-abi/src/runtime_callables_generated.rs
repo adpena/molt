@@ -60,6 +60,7 @@ pub enum RuntimeCallable {
     bytearray_iadd_slot = 0xFFFFFFABC405ED67,
     bytearray_imul_slot = 0xFFFFFF10667321D9,
     bytearray_init = 0xFFFFFF1A5E3FEC5F,
+    bytearray_mod_slot = 0xFFFFFF6E45C53B16,
     bytearray_new = 0xFFFFFF6202205EA8,
     bytearray_richcompare_eq = 0xFFFFFF720C9F8B40,
     bytearray_richcompare_ge = 0xFFFFFF99BE4247FB,
@@ -67,7 +68,9 @@ pub enum RuntimeCallable {
     bytearray_richcompare_le = 0xFFFFFF52C1594054,
     bytearray_richcompare_lt = 0xFFFFFF21AD9B6C5D,
     bytearray_richcompare_ne = 0xFFFFFFEA8D3CE930,
+    bytearray_rmod_slot = 0xFFFFFF55DE5DBABF,
     bytes_bytes = 0xFFFFFF4686D4F528,
+    bytes_mod_slot = 0xFFFFFFE7AE483E96,
     bytes_new = 0xFFFFFF8F7F5466CF,
     bytes_richcompare_eq = 0xFFFFFF5E37A34CAF,
     bytes_richcompare_ge = 0xFFFFFF31544A4276,
@@ -75,6 +78,7 @@ pub enum RuntimeCallable {
     bytes_richcompare_le = 0xFFFFFF225F8977D9,
     bytes_richcompare_lt = 0xFFFFFF1591AC2D05,
     bytes_richcompare_ne = 0xFFFFFF4EF49EC672,
+    bytes_rmod_slot = 0xFFFFFF7DBDF71E33,
     complex_abs_slot = 0xFFFFFFDC3A60A246,
     complex_add_slot = 0xFFFFFF919F381961,
     complex_bool_slot = 0xFFFFFF4433896A2D,
@@ -3233,6 +3237,7 @@ const _: () = {
     assert!(RuntimeCallable::bytearray_iadd_slot.key() == runtime_callable_key("bytearray_iadd_slot"));
     assert!(RuntimeCallable::bytearray_imul_slot.key() == runtime_callable_key("bytearray_imul_slot"));
     assert!(RuntimeCallable::bytearray_init.key() == runtime_callable_key("bytearray_init"));
+    assert!(RuntimeCallable::bytearray_mod_slot.key() == runtime_callable_key("bytearray_mod_slot"));
     assert!(RuntimeCallable::bytearray_new.key() == runtime_callable_key("bytearray_new"));
     assert!(RuntimeCallable::bytearray_richcompare_eq.key() == runtime_callable_key("bytearray_richcompare_eq"));
     assert!(RuntimeCallable::bytearray_richcompare_ge.key() == runtime_callable_key("bytearray_richcompare_ge"));
@@ -3240,7 +3245,9 @@ const _: () = {
     assert!(RuntimeCallable::bytearray_richcompare_le.key() == runtime_callable_key("bytearray_richcompare_le"));
     assert!(RuntimeCallable::bytearray_richcompare_lt.key() == runtime_callable_key("bytearray_richcompare_lt"));
     assert!(RuntimeCallable::bytearray_richcompare_ne.key() == runtime_callable_key("bytearray_richcompare_ne"));
+    assert!(RuntimeCallable::bytearray_rmod_slot.key() == runtime_callable_key("bytearray_rmod_slot"));
     assert!(RuntimeCallable::bytes_bytes.key() == runtime_callable_key("bytes_bytes"));
+    assert!(RuntimeCallable::bytes_mod_slot.key() == runtime_callable_key("bytes_mod_slot"));
     assert!(RuntimeCallable::bytes_new.key() == runtime_callable_key("bytes_new"));
     assert!(RuntimeCallable::bytes_richcompare_eq.key() == runtime_callable_key("bytes_richcompare_eq"));
     assert!(RuntimeCallable::bytes_richcompare_ge.key() == runtime_callable_key("bytes_richcompare_ge"));
@@ -3248,6 +3255,7 @@ const _: () = {
     assert!(RuntimeCallable::bytes_richcompare_le.key() == runtime_callable_key("bytes_richcompare_le"));
     assert!(RuntimeCallable::bytes_richcompare_lt.key() == runtime_callable_key("bytes_richcompare_lt"));
     assert!(RuntimeCallable::bytes_richcompare_ne.key() == runtime_callable_key("bytes_richcompare_ne"));
+    assert!(RuntimeCallable::bytes_rmod_slot.key() == runtime_callable_key("bytes_rmod_slot"));
     assert!(RuntimeCallable::complex_abs_slot.key() == runtime_callable_key("complex_abs_slot"));
     assert!(RuntimeCallable::complex_add_slot.key() == runtime_callable_key("complex_add_slot"));
     assert!(RuntimeCallable::complex_bool_slot.key() == runtime_callable_key("complex_bool_slot"));

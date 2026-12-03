@@ -1,4 +1,6 @@
-// String percent-format runtime shared by `%` modulo dispatch.
+// Percent formatting shared by the text and binary remainder slots.
+
+mod binary;
 // This owns the parser/conversion authority for legacy `%` formatting
 // while ops_arith.rs keeps only arithmetic entrypoint dispatch.
 
@@ -150,6 +152,7 @@ fn percent_modern(py: &PyToken<'_>) -> bool {
 #[derive(Clone, Copy)]
 enum PercentArgLabel<'k> {
     Key(&'k [u8]),
+    BinaryKey(&'k [u8]),
     Index(usize),
     Single,
 }
@@ -163,6 +166,12 @@ impl PercentArgLabel<'_> {
                     key,
                 );
                 [b"format argument ".as_slice(), repr.as_bytes(), b": "].concat()
+            }
+            Self::BinaryKey(key) => {
+                let Some(repr) = binary::repr_key(py, key) else {
+                    return Vec::new();
+                };
+                [b"format argument ".as_slice(), &repr, b": "].concat()
             }
             Self::Index(index) => format!("format argument {index}: ").into_bytes(),
             Self::Single => b"format argument: ".to_vec(),
@@ -207,9 +216,10 @@ fn percent_parse_error<T: crate::builtins::exceptions::ExceptionSentinel>(
     modern: &str,
     text: &[u8],
     field_start: usize,
+    kind: FormatKind,
 ) -> T {
     if percent_modern(py) {
-        let position = percent_codepoint_index(text, field_start);
+        let position = kind.position(text, field_start);
         raise_exception(py, exc, &format!("{modern} at position {position}"))
     } else {
         raise_exception(py, exc, legacy)
@@ -225,13 +235,18 @@ struct PercentFormatFlags {
     alternate: bool,
 }
 
-fn percent_rhs_allows_unused_non_tuple(_py: &PyToken<'_>, rhs: MoltObject) -> Result<bool, ()> {
+fn percent_rhs_allows_unused_non_tuple(
+    _py: &PyToken<'_>,
+    rhs: MoltObject,
+    kind: FormatKind,
+) -> Result<bool, ()> {
     let Some(ptr) = rhs.as_ptr() else {
         return Ok(false);
     };
     unsafe {
         let type_id = object_type_id(ptr);
         if type_id == TYPE_ID_STRING
+            || (kind == FormatKind::Binary && binary::storage_kind(rhs.bits()).is_some())
             || is_tuple(rhs.bits())
             || percent_native(rhs.bits())
                 .is_some_and(|native| strings::PyUnicode_Check(native) != 0)
@@ -269,6 +284,7 @@ fn percent_parse_usize(
     idx: &mut usize,
     field: PercentField,
     field_start: usize,
+    kind: FormatKind,
 ) -> Option<usize> {
     let start = *idx;
     let mut out = 0usize;
@@ -281,13 +297,20 @@ fn percent_parse_usize(
         {
             Some(value) => value,
             None => {
+                let legacy_message =
+                    if kind == FormatKind::Binary && matches!(field, PercentField::Precision) {
+                        "prec too big"
+                    } else {
+                        field.too_big()
+                    };
                 return percent_parse_error(
                     py,
                     BuiltinExc::ValueError,
-                    field.too_big(),
+                    legacy_message,
                     field.too_big(),
                     bytes,
                     field_start,
+                    kind,
                 );
             }
         };
@@ -1015,7 +1038,12 @@ fn percent_requires_mapping<T: crate::builtins::exceptions::ExceptionSentinel>(
     raise_exception(py, BuiltinExc::TypeError, "format requires a mapping")
 }
 
-fn percent_lookup_mapping_arg(_py: &PyToken<'_>, rhs_bits: u64, key: &[u8]) -> Option<(u64, bool)> {
+fn percent_lookup_mapping_arg(
+    _py: &PyToken<'_>,
+    rhs_bits: u64,
+    key: &[u8],
+    kind: FormatKind,
+) -> Option<(u64, bool)> {
     let rhs_obj = obj_from_bits(rhs_bits);
     let Some(rhs_ptr) = rhs_obj.as_ptr() else {
         return percent_requires_mapping(_py, rhs_bits);
@@ -1025,12 +1053,15 @@ fn percent_lookup_mapping_arg(_py: &PyToken<'_>, rhs_bits: u64, key: &[u8]) -> O
         if is_tuple(rhs_bits) {
             return percent_requires_mapping(_py, rhs_bits);
         }
-        let key_ptr = alloc_string(_py, key);
+        let key_ptr = match kind {
+            FormatKind::Unicode => alloc_string(_py, key),
+            FormatKind::Binary => alloc_bytes(_py, key),
+        };
         if key_ptr.is_null() {
             return None;
         }
         let key_bits = MoltObject::from_ptr(key_ptr).bits();
-        if rhs_type == TYPE_ID_DICT {
+        if rhs_type == TYPE_ID_DICT && crate::object::iterable::builtin_receiver(_py, rhs_ptr) {
             let found = match dict_get_in_place(_py, rhs_ptr, key_bits) {
                 Ok(found) => found,
                 Err(()) => {
@@ -1126,10 +1157,10 @@ impl<'a, 'py> PercentArguments<'a, 'py> {
         }
     }
 
-    fn mapped(&mut self, py: &'a PyToken<'py>, key: &[u8]) -> Option<()> {
+    fn mapped(&mut self, py: &'a PyToken<'py>, key: &[u8], kind: FormatKind) -> Option<()> {
         self.mapped_owner = None;
         self.current = self.source;
-        let (bits, owned) = percent_lookup_mapping_arg(py, self.source, key)?;
+        let (bits, owned) = percent_lookup_mapping_arg(py, self.source, key, kind)?;
         self.mapped_owner = obj_from_bits(bits).as_ptr().map(|ptr| {
             if !owned {
                 inc_ref_bits(py, bits);
@@ -1151,19 +1182,81 @@ fn percent_append(py: &PyToken<'_>, out: &mut FormatWriter<'_, '_>, bytes: &[u8]
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormatKind {
+    Unicode,
+    Binary,
+}
+
+impl FormatKind {
+    fn position(self, input: &[u8], offset: usize) -> usize {
+        match self {
+            Self::Unicode => percent_codepoint_index(input, offset),
+            Self::Binary => offset,
+        }
+    }
+}
+
+enum PercentSource<'a, 'py> {
+    Unicode(&'a [u8], u64),
+    Bytes(&'a [u8]),
+    Bytearray(crate::object::buffer_exports::ScopedBuffer<'a, 'py>),
+}
+
+impl<'a> PercentSource<'a, '_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Unicode(text, _) | Self::Bytes(text) => text,
+            Self::Bytearray(export) => export.as_slice(),
+        }
+    }
+
+    fn kind(&self) -> FormatKind {
+        match self {
+            Self::Unicode(..) => FormatKind::Unicode,
+            Self::Bytes(_) | Self::Bytearray(_) => FormatKind::Binary,
+        }
+    }
+
+    fn key(&self, range: std::ops::Range<usize>) -> std::borrow::Cow<'a, [u8]> {
+        match self {
+            Self::Unicode(data, _) | Self::Bytes(data) => std::borrow::Cow::Borrowed(&data[range]),
+            Self::Bytearray(export) => std::borrow::Cow::Owned(export.as_slice()[range].to_vec()),
+        }
+    }
+
+    fn receiver(&self) -> Option<u64> {
+        match self {
+            Self::Unicode(_, receiver) => Some(*receiver),
+            Self::Bytes(_) | Self::Bytearray(_) => None,
+        }
+    }
+}
+
 pub(super) fn string_percent_format_impl(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
     text: &[u8],
-    receiver_bits: u64,
+    receiver: u64,
+    args: u64,
+) -> Option<FormatOutput> {
+    percent_format_impl(py, PercentSource::Unicode(text, receiver), args)
+}
+
+pub(super) use binary::format_receiver as binary_percent_format;
+
+fn percent_format_impl(
+    _py: &PyToken<'_>,
+    source: PercentSource<'_, '_>,
     rhs_bits: u64,
 ) -> Option<FormatOutput> {
+    let kind = source.kind();
     let rhs_obj = obj_from_bits(rhs_bits);
     let tuple = TupleStorage::from_bits(_py, rhs_bits);
     let tuple_len = match &tuple {
         Some(tuple) => tuple.len()?,
         None => 0,
     };
-    let mapping = percent_rhs_allows_unused_non_tuple(_py, rhs_obj).ok()?;
+    let mapping = percent_rhs_allows_unused_non_tuple(_py, rhs_obj, kind).ok()?;
     let mut arguments = PercentArguments {
         source: rhs_bits,
         current: rhs_bits,
@@ -1175,16 +1268,17 @@ pub(super) fn string_percent_format_impl(
         keyed: false,
         mapped_owner: None,
     };
-    let bytes = text;
+    let len = source.bytes().len();
     let mut out = FormatWriter::new(_py);
     let mut literal_start = 0usize;
     let mut idx = 0usize;
-    while idx < bytes.len() {
+    while idx < len {
+        let bytes = source.bytes();
         if bytes[idx] != b'%' {
             idx += 1;
             continue;
         }
-        percent_append(_py, &mut out, &text[literal_start..idx])?;
+        percent_append(_py, &mut out, &bytes[literal_start..idx])?;
         let field_start = idx;
         idx += 1;
         if idx >= bytes.len() {
@@ -1193,8 +1287,9 @@ pub(super) fn string_percent_format_impl(
                 BuiltinExc::ValueError,
                 "incomplete format",
                 "stray %",
-                text,
+                bytes,
                 field_start,
+                kind,
             );
         }
         if bytes[idx] == b'%' {
@@ -1203,7 +1298,7 @@ pub(super) fn string_percent_format_impl(
             literal_start = idx;
             continue;
         }
-        let mut key: Option<&[u8]> = None;
+        let mut key = None;
         if bytes[idx] == b'(' {
             if !arguments.mapping {
                 return percent_requires_mapping(_py, rhs_bits);
@@ -1228,21 +1323,24 @@ pub(super) fn string_percent_format_impl(
                     BuiltinExc::ValueError,
                     "incomplete format key",
                     "stray % or incomplete format key",
-                    text,
+                    bytes,
                     field_start,
+                    kind,
                 );
             }
-            arguments.mapped(_py, &text[key_start..key_end])?;
-            key = Some(&text[key_start..key_end]);
+            let field_key = source.key(key_start..key_end);
+            arguments.mapped(_py, &field_key, kind)?;
+            key = Some(field_key);
             idx = key_end + 1;
         } else if arguments.keyed && percent_modern(_py) {
-            let position = percent_codepoint_index(text, field_start);
+            let position = kind.position(bytes, field_start);
             return raise_exception(
                 _py,
                 BuiltinExc::ValueError,
                 &format!("format requires a parenthesised mapping key at position {position}"),
             );
         }
+        let bytes = source.bytes();
         let mut flags = PercentFormatFlags::default();
         loop {
             if idx >= bytes.len() {
@@ -1251,8 +1349,9 @@ pub(super) fn string_percent_format_impl(
                     BuiltinExc::ValueError,
                     "incomplete format",
                     "stray %",
-                    text,
+                    bytes,
                     field_start,
+                    kind,
                 );
             }
             match bytes[idx] {
@@ -1266,7 +1365,7 @@ pub(super) fn string_percent_format_impl(
             idx += 1;
         }
         let mut width = if idx < bytes.len() && bytes[idx].is_ascii_digit() {
-            percent_parse_usize(_py, bytes, &mut idx, PercentField::Width, field_start)
+            percent_parse_usize(_py, bytes, &mut idx, PercentField::Width, field_start, kind)
         } else {
             None
         };
@@ -1275,7 +1374,7 @@ pub(super) fn string_percent_format_impl(
         }
         if width.is_none() && idx < bytes.len() && bytes[idx] == b'*' {
             idx += 1;
-            percent_star_admitted(_py, &arguments, text, field_start)?;
+            percent_star_admitted(_py, &arguments, bytes, field_start, kind)?;
             let label = arguments.upcoming_label(None);
             let width_arg = arguments.next(_py, false)?;
             let width_val =
@@ -1311,7 +1410,7 @@ pub(super) fn string_percent_format_impl(
             idx += 1;
             if idx < bytes.len() && bytes[idx] == b'*' {
                 idx += 1;
-                percent_star_admitted(_py, &arguments, text, field_start)?;
+                percent_star_admitted(_py, &arguments, bytes, field_start, kind)?;
                 let label = arguments.upcoming_label(None);
                 let prec_arg = arguments.next(_py, false)?;
                 let prec_val =
@@ -1333,8 +1432,15 @@ pub(super) fn string_percent_format_impl(
                 }
             } else {
                 precision = Some(
-                    percent_parse_usize(_py, bytes, &mut idx, PercentField::Precision, field_start)
-                        .unwrap_or(0),
+                    percent_parse_usize(
+                        _py,
+                        bytes,
+                        &mut idx,
+                        PercentField::Precision,
+                        field_start,
+                        kind,
+                    )
+                    .unwrap_or(0),
                 );
             }
         }
@@ -1350,19 +1456,41 @@ pub(super) fn string_percent_format_impl(
                 BuiltinExc::ValueError,
                 "incomplete format",
                 "stray %",
-                text,
+                bytes,
                 field_start,
+                kind,
             );
         }
         let conv_idx = idx;
         let conv = bytes[idx];
-        let (next_idx, codepoint) =
-            wtf8_step(bytes, idx, false).expect("Python format conversion codepoint");
-        idx = next_idx;
-        let label = arguments.upcoming_label(key);
+        let codepoint = match kind {
+            FormatKind::Unicode => {
+                let (next, codepoint) =
+                    wtf8_step(bytes, idx, false).expect("Python format conversion codepoint");
+                idx = next;
+                codepoint
+            }
+            FormatKind::Binary => {
+                idx += 1;
+                u32::from(conv)
+            }
+        };
+        let label = match (kind, key.as_deref()) {
+            (FormatKind::Binary, Some(key)) => PercentArgLabel::BinaryKey(key),
+            (_, key) => arguments.upcoming_label(key),
+        };
         let value_arg = arguments.next(_py, true)?;
         let value_bits = value_arg.bits();
         let rendered = match conv {
+            b'b' | b's' if kind == FormatKind::Binary => {
+                binary::payload(_py, value_bits, width, precision, flags, label)
+            }
+            b'a' | b'r' if kind == FormatKind::Binary => {
+                binary::ascii(_py, value_bits, width, precision, flags)
+            }
+            b'c' if kind == FormatKind::Binary => {
+                binary::character(_py, value_bits, width, flags, label)
+            }
             b's' => percent_format_text(
                 _py,
                 format_obj_str_output(_py, obj_from_bits(value_bits)),
@@ -1391,6 +1519,9 @@ pub(super) fn string_percent_format_impl(
                 percent_format_float(_py, value_bits, width, precision, flags, conv, label)
                     .map(Into::into)
             }
+            _ if kind == FormatKind::Binary => {
+                binary::unsupported(_py, field_start, conv_idx, conv)
+            }
             _ => percent_unsupported_char(_py, bytes, field_start, conv_idx, codepoint)
                 .map(Into::into),
         };
@@ -1398,12 +1529,14 @@ pub(super) fn string_percent_format_impl(
             return None;
         }
         let rendered = rendered?;
-        if let Err(error) = out.append_output(rendered, idx == bytes.len()) {
+        if let Err(error) = out.append_output(rendered, idx == len) {
             return error.raise(_py);
         }
         literal_start = idx;
     }
-    if let Err(error) = out.append_literal(&text[literal_start..], Some(receiver_bits), true) {
+    if let Err(error) =
+        out.append_literal(&source.bytes()[literal_start..], source.receiver(), true)
+    {
         return error.raise(_py);
     }
     let unused = if arguments.tuple.is_some() {
@@ -1412,7 +1545,10 @@ pub(super) fn string_percent_format_impl(
         (!arguments.consumed && !arguments.mapping).then_some((0, 1))
     };
     if let Some((required, got)) = unused {
-        let message = "not all arguments converted during string formatting";
+        let message = match kind {
+            FormatKind::Unicode => "not all arguments converted during string formatting",
+            FormatKind::Binary => "not all arguments converted during bytes formatting",
+        };
         if percent_modern(_py) {
             return raise_exception::<Option<FormatOutput>>(
                 _py,
@@ -1431,9 +1567,10 @@ fn percent_star_admitted(
     arguments: &PercentArguments<'_, '_>,
     text: &[u8],
     field_start: usize,
+    kind: FormatKind,
 ) -> Option<()> {
     if arguments.keyed && percent_modern(py) {
-        let position = percent_codepoint_index(text, field_start);
+        let position = kind.position(text, field_start);
         return raise_exception(
             py,
             BuiltinExc::ValueError,

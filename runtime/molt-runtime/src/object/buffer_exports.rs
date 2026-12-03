@@ -361,27 +361,7 @@ impl<'a, 'py> ScopedBuffer<'a, 'py> {
             unsafe {
                 let kind = crate::object_type_id(pointer);
                 if kind == crate::TYPE_ID_BYTES || kind == crate::TYPE_ID_BYTEARRAY {
-                    let owner = if kind == crate::TYPE_ID_BYTEARRAY {
-                        acquire_owner(py, source).map_err(|_| BufferAccessError::Pending)?
-                    } else {
-                        0
-                    };
-                    let len = crate::bytes_len(pointer);
-                    let mut export = super::memoryview::MoltBufferView {
-                        data: crate::bytes_data(pointer).cast_mut(),
-                        len: len as u64,
-                        backing_capacity: len as u64,
-                        readonly: u32::from(kind == crate::TYPE_ID_BYTES),
-                        owner,
-                        ..Default::default()
-                    };
-                    export.shape[0] = len as isize;
-                    export.strides[0] = 1;
-                    return Ok(Self {
-                        py,
-                        export,
-                        lease: None,
-                    });
+                    return Self::physical_byte_storage(py, pointer);
                 }
             }
         }
@@ -397,21 +377,43 @@ impl<'a, 'py> ScopedBuffer<'a, 'py> {
             unsafe { crate::object_type_id(pointer) },
             crate::TYPE_ID_BYTES
         );
+        unsafe { Self::physical_byte_storage(py, pointer) }
+            .expect("immutable bytes need no counted export")
+    }
+
+    /// Bypass a subclass's public buffer slot for operations on its byte storage.
+    /// Bytearray storage retains a counted export for the duration of the borrow.
+    pub(crate) unsafe fn physical_byte_storage(
+        py: &'a PyToken<'py>,
+        pointer: *mut u8,
+    ) -> Result<Self, BufferAccessError> {
+        let kind = unsafe { crate::object_type_id(pointer) };
+        debug_assert!(matches!(
+            kind,
+            crate::TYPE_ID_BYTES | crate::TYPE_ID_BYTEARRAY
+        ));
+        let owner = if kind == crate::TYPE_ID_BYTEARRAY {
+            let source = crate::MoltObject::from_ptr(pointer).bits();
+            acquire_owner(py, source).map_err(|_| BufferAccessError::Pending)?
+        } else {
+            0
+        };
         let len = unsafe { crate::bytes_len(pointer) };
         let mut export = super::memoryview::MoltBufferView {
             data: unsafe { crate::bytes_data(pointer).cast_mut() },
             len: len as u64,
             backing_capacity: len as u64,
-            readonly: 1,
+            readonly: u32::from(kind == crate::TYPE_ID_BYTES),
+            owner,
             ..Default::default()
         };
         export.shape[0] = len as isize;
         export.strides[0] = 1;
-        Self {
+        Ok(Self {
             py,
             export,
             lease: None,
-        }
+        })
     }
 
     /// Callers of simple have already established a contiguous byte span.
