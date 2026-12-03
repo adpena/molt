@@ -1449,3 +1449,27 @@ description = "Evaluate the middle integer operand only once and in order; skip 
 model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
 checker = "formal/tests/check_python_expr_spec.py"
 next = "Replay the exact chained-comparison subset in compiled native and Wasm; overloaded rich outcomes and error classes are separate checks."
+
+[[fixtures]]
+path = "tests/differential/basic/try_finally_control_flow.py"
+sha256 = "cb0e45797b54d0964b2de6205b3461b0ab3d12bb19162d883abdbc744d9a56b6"
+
+[[fixtures.observations]]
+id = "finally.cleanup-return-replaces-pending-return"
+reference_operation = "control.finally"
+description = "The terminal return from cleanup replaces the pending body return in return_override. The association does not cover the separate syntax warning, raise or loop traces."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_finally_spec.py"
+next = "Verify the returned value on compiled native and Wasm, separately from compile diagnostics."
+
+[[fixtures]]
+path = "tests/differential/basic/exception_chain_in_finally_else.py"
+sha256 = "0e11ba3fd7fa728bd044ff38beafed28435f831633471ee44c99da7bb7c3dfc4"
+
+[[fixtures.observations]]
+id = "finally.implicit-raise-keeps-pending-context-type"
+reference_operation = "control.finally_exception"
+description = "In run(False), the cleanup raise replaces RuntimeError with OSError and exposes the pending RuntimeError as the context type. Identity and cause flags are not directly observed."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_finally_spec.py"
+next = "Verify the same context type on compiled native and Wasm."

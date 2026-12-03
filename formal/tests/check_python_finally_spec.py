@@ -250,6 +250,18 @@ def main() -> None:
         )
         outcomes = read_reply(checker, "control.finally", result, len(inputs))
         compare_rows(checker, "control.finally", inputs, expected, outcomes)
+        script = Path(__file__).resolve()
+        spec = script.parents[1] / "lean/MoltPython/Spec"
+        evidence_sources = [
+            script, script.with_name("conformance_evidence.py"),
+            spec / "Main.lean", spec / "ControlProtocol.lean",
+            spec / "CellStore.lean", spec / "StatementExit.lean",
+        ]
+        # Divergence is model-only; the CPython receipt must omit that row.
+        record_reference_pass(
+            checker, "control.finally", inputs[:count_cpython],
+            expected[:count_cpython], outcomes[:count_cpython], evidence_sources,
+        )
         link_inputs = list(exception_cases())
         request.write_text(json.dumps({
             "version": 1, "operation": "control.finally_exception", "inputs": link_inputs,
@@ -267,14 +279,8 @@ def main() -> None:
         rejected = subprocess.run([checker, request], capture_output=True, timeout=20)
         require_equal(checker, "control.finally_exception", invalid, 2,
                       rejected.returncode, kind="protocol_error")
-        script = Path(__file__).resolve()
-        spec = script.parents[1] / "lean/MoltPython/Spec"
         record_reference_pass(checker, "control.finally_exception", link_inputs,
-                              link_expected, outcomes, [
-                                  script, script.with_name("conformance_evidence.py"),
-                                  spec / "Main.lean", spec / "ControlProtocol.lean",
-                                  spec / "CellStore.lean", spec / "StatementExit.lean",
-                              ])
+                              link_expected, outcomes, evidence_sources)
         activation_cases = list(itertools.product([None, "caller1"], [None, "caller2"], [False, True]))
         activation_inputs = [activation_events(*case) for case in activation_cases]
         request.write_text(json.dumps({
