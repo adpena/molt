@@ -20522,8 +20522,11 @@ def test_prepare_frontend_analysis_uses_path_backed_source_catalog(
 
     assert failure is None
     assert analysis is not None
-    assert analysis.module_sources == {}
-    assert analysis.module_trees == {}
+    assert set(analysis.module_source_catalog.leases) == {"main", "dep"}
+    assert all(
+        lease.path_backed_source
+        for lease in analysis.module_source_catalog.leases.values()
+    )
     assert resolution_cache.source_cache == {}
     assert resolution_cache.ast_cache == {}
     main_lease = analysis.module_source_catalog.lease_for("main", main_path)
