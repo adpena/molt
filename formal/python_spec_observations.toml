@@ -1085,3 +1085,15 @@ model = "formal/lean/MoltPython/Spec/PathProtocol.lean"
 checker = "formal/tests/check_python_open_path_custody.py"
 reference_operation = "stdlib.open_path_custody"
 next = "Verify the runtime adapters and compiled targets; treat descriptor ownership, buffering, text mode and capability denial as distinct obligations."
+
+[[fixtures]]
+path = "tests/differential/basic/file_handle_attrs_basic.py"
+sha256 = "bd696e344d0614f3193aeec9b329d31e6bf8fb6ac48eebcded5a0f7692e4e310"
+
+[[fixtures.observations]]
+id = "io.fd-ownership-after-raw-and-wrapper-failure"
+description = "Raw constructor failure preserves a caller descriptor and retires an opener descriptor. Once a wrapper owns the successfully acquired stream, wrapper failure closes only a descriptor that it owns."
+model = "formal/lean/MoltPython/Spec/PathProtocol.lean"
+checker = "formal/tests/check_python_fd_custody.py"
+reference_operation = "stdlib.fd_custody"
+next = "Run native and Wasm where allowed; directory failure in this witness is POSIX only. Verify actual runtime stat, wrapper admission and capability policy separately."

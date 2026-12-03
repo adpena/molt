@@ -181,4 +181,68 @@ private def openRow (j : Json) : Except String Json := do
 def openOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM openRow
 
+
+/-! Descriptor ownership at the raw-constructor and wrapper boundaries.
+    Directory rejection is the witnessed POSIX raw failure. -/
+
+private inductive DescriptorOrigin where
+  | caller | opener
+  deriving DecidableEq
+
+private inductive DescriptorPhase where
+  | closeSuccess | invalidMode | rawDirectoryError | wrapperEncodingError
+  deriving DecidableEq
+
+private structure DescriptorOutcome where
+  openerCalls : Nat
+  status : String
+  aliveAfter : Bool
+  deriving DecidableEq
+
+private def descriptorCustody (origin : DescriptorOrigin) (closefd : Bool)
+    (phase : DescriptorPhase) : DescriptorOutcome :=
+  if phase == .invalidMode || (origin == .opener && !closefd) then
+    ⟨0, "ValueError", true⟩
+  else
+    let openedHere := origin == .opener
+    let calls := if openedHere then 1 else 0
+    match phase with
+    | .rawDirectoryError => ⟨calls, "IsADirectoryError", !openedHere⟩
+    | .wrapperEncodingError => ⟨calls, "LookupError", !closefd⟩
+    | .closeSuccess => ⟨calls, "ok", !closefd⟩
+    | .invalidMode => ⟨0, "ValueError", true⟩
+
+private theorem rejectedCallerDescriptorIsNotConsumed (closefd : Bool) :
+    (descriptorCustody .caller closefd .rawDirectoryError).aliveAfter = true := by
+  cases closefd <;> rfl
+
+private theorem rejectedOpenerDescriptorIsRetired :
+    descriptorCustody .opener true .rawDirectoryError = ⟨1, "IsADirectoryError", false⟩ := rfl
+
+private theorem borrowedDescriptorSurvivesWrapperFailure :
+    (descriptorCustody .caller false .wrapperEncodingError).aliveAfter = true := rfl
+
+private def descriptorRow (j : Json) : Except String Json := do
+  let minor ← j.getObjValAs? Nat "minor"
+  if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
+  let ctor ← j.getObjValAs? String "constructor"
+  if !["open", "FileIO"].contains ctor then throw "unknown constructor"
+  let origin ← match ← j.getObjValAs? String "origin" with
+    | "caller" => pure DescriptorOrigin.caller
+    | "opener" => pure DescriptorOrigin.opener
+    | _ => throw "unknown descriptor origin"
+  let phase ← match ← j.getObjValAs? String "phase" with
+    | "close" => pure DescriptorPhase.closeSuccess
+    | "invalid-mode" => pure DescriptorPhase.invalidMode
+    | "directory" => pure DescriptorPhase.rawDirectoryError
+    | "encoding" =>
+      if ctor == "open" then pure DescriptorPhase.wrapperEncodingError
+      else throw "FileIO has no text wrapper"
+    | _ => throw "unknown lifecycle phase"
+  let observed := descriptorCustody origin (← j.getObjValAs? Bool "closefd") phase
+  return Json.arr #[toJson observed.openerCalls, toJson observed.status, toJson observed.aliveAfter]
+
+def descriptorOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM descriptorRow
+
 end MoltPython.Spec.PathProtocol

@@ -2101,3 +2101,13 @@ no stream is published. See CPython
 and [`FileIO`](https://github.com/python/cpython/blob/v3.15.2/Modules/_io/fileio.c).
 This check does not model file-descriptor ownership, buffered/text wrappers,
 platform decoding or capability policy.
+
+`stdlib.fd_custody` distinguishes caller descriptors and descriptors returned
+by a custom opener. Raw FileIO rejection of a directory on POSIX keeps a
+caller descriptor but closes an opener descriptor. By contrast, a later
+text-wrapper failure retires a successfully acquired raw stream, closing
+its descriptor only if the stream owns it. Invalid mode or a pathname with
+`closefd=False` does not call the opener. The checker verifies actual
+descriptor liveness and exception classes on disposable files, not just
+the declared `closefd` flag. It does not model filesystem capabilities,
+bad-descriptor races or general buffering.
