@@ -1570,3 +1570,15 @@ description = "Direct slice.indices normalizes default and explicit strides, inc
 model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
 checker = "formal/tests/check_python_slice_indices.py"
 next = "Run the four named indices outputs on native and Wasm; the fixture does not observe index callback ordering or stop-on-error."
+
+[[fixtures]]
+path = "tests/differential/basic/numeric_zero_division_versions.py"
+sha256 = "1ba93507a4ecbca0949ee8ddb3530dd00566429ed154fe0a6cdc6808b1478a67"
+
+[[fixtures.observations]]
+id = "int.modular-power-zero-and-minimum-signed"
+reference_operation = "int.modular_power"
+description = "Ternary exact integer pow rejects zero modulus even for negative or zero exponents and computes the inverse power at the signed 64-bit minimum."
+model = "formal/lean/MoltPython/Spec/ModularPower.lean"
+checker = "formal/tests/check_python_modular_power.py"
+next = "Verify only the five named fixture outputs on native and Wasm. Exponents beyond machine width and signed wide modulus need separate product evidence."

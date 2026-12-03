@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import MoltPython.Spec.MathRemainder
+import MoltPython.Spec.ModularPower
 import MoltPython.Spec.IntDivMod
 import MoltPython.Spec.ExpressionProtocol
 import MoltPython.Spec.RangeProtocol
@@ -224,6 +225,7 @@ private def response (args : Json) : Except String Json := do
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "math.remainder" => args.getObjValAs? (List Json) "inputs" >>= MathRemainder.outputs
+    | "int.modular_power" => args.getObjValAs? (List Json) "inputs" >>= ModularPower.outputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"
       pure (inputs.map fun (a, b) =>
