@@ -2176,3 +2176,15 @@ path after admission. The bounded dictionary unpacking contrast selects storage
 without the extra lookup; it does not change the separate keyword protocol.
 See [PEP 584](https://peps.python.org/pep-0584/) and CPython
 `Objects/dictobject.c` (`dict_update_arg`, `dict_merge`).
+
+
+`builtin.next_protocol` specifies a bounded public `next` call without
+iterator acquisition. Only the type's `__next__` slot participates; neither
+`__iter__` nor instance shadows choose it. A descriptor's exception is handled
+at the same boundary as a callable's exception. With an explicit default,
+both clean exhaustion and a raised `StopIteration` subclass return the exact
+default. Without it a raised exception keeps its identity, arguments and
+payload; clean exhaustion synthesizes `StopIteration`. Other errors and
+a successfully returned `None` are not exhaustion.
+Compare [CPython builtins](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c)
+and Molt's [shared iteration entry](../runtime/molt-runtime/src/object/ops_iter.rs).
