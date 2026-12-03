@@ -207,6 +207,82 @@ def verify_hint(checker, script, sources):
     print(f"{len(rows)} reverse length hint observations matched CPython {sys.version.split()[0]}")
 
 
+def observe_reentrant_item(row):
+    from operator import length_hint
+
+    trace = []
+
+    class Sequence:
+        cursor = None
+
+        def __len__(self):
+            trace.append("len")
+            return row["length"]
+
+        def __getitem__(self, index):
+            trace.append(f"get:{index}")
+            if self.cursor is not None:
+                nested, self.cursor = self.cursor, None
+                if row["action"] == "pull":
+                    for _ in range(row["amount"]):
+                        next(nested)
+                else:
+                    nested.__setstate__(row["amount"])
+            return index
+
+    source = Sequence()
+    cursor = source.cursor = reversed(source)
+    trace.clear()
+    first = next(cursor)
+    packed = cursor.__reduce__()
+    assert packed[0] is reversed and len(packed[1]) == 1
+    if len(packed) == 3:
+        assert packed[1][0] is source
+        recipe = ["reversed", "source", packed[2]]
+    else:
+        assert len(packed) == 2 and type(packed[1][0]) is tuple and not packed[1][0]
+        recipe = ["reversed", "empty-tuple", None]
+    direct = cursor.__length_hint__()
+    try:
+        via_operator = length_hint(cursor, 99)
+    except ValueError:
+        via_operator = "ValueError"
+    rest = [next(cursor, "end") for _ in range(row["length"] + 1)]
+    return [first, recipe, direct, via_operator, rest, trace]
+
+
+def verify_reentrant_item(checker, script, sources):
+    from itertools import product
+
+    op = "builtin.reverse_sequence_reentrant_item"
+    rows = [
+        dict(minor=sys.version_info.minor, length=length, action=action, amount=amount)
+        for length, (action, amount) in product(
+            (3, 4, 7, 10), (("pull", 0), ("pull", 1), ("pull", 2),
+                              ("set", -100), ("set", -1), ("set", 0), ("set", 1),
+                              ("set", 2), ("set", 10), ("set", 100)))
+    ]
+    expected = [observe_reentrant_item(row) for row in rows]
+    with tempfile.TemporaryDirectory(prefix="molt-reverse-reentrant-item-") as folder:
+        request = Path(folder) / "request.json"
+
+        def run(data):
+            request.write_text(json.dumps({"version": 1, "operation": op, "inputs": data}),
+                               encoding="utf-8")
+            return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
+
+        actual = read_reply(checker, op, run(rows), len(rows))
+        compare_rows(checker, op, rows, expected, actual)
+        for key, value in (("length", 0), ("action", "other"), ("amount", 1000)):
+            row = dict(rows[0], **{key: value})
+            require_equal(checker, op, row, 2, run([row]).returncode, kind="protocol_error")
+    record_reference_pass(checker, op, rows, expected, actual, [
+        script, script.with_name("conformance_evidence.py"), sources / "Main.lean",
+        sources / "ReverseSequence.lean",
+    ])
+    print(f"{len(rows)} reentrant reverse item observations matched CPython {sys.version.split()[0]}")
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_reverse_sequence.py /path/to/python_spec")
@@ -244,6 +320,7 @@ def main():
 
     verify_state(checker, script, spec_sources)
     verify_hint(checker, script, spec_sources)
+    verify_reentrant_item(checker, script, spec_sources)
 
 if __name__ == "__main__":
     main()

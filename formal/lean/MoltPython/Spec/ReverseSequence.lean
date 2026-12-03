@@ -9,54 +9,53 @@ inductive Access where
   deriving DecidableEq
 
 structure Cursor where
-  position : Option Nat
+  position : Int
   holdsSource : Bool
   deriving DecidableEq
 
 /-- A fallback reverse cursor is retired by exhaustion or any item error.
     IndexError and StopIteration are consumed; other errors are observable. -/
 def advance (c : Cursor) (access : Access) : Cursor × List String × Json :=
-  match c.position with
-  | none => (⟨none, false⟩, [], Json.str "end")
-  | some i =>
-    let observe := ["get:" ++ toString i]
+  let index := c.position
+  if index < 0 then (⟨-1, false⟩, [], Json.str "end")
+  else
+    let observe := ["get:" ++ toString index]
     match access with
-    | .item =>
-      (⟨if i == 0 then none else some (i - 1), true⟩, observe, toJson i)
-    | .indexError | .stop => (⟨none, false⟩, observe, Json.str "end")
-    | .fail => (⟨none, false⟩, observe, Json.str "RuntimeError")
+    | .item => (⟨index - 1, true⟩, observe, toJson index)
+    | .indexError | .stop => (⟨-1, false⟩, observe, Json.str "end")
+    | .fail => (⟨-1, false⟩, observe, Json.str "RuntimeError")
 
 theorem retired_has_no_callbacks (access : Access) :
-    advance ⟨none, false⟩ access = (⟨none, false⟩, [], Json.str "end") := rfl
+    advance ⟨-1, false⟩ access = (⟨-1, false⟩, [], Json.str "end") := rfl
 
 theorem item_error_retires (n : Nat) :
-    (advance ⟨some n, true⟩ .fail).1 = ⟨none, false⟩ := rfl
+    (advance ⟨(n : Int), true⟩ .fail).1 = ⟨-1, false⟩ := by
+  by_cases h : (n : Int) < 0 <;> simp [advance, h]
 
 /-- Reading the hint does not change the stored index. A shrunken sequence
     reports zero rather than clipping the remaining position. -/
-def hint (c : Cursor) (length : Nat) : Nat :=
-  match c.position with
-  | none => 0
-  | some i => if length < i + 1 then 0 else i + 1
+def hint (c : Cursor) (length : Nat) : Int :=
+  let remaining := c.position + 1
+  if (length : Int) < remaining then 0 else remaining
 
 /-- Before 3.14, reversal consults length while the iterator still holds
     the source. From 3.14, a negative position is already inert. -/
 private def stateActive (minor : Nat) (c : Cursor) : Bool :=
-  if minor < 14 then c.holdsSource else c.position.isSome
+  if minor < 14 then c.holdsSource else decide (c.position ≥ 0)
 
 private def hintEvents (minor : Nat) (c : Cursor) : List String :=
   if stateActive minor c then ["len"] else []
 
 /-- The length callback may advance the iterator. Legacy CPython reads
     the cursor after it runs; newer CPython uses the pre-callback position. -/
-private def hintPosition (minor : Nat) (before after : Cursor) : Cursor :=
+private def callbackPosition (minor : Nat) (before after : Cursor) : Cursor :=
   if minor < 14 then after else before
 
 private theorem legacy_hint_uses_live_cursor :
-    hint (hintPosition 13 ⟨some 2, true⟩ ⟨some 1, true⟩) 3 = 2 := rfl
+    hint (callbackPosition 13 ⟨2, true⟩ ⟨1, true⟩) 3 = 2 := rfl
 
 private theorem modern_hint_uses_saved_cursor :
-    hint (hintPosition 14 ⟨some 2, true⟩ ⟨some 1, true⟩) 3 = 3 := rfl
+    hint (callbackPosition 14 ⟨2, true⟩ ⟨1, true⟩) 3 = 3 := rfl
 
 private def payload (tag : String) (trace : List String) : Json :=
   Json.mkObj [("construct", toJson tag), ("trace", toJson trace)]
@@ -83,7 +82,7 @@ private def observe (row : Json) : Except String Json := do
   | _ => throw "unknown reversed hook"
   if !itemSlot then return payload "TypeError" []
   if sourceLen < 0 then return payload "ValueError" ["len"]
-  let cursor : Cursor := ⟨if sourceLen == 0 then none else some (sourceLen.toNat - 1), true⟩
+  let cursor : Cursor := ⟨sourceLen - 1, true⟩
   let (next, trace, first) := advance cursor access
   let step (result : Json) (events : List String) (c : Cursor) :=
     Json.mkObj [("next", result), ("trace", toJson events), ("hint", toJson (hint c observedLen)),
@@ -107,27 +106,26 @@ private def restoreCursor (minor : Nat) (c : Cursor) (requested : Int)
     | .ok n =>
       let upper : Int := (n : Int) - 1
       let clipped := max (-1) (min requested upper)
-      (⟨if clipped < 0 then none else some clipped.toNat, c.holdsSource⟩,
+      (⟨clipped, c.holdsSource⟩,
         ["len"], "none")
 
 private theorem released_cursor_cannot_restore (minor : Nat) (value : Int)
     (length : Except String Nat) :
-    restoreCursor minor ⟨none, false⟩ value length = (⟨none, false⟩, [], "none") := by
+    restoreCursor minor ⟨-1, false⟩ value length = (⟨-1, false⟩, [], "none") := by
   simp [restoreCursor, stateActive]
 
 private theorem positionless_cursor_cannot_restore_modern (minor : Nat) (held : Bool)
     (h : ¬minor < 14) (value : Int) (length : Except String Nat) :
-    restoreCursor minor ⟨none, held⟩ value length = (⟨none, held⟩, [], "none") := by
+    restoreCursor minor ⟨-1, held⟩ value length = (⟨-1, held⟩, [], "none") := by
   simp [restoreCursor, stateActive, h]
 
 private theorem legacy_held_empty_can_restore :
-    restoreCursor 13 ⟨none, true⟩ 1 (.ok 3) = (⟨some 1, true⟩, ["len"], "none") := rfl
+    restoreCursor 13 ⟨-1, true⟩ 1 (.ok 3) = (⟨1, true⟩, ["len"], "none") := rfl
 
 private def recipe (minor : Nat) (subclass : Bool) (c : Cursor) : Json :=
   let kind := if subclass then "subclass" else "reversed"
   if stateActive minor c then
-    let index : Int := match c.position with | some n => n | none => -1
-    .arr #[toJson kind, toJson "source", toJson index]
+    .arr #[toJson kind, toJson "source", toJson c.position]
   else
     .arr #[toJson kind, toJson "empty-tuple", Json.null]
 
@@ -143,11 +141,11 @@ private def observeState (row : Json) : Except String Json := do
   if ![12, 13, 14, 15].contains minor || ![32, 64].contains width then
     throw "unsupported reverse state coordinate"
   let before : Cursor ← match phase with
-    | "full" => pure ⟨some 2, true⟩
-    | "empty" => pure ⟨none, true⟩
-    | "after-last-item" => pure (advance ⟨some 0, true⟩ .item).1
-    | "after-stop" => pure (advance ⟨none, true⟩ .item).1
-    | "after-fault" => pure (advance ⟨some 0, true⟩ .fail).1
+    | "full" => pure ⟨2, true⟩
+    | "empty" => pure ⟨-1, true⟩
+    | "after-last-item" => pure (advance ⟨0, true⟩ .item).1
+    | "after-stop" => pure (advance ⟨-1, true⟩ .item).1
+    | "after-fault" => pure (advance ⟨0, true⟩ .fail).1
     | _ => throw "unknown reverse state phase"
   let accepted : Except String Int ← match mode with
     | "integer" | "subclass" => pure (.ok index)
@@ -169,6 +167,9 @@ private def observeState (row : Json) : Except String Json := do
 
 def stateOutputs (rows : List Json) : Except String (List Json) := rows.mapM observeState
 
+private def publicHintValue (count : Int) (throughOperator : Bool) : Json :=
+  if throughOperator && count < 0 then toJson "ValueError" else toJson count
+
 private def observeHint (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   let phase ← row.getObjValAs? String "phase"
@@ -177,10 +178,10 @@ private def observeHint (row : Json) : Except String Json := do
   let throughOperator ← row.getObjValAs? Bool "operator"
   if ![12, 13, 14, 15].contains minor then throw "unsupported Python minor"
   let before : Cursor ← match phase with
-    | "full" => pure ⟨some 2, true⟩
-    | "empty" => pure ⟨none, true⟩
-    | "after-last-item" => pure (advance ⟨some 0, true⟩ .item).1
-    | "after-stop" => pure (advance ⟨none, true⟩ .item).1
+    | "full" => pure ⟨2, true⟩
+    | "empty" => pure ⟨-1, true⟩
+    | "after-last-item" => pure (advance ⟨0, true⟩ .item).1
+    | "after-stop" => pure (advance ⟨-1, true⟩ .item).1
     | _ => throw "unknown reverse hint phase"
   let length : Except String Nat ← match result with
     | "normal" => pure (.ok 3)
@@ -199,11 +200,57 @@ private def observeHint (row : Json) : Except String Json := do
       | .ok size =>
         let (after, events, _) :=
           if reenter then advance before .item else (before, [], Json.null)
-        (toJson (hint (hintPosition minor before after) size), ["len"] ++ events, after)
+        (publicHintValue (hint (callbackPosition minor before after) size) throughOperator,
+          ["len"] ++ events, after)
   let (_, afterTrace, afterValue) := advance after .item
   return .arr #[value, toJson trace, afterValue, toJson afterTrace,
     if minor == 12 then Json.null else toJson "($self, /)"]
 
 def hintOutputs (rows : List Json) : Except String (List Json) := rows.mapM observeHint
+
+/-- Write back a successful get only after callback effects. Legacy CPython
+    decrements the live cursor, including a negative retained position. -/
+private def finishItem (minor : Nat) (before after : Cursor) : Cursor :=
+  ⟨(callbackPosition minor before after).position - 1, after.holdsSource⟩
+
+private theorem legacy_reentrant_negative_position :
+    finishItem 13 ⟨3, true⟩ ⟨-1, true⟩ = ⟨-2, true⟩ := rfl
+
+private theorem modern_reentrant_negative_position :
+    finishItem 14 ⟨3, true⟩ ⟨-1, true⟩ = ⟨2, true⟩ := rfl
+
+private def observeReentrantItem (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let length ← row.getObjValAs? Nat "length"
+  let action ← row.getObjValAs? String "action"
+  let amount ← row.getObjValAs? Int "amount"
+  if ![12, 13, 14, 15].contains minor || length < 3 || length > 64 then
+    throw "unsupported reentrant reverse item coordinate"
+  let before : Cursor := ⟨(length : Int) - 1, true⟩
+  let (during, callback) ← match action with
+    | "pull" =>
+      if amount < 0 || amount ≥ (length : Int) then throw "unsupported nested pull count"
+      else pure <| (List.replicate amount.toNat Access.item).foldl (fun (c, trace) access =>
+        let (following, newTrace, _) := advance c access
+        (following, trace ++ newTrace)) (before, [])
+    | "set" =>
+      if amount < -100 || amount > 100 then throw "unsupported nested state"
+      else
+        let (restored, trace, _) := restoreCursor minor before amount (.ok length)
+        pure (restored, trace)
+    | _ => throw "unknown reentrant reverse item action"
+  let after := finishItem minor before during
+  let events := ["get:" ++ toString before.position] ++ callback
+  let observedHint := if stateActive minor after then hint after length else 0
+  let hints := hintEvents minor after ++ hintEvents minor after
+  let (results, trace, _) := (List.replicate (length + 1) Access.item).foldl
+    (fun (items, trace, c) access =>
+      let (following, events, value) := advance c access
+      (items ++ [value], trace ++ events, following)) ([], [], after)
+  return .arr #[toJson before.position, recipe minor false after, toJson observedHint,
+    publicHintValue observedHint true, toJson results, toJson (events ++ hints ++ trace)]
+
+def reentrantItemOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM observeReentrantItem
 
 end MoltPython.Spec.ReverseSequence

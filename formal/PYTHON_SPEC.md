@@ -1876,6 +1876,16 @@ a direct method call reports the original error. Both bypass length after
 the cursor releases its source. The model reuses the same activity gate and
 length hint computation as the ordinary reverse and state observers.
 
+`builtin.reverse_sequence_reentrant_item` observes a successful source item
+callback that performs nested pulls or restores the iterator's state.
+Python 3.12–3.13 decrement the live cursor after the callback. Python
+3.14–3.15 decrement the cursor saved before it. The legacy path can leave
+a retained cursor at position −2 after the callback sets position −1.
+Its direct length hint then returns −1 and the operator raises ValueError.
+This uses one signed cursor for pulls, reduction, restoration, and hints.
+The test covers successful nested callbacks and subsequent exhaustion, not
+retirement of the source inside the successful item callback.
+
 
 ### Find the next unclassified behavior
 
