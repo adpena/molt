@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn statement_import_reads_the_captured_builtins_mapping() {
+    let _guard = crate::test_support::RuntimeTestTransaction::new();
+    crate::with_gil_entry_nopanic!(py, {
+        let builtins_key = crate::NameId::DunderBuiltins.bits(py);
+        let hook_key = crate::NameId::DunderImport.bits(py);
+        let original_hook = MoltObject::from_int(7).bits();
+        let replacement_hook = MoltObject::from_int(43).bits();
+        let updated_hook = MoltObject::from_int(91).bits();
+        let captured = alloc_dict_with_pairs(py, &[hook_key, original_hook]);
+        let replacement = alloc_dict_with_pairs(py, &[hook_key, replacement_hook]);
+        assert!(!captured.is_null() && !replacement.is_null());
+        let captured_bits = MoltObject::from_ptr(captured).bits();
+        let replacement_bits = MoltObject::from_ptr(replacement).bits();
+        let globals = alloc_dict_with_pairs(py, &[builtins_key, captured_bits]);
+        assert!(!globals.is_null());
+        inc_ref_bits(py, captured_bits);
+        crate::builtins::frames::frame_stack_push_owned(
+            py,
+            0,
+            MoltObject::from_ptr(globals).bits(),
+            captured_bits,
+        );
+
+        assert!(unsafe { dict_set_in_place(py, globals, builtins_key, replacement_bits) });
+        assert_eq!(statement_import_hook(py), Ok(Some(original_hook)));
+        assert!(unsafe { dict_set_in_place(py, captured, hook_key, updated_hook) });
+        assert_eq!(statement_import_hook(py), Ok(Some(updated_hook)));
+
+        crate::builtins::frames::frame_stack_pop(py);
+        dec_ref_bits(py, captured_bits);
+        dec_ref_bits(py, replacement_bits);
+    });
+}
+
+#[test]
 fn cached_dotted_leaf_does_not_observe_missing_or_none_parent() {
     let _guard = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
