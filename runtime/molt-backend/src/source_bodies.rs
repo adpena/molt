@@ -22,6 +22,7 @@ use molt_discovery::{
 use molt_ir::call_binding::KeywordNames;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::frame_entry::FrameShape;
+use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::numeric_facts::{INLINE_INT47_HI, INLINE_INT47_LO};
 use molt_ir::tir::op_kinds_generated::{
     ExceptionEdgeKind, kind_defers_source_exception_check, simpleir_runtime_attribute_requirements,
