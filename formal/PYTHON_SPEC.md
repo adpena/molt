@@ -2162,13 +2162,17 @@ Operation links and receipts are review leads, not proof that the fixture's
 whole behavior is modeled or that a native or Wasm binary conforms.
 
 `dict.update_admission` covers the shared source protocol of `dict.update`,
-`dict(source, **keywords)` and `dict |= source`. The first `keys` lookup
-admits the mapping path; the second lookup obtains its callable. Absence
+`dict(source, **keywords)` and `dict |= source`. For a generic mapping,
+the first `keys` lookup admits the mapping path; the second obtains its callable. Absence
 at admission instead selects the sequence-of-pairs path. Once admitted,
 a second lookup error propagates rather than falling back. Key enumeration
 completes before retrieving values. Each successful value or pair may
 mutate the live target before a later failure; keyword overrides happen
 only after source success. A failed constructor does not publish a dictionary.
-This does not apply the double lookup to every map consumer.
+Exact dictionaries bypass admission. An inherited dictionary iterator allows
+a subclass to use storage after the first admission lookup; that lookup can
+still fail or select pairs. Overriding iteration selects the generic mapping
+path after admission. The bounded dictionary unpacking contrast selects storage
+without the extra lookup; it does not change the separate keyword protocol.
 See [PEP 584](https://peps.python.org/pep-0584/) and CPython
 `Objects/dictobject.c` (`dict_update_arg`, `dict_merge`).

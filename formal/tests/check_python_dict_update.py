@@ -50,7 +50,30 @@ def observe(method, shape):
             trace.append("pair-y")
             yield ("y",) if shape == "bad-pairs" else ("y", 3)
 
+    class DictSource(dict):
+        names = Source.names
+        __getitem__ = Source.__getitem__
+
+        @property
+        def keys(self):
+            trace.append("lookup" + str(sum(step.startswith("lookup") for step in trace)))
+            if shape == "subclass-missing":
+                raise AttributeError("missing")
+            if shape == "subclass-error":
+                raise error
+            return self.names
+
+    class DictWithIterator(DictSource):
+        __iter__ = Source.__iter__
+
     source = Source()
+    stored = {("x", 2): 5}
+    if shape == "exact-dict":
+        source = stored
+    elif shape == "subclass-iterator":
+        source = DictWithIterator(stored)
+    elif shape.startswith("subclass-"):
+        source = DictSource(stored)
     target = initial = {"x": 0}
     built = None
     try:
@@ -60,7 +83,7 @@ def observe(method, shape):
             target |= source
             result = target
         else:
-            result = dict(source, z=3)
+            result = {**source} if method == "unpack" else dict(source, z=3)
             built = list(result.items())
     except (RuntimeError, AttributeError, ValueError) as exc:
         outcome = ["raise", type(exc).__name__, "same" if exc is error else str(exc)]
@@ -78,8 +101,10 @@ def main():
     operation = "dict.update_admission"
     shapes = ("success", "keys-yield-fail", "lookup-error", "lookup-missing", "second-error",
               "second-missing", "item-error", "bad-pairs")
-    inputs = [dict(minor=sys.version_info.minor, method=method, source=mode)
-              for method, mode in itertools.product(("update", "ior", "ctor"), shapes)]
+    storage = ("exact-dict", "subclass-storage", "subclass-missing", "subclass-error", "subclass-iterator")
+    cases = list(itertools.product(("update", "ior", "ctor"), shapes + storage))
+    cases.extend(("unpack", mode) for mode in storage)
+    inputs = [dict(minor=sys.version_info.minor, method=method, source=mode) for method, mode in cases]
     expected = [observe(row["method"], row["source"]) for row in inputs]
     expected = json.loads(json.dumps(expected))  # tuple observations use JSON arrays
     with tempfile.TemporaryDirectory(prefix="molt-dict-update-") as folder:
@@ -91,7 +116,7 @@ def main():
 
         actual = read_reply(exe, operation, run(inputs), len(inputs))
         compare_rows(exe, operation, inputs, expected, actual)
-        for invalid in ({"minor": 16}, {"source": "invalid"}, {"method": "invalid"}):
+        for invalid in ({"minor": 16}, {"source": "invalid"}, {"method": "invalid"}, {"method": "unpack"}):
             row = dict(inputs[0], **invalid)
             require_equal(exe, operation, row, 2, run([row]).returncode, kind="protocol_error")
     record_reference_pass(exe, operation, inputs, expected, actual,
