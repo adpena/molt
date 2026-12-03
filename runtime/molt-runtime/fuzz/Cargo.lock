@@ -923,6 +923,7 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",
+ "ryu",
 ]
 
 [[package]]
@@ -992,6 +993,7 @@ dependencies = [
 name = "molt-runtime-itertools"
 version = "0.1.0"
 dependencies = [
+ "molt-codegen-abi",
  "molt-lang-obj-model",
  "molt-runtime-core",
 ]
@@ -1647,6 +1649,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "salsa20"
