@@ -210,41 +210,111 @@ pub(crate) unsafe fn dict_update_set_in_place(
     }
 }
 
+unsafe fn dict_mapping_merge(
+    py: &PyToken<'_>,
+    target_bits: u64,
+    set_fn: DictUpdateSetter,
+    source: u64,
+) -> crate::object::mapping_merge::MergeOutcome {
+    let direct_target = std::ptr::fn_addr_eq(set_fn, dict_update_set_in_place as DictUpdateSetter)
+        .then(|| obj_from_bits(target_bits).as_ptr())
+        .flatten();
+    if direct_target.is_some() && target_bits == source {
+        return crate::object::mapping_merge::MergeOutcome::Complete;
+    }
+    unsafe {
+        crate::object::mapping_merge::apply(
+            py,
+            source,
+            direct_target,
+            |_, _| true,
+            |key, value, hash| {
+                if let Some(target) = direct_target {
+                    crate::object::mapping_merge::insert_dict(py, target, key, value, hash)
+                } else {
+                    set_fn(py, target_bits, key, value)
+                }
+            },
+        )
+    }
+}
+
+/// Mapping-only copy or merge after a successful positional admission. A
+/// missing keys member at this stage is an error, not a new admission decision.
+unsafe fn dict_update_mapping_only(py: &PyToken<'_>, target_bits: u64, source: u64) -> bool {
+    use crate::object::mapping_merge::MergeOutcome;
+    match unsafe { dict_mapping_merge(py, target_bits, dict_update_set_in_place, source) } {
+        MergeOutcome::Complete => true,
+        MergeOutcome::Error => false,
+        MergeOutcome::NotMapping => {
+            if !exception_pending(py) {
+                let Some(ptr) = obj_from_bits(source).as_ptr() else {
+                    return raise_exception(py, BuiltinExc::TypeError, "expected dictionary");
+                };
+                let name = crate::NameId::Keys.bits(py);
+                if name != 0 {
+                    unsafe {
+                        crate::builtins::attributes::raise_attribute_miss(py, ptr, name, "keys")
+                    };
+                }
+            }
+            false
+        }
+    }
+}
+
+/// The binary union slot admits both operands before copying the left. The
+/// right then follows dict_update_arg: an exact dict bypasses the first keys
+/// lookup; a subclass is observed before choosing storage or a pair iterator.
+pub(super) fn dict_union_update_right(py: &PyToken<'_>, target_bits: u64, source: u64) -> bool {
+    if type_of_bits(py, source) == builtin_classes(py).dict {
+        return unsafe { dict_update_apply(py, target_bits, dict_update_set_in_place, source) };
+    }
+    let name = crate::NameId::Keys.bits(py);
+    if name == 0 {
+        return false;
+    }
+    use crate::builtins::attr::AttributeLookup;
+    match crate::lookup_attribute(py, source, name) {
+        AttributeLookup::Found(method) => {
+            dec_ref_bits(py, method);
+            if exception_pending(py) {
+                return false;
+            }
+            unsafe { dict_update_mapping_only(py, target_bits, source) }
+        }
+        AttributeLookup::Error => false,
+        AttributeLookup::Missing => unsafe {
+            dict_update_pairs(py, target_bits, dict_update_set_in_place, source)
+        },
+    }
+}
+
 #[must_use]
 pub(crate) unsafe fn dict_update_apply(
+    py: &PyToken<'_>,
+    target_bits: u64,
+    set_fn: DictUpdateSetter,
+    source: u64,
+) -> bool {
+    use crate::object::mapping_merge::MergeOutcome;
+    match unsafe { dict_mapping_merge(py, target_bits, set_fn, source) } {
+        MergeOutcome::Complete => true,
+        MergeOutcome::Error => false,
+        MergeOutcome::NotMapping => {
+            crate::builtins::attr::clear_attribute_error_if_pending(py);
+            unsafe { dict_update_pairs(py, target_bits, set_fn, source) }
+        }
+    }
+}
+
+unsafe fn dict_update_pairs(
     _py: &PyToken<'_>,
     target_bits: u64,
     set_fn: DictUpdateSetter,
     other_bits: u64,
 ) -> bool {
     unsafe {
-        let direct_target =
-            std::ptr::fn_addr_eq(set_fn, dict_update_set_in_place as DictUpdateSetter)
-                .then(|| obj_from_bits(target_bits).as_ptr())
-                .flatten();
-        if direct_target.is_some() && target_bits == other_bits {
-            return true;
-        }
-        let outcome = crate::object::mapping_merge::apply(
-            _py,
-            other_bits,
-            direct_target,
-            |_, _| true,
-            |key, value, hash| {
-                if let Some(target) = direct_target {
-                    crate::object::mapping_merge::insert_dict(_py, target, key, value, hash)
-                } else {
-                    set_fn(_py, target_bits, key, value)
-                }
-            },
-        );
-        match outcome {
-            crate::object::mapping_merge::MergeOutcome::Complete => return true,
-            crate::object::mapping_merge::MergeOutcome::Error => return false,
-            crate::object::mapping_merge::MergeOutcome::NotMapping => {
-                crate::builtins::attr::clear_attribute_error_if_pending(_py);
-            }
-        }
         let Some(mut iter) = crate::object::iterable::OwnedIterator::new(_py, other_bits) else {
             return false;
         };
@@ -720,15 +790,18 @@ pub(crate) fn copy_dict(_py: &PyToken<'_>, dict_bits: u64) -> u64 {
                 return MoltObject::none().bits();
             }
         };
-        let copied = if direct
-            && dict_len(dict_ptr) >= super::ops::dict_usable_capacity(dict_entries(dict_ptr).len())
-        {
-            super::ops::dict_clone_into_empty(_py, dict_ptr, out_ptr)
+        let copied = if direct {
+            if dict_len(dict_ptr) >= super::ops::dict_usable_capacity(dict_entries(dict_ptr).len())
+            {
+                super::ops::dict_clone_into_empty(_py, dict_ptr, out_ptr)
+            } else {
+                dict_update_apply(_py, result, dict_update_set_in_place, original)
+            }
         } else {
-            dict_update_apply(_py, result, dict_update_set_in_place, original)
+            dict_update_mapping_only(_py, result, original)
         };
         if !copied {
-            dec_ref_bits(_py, result);
+            molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(_py, result));
             return MoltObject::none().bits();
         }
         result

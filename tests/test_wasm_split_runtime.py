@@ -14,6 +14,7 @@ from __future__ import annotations
 from tests.wasm_execution_manifest import (
     EMPTY_WASM_MODULE,
     split_wasm_execution_manifest,
+    split_worker_embedded_manifest,
 )
 
 from collections.abc import Mapping
@@ -22,7 +23,6 @@ from contextlib import AbstractContextManager
 import hashlib
 import json
 import os
-import re
 import shutil
 import signal
 import socket
@@ -1952,12 +1952,6 @@ class TestManifestJson:
         worker = _require_split_artifact(out_dir, "worker.js")
         return worker.read_text(encoding="utf-8")
 
-    @staticmethod
-    def _worker_json_const(worker_js: str, name: str):
-        match = re.search(rf"^\s*const {re.escape(name)} = (.+);$", worker_js, re.M)
-        assert match is not None, f"worker.js missing {name}"
-        return json.loads(match.group(1))
-
     def test_version(self, split_build_a):
         data = self._read_manifest(split_build_a)
         assert data["version"] == WASM_EXECUTION_MANIFEST_VERSION
@@ -2045,11 +2039,20 @@ class TestManifestJson:
         )
 
     def test_runtime_import_abi_matches_worker_maps(self, split_build_a):
-        manifest_abi = self._read_manifest(split_build_a)["abi"]["runtime_imports"]
+        manifest = self._read_manifest(split_build_a)
         worker_js = self._read_worker(split_build_a)
+        embedded = split_worker_embedded_manifest(worker_js)
 
-        assert manifest_abi["export_names"] == self._worker_json_const(
-            worker_js, "runtimeImportExportNames"
+        # The worker's runtime import ABI comes from the same manifest as the
+        # other launchers, not from a second JS export-name authority.
+        assert embedded == manifest
+        assert (
+            "const runtimeImportAbi = deploymentManifest.abi?.runtime_imports;"
+            in worker_js
+        )
+        assert (
+            "createRuntimeLifetime(rtInstance, runtimeImportAbi?.export_names,"
+            in worker_js
         )
 
 

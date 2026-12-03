@@ -190,3 +190,114 @@ fn importlib_cached_empty_namespace_preserves_identity_and_owner() {
         dec_ref_bits(py, name);
     });
 }
+
+#[test]
+fn attached_cached_import_distinguishes_retained_and_visible_sys_modules() {
+    let _guard = crate::test_support::RuntimeTestTransaction::new();
+    let observed = crate::with_gil_entry_nopanic!(py, {
+        use crate::builtins::module_table::{module_dictionary, publish_interpreter_sys_for_test};
+        let none = MoltObject::none().bits();
+        let sys_name = alloc_str_bits(py, "sys").unwrap();
+        let sys = crate::object::builders::alloc_module_obj(py, sys_name);
+        assert!(!sys.is_null());
+        let sys_bits = MoltObject::from_ptr(sys).bits();
+        assert_eq!(publish_interpreter_sys_for_test(py, sys_bits), none);
+        assert_eq!(
+            crate::builtins::modules::interpreter_sys_module(py),
+            Some(sys_bits)
+        );
+        let sys_dict = crate::ptr_from_bits(unsafe { crate::module_dict_bits(sys) });
+        let modules_key = crate::NameId::Modules.bits(py);
+        let retained = crate::ptr_from_bits(module_dictionary(py).unwrap());
+
+        let key = alloc_str_bits(py, "_molt_test_registry_selection").unwrap();
+        assert!(
+            unsafe { dict_get_in_place(py, retained, key) }
+                .unwrap()
+                .is_none()
+        );
+        let original = crate::object::builders::alloc_module_obj(py, key);
+        let shadow = crate::object::builders::alloc_module_obj(py, key);
+        assert!(!original.is_null() && !shadow.is_null());
+        let original = MoltObject::from_ptr(original).bits();
+        let shadow = MoltObject::from_ptr(shadow).bits();
+        let public = alloc_dict_with_pairs(py, &[key, shadow]);
+        assert!(!public.is_null());
+        let public = MoltObject::from_ptr(public).bits();
+
+        let context = py.attached_context();
+        let observe = |builtin| {
+            let bits = unsafe {
+                if builtin {
+                    molt_importlib_import_transaction(
+                        context,
+                        key,
+                        none,
+                        none,
+                        none,
+                        MoltObject::from_int(0).bits(),
+                    )
+                } else {
+                    molt_importlib_import_module(context, key, none)
+                }
+            };
+            let result = if exception_pending(py) {
+                let error =
+                    ExceptionValue::adopt(py, molt_exception_last_pending_attached_body(py));
+                let kind = crate::builtins::exceptions::exception_diagnostic_name(
+                    crate::ptr_from_bits(error.bits()),
+                );
+                clear_exception(py);
+                kind
+            } else {
+                match bits {
+                    bits if bits == original => "original",
+                    bits if bits == shadow => "shadow",
+                    _ => "unexpected-result",
+                }
+                .to_owned()
+            };
+            dec_ref_bits(py, bits);
+            result
+        };
+
+        assert!(unsafe { dict_set_in_place(py, sys_dict, modules_key, public) });
+        assert!(unsafe { dict_set_in_place(py, retained, key, original) });
+        let live_shadow = (observe(true), observe(false));
+        assert!(unsafe { dict_set_in_place(py, retained, key, none) });
+        let blocked_shadow = (observe(true), observe(false));
+
+        assert!(unsafe { dict_set_in_place(py, retained, key, original) });
+        assert!(unsafe { dict_del_in_place(py, sys_dict, modules_key) }.unwrap());
+        let deleted_after_builtin = observe(true);
+        let remained_deleted = unsafe { dict_get_in_place(py, sys_dict, modules_key) }
+            .unwrap()
+            .is_none();
+        let deleted_after_importlib = observe(false);
+        let still_deleted = unsafe { dict_get_in_place(py, sys_dict, modules_key) }
+            .unwrap()
+            .is_none();
+        assert!(unsafe { dict_del_in_place(py, retained, key) }.unwrap());
+        for bits in [public, shadow, original, key, sys_bits, sys_name] {
+            dec_ref_bits(py, bits);
+        }
+        (
+            live_shadow,
+            blocked_shadow,
+            (deleted_after_builtin, remained_deleted),
+            (deleted_after_importlib, still_deleted),
+        )
+    });
+    // CPython 3.12.16, 3.13.18, 3.14.10 and 3.15.2. Assert after cleanup, and
+    // report every coordinate even if one imported result differs.
+    assert_eq!(
+        observed,
+        (
+            ("original".to_owned(), "shadow".to_owned()),
+            ("shadow".to_owned(), "shadow".to_owned()),
+            ("original".to_owned(), true),
+            ("AttributeError".to_owned(), true),
+        ),
+        "retained-live/public-shadow, retained-None/public-shadow, builtin with deleted attribute, importlib with deleted attribute",
+    );
+}
