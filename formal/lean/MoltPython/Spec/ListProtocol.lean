@@ -151,16 +151,19 @@ private def clearCheckpoint (when : String) (events : List Json)
     (visible : List String) (slot : Bool) : Json :=
   .arr #[toJson when, toJson events, toJson visible, clearSlot slot]
 
+private def publishClearedReceiver (occupied : Bool) : Except String (List String) := do
+  let (loc, heap) := ListStore.alloc [] (if occupied then [.ref 1] else [])
+  let some cleared := heap.clear loc | throw "missing receiver"
+  let some elements := cleared.read loc | throw "missing destination"
+  return elements.map fun _ => "prior"
+
 private def clearPublicationProbe (row : Json) : Except String Json := do
   let slot ← row.getObjValAs? Bool "subclass"
   let held ← row.getObjValAs? Bool "held"
   let append ← row.getObjValAs? Bool "append"
   let occupied ← row.getObjValAs? Bool "occupied"
   if held && !occupied then throw "no victim to hold"
-  let (loc, heap) := ListStore.alloc [] (if occupied then [.ref 1] else [])
-  let some cleared := heap.clear loc | throw "missing receiver"
-  let some elements := cleared.read loc | throw "missing destination"
-  let visible := elements.map fun _ => "prior"
+  let visible ← publishClearedReceiver occupied
   let (observed, final) := ListSliceOwnership.releaseLastOwner visible append
   let callback := Json.arr #[toJson observed.length, clearSlot slot]
   let atClear := if occupied && !held then [callback] else []
@@ -204,6 +207,20 @@ private theorem extend_keeps_committed_prefix_on_error (index : Nat)
     extendPulls ["error"] index visible events =
       extendFinish (events.push (extendEvent "next" visible)) "same-error" visible := rfl
 
+private def validExtendPlan (entry hint : String) (pulls : List String) : Bool :=
+  ["plain", "error"].contains entry &&
+    ["plain", "clear", "error", "type-error"].contains hint &&
+    pulls.all (fun action => ["yield", "clear", "stop", "error"].contains action)
+
+private def extendProtocol (entry hint : String) (pulls : List String)
+    (visible : List Nat) (prior : Array Json) : Json :=
+  let events := prior.push (extendEvent "iter" visible)
+  if entry == "error" then extendFinish events "same-error" visible
+  else
+    let events := events.push (extendEvent "hint" visible)
+    if hint == "error" then extendFinish events "same-error" visible
+    else extendPulls pulls 0 (if hint == "clear" then [] else visible) events
+
 /-- Generic list.extend observes the source hint after acquiring the iterator
 and publishes each append before the next pull. Allocation is not modeled. -/
 def listExtendOutputs (rows : List Json) : Except String (List Json) :=
@@ -211,15 +228,42 @@ def listExtendOutputs (rows : List Json) : Except String (List Json) :=
     let entry ← row.getObjValAs? String "entry"
     let hint ← row.getObjValAs? String "hint"
     let pulls ← row.getObjValAs? (List String) "pulls"
-    if !["plain", "error"].contains entry ||
-        !["plain", "clear", "error", "type-error"].contains hint ||
-        !pulls.all (fun action => ["yield", "clear", "stop", "error"].contains action) then
-      throw "unmodeled list extension protocol"
-    let visible := [90]
-    let events := #[extendEvent "iter" visible]
-    if entry == "error" then return extendFinish events "same-error" visible
-    let events := events.push (extendEvent "hint" visible)
-    if hint == "error" then return extendFinish events "same-error" visible
-    extendPulls pulls 0 (if hint == "clear" then [] else visible) events |> pure
+    unless validExtendPlan entry hint pulls do throw "unmodeled list extension protocol"
+    return extendProtocol entry hint pulls [90] #[]
+
+private def finishReinitialization (argument entry hint : String) (pulls : List String)
+    (visible : List Nat) (events : Array Json) : Json :=
+  match argument with
+  | "omitted" => extendFinish events "none" visible
+  | "none" => extendFinish events "type-error" visible
+  | "self" => extendFinish events "none" (visible ++ visible)
+  | _ => extendProtocol entry hint pulls visible events
+
+private theorem reinitializing_from_self_uses_published_storage (entry hint : String)
+    (pulls : List String) (visible : List Nat) (events : Array Json) :
+    finishReinitialization "self" entry hint pulls visible events =
+      extendFinish events "none" (visible ++ visible) := rfl
+
+/-- Bound list.__init__ empties the receiver before retiring the old item and
+only then consumes the argument. Rejected arity never enters that operation. -/
+def listReinitializeOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let argument ← row.getObjValAs? String "argument"
+    let retire ← row.getObjValAs? String "retire"
+    let entry ← row.getObjValAs? String "entry"
+    let hint ← row.getObjValAs? String "hint"
+    let pulls ← row.getObjValAs? (List String) "pulls"
+    unless ["bad-arity", "omitted", "none", "self", "generic"].contains argument &&
+        ["empty", "watch", "append"].contains retire && validExtendPlan entry hint pulls &&
+        (argument == "generic" || (entry == "plain" && hint == "plain" && pulls.isEmpty)) do
+      throw "unmodeled list reinitialization protocol"
+    let occupied := retire != "empty"
+    if argument == "bad-arity" then
+      return extendFinish #[] "type-error" (if occupied then [90] else [])
+    let published ← publishClearedReceiver occupied
+    let (observed, final) := ListSliceOwnership.releaseLastOwner published (retire == "append")
+    let labels := fun labels : List String => labels.map fun s => if s == "callback" then 91 else 90
+    let events := if occupied then #[extendEvent "drop" (labels observed)] else #[]
+    return finishReinitialization argument entry hint pulls (labels final) events
 
 end MoltPython.Spec

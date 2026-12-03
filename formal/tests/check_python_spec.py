@@ -39,6 +39,7 @@ def main() -> None:
                          "check_python_list_slice_heap.py",
                          "check_python_list_clear_publication.py",
                          "check_python_list_extend_protocol.py",
+                         "check_python_list_reinitialize.py",
                          "check_python_call_spec.py", "check_python_keyword_spec.py",
                          "check_python_positional_spec.py", "check_python_mixed_spec.py",
                          "check_python_exit_spec.py", "check_python_comprehension_spec.py",

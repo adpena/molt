@@ -2451,3 +2451,24 @@ checks exact callback counts, preserves the original raised object, and
 distinguishes the warm builtin control that bypasses the public mapping.
 This is not a model of initialization, multithreaded races, or arbitrary
 Python mappings, and does not advertise new Molt support.
+
+### Reinitializing an existing list
+
+`list.reinitialize` distinguishes argument admission from destructive
+reinitialization. Rejected arity leaves the old contents untouched. An admitted
+call empties the receiver before retiring the old storage. A retiring item's
+finalizer sees that empty receiver and may append to it. Omission ends the
+operation at that point, but explicit `None` then fails iterable admission.
+When the argument is the same list, extension reads the new contents, not the
+retired storage. A distinct iterable uses the shared extension protocol:
+iterator acquisition, length hint, and then one committed append per successful
+pull. A later error preserves prior mutations and the original exception.
+
+The model checks sequential operations on exact lists, one finalizer, and a
+bounded iterable script; it excludes arbitrary argument binding, allocation
+failure, subclass slot dispatch and concurrent mutation. The oracle calls
+`list.__init__` directly on a preexisting list. CPython authority:
+[`Objects/listobject.c`, `list___init___impl`, `list_clear` and `_list_extend`](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c).
+The existing ordinary replacement and partial-extension cases in
+`container_methods.py` do not check this entire callback protocol. No Molt
+product parity is implied.
