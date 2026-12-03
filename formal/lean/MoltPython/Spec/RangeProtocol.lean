@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.SliceGeometry
 
 namespace MoltPython.Spec.RangeProtocol
 
@@ -62,14 +63,6 @@ private def observe (row : Json) : Except String Json := do
 def outputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM observe
 
-private def clampBound (n low high x : Int) : Int :=
-  max low (min high (if x < 0 then x+n else x))
-
-private theorem clamp_stays_in_window {n low high x : Int} (bounds : low ≤ high) :
-    low ≤ clampBound n low high x ∧ clampBound n low high x ≤ high := by
-  simp only [clampBound]
-  omega
-
 private inductive Field where
   | omitted
   | exact (value : Int)
@@ -100,41 +93,68 @@ private def indexFailure (events : List String) (kind : String) : Json :=
   Json.arr #[toJson events, .arr #[toJson "raise", toJson kind,
     toJson (kind == "LookupError"), toJson true]]
 
+/-- Both range slicing and direct indices convert step before endpoints.
+    The sink decides when to obtain length and how to use the normalized fields. -/
+private def decodeSliceFields (start stop step : Field) :
+    List String × Except String SliceGeometry.Slice :=
+  let (stepEvents, rawStep) := readField "step" step
+  match rawStep with
+  | .error kind => (stepEvents, .error kind)
+  | .ok decoded =>
+    let stride := decoded.getD 1
+    if stride == 0 then (stepEvents, .error "ValueError") else
+      let (startEvents, rawStart) := readField "start" start
+      let seen := stepEvents ++ startEvents
+      match rawStart with
+      | .error kind => (seen, .error kind)
+      | .ok first =>
+        let (stopEvents, rawStop) := readField "stop" stop
+        (seen ++ stopEvents, rawStop.map fun last => ⟨first, last, stride⟩)
+
+private theorem zero_step_never_observes_bounds (start stop : Field) :
+    decodeSliceFields start stop (.index 0) = (["step"], .error "ValueError") := rfl
+
 private def observeSlice (row : Json) : Except String Json := do
   let values ← row.getObjValAs? (List Int) "range"
   let [start, stop, step] := values | throw "expected three range parameters"
   if step == 0 then throw "range step must be nonzero"
   let fields ← row.getObjValAs? (List Json) "fields" >>= List.mapM decodeField
   let [startField, stopField, stepField] := fields | throw "expected three slice fields"
-  let (events, decodedStep) := readField "step" stepField
-  let stride ← match decodedStep with
-    | .ok value => pure value
-    | .error kind => return indexFailure events kind
-  let stride := stride.getD 1
-  if stride == 0 then return indexFailure events "ValueError"
-  let n := length start stop step
-  let low := if stride < 0 then -1 else 0
-  let high := if stride < 0 then n-1 else n
-  let (startEvents, decodedStart) := readField "start" startField
-  let events := events ++ startEvents
-  match decodedStart with
+  let (events, decoded) := decodeSliceFields startField stopField stepField
+  match decoded with
   | .error kind => return indexFailure events kind
-  | .ok fromBound =>
-    let (stopEvents, decodedStop) := readField "stop" stopField
-    let events := events ++ stopEvents
-    match decodedStop with
-    | .error kind => return indexFailure events kind
-    | .ok toBound =>
-      let first := fromBound.map (clampBound n low high) |>.getD (if stride < 0 then high else low)
-      let last := toBound.map (clampBound n low high) |>.getD (if stride < 0 then low else high)
-      let a := start + first*step
-      let b := start + last*step
-      let c := step*stride
-      return .arr #[toJson events, .arr #[toJson "return", toJson [a,b,c],
-        toJson (leadingValues a c (length a b c)), toJson true]]
+  | .ok bounds =>
+    let normalized := SliceGeometry.normalize (length start stop step).toNat bounds
+    let a := start + normalized.start*step
+    let b := start + normalized.stop*step
+    let c := step*normalized.step
+    return .arr #[toJson events, .arr #[toJson "return", toJson [a,b,c],
+      toJson (leadingValues a c (length a b c)), toJson true]]
 
 def sliceOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM observeSlice
+
+private def observeIndices (row : Json) : Except String Json := do
+  let lengthField ← row.getObjVal? "length" >>= decodeField
+  let fields ← row.getObjValAs? (List Json) "fields" >>= List.mapM decodeField
+  let [startField, stopField, stepField] := fields | throw "expected three slice fields"
+  let (lengthEvents, lengthResult) := readField "length" lengthField
+  let n ← match lengthResult with
+    | .ok (some value) => pure value
+    | .ok none => return indexFailure lengthEvents "TypeError"
+    | .error kind => return indexFailure lengthEvents kind
+  if n < 0 then return indexFailure lengthEvents "ValueError"
+  let (fieldEvents, decoded) := decodeSliceFields startField stopField stepField
+  let events := lengthEvents ++ fieldEvents
+  match decoded with
+  | .error kind => return indexFailure events kind
+  | .ok bounds =>
+    let normalized := SliceGeometry.normalize n.toNat bounds
+    return .arr #[toJson events, .arr #[toJson "return",
+      toJson [normalized.start, normalized.stop, normalized.step], toJson true]]
+
+def indicesOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM observeIndices
 
 def normalizeScalarIndex (n index : Int) : Int :=
   if index < 0 then index + n else index

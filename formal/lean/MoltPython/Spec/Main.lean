@@ -111,6 +111,7 @@ private def response (args : Json) : Except String Json := do
     | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs
     | "builtin.range" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.outputs
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
+    | "builtin.slice_indices" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.indicesOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs
     | "builtin.bytes_membership" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.membershipOutputs
     | "builtin.bytes_construction" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.constructionOutputs

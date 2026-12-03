@@ -36,6 +36,7 @@ def main():
         script, script.with_name("range_slice_reference.py"),
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
         spec_sources / "RangeProtocol.lean",
+        spec_sources / "SliceGeometry.lean",
     ])
     print(f"{len(rows)} range slice traces matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")

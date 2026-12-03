@@ -1558,3 +1558,15 @@ description = "An explicit built-in clear on a list subclass exposes length zero
 model = "formal/lean/MoltPython/Spec/ListProtocol.lean"
 checker = "formal/tests/check_python_list_clear_publication.py"
 next = "Verify the same subclass slot and reentrant append in compiled native and Wasm."
+
+[[fixtures]]
+path = "tests/differential/basic/slice_indices.py"
+sha256 = "ac89c7d4697dd7cdd32ef6f6ce1e958df33a2baf0b73c745bc16ccd12b094364"
+
+[[fixtures.observations]]
+id = "slice.indices-exact-geometry"
+reference_operation = "builtin.slice_indices"
+description = "Direct slice.indices normalizes default and explicit strides, including a reverse bound beyond machine width."
+model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
+checker = "formal/tests/check_python_slice_indices.py"
+next = "Run the four named indices outputs on native and Wasm; the fixture does not observe index callback ordering or stop-on-error."
