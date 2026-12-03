@@ -435,9 +435,10 @@ and [`_json` accelerator](https://github.com/python/cpython/blob/v3.12.15/Module
 Tuple equality/value comparisons, rich-comparison truth conversion and pending
 exceptions retain their shared owners. Each selected key is converted and its
 value is encoded before visiting the next key, preserving default-callback and
-error precedence. Skipped keys emit no separators; a nonempty dictionary whose
-keys are all skipped preserves CPython's opening/closing indentation, while an
-empty dictionary remains `{}`. Nonempty sorted input adds one private list,
+error precedence. Skipped keys emit no separators. When every key is skipped,
+an indented dictionary retains the opening and closing newlines on the 3.12
+target. Targets 3.13 through 3.15 emit `{}`. An empty dictionary emits `{}`
+on every target. [CPython formatting fix](https://github.com/python/cpython/issues/131884). Nonempty sorted input adds one private list,
 one item tuple per entry and a retained sorted snapshot; its temporary list
 backing retires once that snapshot owns the tuples. The unsorted path keeps
 its flat snapshot. The previous vector of all converted keys/values is removed.

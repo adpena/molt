@@ -669,8 +669,8 @@ mod dict_order_tests {
     }
 
     #[test]
-    fn skipped_items_preserve_original_nonempty_indentation_in_both_orders() {
-        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    fn all_skipped_indentation_follows_target_python_in_both_orders() {
+        let transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
             let zero = MoltObject::from_int(0).bits();
             let one = MoltObject::from_int(1).bits();
@@ -688,37 +688,40 @@ mod dict_order_tests {
             let item = MoltObject::from_ptr(alloc_string(py, b", ")).bits();
             let key = MoltObject::from_ptr(alloc_string(py, b": ")).bits();
             let dashes = MoltObject::from_ptr(alloc_string(py, b"--")).bits();
-            // CPython3.12.15's actual dict-item encoder distinguishes empty
-            // input from nonempty input whose keys were all skipped.
-            for sort in [false, true] {
-                for (indent, expected_skipped) in [
-                    (MoltObject::none().bits(), "{}"),
-                    (zero, "{\n\n}"),
-                    (two, "{\n  \n}"),
-                    (dashes, "{\n--\n}"),
-                ] {
-                    for (dict, expected) in [(skipped, expected_skipped), (empty, "{}")] {
-                        let result = molt_json_dumps_ex_attached_body(
-                            py,
-                            dict,
-                            MoltObject::from_bool(true).bits(),
-                            MoltObject::from_bool(true).bits(),
-                            MoltObject::from_bool(true).bits(),
-                            MoltObject::from_bool(true).bits(),
-                            MoltObject::from_bool(sort).bits(),
-                            indent,
-                            item,
-                            key,
-                            MoltObject::none().bits(),
-                        );
-                        assert!(!exception_pending(py));
-                        assert_eq!(
-                            string_obj_to_owned(obj_from_bits(result)).as_deref(),
-                            Some(expected)
-                        );
-                        dec_ref_bits(py, result);
+            for minor in [12, 13, 14, 15] {
+                transaction.with_target_python_minor(py, minor, || {
+                    for sort in [false, true] {
+                        for (indent, legacy_text) in [
+                            (MoltObject::none().bits(), "{}"),
+                            (zero, "{\n\n}"),
+                            (two, "{\n  \n}"),
+                            (dashes, "{\n--\n}"),
+                        ] {
+                            let expected_skipped = if minor == 12 { legacy_text } else { "{}" };
+                            for (dict, expected) in [(skipped, expected_skipped), (empty, "{}")] {
+                                let result = molt_json_dumps_ex_attached_body(
+                                    py,
+                                    dict,
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(true).bits(),
+                                    MoltObject::from_bool(sort).bits(),
+                                    indent,
+                                    item,
+                                    key,
+                                    MoltObject::none().bits(),
+                                );
+                                assert!(!exception_pending(py));
+                                assert_eq!(
+                                    string_obj_to_owned(obj_from_bits(result)).as_deref(),
+                                    Some(expected)
+                                );
+                                dec_ref_bits(py, result);
+                            }
+                        }
                     }
-                }
+                });
             }
             let result = molt_json_dumps_ex_attached_body(
                 py,

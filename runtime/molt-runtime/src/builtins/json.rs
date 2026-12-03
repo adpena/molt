@@ -1586,9 +1586,11 @@ fn object_to_json_with_options(
             }
             if emitted {
                 json_write_indent(out, options.indent_text.as_deref(), depth);
-            } else if !order.is_empty() && options.indent_text.is_some() {
-                // A nonempty dictionary still opens/closes its indentation
-                // when every original key was skipped. Empty dicts stay {}.
+            } else if !order.is_empty()
+                && options.indent_text.is_some()
+                && !crate::object::ops_sys::runtime_target_at_least(_py, 3, 13)
+            {
+                // CPython 3.12 opens and closes the indentation even when it skips every key.
                 json_write_indent(out, options.indent_text.as_deref(), depth + 1);
                 json_write_indent(out, options.indent_text.as_deref(), depth);
             }
