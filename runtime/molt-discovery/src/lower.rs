@@ -1328,7 +1328,11 @@ mod stringized_annotation_tests {
 
     #[test]
     fn typed_annotation_projection_keeps_normalized_text_and_declines_other_spellings() {
-        let source = "from __future__ import annotations as flag\n                      value: list [ Missing ] = 1\n                      fallback: Literal[\"\"\"original\"\"\"]\n";
+        let source = concat!(
+            "from __future__ import annotations as flag\n",
+            "value: list [ Missing ] = 1\n",
+            "fallback: Literal[\"\"\"original\"\"\"]\n",
+        );
         for target in TargetMinor::ALL {
             let parsed = crate::parse_module(source, target).unwrap();
             let tree = lower_module(parsed.parsed.syntax(), source, parsed.target);
