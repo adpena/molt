@@ -427,6 +427,7 @@ def test_installed_stdlib_summary_binds_source_package_and_target(
     from molt.compiler_analysis.python_source_keys import _PythonAstDigestAdmission
     from molt.target_python import (
         _DEFAULT_TARGET_PYTHON_VERSION,
+        _SUPPORTED_TARGET_PYTHON_VERSIONS,
         _parse_source_for_target,
     )
 
@@ -452,7 +453,19 @@ def test_installed_stdlib_summary_binds_source_package_and_target(
         "__all__ = ['\\ud83d\\ude00', '\\U0001f600']\n",
         "utf-8",
     )
-    contents = encode_stdlib_source_summaries(stdlib)
+    target = _DEFAULT_TARGET_PYTHON_VERSION
+    other_target = next(
+        version for version in _SUPPORTED_TARGET_PYTHON_VERSIONS if version != target
+    )
+    other_stdlib = installation.parent / "other-stdlib"
+    other_module = other_stdlib / module.relative_to(stdlib)
+    other_module.parent.mkdir(parents=True)
+    with pytest.raises(ValueError, match="stdlib summary root has no Python sources"):
+        encode_stdlib_source_summaries({target: stdlib, other_target: other_stdlib})
+    other_module.write_text("value = 'from the other release'\n", encoding="utf-8")
+    contents = encode_stdlib_source_summaries(
+        {target: stdlib, other_target: other_stdlib}
+    )
     record = stage_stdlib_source_summaries_fixture(installation.parent, contents)
     metadata = installation / distribution.MANIFEST_NAME
     manifest = json.loads(metadata.read_text("utf-8"))
@@ -462,7 +475,6 @@ def test_installed_stdlib_summary_binds_source_package_and_target(
     assert compiler is not None
     syntax = InstalledStdlibSourceSummaries(compiler)
     snapshot = PythonSourceSnapshot.capture(module)
-    target = _DEFAULT_TARGET_PYTHON_VERSION
     tree = _parse_source_for_target(snapshot.content, target_python=target)
     admission = _PythonAstDigestAdmission(tree)
 
@@ -470,6 +482,16 @@ def test_installed_stdlib_summary_binds_source_package_and_target(
     assert identity is not None
     assert identity == import_graph_record._source_line_identity(snapshot, target)
     assert syntax.line_identity(snapshot, package="unrelated", target=target) is None
+    other_snapshot = PythonSourceSnapshot.capture(other_module)
+    assert syntax.line_identity(other_snapshot, package="parent", target=target) is None
+    assert syntax.line_identity(snapshot, package="parent", target=other_target) is None
+    other_identity = syntax.line_identity(
+        other_snapshot, package="parent", target=other_target
+    )
+    assert other_identity is not None
+    assert other_identity == import_graph_record._source_line_identity(
+        other_snapshot, other_target
+    )
     with monkeypatch.context() as parser_change:
         parser_change.setattr(sys, "version", sys.version + " (different parser)")
         assert syntax.line_identity(snapshot, package="parent", target=target) is None

@@ -7,6 +7,7 @@ producer's syntax facts (HF-938 Q1); the archive never stores them.
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 import io
@@ -114,8 +115,10 @@ def _write_initializers(
 
 
 @_source_tree_fingerprint_transaction()
-def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
-    """Produce an archive using the exact source scan record protocol."""
+def encode_stdlib_source_summaries(
+    source_roots: Mapping[TargetPythonVersion, Path],
+) -> bytes:
+    """Produce source scan records for each target's selected library root."""
     from molt.cli.module_resolution import _module_name_from_relative_parts
     from molt.cli.python_import_resolution import python_package_child_names
     from molt.cli.python_import_topology import PythonImportTopology
@@ -124,28 +127,41 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
     line_identities: dict[PythonAstLineIdentity, int] = {}
     archive_bytes = io.BytesIO()
     topology = PythonImportTopology()
-    paths = sorted(stdlib_root.rglob("*.py"))
-    captures = {path: PythonSourceSnapshot.capture(path) for path in paths}
-    syntax_facts = default_syntax_facts_table()
-    # One wave per target minor describes the whole standard library.
-    packages = {
-        path: ".".join(path.relative_to(stdlib_root).parts[:-1]) for path in paths
-    }
+    if not source_roots or not source_roots.keys() <= set(
+        _SUPPORTED_TARGET_PYTHON_VERSIONS
+    ):
+        raise ValueError("stdlib summary roots must name supported CPython targets")
+    targets_by_root: dict[Path, list[TargetPythonVersion]] = {}
     for target in _SUPPORTED_TARGET_PYTHON_VERSIONS:
-        for path, captured in captures.items():
+        if target in source_roots:
+            targets_by_root.setdefault(source_roots[target], []).append(target)
+    inputs: list[
+        tuple[PythonSourceSnapshot, tuple[str, ...], list[TargetPythonVersion]]
+    ] = []
+    for root, targets in targets_by_root.items():
+        paths = sorted(root.rglob("*.py"))
+        if not paths:
+            raise ValueError(f"stdlib summary root has no Python sources: {root}")
+        inputs.extend(
+            (PythonSourceSnapshot.capture(path), path.relative_to(root).parts, targets)
+            for path in paths
+        )
+    syntax_facts = default_syntax_facts_table()
+    for captured, relative, targets in inputs:
+        package = ".".join(relative[:-1])
+        for target in targets:
             syntax_facts.expect(
                 captured.text,
                 target,
                 captured.path,
                 utf8_file=captured.utf8_file,
-                package=packages[path],
+                package=package,
             )
     syntax_facts.flush()
     with ZipFile(archive_bytes, "w") as archive:
-        for path in paths:
-            captured = captures[path]
-            relative = path.relative_to(stdlib_root).parts
-            package = packages[path]
+        for captured, relative, targets in inputs:
+            path = captured.path
+            package = ".".join(relative[:-1])
             module = _module_name_from_relative_parts(relative, fallback_parent="")
             is_package = path.name == "__init__.py"
             children = (
@@ -159,7 +175,7 @@ def encode_stdlib_source_summaries(stdlib_root: Path) -> bytes:
                 if is_package
                 else ()
             )
-            for target in _SUPPORTED_TARGET_PYTHON_VERSIONS:
+            for target in targets:
                 premise = PythonNamespacePremise(children, 0, 0, (), ()).scan_view(
                     syntax_facts.universe(
                         captured.text,
