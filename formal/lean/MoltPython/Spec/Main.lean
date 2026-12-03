@@ -78,6 +78,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.parallel_map_reentrant" => args.getObjValAs? (List Json) "inputs" >>= parallelMapReentrantOutputs
     | "builtin.next_protocol" => args.getObjValAs? (List Json) "inputs" >>= NextProtocol.outputs
     | "builtin.filter_protocol" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.outputs
+    | "builtin.filter_reduction" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.reductionOutputs
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs
     | "builtin.int_conversion" => args.getObjValAs? (List Json) "inputs" >>= IntConversion.outputs
     | "builtin.enumerate_protocol" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.outputs

@@ -2217,4 +2217,14 @@ result is truth-tested, but the original item is returned. Returned
 original error, and a failed predicate or truth conversion consumes
 the current item without latching the filter. The model shares
 `NextProtocol.observe` for original errors and explicit defaults. It
-does not model pickling, subtype admission, or allocation behavior.
+does not model subtype admission or allocation behavior.
+
+`builtin.filter_reduction` observes the exact-type recipe from
+`filter.__reduce__`: the filter constructor, original predicate, and the
+same acquired iterator. Reduction itself performs no pulls or truth
+checks. Replaying the recipe acquires that iterator again; when it
+returns itself, both filters consume one cursor. The comparison
+alternates between the two filters after ordinary results and callback
+exceptions. It also checks versioned descriptor text signatures. This
+is the reduction protocol, not a claim about the complete pickle format
+or compiled runtime parity.

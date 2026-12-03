@@ -93,5 +93,44 @@ private def run (row : Json) : Except String Json := do
   let observed := if acquire == "ok" then attempts mode defaults (trials, 0) else []
   return Json.arr #[toJson [["iter"]], error, toJson observed]
 
+/-- Exact-type reduction returns a recipe that borrows the same cursor.
+    Advancing the reconstructed filter therefore feeds back into the original. -/
+private def observedAliases (mode : Predicate) :
+    List (Bool × Bool) → Cursor → List Json
+  | [], _ => []
+  | (restored, default) :: later, (trials, index) =>
+    let (trace, result, remaining) := advance mode trials index
+    Json.arr #[toJson restored, toJson trace, toJson (NextProtocol.observe default result)] ::
+      observedAliases mode later remaining
+
+private theorem original_and_rebuilt_consume_successive_items :
+    observedAliases .item [(false, false), (true, false)] ([.accept, .accept], 0) =
+      [Json.arr #[toJson false, toJson [["pull", "0"], ["truth", "0"]],
+          toJson ["return", "item:0"]],
+       Json.arr #[toJson true, toJson [["pull", "1"], ["truth", "1"]],
+          toJson ["return", "item:1"]]] := rfl
+
+private def reduction (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let mode ← row.getObjValAs? String "predicate" >>= predicate
+  let trials ← row.getObjValAs? (List String) "trials" >>= List.mapM trial
+  let warm ← row.getObjValAs? Bool "warm"
+  let selectors ← row.getObjValAs? (List Bool) "restored"
+  let defaults ← row.getObjValAs? (List Bool) "defaults"
+  if ![12, 13, 14, 15].contains minor || trials.length > 12 ||
+      defaults.length > 8 || selectors.length != defaults.length ||
+      (mode != .callback && trials.any (fun t => t == .predicateError || t == .predicateStop)) then
+    throw "unsupported filter reduction observation"
+  let (pre, cursor) := if warm then
+    let (trace, result, after) := advance mode trials 0
+    (Json.arr #[toJson trace, toJson (NextProtocol.observe false result)], after)
+    else (Json.null, (trials, 0))
+  let signature := if minor >= 13 then toJson "($self, /)" else Json.null
+  let identity := Json.arr #[toJson true, toJson true, toJson true, signature]
+  return Json.arr #[toJson [["iter"]], pre, identity, toJson ([] : Events),
+    toJson [["iter"]], toJson (observedAliases mode (selectors.zip defaults) cursor)]
+
+def reductionOutputs (rows : List Json) : Except String (List Json) := rows.mapM reduction
+
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM run
 end MoltPython.Spec.FilterProtocol

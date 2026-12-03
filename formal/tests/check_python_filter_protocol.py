@@ -44,7 +44,7 @@ def observe(row):
 
         def __iter__(self):
             events.append(["iter"])
-            if row["acquire"] != "ok":
+            if row.get("acquire", "ok") != "ok":
                 thrown("acquire", row["acquire"])
             return self
 
@@ -78,14 +78,14 @@ def observe(row):
 
     source = Source()
     try:
-        stream = filter({"none": None, "bool": bool, "custom": choose}[row["predicate"]], source)
+        fn = {"none": None, "bool": bool, "custom": choose}[row["predicate"]]
+        stream = filter(fn, source)
     except Exception as error:
         return [events, raised(error), []]
     setup, events[:] = events[:], []
-    turns = []
-    for default in row["defaults"]:
+    def take(which, default):
         try:
-            value = next(stream, fallback) if default else next(stream)
+            value = next(which, fallback) if default else next(which)
             if value is fallback:
                 witness = "default"
             elif value is None:
@@ -96,9 +96,21 @@ def observe(row):
             outcome = ["return", witness]
         except Exception as error:
             outcome = raised(error)
-        turns.append([events[:], outcome])
-        events.clear()
-    return [setup, None, turns]
+        effects, events[:] = events[:], []
+        return [effects, outcome]
+
+    if "restored" not in row:
+        return [setup, None, [take(stream, default) for default in row["defaults"]]]
+    pre = take(stream, False) if row["warm"] else None
+    kind, args = stream.__reduce__()
+    identity = [kind is filter, args[0] is fn, args[1] is source,
+                filter.__reduce__.__text_signature__]
+    reduced, events[:] = events[:], []
+    recreated = kind(*args)
+    reconstructed, events[:] = events[:], []
+    turns = [[which, *take(recreated if which else stream, default)]
+             for which, default in zip(row["restored"], row["defaults"], strict=True)]
+    return [setup, pre, identity, reduced, reconstructed, turns]
 
 
 def main():
@@ -146,6 +158,27 @@ def main():
         spec / "FilterProtocol.lean", spec / "NextProtocol.lean",
     ])
     print(f"{len(rows)} filter programs and {turns} advances matched CPython {sys.version.split()[0]}")
+    operation = "builtin.filter_reduction"
+    rows = [
+        dict(minor=minor, predicate=pred, trials=trials, warm=warm,
+             defaults=[False, True, False, True, False],
+             restored=[True, False, True, False, True])
+        for pred, trials, warm in product(("none", "bool", "custom"), cases, (False, True))
+        if pred == "custom" or all(not t.startswith("predicate-") for t in trials)
+    ]
+    expected = [observe(row) for row in rows]
+    with tempfile.TemporaryDirectory(prefix="molt-filter-alias-") as tmp:
+        request = Path(tmp) / "request.json"
+        actual = read_reply(binary, operation, run(rows), len(rows))
+        compare_rows(binary, operation, rows, expected, actual)
+        for invalid in ({"minor": 16}, {"restored": []}, {"predicate": "invalid"}):
+            row = rows[0] | invalid
+            require_equal(binary, operation, row, 2, run([row]).returncode, kind="protocol_error")
+    record_reference_pass(binary, operation, rows, expected, actual, [
+        script, script.with_name("conformance_evidence.py"), spec / "Main.lean",
+        spec / "FilterProtocol.lean", spec / "NextProtocol.lean",
+    ])
+    print(f"{len(rows)} filter reduction programs matched CPython {sys.version.split()[0]}")
 
 
 if __name__ == "__main__":
