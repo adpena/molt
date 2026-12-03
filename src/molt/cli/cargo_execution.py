@@ -404,7 +404,13 @@ def _run_resolved_cargo_plan(
 
         def run_timed_attempt(
             cancellation_requested: Callable[[], bool] | None = None,
+            on_verified: Callable[[], None] | None = None,
         ) -> tuple[subprocess.CompletedProcess[Any], float]:
+            # Both launch paths own a slot before attesting inputs. A wait for
+            # capacity does not consume the child process's deadline.
+            plan.verify()
+            if on_verified is not None:
+                on_verified()
             started = time.perf_counter()
             build = _run_cargo_attempt(
                 list(plan.command),
@@ -420,15 +426,13 @@ def _run_resolved_cargo_plan(
 
         def run_serial_attempt() -> tuple[subprocess.CompletedProcess[Any], float]:
             with _build_slot():
-                # Attest after any wait and start the Cargo deadline afterwards.
-                plan.verify()
                 return run_timed_attempt()
 
         if preparation is None or not _cargo_plans_can_overlap(plan, preparation.plan):
             build, duration = run_serial_attempt()
         else:
             # Keep signal handling and runtime publication on the owning thread.
-            # The worker executes just the compiler's already verified Cargo plan.
+            # The worker verifies and executes only the compiler's Cargo plan.
             if tempfile_runner is not None:
                 raise ValueError(
                     "Overlapping Cargo requires a cancellable command runner"
@@ -445,9 +449,9 @@ def _run_resolved_cargo_plan(
                         if slot is None:
                             admitted.set_result(False)
                             return None
-                        plan.verify()
-                        admitted.set_result(True)
-                        return run_background_attempt(cancelled.is_set)
+                        return run_background_attempt(
+                            cancelled.is_set, lambda: admitted.set_result(True)
+                        )
                 except BaseException as exc:
                     if not admitted.done():
                         admitted.set_exception(exc)
