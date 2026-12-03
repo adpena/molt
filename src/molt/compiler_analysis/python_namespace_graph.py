@@ -809,6 +809,21 @@ def bind_namespace_writer(
     return replace(write, module=module, construct="module_escape")
 
 
+def _import_writer(
+    write: PythonNamespaceWrite, label: str, construct: str
+) -> ImportWriter:
+    site = f"{label}:{write.line}"
+    source = write.source_site
+    if (
+        label != "<module>"
+        and source is not None
+        and source[0] == write.line
+        and write.line > 0
+    ):
+        return ImportWriter(site, construct, (source,), unanchored=False)
+    return ImportWriter(site, construct)
+
+
 def graph_python_namespace_writes(
     writes: Iterable[PythonNamespaceWrite],
     resolve_module: Callable[[str], Path | None],
@@ -849,8 +864,10 @@ def graph_python_namespace_writes(
             spec_writers.append(
                 (
                     write.module,
-                    ImportWriter(
-                        site, f"{write.construct} store of {write.name or 'a name'}"
+                    _import_writer(
+                        write,
+                        label,
+                        f"{write.construct} store of {write.name or 'a name'}",
                     ),
                 )
             )
@@ -860,16 +877,20 @@ def graph_python_namespace_writes(
             spec_writers.append(
                 (
                     None if write.module in (None, "sys") else write.module,
-                    ImportWriter(site, "a namespace reflection"),
+                    _import_writer(write, label, "a namespace reflection"),
                 )
             )
         elif write.construct == "member_store" and write.name == "_initializing":
-            spec_writers.append((None, ImportWriter(site, "an _initializing store")))
+            spec_writers.append(
+                (None, _import_writer(write, label, "an _initializing store"))
+            )
         elif write.construct == "member_store" and write.name in IMPORT_SPEC_ATTRIBUTES:
             # Joined with escaped module values as the premise joins named
             # stores (``_escape_writes``); a computed store on a non-module
             # receiver writes no module namespace there either.
-            spec_member_stores.append(ImportWriter(site, f"a store of {write.name}"))
+            spec_member_stores.append(
+                _import_writer(write, label, f"a store of {write.name}")
+            )
         if write.construct == "module_escape" and escaped_names is not None:
             if write.module is None:
                 escaped_names = None
@@ -884,7 +905,9 @@ def graph_python_namespace_writes(
             guarded.append(
                 (
                     write.module if write.key_bound is None else write.key_bound,
-                    ImportWriter(site, "an import under a swallowing handler"),
+                    _import_writer(
+                        write, label, "an import under a swallowing handler"
+                    ),
                     write.initialized,
                 )
             )
@@ -941,7 +964,9 @@ def graph_python_namespace_writes(
                 key_writers.append(
                     (
                         write.name,
-                        ImportWriter(site, f"sys.modules[{write.name!r}] write"),
+                        _import_writer(
+                            write, label, f"sys.modules[{write.name!r}] write"
+                        ),
                     )
                 )
             elif write.key_bound is not None:
@@ -949,15 +974,18 @@ def graph_python_namespace_writes(
                 bound_writers.append(
                     (
                         bound,
-                        ImportWriter(
-                            site,
+                        _import_writer(
+                            write,
+                            label,
                             f"sys.modules write of a key {bound.prefix!r}...{bound.suffix!r}",
                         ),
                     )
                 )
             else:
                 global_writers.append(
-                    ImportWriter(site, "sys.modules write of an unbounded key")
+                    _import_writer(
+                        write, label, "sys.modules write of an unbounded key"
+                    )
                 )
             continue
         written = python_canonical_member_writes(write.module, write.name)
@@ -967,7 +995,9 @@ def graph_python_namespace_writes(
             | PythonMember.IMPORT_HOOKS
             | PythonMember.BUILTINS_IMPORT
         ):
-            member_writer = ImportWriter(site, f"write of {write.module}.{write.name}")
+            member_writer = _import_writer(
+                write, label, f"write of {write.module}.{write.name}"
+            )
             global_writers.append(member_writer)
             if written & int(PythonMember.BUILTINS_IMPORT):
                 import_hook_writers.append(member_writer)

@@ -1,13 +1,14 @@
 //! Held output of an operation-scoped demand query, including the source
 //! generations needed to interpret its module IDs, source keys and obligations.
 use super::{
-    DemandDiscovery, DemandError, ModuleId, ProgramCatalog, ProgramModule, ProgramScanCache,
-    ProgramSource,
+    CatalogReads, DemandDiscovery, DemandError, LocalScans, ModuleId, ProgramCatalog,
+    ProgramModule, ProgramScanCache, ProgramSource,
 };
-use crate::SourceKey;
+use crate::closed_world::cfg::NameId;
 use crate::closed_world::premise::CallbackWritable;
 use crate::closed_world::transfer::UnitPolicyInputs;
-use std::collections::BTreeMap;
+use crate::tree::{NodeId, SourceKey};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 pub struct SettledSource {
@@ -18,10 +19,11 @@ pub struct SettledSource {
     policy: UnitPolicyInputs,
     callback: CallbackWritable,
     opaque: Option<Vec<SourceKey>>,
+    local: Option<LocalScans>,
 }
 
 impl SettledSource {
-    fn capture(module: &ProgramModule<'_, '_>) -> Self {
+    fn capture(module: &ProgramModule<'_, '_>, local: Option<LocalScans>) -> Self {
         Self {
             name: module.name.into(),
             source: Arc::clone(module.source),
@@ -30,12 +32,12 @@ impl SettledSource {
             policy: module.policy.into(),
             callback: module.policy.callback.clone(),
             opaque: module.opaque_activation_sources.map(<[_]>::to_vec),
+            local,
         }
     }
 
-    fn current(&self, module: &ProgramModule<'_, '_>) -> bool {
-        Arc::ptr_eq(&self.source, module.source)
-            && self.name.as_ref() == module.name
+    fn same_policy(&self, module: &ProgramModule<'_, '_>) -> bool {
+        self.name.as_ref() == module.name
             && self.context.as_deref() == module.context.module_name
             && self.package == module.context.is_package
             && self.policy == module.policy.into()
@@ -52,8 +54,9 @@ impl SettledSource {
 }
 
 pub struct SettledProgram {
-    demand: DemandDiscovery,
-    sources: BTreeMap<ModuleId, SettledSource>,
+    demand: Arc<DemandDiscovery>,
+    sources: BTreeMap<ModuleId, Arc<SettledSource>>,
+    catalog_reads: Arc<CatalogReads>,
 }
 
 impl SettledProgram {
@@ -61,17 +64,52 @@ impl SettledProgram {
         &self.demand
     }
     pub fn source(&self, module: ModuleId) -> Option<&SettledSource> {
-        self.sources.get(&module)
+        self.sources.get(&module).map(Arc::as_ref)
     }
+
+    fn admissible(&self, catalog: &ProgramCatalog<'_, '_, '_>) -> bool {
+        self.catalog_reads
+            .iter()
+            .all(|(name, answer)| catalog.names.get(name.as_ref()).copied() == *answer)
+            && self.sources.iter().all(|(id, generation)| {
+                catalog
+                    .modules
+                    .get(id.0)
+                    .is_some_and(|module| generation.same_policy(module))
+            })
+    }
+}
+
+/// An equal typed transfer is reusable only if each embedded ID still names
+/// the same source position or spelling. Layout changes require an explicit
+/// coordinate correspondence and are refused by this equality cutoff.
+fn same_coordinates(prior: &ProgramSource, current: &ProgramSource) -> bool {
+    let old_tree = prior.tree();
+    let new_tree = current.tree();
+    if old_tree.len() != new_tree.len()
+        || (0..old_tree.len()).any(|index| {
+            let id = NodeId(u32::try_from(index).expect("a tree's node index fits NodeId"));
+            old_tree.source_key(id) != new_tree.source_key(id)
+        })
+    {
+        return false;
+    }
+    let old = &prior.table().names;
+    let new = &current.table().names;
+    old.len() == new.len()
+        && (0..old.len()).all(|index| {
+            let id =
+                NameId::from_index(u32::try_from(index).expect("an interned name fits NameId"));
+            old.get(id) == new.get(id)
+        })
 }
 
 #[derive(Default)]
 pub(super) struct SettledOutputs {
     revision: Weak<()>,
-    // Unresolved candidate names (including loader submodules) can become
-    // available after an addition or removal. Preserve the exact ID/name map.
-    names: Vec<Box<str>>,
     outputs: BTreeMap<Vec<ModuleId>, Arc<SettledProgram>>,
+    #[cfg(test)]
+    pub(super) solves: usize,
 }
 
 impl SettledOutputs {
@@ -79,28 +117,52 @@ impl SettledOutputs {
         if self.revision.ptr_eq(&Arc::downgrade(&catalog.revision)) {
             return;
         }
-        let inputs = catalog.modules;
-        if !self
-            .names
-            .iter()
-            .map(AsRef::as_ref)
-            .eq(inputs.iter().map(|module| module.name))
-        {
-            self.names = inputs.iter().map(|module| module.name.into()).collect();
-            self.outputs.clear();
-        } else {
-            self.outputs.retain(|_, result| {
-                result
-                    .sources
-                    .iter()
-                    .all(|(id, generation)| generation.current(&inputs[id.0]))
-            });
-        }
+        self.outputs.retain(|_, result| result.admissible(catalog));
         self.revision = Arc::downgrade(&catalog.revision);
     }
 }
 
 impl ProgramScanCache {
+    fn replay_settled(
+        &mut self,
+        prior: &Arc<SettledProgram>,
+        catalog: &ProgramCatalog<'_, '_, '_>,
+    ) -> Option<Arc<SettledProgram>> {
+        let mut replacements = Vec::new();
+        for (&id, generation) in &prior.sources {
+            let module = &catalog.modules[id.0];
+            if Arc::ptr_eq(&generation.source, module.source) {
+                continue;
+            }
+            let before = generation.local.as_ref()?;
+            let reached = prior.demand.modules.get(&id)?;
+            if !same_coordinates(&generation.source, module.source) {
+                return None;
+            }
+            let local = self.evaluate(module);
+            if *before != local {
+                return None;
+            }
+            for (owner, unit) in &reached.demanded {
+                let scan = self.demands.scan(module, owner).ok()?;
+                if unit.scan() != scan.as_ref() {
+                    return None;
+                }
+            }
+            replacements.push((id, Arc::new(SettledSource::capture(module, Some(local)))));
+        }
+        if replacements.is_empty() {
+            return Some(Arc::clone(prior));
+        }
+        let mut sources = prior.sources.clone();
+        sources.extend(replacements);
+        Some(Arc::new(SettledProgram {
+            demand: Arc::clone(&prior.demand),
+            sources,
+            catalog_reads: Arc::clone(&prior.catalog_reads),
+        }))
+    }
+
     /// Return the same held answer to successive binary consumers when the
     /// observed program and its positive and negative source admission agree.
     pub fn settle(
@@ -112,16 +174,45 @@ impl ProgramScanCache {
         let mut entries = roots.to_vec();
         entries.sort_unstable();
         entries.dedup();
-        if let Some(answer) = self.settled.outputs.get(&entries) {
-            return Ok(Arc::clone(answer));
+        if let Some(prior) = self.settled.outputs.get(&entries).cloned() {
+            if let Some(answer) = self.replay_settled(&prior, catalog) {
+                if !Arc::ptr_eq(&prior, &answer) {
+                    self.settled.outputs.insert(entries, Arc::clone(&answer));
+                }
+                return Ok(answer);
+            }
+            self.settled.outputs.remove(&entries);
         }
-        let demand = self.discover_catalog_demands(catalog, &entries)?;
-        let sources = demand
+        let mut catalog_reads = CatalogReads::new();
+        #[cfg(test)]
+        {
+            self.settled.solves += 1;
+        }
+        let demand = self.solve_catalog_demands(catalog, &entries, Some(&mut catalog_reads))?;
+        // Publication can also consult a provider's name table without
+        // scheduling the provider. Retain its source lease with the answer.
+        let touched: BTreeSet<_> = demand
             .modules
             .keys()
-            .map(|&id| (id, SettledSource::capture(&catalog.modules[id.0])))
+            .copied()
+            .chain(catalog_reads.values().flatten().copied())
             .collect();
-        let answer = Arc::new(SettledProgram { demand, sources });
+        let sources = touched
+            .into_iter()
+            .map(|id| {
+                let module = &catalog.modules[id.0];
+                let local = self
+                    .modules
+                    .get(module.name)
+                    .map(|entry| entry.scans.clone());
+                (id, Arc::new(SettledSource::capture(module, local)))
+            })
+            .collect();
+        let answer = Arc::new(SettledProgram {
+            demand: Arc::new(demand),
+            sources,
+            catalog_reads: Arc::new(catalog_reads),
+        });
         self.settled.outputs.insert(entries, Arc::clone(&answer));
         Ok(answer)
     }

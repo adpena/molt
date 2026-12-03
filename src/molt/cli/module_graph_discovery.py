@@ -1402,6 +1402,7 @@ def _discovery_pass(
                     construct,
                     effect.site[0],
                     effect.owner,
+                    source_site=effect.site,
                 )
                 record(writer, row)
         for writer, writes in demands.namespace_writes.items():

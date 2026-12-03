@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 12
+version = 13
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -505,12 +505,13 @@ fields = [
 
 [[struct]]
 name = "ProgramSpliceInput"
-doc = "A live path and the immutable source generations on either side of a possible source-line insertion."
+doc = "A live path and the immutable source generations on either side of a source edit."
 fields = [
   { name = "path", type = "str" },
   { name = "source", type = "str" },
   { name = "prior", type = "str" },
   { name = "prior_size", type = "u64" },
+  { name = "prior_path", type = "str?" },
 ]
 
 [[struct]]
@@ -519,13 +520,24 @@ doc = "All changed source generations considered by this replay operation."
 fields = [{ name = "files", type = "[ProgramSpliceInput]" }]
 
 [[struct]]
+name = "ProgramSourceCoordinates"
+doc = "A checked parser node correspondence across two authenticated source generations."
+fields = [
+  { name = "prior", type = "SourceKey" },
+  { name = "current", type = "SourceKey" },
+]
+
+[[struct]]
 name = "ProgramSplice"
-doc = "The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand."
+doc = "The edit starts on the same physical line in both sources. The retained suffixes can differ in offset. Only admitted inserted expressions expose release-only call sites."
 fields = [
   { name = "source", type = "str" },
   { name = "prior", type = "str" },
+  { name = "start", type = "u32" },
   { name = "prior_suffix", type = "u32" },
   { name = "current_suffix", type = "u32" },
+  { name = "owner", type = "ProgramSourceCoordinates?" },
+  { name = "subexpressions", type = "[ProgramSourceCoordinates]" },
   { name = "release_sites", type = "[SourceKey]" },
 ]
 

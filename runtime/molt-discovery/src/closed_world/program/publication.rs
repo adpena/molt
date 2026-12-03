@@ -8,7 +8,9 @@ use std::sync::Arc;
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
-use super::{ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission, UnitDiscovery};
+use super::{
+    CatalogLookup, ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission, UnitDiscovery,
+};
 use crate::catalog_generated::{PythonIdentity, UNBOUND_IDENTITY};
 use crate::closed_world::cfg::NameId;
 use crate::closed_world::incidences::Incidences;
@@ -79,7 +81,7 @@ pub struct ImportedFunctionPublication {
     pub unresolved: Vec<PublicationObligation>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum InitializerPublication {
     NoNormalExit,
     Normal {
@@ -89,7 +91,7 @@ pub(super) enum InitializerPublication {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct ExitBinding {
     declarations: Vec<SourceKey>,
     reexports: Vec<FromImport>,
@@ -98,7 +100,7 @@ pub(super) struct ExitBinding {
 }
 
 /// Index of a from-import in this module initializer's scanned bindings.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FromImport(usize);
 
 /// Project module storage from the transfer's solved normal-exit SSA. The
@@ -171,7 +173,7 @@ pub(super) fn normal_exit(
 /// to run any newly identified candidate body.
 pub(super) fn project_calls(
     modules: &[ProgramModule<'_, '_>],
-    catalog: &HashMap<&str, ModuleId>,
+    catalog: &mut CatalogLookup<'_, '_>,
     publications: &[Option<Arc<InitializerPublication>>],
     discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
 ) {
@@ -241,7 +243,7 @@ pub(super) fn project_calls(
                             PublicationObligation::ModuleGetattr,
                         ],
                     };
-                    if let Some(&provider) = catalog.get(base.as_str())
+                    if let Some(provider) = catalog.resolve(base)
                         && let Some(publication) = &publications[provider.0]
                     {
                         let member_name = qualify_provider(
@@ -298,7 +300,7 @@ enum Origin {
 
 fn propagate_origins(
     modules: &[ProgramModule<'_, '_>],
-    catalog: &HashMap<&str, ModuleId>,
+    catalog: &mut CatalogLookup<'_, '_>,
     publications: &[Option<Arc<InitializerPublication>>],
     discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
     mut requests: VecDeque<(Member, CallBinding)>,
@@ -326,7 +328,7 @@ fn propagate_origins(
                     let name: Box<str> =
                         alias.member.as_deref().expect("from-import member").into();
                     for base in &alias.bases {
-                        if let Some(&provider) = catalog.get(base.as_str())
+                        if let Some(provider) = catalog.resolve(base)
                             && let Some(name) = modules[provider.0].source.table().names.find(&name)
                         {
                             row.publish(Origin::Provider(Member {

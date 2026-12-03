@@ -504,7 +504,7 @@ pub(crate) struct ProgramProjectionHit {
     pub(crate) digest: String,
 }
 
-/// A live path and the immutable source generations on either side of a possible source-line insertion.
+/// A live path and the immutable source generations on either side of a source edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramSpliceInput {
@@ -512,6 +512,7 @@ pub(crate) struct ProgramSpliceInput {
     pub(crate) source: String,
     pub(crate) prior: String,
     pub(crate) prior_size: u64,
+    pub(crate) prior_path: Option<String>,
 }
 
 /// All changed source generations considered by this replay operation.
@@ -521,14 +522,25 @@ pub(crate) struct ProgramSpliceInputs {
     pub(crate) files: Vec<ProgramSpliceInput>,
 }
 
-/// The previous and current suffixes begin on these physical lines. The added expression statements expose these call results for checked release-only demand.
+/// A checked parser node correspondence across two authenticated source generations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramSourceCoordinates {
+    pub(crate) prior: SourceKey,
+    pub(crate) current: SourceKey,
+}
+
+/// The edit starts on the same physical line in both sources. The retained suffixes can differ in offset. Only admitted inserted expressions expose release-only call sites.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramSplice {
     pub(crate) source: String,
     pub(crate) prior: String,
+    pub(crate) start: u32,
     pub(crate) prior_suffix: u32,
     pub(crate) current_suffix: u32,
+    pub(crate) owner: Option<ProgramSourceCoordinates>,
+    pub(crate) subexpressions: Vec<ProgramSourceCoordinates>,
     pub(crate) release_sites: Vec<SourceKey>,
 }
 

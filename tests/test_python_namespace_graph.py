@@ -26,6 +26,7 @@ from molt.compiler_analysis.python_namespace_graph import (
     NO_GRAPH_NAMESPACE_WRITES,
     UNKNOWN_GRAPH_NAMESPACE_WRITES,
     PythonGraphNamespaceIndex,
+    PythonGraphNamespaceWrites,
     PythonNamespacePremise,
     graph_python_namespace_writes,
     join_python_namespace_premises,
@@ -34,9 +35,40 @@ from molt.compiler_analysis.python_namespace_graph import (
 from molt.compiler_analysis.python_binding_flow import PythonBindingPolicy
 from molt.compiler_analysis.python_imports import ImportScanMode
 from molt.compiler_analysis.python_namespace_writes import PythonNamespaceWrite
+from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
 # A global import redirect makes every canonical provider noncanonical (M7).
 ALL_CANONICAL = tuple(sorted(CANONICAL_IMPORT_IDENTITIES))
+
+
+def test_namespace_redirect_writers_keep_all_typed_witnesses() -> None:
+    lhs: PythonSourceKey = (4, 10, 4, 20, "Subscript")
+    rhs: PythonSourceKey = (4, 12, 4, 13, "Name")
+    owner = ("provider", Path("provider.py"))
+
+    def batch(source: PythonSourceKey | None) -> PythonGraphNamespaceWrites:
+        return graph_python_namespace_writes(
+            (
+                PythonNamespaceWrite(
+                    "builtins", None, "namespace", 4, source_site=source
+                ),
+            ),
+            lambda _: None,
+            writer=owner,
+        )
+
+    for order in permutations((lhs, rhs, None)):
+        index = PythonGraphNamespaceIndex()
+        for source in order:
+            index.merge(batch(source))
+        redirects = index.import_redirects
+        expected = ImportWriter("provider:4", "write of builtins.None", (lhs, rhs))
+        assert redirects.global_writers == (expected,)
+        assert redirects.import_hook_writers == (expected,)
+        assert redirects.spec_writers == (
+            ("builtins", replace(expected, construct="namespace store of a name")),
+        )
+        assert str(expected) == "write of builtins.None at provider:4"
 
 
 def test_import_writer_deltas_match_immutable_join_in_every_order() -> None:
