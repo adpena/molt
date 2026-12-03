@@ -1245,6 +1245,18 @@ cover other item formats, multidimensional indexing, C stride descriptors,
 or zero-step error reporting. See [CPython's memoryview copy](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L345-L475)
 and [view assignment](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L2723-L2825).
 
+The same operation observes release from a slice bound's `__index__` callback.
+Bounds are evaluated in step, start, stop order. A read slice already retains
+the backing when the callback releases its source, so the owner cannot grow
+during the callback. A write does not create a derived destination view: the
+callback can grow the owner, and assignment then rejects the released
+destination without writing. In either route, a callback that raises keeps its
+original exception and stops evaluation of subsequent bounds. These cases
+cover bytearray-backed read and write slices on the four pinned CPython
+versions, not arbitrary exporter code or compiled Molt behavior. See
+[CPython's slice unpacking](https://github.com/python/cpython/blob/v3.15.2/Objects/sliceobject.c)
+and [memoryview slice creation](https://github.com/python/cpython/blob/v3.15.2/Objects/memoryobject.c#L2696-L2704).
+
 When every modeled destination byte is disjoint from every source byte, the
 same module proves streaming agrees with a snapshot. That is an optimization
 obligation, not a claim that Rust currently uses it. Before using it for native

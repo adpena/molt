@@ -69,7 +69,44 @@ private theorem wrong_length_preserves_buffer (before slots snapshot : List Nat)
     sourceWrite before slots snapshot = (false, before) := by
   simp [sourceWrite, guard]
 
+private def indexOrder : List String := ["step", "start", "stop"]
+
+private def indexCallbackEvents (order : List String) (site : String)
+    (raises keepBacking : Bool) : List Json :=
+  match order with
+  | [] => []
+  | name :: rest =>
+    let current := toJson ["index", name]
+    if name == site then
+      [current, toJson ["released"], toJson ["grow", if keepBacking then "blocked" else "ok"]] ++
+        (if raises then [] else indexCallbackEvents rest site raises keepBacking)
+    else current :: indexCallbackEvents rest site raises keepBacking
+
+private def indexReleaseProbe (row : Json) : Except String Json := do
+  let route ← row.getObjValAs? String "route"
+  let site ← row.getObjValAs? String "site"
+  let action ← row.getObjValAs? String "action"
+  if !["read", "write"].contains route || !indexOrder.contains site ||
+      !["return", "raise"].contains action then
+    throw "unknown index-release geometry scenario"
+  -- Read slices already own derived backing; assignment has only admitted its
+  -- destination and must recheck its liveness after evaluating the bounds.
+  let readSlice := route == "read"
+  let raises := action == "raise"
+  let before : List Nat := [97, 98, 99, 100]
+  let after := if readSlice then before else before ++ [101]
+  let result :=
+    if raises then Json.arr #[toJson "error", toJson "LookupError", toJson "sentinel", toJson true]
+    else if readSlice then Json.arr #[toJson "read",
+      toJson (gather before (positions before.length ⟨some 1, some 3, 1⟩))]
+    else Json.arr #[toJson "error", toJson "ValueError",
+      toJson "operation forbidden on released memoryview object", toJson false]
+  return toJson (indexCallbackEvents indexOrder site raises readSlice ++ [result,
+      .arr #[toJson "owner", toJson after], .arr #[toJson "post-grow", toJson (after ++ [102])]])
+
 private def probe (row : Json) : Except String Json := do
+  if (row.getObjValAs? String "probe").toOption == some "index-release" then
+    return ← indexReleaseProbe row
   let size ← row.getObjValAs? Nat "size"
   if size > 24 then throw "source exceeds controlled byte-view scope"
   let base ← decode (← row.getObjVal? "base")

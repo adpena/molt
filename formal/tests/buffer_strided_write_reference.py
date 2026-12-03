@@ -25,7 +25,61 @@ def cases():
                 bounds, bounds, (True, False)))
 
 
+def index_release_cases():
+    for route, site, action in product(
+        ("read", "write"), ("start", "stop", "step"), ("return", "raise")
+    ):
+        yield dict(probe="index-release", route=route, site=site, action=action)
+
+
+def observe_index_release(row):
+    route, key_site, mode = (row["route"], row["site"], row["action"])
+    owner = bytearray(b"abcd")
+    dest = memoryview(owner)
+    trace = []
+    sentinel = LookupError("sentinel")
+
+    class Callback:
+        def __init__(self, site, value):
+            self.site, self.value = site, value
+
+        def __index__(self):
+            trace.append(["index", self.site])
+            if self.site != key_site:
+                return self.value
+            dest.release()
+            trace.append(["released"])
+            try:
+                owner.append(101)
+            except BufferError:
+                trace.append(["grow", "blocked"])
+            else:
+                trace.append(["grow", "ok"])
+            if mode == "raise":
+                raise sentinel
+            return self.value
+
+    key = slice(Callback("start", 1), Callback("stop", 3), Callback("step", 1))
+    try:
+        if route == "read":
+            result = dest[key]
+            trace.append(["read", result.tolist()])
+            result.release()
+        else:
+            dest[key] = b"XY"
+            trace.append(["write"])
+    except (ValueError, LookupError) as error:
+        trace.append(["error", type(error).__name__, str(error), error is sentinel])
+    trace.append(["owner", list(owner)])
+    owner.append(102)
+    trace.append(["post-grow", list(owner)])
+    return trace
+
+
+
 def observe(row):
+    if row.get("probe") == "index-release":
+        return observe_index_release(row)
     size = row["size"]
     def operator(name):
         return slice(*(row[name][key] for key in ("start", "stop", "step")))

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-from buffer_strided_write_reference import cases, observe
+from buffer_strided_write_reference import cases, index_release_cases, observe
 from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 
@@ -14,7 +14,7 @@ def main():
         raise SystemExit("usage (CPython): check_python_buffer_strided_write.py /path/to/python_spec")
     checker = Path(sys.argv[1]).resolve(strict=True)
     op = "buffer.strided_write"
-    rows = list(cases())
+    rows = [*cases(), *index_release_cases()]
     with tempfile.TemporaryDirectory(prefix="molt-buffer-stride-") as d:
         request = Path(d) / "request.json"
 
@@ -30,6 +30,9 @@ def main():
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
+        for key in ("route", "site", "action"):
+            invalid = dict(rows[-1], **{key: "unknown"})
+            require_equal(checker, op, invalid, 2, run([invalid]).returncode, kind="protocol_error")
     script = Path(__file__).resolve()
     spec_sources = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, op, rows, expected, reply, [
@@ -38,7 +41,7 @@ def main():
         spec_sources / "BufferGeometry.lean", spec_sources / "SliceGeometry.lean",
     ])
     print(f"{len(rows)} strided buffer write traces matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          "6 invalid requests rejected")
 
 
 if __name__ == "__main__":
