@@ -64,3 +64,36 @@ builtins.__import__ = _original
 import os
 
 print(os.__name__)
+
+
+def original_frame():
+    import os
+
+    return os
+
+
+def captured_import(name, *args):
+    if name == "os":
+        return "from captured builtins"
+    return _original(name, *args)
+
+
+saved_builtins = __builtins__
+replacement_builtins = dict(vars(builtins))
+replacement_builtins["__import__"] = captured_import
+__builtins__ = replacement_builtins
+try:
+    def replacement_frame():
+        import os
+
+        return os
+
+    assert original_frame() is os
+    assert replacement_frame() == "from captured builtins"
+finally:
+    __builtins__ = saved_builtins
+
+assert replacement_frame() == "from captured builtins"
+replacement_builtins["__import__"] = _original
+assert replacement_frame() is os
+print("frame import captured builtins")
