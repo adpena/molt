@@ -28,7 +28,6 @@ from molt.cli.cargo_build_reads import (
 from molt.cli.cargo_execution import (
     CargoExecutionResult,
     CargoPlanExecutionError,
-    _build_slot,
     _cargo_build_env,
     _run_resolved_cargo_plan,
     _text_output,
@@ -1153,17 +1152,16 @@ def _build_native_runtime_under_lock(plan: _NativeRuntimeBuildPlan) -> bool:
     if not plan.json_output:
         _progress.notice("Native runtime artifacts need a source build")
     try:
-        with _build_slot() as _slot:
-            started = time.perf_counter()
-            build = _run_resolved_cargo_plan(
-                plan.cargo_plan,
-                timeout=plan.cargo_timeout,
-                json_output=plan.json_output,
-                label="Runtime build",
-            )
-            _record_runtime_build_stage_ms(
-                plan.stage_timings_ms, "runtime_lib_cargo_build", started
-            )
+        started = time.perf_counter()
+        build = _run_resolved_cargo_plan(
+            plan.cargo_plan,
+            timeout=plan.cargo_timeout,
+            json_output=plan.json_output,
+            label="Runtime build",
+        )
+        _record_runtime_build_stage_ms(
+            plan.stage_timings_ms, "runtime_lib_cargo_build", started
+        )
     except subprocess.TimeoutExpired as exc:
         return plan.record_timeout_failure(
             exc,
