@@ -2441,3 +2441,13 @@ import hooks, module execution and concurrent imports.
 Reference authorities: CPython `Python/import.c` (default import path and
 interpreter registry) and `Lib/importlib/_bootstrap.py`
 (`_gcd_import`/`_find_and_load`).
+
+`import.registry_get` extends that same boundary to a public mapping's
+`get` callback. In these probes an initialized module returned by the
+callback is still accepted in 3.12 when that callback replaces or deletes
+`sys.modules`. The corresponding 3.13–3.15 path rereads the public mapping
+and observes the replacement or the missing attribute. The oracle also
+checks exact callback counts, preserves the original raised object, and
+distinguishes the warm builtin control that bypasses the public mapping.
+This is not a model of initialization, multithreaded races, or arbitrary
+Python mappings, and does not advertise new Molt support.

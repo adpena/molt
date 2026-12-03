@@ -336,4 +336,35 @@ def registryOutputs (rows : List Json) : Except String (List Json) :=
         !["builtin", "importlib"].contains api then throw "unmodeled import registry coordinate"
     return toJson (absoluteRegistryResult (api == "builtin") retained exposed)
 
+private def publicGetTrace (minor : Nat) (warmBuiltin : Bool)
+    (action : String) : List String × String :=
+  if warmBuiltin then ([], "retained")
+  else if action == "fail" then (["visible.get"], "same-error")
+  else if minor == 12 then (["visible.get"], "old")
+  else if action == "hide" then (["visible.get"], "AttributeError")
+  else if action == "replace" then
+    (["visible.get", "rebound.get", "rebound.get", "rebound.get"], "new")
+  else (["visible.get", "visible.get"], "old")
+
+private theorem public_get_failure_is_not_retried (minor : Nat) :
+    publicGetTrace minor false "fail" = (["visible.get"], "same-error") := rfl
+
+private theorem warm_builtin_does_not_invoke_public_get (minor : Nat) (action : String) :
+    publicGetTrace minor true action = ([], "retained") := rfl
+
+/-- One public get can expose a replacement registry, delete it or raise.
+The versioned trace contains only this scenario's callback observations. -/
+def registryGetOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let minor ← row.getObjValAs? Nat "minor"
+    let retained ← row.getObjValAs? Bool "retained"
+    let api ← row.getObjValAs? String "api"
+    let action ← row.getObjValAs? String "action"
+    if ![12, 13, 14, 15].contains minor ||
+        !["builtin", "importlib"].contains api ||
+        !["stable", "replace", "hide", "fail"].contains action then
+      throw "unmodeled public module get coordinate"
+    let (events, outcome) := publicGetTrace minor (retained && api == "builtin") action
+    return Json.arr #[toJson events, toJson outcome]
+
 end MoltPython.Spec.ImportFromMetadata
