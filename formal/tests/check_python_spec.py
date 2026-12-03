@@ -119,6 +119,7 @@ def main() -> None:
                          "check_python_sequence_fast_failures.py",
                          "check_python_weakref_observation.py",
                          "check_python_weakref_proxy.py",
+                         "check_python_bytes_percent.py",
                          "check_python_import_from_metadata.py",
                          "check_python_import_from_resolution.py",
                          "check_python_import_from_bindings.py",

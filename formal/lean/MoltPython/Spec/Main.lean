@@ -49,6 +49,7 @@ import MoltPython.Spec.ClassAnnotations
 import MoltPython.Spec.BisectProtocol
 import MoltPython.Spec.MappingMatch
 import MoltPython.Spec.SequenceMatch
+import MoltPython.Spec.BytesPercent
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.FrameHomeReceipt
@@ -191,6 +192,7 @@ private def response (args : Json) : Except String Json := do
     | "import.from_bindings" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.bindingOutputs
     | "import.body_rollback" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.bodyRollbackOutputs
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs
+    | "expression.bytes_percent_payload" => args.getObjValAs? (List (List String)) "inputs" >>= BytesPercent.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
     | "stdlib.weakref_observation" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.outputs
     | "stdlib.bisect_protocol" => args.getObjValAs? (List Json) "inputs" >>= bisectProtocolOutputs

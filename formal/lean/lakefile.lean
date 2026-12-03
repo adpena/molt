@@ -100,6 +100,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.MappingMatch,
              `MoltPython.Spec.SequenceMatch,
              `MoltPython.Spec.WeakrefObservation,
+             `MoltPython.Spec.BytesPercent,
              `MoltPython.Spec.ImportFromMetadata,
              `MoltPython.Spec.FrameHomeReceipt,
              `MoltPython.Spec.DictKeyIdentity,

@@ -1061,6 +1061,18 @@ touching the referent. The fixture observes neither expired access, hashing,
 nor mixed comparison. Retained bound methods and arbitrary descriptors are
 outside this rule.
 
+### Binary percent payload admission
+
+The executable `expression.bytes_percent_payload` operation covers the
+binary `%b` and `%s` conversion of stored bytes, `__bytes__` results, and
+buffer fallback. Physical bytes or bytearray storage bypasses both hooks.
+If `__bytes__` raises, the model preserves that exception and does not
+acquire a fallback buffer. A successful fallback releases its buffer
+even when precision is zero. This compares a bounded set of payload,
+callback, exception identity, and output-container observations against
+pinned CPython. Other conversions, diagnostics text, mapping, and advanced
+buffer cases are not represented. No compiled Molt evidence is attached.
+
 ### Import-from missing-name diagnostics
 
 `import.from_metadata` begins after a receiver has been selected. The CPython
