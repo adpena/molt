@@ -248,7 +248,7 @@ class _CallableRecord(msgspec.Struct, frozen=True, array_like=True):
     reads: tuple[PythonSourceKey, ...]
     dynamic_receivers: tuple[int, ...]
     max_call_stack: int
-    ops: msgspec.Raw | None
+    ops: msgspec.Raw
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
     frame_without_optional_captures: SourceFrameTemplate | None = None
@@ -261,6 +261,7 @@ class _ModuleRecord(msgspec.Struct, frozen=True, array_like=True):
 
 
 _RECORD_DECODER = msgspec.msgpack.Decoder(_ModuleRecord)
+_ENCODED_NONE = msgspec.msgpack.encode(None)
 
 
 def decode_source_callable_record(
@@ -277,8 +278,11 @@ def decode_source_callable_record(
     previous: PythonSourceKey | None = None
     for row in record.bodies:
         owner = decode_python_source_key(row.owner)
+        # Raw retains the published array or its nil marker without decoding
+        # either. A Raw | None field cannot admit the raw array in msgspec.
+        editable_ops = None if memoryview(row.ops) == _ENCODED_NONE else row.ops
         if (
-            (row.ops is None) == (row.frame_without_optional_captures is None)
+            (editable_ops is None) == (row.frame_without_optional_captures is None)
             or owner[-1] not in {"FunctionDef", "Lambda"}
             or owner[0] == 0
             or (previous is not None and previous >= owner)
@@ -307,7 +311,7 @@ def decode_source_callable_record(
             row.reads,
             row.dynamic_receivers,
             row.max_call_stack,
-            row.ops,
+            editable_ops,
             row.locals,
             row.captures,
             row.frame_without_optional_captures,
