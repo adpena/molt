@@ -100,9 +100,10 @@ def _check_compiled_namespace_disjoint(symbols: set[str]) -> None:
 
 
 def runtime_execution_specs(data: dict) -> list[dict]:
-    boundary = set(context_schema(data)["boundary_entries"])
+    schema = context_schema(data)
+    boundary = set(schema["boundary_entries"])
     symbols = set(boundary)
-    symbols.update(context_schema(data)["compiled_entries"])
+    symbols.update(schema["compiled_entries"])
     # Actual Rust producers complete the raw native/core bridge closure. Their
     # typed signatures, not a handwritten backend list, own these entries.
     from tools.wasm_abi_gen.manifest import _rust_export_signatures
@@ -120,11 +121,12 @@ def runtime_execution_specs(data: dict) -> list[dict]:
     for entry in data.get("host_import", []):
         symbols.add(entry["name"])
     _check_compiled_namespace_disjoint(symbols)
+    suffix = context_suffix(data)
     return [
         dict(
             symbol=s,
             context="Boundary" if s in boundary else "Attached",
-            physical_symbol=s if s in boundary else s + context_suffix(data),
+            physical_symbol=s if s in boundary else s + suffix,
         )
         for s in sorted(symbols)
     ]

@@ -6434,10 +6434,26 @@ def test_docs_profile_is_command_owned_and_transported_with_proof_receipt(
         f"            proof-receipts/{family}.json\n"
         f"            proof-receipts/evidence/{evidence}\n"
     ) in upload
+    assert "          include-hidden-files: true\n" in upload
     assert (
         f"if: always() && (hashFiles('proof-receipts/{family}.json') != '' "
         f"|| hashFiles('proof-receipts/evidence/{evidence}/*.json') != '')"
     ) in upload
+
+
+def test_repository_policy_upload_includes_e4_in_the_verdict_artifact() -> None:
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    job = proof_plan._workflow_job_block(workflow, "docs-gates")
+    assert job is not None
+    (receipt_upload,) = [
+        step
+        for step in re.split(r"(?m)^      - name: ", job)
+        if "          name: proof-receipt-repository-policy\n" in step
+    ]
+    assert "uses: actions/upload-artifact@" in receipt_upload
+    assert "            proof-receipts/repository_policy.json\n" in receipt_upload
+    assert "            proof-receipts/evidence/e4/*.json\n" in receipt_upload
 
 
 def test_every_family_transports_its_declared_evidence() -> None:
@@ -7343,6 +7359,14 @@ def test_terminal_command_execution_closes_transitive_dependencies() -> None:
         "formal.lean.sorry-baseline",
         "formal.lean.boxed-words",
     ]
+    from tools.proof_queue_pkg import command_admission
+
+    envelope = command_admission.envelope_for_command(commands[-1].argv)
+    assert command_admission.cargo_invocation_for_envelope(envelope) is None
+    with pytest.raises(ValueError, match="declared driver"):
+        command_admission.cargo_invocation_for_envelope(
+            {**envelope, "argv": ["lean", "--run", "checks/Other.lean"]}
+        )
 
 
 def test_nightly_workflow_is_a_typed_scheduled_family_consumer() -> None:

@@ -12,7 +12,12 @@ import pytest
 
 from tools import gen_wasm_abi
 from tools.generator_io import stale_outputs
-from tools.wasm_abi_gen import execution_context, manifest, runtime_callables
+from tools.wasm_abi_gen import (
+    attached_entries,
+    execution_context,
+    manifest,
+    runtime_callables,
+)
 from tools.wasm_abi_gen.paths import (
     OUT_RUNTIME_CALLABLE_ABI_RS,
     OUT_RUNTIME_CALLABLES_RS,
@@ -25,6 +30,27 @@ _MANIFEST_CACHE: dict | None = None
 _MANIFEST_CACHE_BASELINE: dict | None = None
 _RENDERED_RUNTIME_CALLABLES_CACHE: str | None = None
 _RENDERED_PY_CACHE: str | None = None
+
+
+def test_macro_exports_admit_invocations_with_comments_before_arguments(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "runtime" / "fixture" / "src"
+    src.mkdir(parents=True)
+    (src / "exports.rs").write_text(
+        "macro_rules! attached_export { ($name:ident) => {\n"
+        '    #[unsafe(export_name = attached_symbol!("molt_impl"))]\n'
+        '    pub extern "C" fn $name() {}\n'
+        "}; }\n",
+        encoding="utf-8",
+    )
+    (src / "uses.rs").write_text(
+        'attached_export! /* ( ) */ ("molt_real");\n'
+        '// attached_export!("molt_comment");\n'
+        'unrelated!("molt_other");\n',
+        encoding="utf-8",
+    )
+    assert attached_entries.exported_macro_symbols(tmp_path) == {"molt_real"}
 
 
 def _physical_runtime_symbol(data: dict, logical: str) -> str:

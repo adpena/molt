@@ -4178,7 +4178,10 @@ def _registered_cargo_driver_cases():
         if "cargo" not in row.toolchains:
             continue
         envelope = command_admission.envelope_for_command(list(row.argv))
-        if command_admission.cargo_invocation_for_envelope(envelope) is None:
+        if (
+            envelope["python"] is not None
+            and command_admission.cargo_invocation_for_envelope(envelope) is None
+        ):
             cases.append(pytest.param(list(row.argv), id=row.id))
     return cases
 
