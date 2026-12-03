@@ -34,6 +34,40 @@ theorem publication_does_not_modify_other_identity (m : Nat) (c : Cache)
     (k q : Key) (ne : q ≠ k) (v : Nat) : finishHash m c k (some v) q = c q := by
   by_cases old : m < 14 <;> simp [finishHash, old, ne]
 
+/-- A producer may replace the contents only when it has the sole ownership
+needed for reuse. In that case the identity survives but the old lane does not. -/
+def recycle (exclusive : Bool) (cache : Cache) (key : Key) : Key × Cache :=
+  if exclusive then (key, fun query => if query = key then none else cache query)
+  else (.distinct, cache)
+
+theorem reuse_invalidates_lane (m : Nat) (c : Cache) (k : Key) :
+    beginHash m (recycle true c k).2 (recycle true c k).1 = none := by
+  simp [beginHash, recycle]
+
+theorem reuse_preserves_other_lane (c : Cache) (k q : Key) (ne : q ≠ k) :
+    (recycle true c k).2 q = c q := by simp [recycle, ne]
+
+theorem held_result_keeps_its_lane (c : Cache) :
+    (recycle false c .owner).1 ≠ Key.owner ∧
+    (recycle false c .owner).2 .owner = c .owner := by
+  simp [recycle]
+
+private def hashRow (minor : Nat) (key : Key) (lane : Nat) (c : Cache) (calls : Nat) :
+    Json × Cache × Nat :=
+  let old := beginHash minor c key
+  let n := if old.isSome then calls else calls + 1
+  let next := if old.isSome then c else finishHash minor c key (some lane)
+  (Json.arr #[toJson calls, toJson n, toJson (old.getD lane == lane)], next, n)
+
+private def observeRecycle (minor : Nat) (exclusive : Bool) : Json :=
+  let (first, c, n) := hashRow minor .owner 100 (fun _ => none) 0
+  let (again, c, n) := hashRow minor .owner 100 c n
+  let (key, c) := recycle exclusive c .owner
+  let (second, c, n) := hashRow minor key 101 c n
+  let (secondAgain, c, n) := hashRow minor key 101 c n
+  let held := if exclusive then #[] else #[(hashRow minor .owner 100 c n).1]
+  Json.arr (#[first, again, toJson (decide (key = Key.owner)), second, secondAgain] ++ held)
+
 private inductive Script where
   | count | failFirst | outerSuccess | outerFail
 
@@ -70,7 +104,12 @@ private def visit (minor : Nat) (script : Script) : Nat → Key → State → Op
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   if minor < 12 || minor > 15 then throw "unsupported Python minor"
-  let script : Script ← match (← row.getObjValAs? String "case") with
+  let name ← row.getObjValAs? String "case"
+  if name == "enumerate_exclusive" || name == "zip_exclusive" then
+    return observeRecycle minor true
+  if name == "enumerate_held" || name == "zip_held" then
+    return observeRecycle minor false
+  let script : Script ← match name with
     | "count" => pure .count
     | "fail_first" => pure .failFirst
     | "outer_success" => pure .outerSuccess

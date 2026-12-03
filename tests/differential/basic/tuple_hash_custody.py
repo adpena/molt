@@ -1,5 +1,7 @@
 """Tuple identity and reentrant publication, measured on the host Python."""
 def observe(style):
+    if style.startswith(("enumerate_", "zip_")):
+        return observe_recycle(style)
     events = []
     results = []
     owner = None
@@ -33,8 +35,52 @@ def observe(style):
     return results
 
 
-CASES = ("count", "fail_first", "outer_success", "outer_fail")
+def observe_recycle(style):
+    calls = []
+    trail = []
+
+    class Element:
+        def __init__(self, lane):
+            self.lane = lane
+
+        def __hash__(self):
+            calls.append(self.lane)
+            return self.lane
+
+    values = [Element(100), Element(101)]
+    is_enumerate = style.startswith("enumerate_")
+    iterator = enumerate(values) if is_enumerate else zip((0, 1), values)
+
+    def probe(result, index):
+        before = len(calls)
+        observed = hash(result)
+        trail.append((before, len(calls), observed == hash((index, 100 + index))))
+
+    first = next(iterator)
+    identity = id(first)
+    probe(first, 0)
+    probe(first, 0)
+    exclusive = style.endswith("_exclusive")
+    if exclusive:
+        del first
+    second = next(iterator)
+    trail.append(id(second) == identity)
+    probe(second, 1)
+    probe(second, 1)
+    if not exclusive:
+        probe(first, 0)
+    return trail
+
+
+CASES = (
+    "count", "fail_first", "outer_success", "outer_fail",
+    "enumerate_exclusive", "enumerate_held", "zip_exclusive", "zip_held",
+)
 
 if __name__ == "__main__":
     for style in CASES:
-        print(style, observe(style))
+        trail = observe(style)
+        if style.endswith("_exclusive"):
+            # A fresh allocation is allowed even when in-place reuse is safe.
+            del trail[2]
+        print(style, trail)

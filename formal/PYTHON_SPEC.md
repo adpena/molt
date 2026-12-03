@@ -1956,3 +1956,19 @@ The [shared witness](../tests/differential/basic/tuple_hash_custody.py) compares
 callback counts, observed values, error identity, aliases, distinct tuples,
 and an enclosing tuple. The reference harness reuses that exact Python source.
 Successful reference observations are not evidence of compiled guest parity.
+
+Enumerate and zip also test the handoff between tuple generations. When the
+producer alone owns its result tuple, CPython can keep its identity but must
+clear the cached hash before reusing it for different contents in 3.14 and
+3.15. A caller holding the previous result prevents that reuse: the new tuple
+has a separate hash lane and cannot clear the prior tuple's lane. The same
+witness checks both branches, comparing real hash values against tuples of
+exact integers and recording callback counts. It records CPython's reuse
+identity for these probes, not a requirement that every implementation reuse
+result identities; its standalone guest output omits that exclusive-path
+identity. The Lean theorems specify what follows once reuse or
+retention is admitted; they do not establish reference counts, thread
+safety, or mutation through extension APIs. See
+[CPython tuple recycling](https://github.com/python/cpython/blob/v3.15.2/Include/internal/pycore_tuple.h#L42-L57),
+[enumerate](https://github.com/python/cpython/blob/v3.15.2/Objects/enumobject.c#L226),
+and [zip](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c#L3299).

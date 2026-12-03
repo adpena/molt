@@ -995,7 +995,7 @@ next = "Check direct hash and truthful container use in guest native and Wasm. W
 
 [[fixtures]]
 path = "tests/differential/basic/tuple_hash_custody.py"
-sha256 = "885e045a1e16b01dc5426834eaade3f1045d9ec058442b977facf4d3e17069bb"
+sha256 = "0fe214bc0e558dc9ea8f3f8c9f1f9bfefe6e95da04e5f5db29fd65337e1f3fe9"
 
 [[fixtures.observations]]
 id = "tuple.hash-cache-identity-and-reentrant-publication"
@@ -1004,3 +1004,12 @@ model = "formal/lean/MoltPython/Spec/TupleHashCustody.lean"
 checker = "formal/tests/check_python_tuple_hash_custody.py"
 reference_operation = "builtin.tuple_hash_custody"
 next = "Verify compiled native and Wasm against this witness. The model abstracts hash mixing, recursion limits, concurrency, and mutation through extension APIs."
+
+
+[[fixtures.observations]]
+id = "tuple.hash-cache-exclusive-iterator-reuse"
+description = "An exclusive enumerate or zip refill keeps tuple identity but invalidates its hash. A held result keeps its old content and cached lane; the next result is separate."
+model = "formal/lean/MoltPython/Spec/TupleHashCustody.lean"
+checker = "formal/tests/check_python_tuple_hash_custody.py"
+reference_operation = "builtin.tuple_hash_custody"
+next = "Verify compiled native and Wasm hash values and callbacks across the refill. Result-tuple identity reuse is a CPython implementation observation; only require identity of Molt paths that promise reuse."
