@@ -1518,3 +1518,15 @@ description = "The same keys and items views are consumed afresh after insertion
 model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_dict_view_refresh.py"
 next = "Verify the existing fixture through compiled native and Wasm."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_fma_remainder_basic.py"
+sha256 = "c8a306424b58a4cddb57b237b59efd49e80c362c2c2ce15b3cf62f3f70fe7fd8"
+
+[[fixtures.observations]]
+id = "math.remainder.deterministic-special-cases-and-even-tie"
+reference_operation = "math.remainder"
+description = "Observe nearest-even half ties, sign handling, a finite dividend with an infinite divisor, NaN and invalid domain. This link does not cover fma, signed-zero bits, or arbitrary binary64 ranges."
+model = "formal/lean/MoltPython/Spec/MathRemainder.lean"
+checker = "formal/tests/check_python_math_remainder.py"
+next = "Verify exact compiled native and Wasm remainder outputs; cover subnormal boundaries independently."

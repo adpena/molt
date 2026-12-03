@@ -94,7 +94,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ClassHooks,
              `MoltPython.Spec.ClassBases,
              `MoltPython.Spec.ClassCell,
-             `MoltPython.Spec.NumericDispatch,
+             `MoltPython.Spec.NumericDispatch, `MoltPython.Spec.MathRemainder,
              `MoltPython.Spec.ClassAnnotations,
              `MoltPython.Spec.BisectProtocol,
              `MoltPython.Spec.MappingMatch,

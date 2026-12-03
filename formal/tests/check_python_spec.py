@@ -84,6 +84,7 @@ def main() -> None:
                          "check_python_async_iterator_boundaries.py",
                          "check_python_next_protocol.py",
                          "check_python_int_conversion.py",
+                         "check_python_math_remainder.py",
                          "check_python_enumerate_protocol.py",
                          "check_python_reverse_sequence.py",
                          "check_python_forward_sequence.py",
