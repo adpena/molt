@@ -128,6 +128,28 @@ private def differenceCase (symmetric fails : Bool) : Json :=
     Json.arr #[toJson (current.contains .zero), toJson current.length,
       toJson (current.contains .stored), toJson (current.contains .requested)], result (!fails)]
 
+/-- Generic symmetric difference materializes its input before applying
+    changes to the receiver. Generic difference consumes and removes in
+    lockstep. This does not apply to the exact-set fast path above. -/
+private def iteratorMode (symmetric : Bool) : CommitMode :=
+  if symmetric then .staged else .eager
+
+private def iteratorPrefix (before : List Nat) (symmetric : Bool) : List Nat :=
+  published (iteratorMode symmetric) before (before.filter (· != 0)) false
+
+theorem iterator_difference_publishes_yielded_removal (before : List Nat) :
+    iteratorPrefix before false = before.filter (· != 0) := rfl
+
+theorem iterator_symmetric_failure_never_publishes_prefix (before : List Nat) :
+    iteratorPrefix before true = before := rfl
+
+private def iteratorCase (symmetric fails : Bool) : Json :=
+  let before : List Nat := [0, 1]
+  let during := iteratorPrefix before symmetric
+  let removed := before.filter (· != 0)
+  let after := if fails then during else if symmetric then removed ++ [2] else removed
+  Json.arr #[toJson [before, during], toJson after, result (!fails)]
+
 private def probe (row : Json) : Except String Json := do
   let operation ← row.getObjValAs? String "mode"
   let fails ← row.getObjValAs? Bool "raises"
@@ -135,6 +157,8 @@ private def probe (row : Json) : Except String Json := do
   | "intersection" => return intersectionCase fails
   | "difference" => return differenceCase false fails
   | "symmetric" => return differenceCase true fails
+  | "difference_iterator" => return iteratorCase false fails
+  | "symmetric_iterator" => return iteratorCase true fails
   | _ => throw "unknown set update mode"
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM probe

@@ -32,6 +32,27 @@ def observe(mode, raises):
             outcome = ["returned", done is None]
         return [callbacks, sorted(owner), outcome]
 
+    if mode in ("difference_iterator", "symmetric_iterator"):
+        owner = {0, 1}
+
+        def source_iter():
+            callbacks.append(sorted(owner))
+            yield 0
+            callbacks.append(sorted(owner))
+            if raises:
+                raise marker
+            yield 2
+
+        function = (owner.difference_update if mode == "difference_iterator"
+                    else owner.symmetric_difference_update)
+        try:
+            done = function(source_iter())
+        except LookupError as e:
+            outcome = ["raised", e is marker]
+        else:
+            outcome = ["returned", done is None]
+        return [callbacks, sorted(owner), outcome]
+
     class Key:
         def __init__(self):
             self.armed = False
@@ -66,7 +87,9 @@ def main():
         raise SystemExit("usage (CPython): check_python_set_update_publication.py /path/to/python_spec")
     checker = Path(sys.argv[1]).resolve(strict=True)
     rows = [dict(mode=mode, raises=raises)
-            for mode in ("intersection", "difference", "symmetric") for raises in (False, True)]
+            for mode in ("intersection", "difference", "symmetric",
+                         "difference_iterator", "symmetric_iterator")
+            for raises in (False, True)]
     with tempfile.TemporaryDirectory(prefix="molt-set-update-") as folder:
         request = Path(folder) / "request.json"
 
