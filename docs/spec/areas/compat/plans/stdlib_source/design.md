@@ -38,6 +38,11 @@ target policy still follow the dated correction.
    identities. Keep `_stage_stdlib_source_summaries` as the publisher.
    Pass the admitted catalog and roots to `tools/release/stdlib_source_summaries.py`
    in place of the current fixed checkout stdlib path.
+   The summary encoder accepts a source root keyed by `TargetPythonVersion`.
+   It captures shared roots once and only computes each target's own source
+   records. A four-release `urllib` control verifies the emitted source digests
+   and rejects summary lookups for a different release's `parse.py`. The current
+   release wrapper still supplies the checkout root for each supported target.
 2. The pre-signing consumer verifies its sealed candidate or proof manifest
    and exact archive digest before setup. The production release workflow
    runs that consumer before attestation. Publication uses
