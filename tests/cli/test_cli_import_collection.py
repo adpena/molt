@@ -19882,8 +19882,9 @@ def test_parallel_build_reuses_cached_lowering_across_parallel_builds(
 @pytest.mark.usefixtures("isolated_frontend_state")
 @pytest.mark.long_pole
 @pytest.mark.usefixtures("real_syntax_facts_producer")
+@pytest.mark.parametrize("rust_initializers", [False, True], ids=["python", "rust"])
 def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rust_initializers: bool
 ) -> None:
     project = tmp_path / "project"
     project.mkdir()
@@ -19895,8 +19896,10 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
         "import alpha\nimport beta\nprint(alpha.VALUE + beta.VALUE)\n", encoding="utf-8"
     )
     alpha = project / "alpha.py"
-    alpha.write_text("VALUE = 1\n", encoding="utf-8")
-    (project / "beta.py").write_text("VALUE = 2\n", encoding="utf-8")
+    # A conditional keeps the original Python worker scheduling control.
+    prefix = "" if rust_initializers else "if True:\n    "
+    alpha.write_text(f"{prefix}VALUE = 1\n", encoding="utf-8")
+    (project / "beta.py").write_text(f"{prefix}VALUE = 2\n", encoding="utf-8")
 
     build_state_root = tmp_path / "build-state"
     cache_root = tmp_path / "cache"
@@ -20008,7 +20011,7 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
         )
     assert rc == 0, first_stdout.getvalue()
 
-    alpha.write_text("VALUE = 10\n", encoding="utf-8")
+    alpha.write_text(f"{prefix}VALUE = 10\n", encoding="utf-8")
 
     def forbidden_executor(**_: object) -> None:
         pytest.fail("a single cache miss must not start a frontend worker pool")
@@ -20039,7 +20042,13 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
         for item in compile_diagnostics["frontend_parallel"]["worker_timings"]
     }
 
-    assert worker_modes_by_module["alpha"] == "serial"
+    if rust_initializers:
+        parallel = compile_diagnostics["frontend_parallel"]
+        assert {"alpha", "beta"} <= set(parallel["rust_module_initializer_owners"])
+        assert worker_modes_by_module["alpha"] == "rust_module_initializer"
+        assert worker_modes_by_module["beta"] == "rust_module_initializer"
+    else:
+        assert worker_modes_by_module["alpha"] == "serial"
     assert worker_modes_by_module["main"] == "parallel_cache_hit"
 
 
