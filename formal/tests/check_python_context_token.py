@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 from context_token_reference import cases, observer_cases, probe
 
 
@@ -28,7 +28,8 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         actual = read_reply(checker, operation, run(rows), len(rows))
-        compare_rows(checker, operation, rows, list(map(probe, rows)), actual)
+        expected = list(map(probe, rows))
+        compare_rows(checker, operation, rows, expected, actual)
         for invalid in (
             [["reset", 0, 0, 0]], [["set", 2, 0, 1]],
             [["set", 0, 0, True]], [["inspect", 0, 0, 0]],
@@ -39,6 +40,13 @@ def main():
                 checker, operation, invalid, 2, run([invalid]).returncode,
                 kind="protocol_error",
             )
+    script = Path(__file__).resolve()
+    spec = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(checker, operation, rows, expected, actual, [
+        script, script.with_name("conformance_evidence.py"),
+        script.with_name("context_token_reference.py"),
+        spec / "Main.lean", spec / "ContextToken.lean",
+    ])
     print(f"{len(rows)} context token traces matched CPython {sys.version.split()[0]}; "
           "7 invalid requests rejected")
 

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 OP = "exception.group_selector_custody"
 ROOTS = ("naked", "flat", "nested")
@@ -84,10 +84,17 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         actual = read_reply(checker, OP, run(inputs), len(inputs))
-        compare_rows(checker, OP, inputs, [observe(row) for row in inputs], actual)
+        expected = [observe(row) for row in inputs]
+        compare_rows(checker, OP, inputs, expected, actual)
         for key in ("root", "first", "later"):
             wrong = dict(inputs[0], **{key: "unknown"})
             require_equal(checker, OP, wrong, 2, run([wrong]).returncode, kind="protocol_error")
+    script = Path(__file__).resolve()
+    spec = script.parents[1] / "lean/MoltPython/Spec"
+    record_reference_pass(checker, OP, inputs, expected, actual, [
+        script, script.with_name("conformance_evidence.py"),
+        spec / "Main.lean", spec / "ExceptionGroup.lean",
+    ])
     print(f"{len(inputs)} active-selector traces matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")
 

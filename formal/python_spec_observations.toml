@@ -344,7 +344,8 @@ sha256 = "a2a5999fae69740d24c67b776545c0758b00952f3f6205edc8d1db3f0188cd90"
 
 [[fixtures.observations]]
 id = "contextvars.token-and-copy-identity"
-description = "Preserve captured bindings independently of context identity; a copied context cannot consume the source token."
+reference_operation = "state.context_token"
+description = "A copy initially sharing the source bindings cannot consume the source token: reset reports the wrong context, then reset in the source succeeds."
 model = "formal/lean/MoltPython/Spec/ContextToken.lean"
 checker = "formal/tests/check_python_context_token.py"
 next = "Run the exact compiled fixture and confirm identical root identity is not mistaken for Context identity."
