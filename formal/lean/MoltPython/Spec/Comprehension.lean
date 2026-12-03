@@ -246,4 +246,70 @@ private def chainOutput (row : Lean.Json) : Except String Lean.Json := do
 def comprehensionChainOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM chainOutput
 
+namespace TruthReduction
+open Lean
+
+private inductive Supply where
+  | endOfInput | pullError | boolResult (result : Bool) | truthError | truthStop
+
+private def supply (label : String) : Except String Supply :=
+  match label with
+  | "false" => .ok (.boolResult false)
+  | "true" => .ok (.boolResult true)
+  | "stop" => .ok .endOfInput
+  | "pull-error" => .ok .pullError
+  | "truth-error" => .ok .truthError
+  | "truth-stop" => .ok .truthStop
+  | _ => .error "unknown iterable truth observation"
+
+private def event (name : String) (i : Nat) : Json :=
+  .arr #[toJson name, toJson i]
+
+private def returned (value : Bool) : Json :=
+  .arr #[toJson "returned", toJson value, toJson true]
+
+private def raised (kind : String) : Json :=
+  .arr #[toJson "raised", toJson kind, toJson true]
+
+private def run (all : Bool) (i : Nat) : List Supply → List Json × Json
+  | [] => ([event "pull" i], returned all)
+  | .endOfInput :: _ => ([event "pull" i], returned all)
+  | .pullError :: _ => ([event "pull" i], raised "LookupError")
+  | .truthError :: _ => ([event "pull" i, event "truth" i], raised "LookupError")
+  | .truthStop :: _ => ([event "pull" i, event "truth" i], raised "StopIteration")
+  | .boolResult result :: tail =>
+    let trace := [event "pull" i, event "truth" i]
+    if result != all then (trace, returned result)
+    else let (events, answer) := run all (i+1) tail; (trace ++ events, answer)
+
+private theorem any_stops_before_next (i : Nat) (tail : List Supply) :
+    run false i (.boolResult true :: tail) =
+      ([event "pull" i, event "truth" i], returned true) := rfl
+
+private theorem all_stops_before_next (i : Nat) (tail : List Supply) :
+    run true i (.boolResult false :: tail) =
+      ([event "pull" i, event "truth" i], returned false) := rfl
+
+private theorem truth_stop_is_not_exhaustion (all : Bool) (i : Nat) (tail : List Supply) :
+    run all i (.truthStop :: tail) =
+      ([event "pull" i, event "truth" i], raised "StopIteration") := rfl
+
+private def probe (row : Json) : Except String Json := do
+  let kind ← row.getObjValAs? String "quantifier"
+  unless ["any", "all"].contains kind do throw "unknown truth quantifier"
+  let minor ← row.getObjValAs? Nat "minor"
+  unless [12,13,14,15].contains minor do throw "unsupported Python minor"
+  let wrapped ← row.getObjValAs? Bool "wrapped"
+  let steps ← row.getObjValAs? (List String) "plan" >>= List.mapM supply
+  if steps.length > 8 then throw "bounded observation exceeded"
+  let enter : Json := .arr #[toJson "iter"]
+  let acquire := if wrapped && needsSecondAcquisition minor then [enter, enter] else [enter]
+  let (events, outcome) := run (kind == "all") 0 steps
+  return .arr #[toJson (acquire ++ events), outcome]
+
+def outputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM probe
+
+end TruthReduction
+
 end MoltPython.Spec

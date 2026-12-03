@@ -42,6 +42,7 @@ def main() -> None:
                          "check_python_positional_spec.py", "check_python_mixed_spec.py",
                          "check_python_exit_spec.py", "check_python_comprehension_spec.py",
                          "check_python_genexpr_spec.py", "check_python_comprehension_chain.py",
+                         "check_python_truth_reduction.py",
                          "check_python_generator_control.py", "check_python_delegation.py",
                          "check_python_async_generator.py", "check_python_async_cancellation.py",
                          "check_python_async_finalization.py", "check_python_exception_group.py",
