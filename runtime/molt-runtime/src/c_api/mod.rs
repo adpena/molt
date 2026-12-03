@@ -44,10 +44,16 @@ struct CApiModuleMetadata {
     handle_slots: Option<Box<[Option<u64>]>>,
     module_state_size: usize,
     exec_started: bool,
+    static_extension: Option<StaticExtensionModule>,
     callbacks: molt_cpython_abi::hooks::ModuleGcCallbacks,
     callback_depth: usize,
     clear_active: bool,
     free_started: bool,
+}
+
+struct StaticExtensionModule {
+    provider: ExtensionImportIdentity,
+    exports_started: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]

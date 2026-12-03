@@ -36,8 +36,8 @@ use crate::{
 // Structural gate: tests/test_module_registry_gates.py asserts these
 // constants equal the Python authority's. Bump both in the same arc.
 
-pub(crate) const MODULE_REGISTRY_SCHEMA_VERSION: u32 = 7;
-const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"MOLTMOD7");
+pub(crate) const MODULE_REGISTRY_SCHEMA_VERSION: u32 = 8;
+const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"MOLTMOD8");
 const MODULE_REGISTRY_HEADER_BYTES: usize = 96;
 const MODULE_REGISTRY_ROW_BYTES: usize = 56;
 const NO_MODULE_ID: u32 = u32::MAX;
@@ -1875,6 +1875,13 @@ pub(crate) fn execute_private_body(py: &PyToken<'_>, name: &str) -> Result<(), u
         return Ok(());
     };
     let row = registry.row(id);
+    if row.kind == MODULE_KIND_EXTENSION {
+        return Err(raise_exception::<u64>(
+            py,
+            BuiltinExc::ImportError,
+            &format!("No code object available for {name}"),
+        ));
+    }
     if module_table(py)
         .and_then(|table| table.initialization.get())
         .is_some_and(|initialization| {
@@ -2832,6 +2839,124 @@ fn finish_import_state(py: &PyToken<'_>, table: &'static ModuleTable, id: u32) {
     }
 }
 
+/// The canonical extension provider and its relocated extension thunk.
+pub(crate) struct CompiledExtension {
+    registry: &'static ModuleRegistry,
+    requested: u32,
+    provider: u32,
+}
+
+pub(crate) fn compiled_extension(name: &str) -> Option<CompiledExtension> {
+    let registry = module_registry()?;
+    compiled_extension_for_id(registry.id_of(name)?)
+}
+
+pub(crate) fn compiled_extension_for_id(requested: u32) -> Option<CompiledExtension> {
+    let registry = module_registry()?;
+    if requested >= registry.count() {
+        return None;
+    }
+    let provider = registry.execution_target_id(requested);
+    let row = registry.row(provider);
+    (row.kind == MODULE_KIND_EXTENSION && row.module_flags & MODULE_FLAG_HAS_BODY != 0).then_some(
+        CompiledExtension {
+            registry,
+            requested,
+            provider,
+        },
+    )
+}
+
+impl CompiledExtension {
+    pub(crate) fn requested_id(&self) -> u32 {
+        self.requested
+    }
+
+    pub(crate) fn is_alias(&self) -> bool {
+        self.requested != self.provider
+    }
+
+    pub(crate) fn create(&self, py: &PyToken<'_>, spec: u64) -> u64 {
+        if is_none_bits(spec) {
+            return raise_exception::<u64>(
+                py,
+                BuiltinExc::TypeError,
+                "static extension create_module requires its spec",
+            );
+        }
+        if self.is_alias() {
+            // A registered alias shares the canonical extension object. It
+            // never runs a second PyInit using the alias's spec.
+            return module_ensure(py, self.provider);
+        }
+        dispatch_extension(py, self.registry, self.provider, spec, none_bits())
+    }
+
+    pub(crate) fn exec(&self, py: &PyToken<'_>, module: u64) -> u64 {
+        if self.is_alias() {
+            let provider = self.registry.name_of(self.provider);
+            let Ok(Some(existing)) = module_lookup(py, provider) else {
+                if exception_pending(py) {
+                    return none_bits();
+                }
+                return raise_exception::<u64>(
+                    py,
+                    BuiltinExc::ImportError,
+                    "static extension alias requires its initialized provider",
+                );
+            };
+            let same = existing == module;
+            dec_ref_bits(py, existing);
+            if !same {
+                return raise_exception::<u64>(
+                    py,
+                    BuiltinExc::ImportError,
+                    "static extension alias cannot execute a different module",
+                );
+            }
+            return none_bits();
+        }
+        if is_none_bits(module) {
+            return raise_exception::<u64>(
+                py,
+                BuiltinExc::TypeError,
+                "static extension exec_module requires a module",
+            );
+        }
+        let result = dispatch_extension(py, self.registry, self.provider, none_bits(), module);
+        molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, result));
+        none_bits()
+    }
+}
+
+fn dispatch_extension(
+    py: &PyToken<'_>,
+    registry: &ModuleRegistry,
+    provider: u32,
+    spec: u64,
+    module: u64,
+) -> u64 {
+    let row = registry.row(provider);
+    let Some(target) =
+        crate::provenance::abi::function_ptr(row.init_ptr).filter(|target| !target.is_null())
+    else {
+        return raise_exception::<u64>(
+            py,
+            BuiltinExc::ImportError,
+            &format!(
+                "module '{}' has no valid extension initializer",
+                registry.name_of(provider)
+            ),
+        );
+    };
+    // The extension row's linkage carries this ABI on both native and Wasm.
+    // Wasm stores the relocated table index in the low word of init_ptr.
+    let init: unsafe extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(target) };
+    let _baseline = crate::call::ExceptionBaselineGuard::enter_at_current_depth(py);
+    let _scope = crate::concurrency::execution::CompiledScopeGuard::enter(py);
+    unsafe { init(py.attached_context(), spec, module) }
+}
+
 /// Sole native/WASM body invocation; callers own distinct publication roles.
 fn dispatch_module_body(_py: &PyToken<'_>, _registry: &ModuleRegistry, id: u32, init_ptr: u64) {
     // Module bodies do not have the ordinary function-entry prologue. Their
@@ -2944,7 +3069,12 @@ fn run_init_transaction_body(
         return error;
     }
 
-    dispatch_module_body(_py, registry, id, init_ptr);
+    if row.kind == MODULE_KIND_EXTENSION {
+        let result = dispatch_extension(_py, registry, id, none_bits(), none_bits());
+        dec_ref_bits(_py, result);
+    } else {
+        dispatch_module_body(_py, registry, id, init_ptr);
+    }
 
     if exception_pending(_py) {
         unwind(_py);

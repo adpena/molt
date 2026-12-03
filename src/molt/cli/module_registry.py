@@ -21,7 +21,7 @@ same arc for any layout change.
 Blob layout (little-endian, 8-byte aligned):
 
     header (HEADER_BYTES = 96):
-        0..8    magic       u64  = b"MOLTMOD7"
+        0..8    magic       u64  = b"MOLTMOD8"
         8..12   schema      u32
         12..16  count       u32
         16..32  digest      [u8; 16]  (first 16 bytes of the registry sha256)
@@ -90,10 +90,10 @@ from molt._intrinsic_symbols import (
     RUNTIME_ROOTS_FINGERPRINT,
 )
 
-MODULE_REGISTRY_SCHEMA_VERSION = 7
+MODULE_REGISTRY_SCHEMA_VERSION = 8
 MODULE_REGISTRY_BLOB_SYMBOL = "molt_module_registry_blob"
 MODULE_READY_SYMBOL = "molt_module_ready"
-MODULE_REGISTRY_MAGIC = int.from_bytes(b"MOLTMOD7", "little")
+MODULE_REGISTRY_MAGIC = int.from_bytes(b"MOLTMOD8", "little")
 MODULE_REGISTRY_HEADER_BYTES = 96
 MODULE_REGISTRY_ROW_BYTES = 56
 MODULE_REGISTRY_ROW_INIT_PTR_OFFSET = 8
@@ -491,7 +491,11 @@ class ModuleRegistry:
             "relocs": [[offset, symbol] for offset, symbol in relocs],
             "init_symbols": list(self.init_symbols()),
             "rows": [
-                {"name": row.name, "init_symbol": row.init_symbol or None}
+                {
+                    "name": row.name,
+                    "init_symbol": row.init_symbol or None,
+                    **({"extension": True} if row.kind == "extension" else {}),
+                }
                 for row in self.rows
             ],
         }

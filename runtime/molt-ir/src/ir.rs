@@ -53,6 +53,9 @@ pub struct SimpleIR {
 pub struct ModuleRegistryRowIR {
     pub name: String,
     pub init_symbol: Option<String>,
+    /// The relocated body uses the linked extension ABI with spec and module operands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extension: bool,
     /// The word count of the module's static cell block when it is
     /// cell-eligible (call_anatomy.md 4.5a): its layout's length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,6 +164,12 @@ impl ModuleRegistryIR {
             }
             if row.init_symbol.as_deref().is_some_and(str::is_empty) {
                 return Err("module_registry rows contain an empty init symbol".into());
+            }
+            if row.extension && (row.init_symbol.is_none() || row.static_cells.is_some()) {
+                return Err(format!(
+                    "module_registry extension row {} requires an extension body and no source cells",
+                    row.name
+                ));
             }
             if row.static_cells == Some(0)
                 || row.static_cells.is_some() && row.init_symbol.is_none()

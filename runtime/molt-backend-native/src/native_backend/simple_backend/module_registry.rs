@@ -40,11 +40,18 @@ impl SimpleBackend {
         desc.set_align(8);
         desc.define(registry.blob.clone().into_boxed_slice());
 
-        // Init bodies take no parameters; the address is taken via a pointer
-        // relocation, so the signature only matters when the symbol was not
-        // already declared by a direct call in this object.
+        // Address-only declarations must still use the correct linked ABI.
         let mut canonical_sig = self.module.make_signature();
         canonical_sig.returns.push(AbiParam::new(types::I64));
+        let mut extension_sig = canonical_sig.clone();
+        extension_sig.params.push(AbiParam::new(types::I64));
+        extension_sig.params.push(AbiParam::new(types::I64));
+        let extension_symbols: std::collections::BTreeSet<_> = registry
+            .rows
+            .iter()
+            .filter(|row| row.extension)
+            .filter_map(|row| row.init_symbol.as_deref())
+            .collect();
         for (offset, symbol) in &registry.relocs {
             let physical_symbol = compiled_execution_symbol(symbol);
             let func_id = if let Some(cranelift_module::FuncOrDataId::Func(id)) =
@@ -56,7 +63,11 @@ impl SimpleBackend {
                     &mut self.module,
                     symbol,
                     Linkage::Import,
-                    &canonical_sig,
+                    if extension_symbols.contains(symbol.as_str()) {
+                        &extension_sig
+                    } else {
+                        &canonical_sig
+                    },
                 )
                 .unwrap_or_else(|e| {
                     panic!("module registry: failed to declare init symbol '{symbol}': {e:?}")

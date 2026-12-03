@@ -59,6 +59,7 @@ unsafe fn run_extension_init(
     origin_bits: u64,
     spec_bits: u64,
     create_only: bool,
+    linked: bool,
 ) -> u64 {
     let _execution = RuntimeExecutionGuard::enter();
     if !expose_cpython_types() {
@@ -84,17 +85,19 @@ unsafe fn run_extension_init(
         origin: crate::string_obj_to_owned(MoltObject::from_bits(origin_bits)),
     };
     let previous = crate::c_api::module_extension_import(py, &identity);
+    let initialization = ExtensionInitialization {
+        name_bits,
+        origin_bits,
+        supplied_spec: spec_bits,
+        create_only,
+        import_identity: Some(&identity),
+        linked,
+        reload: previous.is_some(),
+    };
     if let Some((def, Some(snapshot))) = previous {
         let _snapshot_owner = LegacySnapshotOwner(snapshot);
-        let result = restore_legacy_extension(
-            py,
-            def as *mut PyModuleDef,
-            snapshot,
-            name_bits,
-            &name,
-            origin_bits,
-            spec_bits,
-        );
+        let result =
+            restore_legacy_extension(py, def as *mut PyModuleDef, snapshot, &name, initialization);
         return result;
     }
     let result = {
@@ -106,24 +109,15 @@ unsafe fn run_extension_init(
     };
     // This boundary is indivisible to generated-code exception checks. A C
     // result with an error is always validated and released, never abandoned.
-    initialize_result(
-        py,
-        result,
-        ExtensionInitialization {
-            name_bits,
-            origin_bits,
-            supplied_spec: spec_bits,
-            create_only,
-            import_identity: Some(&identity),
-            reload: previous.is_some(),
-        },
-    )
+    initialize_result(py, result, initialization)
 }
 
 pub(crate) fn molt_cpython_abi_run_static_extension_init_attached_body(
     _py: &crate::PyToken<'_>,
     init_address: u64,
     name_bits: u64,
+    spec_bits: u64,
+    module_bits: u64,
 ) -> u64 {
     with_gil(|py| {
         if !register_cpython_hooks() {
@@ -150,19 +144,65 @@ pub(crate) fn molt_cpython_abi_run_static_extension_init_attached_body(
                 "extension initializer is NULL",
             );
         }
+        let none = MoltObject::none().bits();
+        let Some(name) = crate::string_obj_to_owned(MoltObject::from_bits(name_bits)) else {
+            return crate::raise_exception::<u64>(
+                py,
+                BuiltinExc::TypeError,
+                "extension module name must be a str",
+            );
+        };
+        let provider = crate::c_api::ExtensionImportIdentity {
+            init_address: address,
+            name,
+            origin: None,
+        };
+        if module_bits != none {
+            if spec_bits != none {
+                return crate::raise_exception::<u64>(
+                    py,
+                    BuiltinExc::SystemError,
+                    "static extension execution received a creation spec",
+                );
+            }
+            match crate::c_api::begin_static_extension_exec(py, module_bits, &provider) {
+                Some(false) => return none,
+                Some(true) => {}
+                None => {
+                    return crate::raise_exception::<u64>(
+                        py,
+                        BuiltinExc::ImportError,
+                        "static extension exec requires a module prepared by its initializer",
+                    );
+                }
+            }
+            // An ordinary spec transaction has already published this object.
+            // The C exec body also runs for direct callers and must preserve a
+            // deletion or replacement performed before or during that body.
+            execute_prepared_extension(module_bits, name_bits, false);
+            if crate::exception_pending(py) {
+                return none;
+            }
+            crate::inc_ref_bits(py, module_bits);
+            return module_bits;
+        }
+        let create_only = spec_bits != none;
+        let spec = if create_only {
+            crate::builtins::exceptions::ExceptionValue::pin(py, spec_bits)
+        } else {
+            let spec =
+                crate::builtins::types::molt_importlib_compiled_loader_find_spec_attached_body(
+                    py, none, name_bits, none, none,
+                );
+            crate::builtins::exceptions::ExceptionValue::adopt(py, spec)
+        };
+        if crate::exception_pending(py) {
+            return none;
+        }
         let init = unsafe {
             std::mem::transmute::<usize, unsafe extern "C" fn() -> *mut PyObject>(address)
         };
-        unsafe {
-            run_extension_init(
-                py,
-                init,
-                name_bits,
-                MoltObject::none().bits(),
-                MoltObject::none().bits(),
-                false,
-            )
-        }
+        unsafe { run_extension_init(py, init, name_bits, none, spec.bits(), create_only, true) }
     })
 }
 
@@ -371,6 +411,7 @@ struct ModuleResultContext<'a> {
     origin_bits: u64,
     phase: ExtensionPhase,
     import_identity: Option<&'a crate::c_api::ExtensionImportIdentity>,
+    linked_provider: Option<(&'a crate::c_api::ExtensionImportIdentity, bool)>,
 }
 
 unsafe fn module_result_to_bits(
@@ -386,6 +427,7 @@ unsafe fn module_result_to_bits(
         origin_bits,
         phase,
         import_identity,
+        linked_provider,
     } = context;
     let single_phase = !matches!(phase, ExtensionPhase::MultiPhase { .. });
     let mut publication = ModulePublication {
@@ -420,6 +462,18 @@ unsafe fn module_result_to_bits(
     }
     if single_phase && publication.def.is_null() {
         return Err(format!("{name}: PyInit did not return an extension module"));
+    }
+    if let Some((provider, exports_started)) = linked_provider
+        && !crate::c_api::record_static_extension_module(
+            py,
+            bits,
+            provider.clone(),
+            exports_started,
+        )
+    {
+        return Err(format!(
+            "{name}: static extension returned a module with different custody"
+        ));
     }
     let spec_bits = molt_cpython_abi::bridge::GLOBAL_BRIDGE
         .molt_handle_for_pyobj(spec)
@@ -541,11 +595,18 @@ fn restore_legacy_extension(
     py: &crate::PyToken<'_>,
     def: *mut PyModuleDef,
     snapshot: u64,
-    name_bits: u64,
     name: &str,
-    origin_bits: u64,
-    supplied_spec: u64,
+    initialization: ExtensionInitialization<'_>,
 ) -> u64 {
+    let ExtensionInitialization {
+        name_bits,
+        origin_bits,
+        supplied_spec,
+        create_only,
+        import_identity,
+        linked,
+        ..
+    } = initialization;
     // Legacy replay uses CPython's import_add_module, including during
     // create_module. Existing module identity
     // wins; otherwise a raw new module is published before merging m_copy.
@@ -591,6 +652,9 @@ fn restore_legacy_extension(
                 origin_bits,
                 phase: ExtensionPhase::LegacyReplay,
                 import_identity: None,
+                linked_provider: import_identity
+                    .filter(|_| linked)
+                    .map(|identity| (identity, !create_only)),
             },
         )
     };
@@ -661,6 +725,7 @@ struct ExtensionInitialization<'a> {
     supplied_spec: u64,
     create_only: bool,
     import_identity: Option<&'a crate::c_api::ExtensionImportIdentity>,
+    linked: bool,
     reload: bool,
 }
 
@@ -675,6 +740,7 @@ fn initialize_result(
         supplied_spec,
         create_only,
         import_identity,
+        linked,
         reload,
     } = initialization;
     let has_error = cpython_error_is_pending();
@@ -814,6 +880,9 @@ fn initialize_result(
                     ExtensionPhase::SinglePhase { reload }
                 },
                 import_identity,
+                linked_provider: import_identity
+                    .filter(|_| linked)
+                    .map(|identity| (identity, !create_only)),
             },
         )
     };
@@ -848,6 +917,7 @@ pub(super) fn molt_cpython_abi_pyinit_module_to_bits(
                 supplied_spec: MoltObject::none().bits(),
                 create_only: false,
                 import_identity: None,
+                linked: false,
                 reload: false,
             },
         )
@@ -862,7 +932,15 @@ pub(super) unsafe extern "C" fn hook_initialize_extension(
     create_only: bool,
 ) -> OwnedHandleResult {
     let bits = with_gil(|py| unsafe {
-        run_extension_init(py, init, name_bits, origin_bits, spec_bits, create_only)
+        run_extension_init(
+            py,
+            init,
+            name_bits,
+            origin_bits,
+            spec_bits,
+            create_only,
+            false,
+        )
     });
     owned_result_from_pending(bits)
 }
@@ -870,7 +948,6 @@ pub(super) unsafe extern "C" fn hook_initialize_extension(
 /// Execute the already-created physical C module, never a namespace copy.
 /// Importlib owns sys.modules publication/restoration; this operation keeps
 /// the runtime cache bound to that same identity while slots execute.
-#[cfg(any(test, all(feature = "cext_loader", not(target_arch = "wasm32"))))]
 pub(crate) fn execute_prepared_extension(
     module_bits: u64,
     name_bits: u64,
@@ -978,6 +1055,8 @@ mod tests {
                     py,
                     single_phase_init as *const () as u64,
                     nested_name,
+                    MoltObject::none().bits(),
+                    MoltObject::none().bits(),
                 );
                 INNER_MODULE.with(|slot| slot.set(nested));
                 unsafe { hook_dec_ref(nested_name) };
@@ -1111,6 +1190,7 @@ mod tests {
                     MoltObject::none().bits(),
                     MoltObject::none().bits(),
                     true,
+                    false,
                 );
                 probe.nested.set(nested);
             }
@@ -1200,6 +1280,7 @@ mod tests {
                         MoltObject::none().bits(),
                         MoltObject::none().bits(),
                         true,
+                        false,
                     );
                     assert!(!crate::exception_pending(py));
                     assert_eq!(
@@ -1233,6 +1314,7 @@ mod tests {
                             MoltObject::none().bits(),
                             MoltObject::none().bits(),
                             true,
+                            false,
                         );
                         assert!(!crate::exception_pending(py));
                         assert_eq!(probe.calls.get(), 1);
@@ -1306,6 +1388,7 @@ mod tests {
                 MoltObject::none().bits(),
                 MoltObject::none().bits(),
                 true,
+                false,
             );
             assert!(!crate::exception_pending(py));
             assert_eq!(dict_get_in_place(py, modules_ptr, name).unwrap(), None);
@@ -1331,6 +1414,7 @@ mod tests {
                 MoltObject::none().bits(),
                 MoltObject::none().bits(),
                 true,
+                false,
             );
             assert!(!crate::exception_pending(py));
             assert!(crate::dict_set_in_place(
@@ -1518,6 +1602,7 @@ mod tests {
                     MoltObject::none().bits(),
                     MoltObject::none().bits(),
                     true,
+                    false,
                 );
                 assert!(!crate::exception_pending(py));
                 assert!(!MoltObject::from_bits(first).is_none());
@@ -1545,6 +1630,7 @@ mod tests {
                     MoltObject::none().bits(),
                     MoltObject::none().bits(),
                     true,
+                    false,
                 );
                 assert!(!crate::exception_pending(py));
                 assert_eq!(first == second, size == -1);
@@ -1585,6 +1671,7 @@ mod tests {
                         MoltObject::none().bits(),
                         MoltObject::none().bits(),
                         true,
+                        false,
                     );
                     assert!(MoltObject::from_bits(failed).is_none());
                     assert_eq!(
@@ -1730,6 +1817,8 @@ mod tests {
                     py,
                     reimport_init as *const () as u64,
                     name_bits,
+                    MoltObject::none().bits(),
+                    MoltObject::none().bits(),
                 );
                 assert!(MoltObject::from_bits(failed).is_none());
                 assert_eq!(
@@ -1756,6 +1845,8 @@ mod tests {
                     py,
                     reimport_init as *const () as u64,
                     name_bits,
+                    MoltObject::none().bits(),
+                    MoltObject::none().bits(),
                 );
                 assert!(!crate::exception_pending(py));
                 assert_eq!(REIMPORT_CALLS.with(Cell::get), 2);
@@ -1774,6 +1865,7 @@ mod tests {
                         MoltObject::none().bits(),
                         MoltObject::none().bits(),
                         true,
+                        false,
                     );
                     assert!(!crate::exception_pending(py));
                     assert_eq!(warm, first);
@@ -1819,6 +1911,7 @@ mod tests {
                         MoltObject::none().bits(),
                         MoltObject::none().bits(),
                         true,
+                        false,
                     );
                     assert!(!crate::exception_pending(py));
                     assert_eq!(
@@ -1849,6 +1942,7 @@ mod tests {
                         MoltObject::none().bits(),
                         MoltObject::none().bits(),
                         true,
+                        false,
                     );
                     assert!(!crate::exception_pending(py));
                     assert!(!MoltObject::from_bits(replaced).is_none());
@@ -1888,6 +1982,8 @@ mod tests {
                         py,
                         reimport_init as *const () as u64,
                         name_bits,
+                        MoltObject::none().bits(),
+                        MoltObject::none().bits(),
                     );
                     assert!(MoltObject::from_bits(failed).is_none());
                     assert_eq!(
@@ -1916,6 +2012,8 @@ mod tests {
                     py,
                     reimport_init as *const () as u64,
                     name_bits,
+                    MoltObject::none().bits(),
+                    MoltObject::none().bits(),
                 );
                 assert!(!crate::exception_pending(py));
                 assert_ne!(first, second);
@@ -2020,6 +2118,8 @@ mod tests {
                     py,
                     single_phase_init as *const () as u64,
                     name,
+                    MoltObject::none().bits(),
+                    MoltObject::none().bits(),
                 );
                 let inner = INNER_MODULE.with(|slot| slot.replace(0));
                 let extra = EXTRA_MODULE.with(|slot| slot.replace(0)) as *mut PyObject;
@@ -2169,18 +2269,16 @@ mod tests {
                     m_clear: ptr::null_mut(),
                     m_free: ptr::null_mut(),
                 };
-                let bits = initialize_result(
-                    py,
-                    (&raw mut def).cast(),
-                    ExtensionInitialization {
-                        name_bits,
-                        origin_bits: MoltObject::none().bits(),
-                        supplied_spec: spec_bits,
-                        create_only: true,
-                        import_identity: None,
-                        reload: false,
-                    },
+                let none = MoltObject::none().bits();
+                let init = reimport_init as *const () as u64;
+                REIMPORT_DEF.with(|value| value.set((&raw mut def).addr()));
+                REIMPORT_MULTIPHASE.with(|value| value.set(true));
+                REIMPORT_FAIL.with(|value| value.set(false));
+                REIMPORT_CALLS.with(|value| value.set(0));
+                let bits = molt_cpython_abi_run_static_extension_init_attached_body(
+                    py, init, name_bits, spec_bits, none,
                 );
+                assert_eq!(REIMPORT_CALLS.with(Cell::get), 1);
                 assert!(!crate::exception_pending(py));
                 assert_eq!(
                     EXEC_CALLS.with(Cell::get),
@@ -2225,10 +2323,32 @@ mod tests {
                     "native callback self is the imported module"
                 );
                 refcount::Py_DECREF(returned);
-                for _ in 0..2 {
-                    let _ = execute_prepared_extension(bits, name_bits, publish);
+                let wrong = crate::builtins::modules::molt_module_new_attached_body(py, name_bits);
+                let rejected = molt_cpython_abi_run_static_extension_init_attached_body(
+                    py, init, name_bits, none, wrong,
+                );
+                assert_eq!(rejected, none);
+                assert!(crate::exception_pending(py));
+                crate::builtins::exceptions::clear_exception(py);
+                dec_ref_bits(py, wrong);
+                if publish {
+                    for _ in 0..2 {
+                        let _ = execute_prepared_extension(bits, name_bits, true);
+                        assert!(!crate::exception_pending(py));
+                    }
+                } else {
+                    let executed = molt_cpython_abi_run_static_extension_init_attached_body(
+                        py, init, name_bits, none, bits,
+                    );
+                    assert_eq!(executed, bits);
+                    dec_ref_bits(py, executed);
+                    let repeated = molt_cpython_abi_run_static_extension_init_attached_body(
+                        py, init, name_bits, none, bits,
+                    );
+                    assert_eq!(repeated, none);
                     assert!(!crate::exception_pending(py));
                 }
+                assert_eq!(REIMPORT_CALLS.with(Cell::get), 1);
                 assert_eq!(
                     EXEC_CALLS.with(Cell::get),
                     1,

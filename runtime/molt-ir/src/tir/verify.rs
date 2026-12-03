@@ -2256,10 +2256,10 @@ mod tests {
     }
 
     #[test]
-    fn direct_symbol_pyinit_with_module_name_verifies() {
+    fn direct_symbol_pyinit_with_name_spec_and_module_verifies() {
         let mut func = TirFunction::new(
             "f".into(),
-            vec![TirType::DynBox],
+            vec![TirType::DynBox; 3],
             TirType::DynBox,
             crate::FunctionReturnAbi::Value,
         );
@@ -2290,7 +2290,7 @@ mod tests {
             callee: None,
             dialect: Dialect::Molt,
             opcode: OpCode::Call,
-            operands: vec![ValueId(0)],
+            operands: vec![ValueId(0), ValueId(1), ValueId(2)],
             results: vec![result],
             attrs,
             source_span: None,

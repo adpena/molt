@@ -365,7 +365,7 @@ fn direct_and_dynamic_calls_release_only_discarded_owned_results() {
         ),
         (
             OpKind::InvokeFfi,
-            1,
+            3,
             Some("molt.pyinit_module_v1"),
             Some("molt_cpython_abi_run_static_extension_init"),
             true,
@@ -2621,6 +2621,7 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
                     .into_iter()
                     .map(|name| molt_ir::ModuleRegistryRowIR {
                         name: name.into(),
+                        extension: false,
                         init_symbol: None,
                         static_cells: None,
                     })

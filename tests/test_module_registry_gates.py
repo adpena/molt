@@ -334,6 +334,7 @@ def test_module_registry_blob_layout_matches_schema() -> None:
         assert payload["rows"][index] == {
             "name": row.name,
             "init_symbol": row.init_symbol or None,
+            **({"extension": True} if row.kind == "extension" else {}),
         }
         assert names[offset : offset + len(row.name)] == row.name
         name_offset, name_length = struct.unpack_from(
@@ -632,9 +633,9 @@ def test_module_registry_schema_authority_is_synchronized() -> None:
     )
     assert (
         _rust_const(reader, "MODULE_REGISTRY_MAGIC")
-        == 'u64::from_le_bytes(*b"MOLTMOD7")'
+        == 'u64::from_le_bytes(*b"MOLTMOD8")'
     )
-    assert authority.MODULE_REGISTRY_MAGIC == int.from_bytes(b"MOLTMOD7", "little")
+    assert authority.MODULE_REGISTRY_MAGIC == int.from_bytes(b"MOLTMOD8", "little")
     assert _rust_const(reader, "MODULE_FLAG_FIXED") == "0x20"
     assert authority.MODULE_FLAG_FIXED == 0x20
     assert _rust_const(reader, "NO_RUNTIME_ROOT") == "0xFF"

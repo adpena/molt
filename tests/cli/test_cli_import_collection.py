@@ -4425,7 +4425,11 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
     ):
         row = registry.row_of(module_name)
         assert row is not None
-        assert rows[row.id] == {"name": module_name, "init_symbol": init_symbol}
+        assert rows[row.id] == {
+            "name": module_name,
+            "init_symbol": init_symbol,
+            **({"extension": True} if init_symbol == extension_init else {}),
+        }
     alias_row = registry.row_of("nativepkg.legacy._nd_image")
     target_row = registry.row_of("nativepkg.ndimage._nd_image")
     assert alias_row is not None and target_row is not None
@@ -4438,7 +4442,7 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
     assert invoke_ops == [
         {
             "kind": "invoke_ffi",
-            "args": ["v0"],
+            "args": ["v0", "p0", "p1"],
             "out": "v1",
             "native_callable_export": (
                 "__molt_static_pyinit__.nativepkg.ndimage._nd_image"
@@ -10690,7 +10694,16 @@ def test_static_extension_pyinit_is_the_single_publication_owner(
     pyinit_ops = [op for op in ops if op["kind"] == "invoke_ffi"]
     assert len(pyinit_ops) == 1
     pyinit = pyinit_ops[0]
-    assert pyinit["args"] == [module_name]
+    if registry_lane:
+        assert pyinit["args"] == [module_name, "p0", "p1"]
+        assert [op for op in ops if op.get("unwind")] == [
+            {"kind": "ret_void", "unwind": True}
+        ]
+    else:
+        name, spec, module = pyinit["args"]
+        assert name == module_name
+        assert spec == module
+        assert {"kind": "const_none", "out": spec} in ops
     assert (
         pyinit["native_callable_export"] == "__molt_static_pyinit__.nativepkg._native"
     )
@@ -10714,11 +10727,11 @@ def test_static_extension_pyinit_is_the_single_publication_owner(
         for op in ops
     )
     assert not any(op["kind"] == "module_cache_set" for op in ops)
-    # PyInit owns publish-before-exec and its own failure rollback; later
-    # generated-body failures still remove that published name.
-    assert [op["args"] for op in ops if op["kind"] == "module_cache_del"] == [
-        [module_name]
-    ]
+    # Registry extension thunks also service direct exec_module calls. Their
+    # consumers own error cleanup. A legacy initializer owns its publication.
+    assert [op["args"] for op in ops if op["kind"] == "module_cache_del"] == (
+        [] if registry_lane else [[module_name]]
+    )
 
 
 @_source_tree_fingerprint_transaction()

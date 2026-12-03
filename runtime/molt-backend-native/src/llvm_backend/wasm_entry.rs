@@ -35,6 +35,10 @@ impl<'ctx> LlvmBackend<'ctx> {
         let none = i64_ty.const_int(molt_codegen_abi::box_none_bits() as u64, false);
         let mut cases = Vec::new();
         for (id, symbol) in registry.init_rows() {
+            // Extension entry points carry their own typed registry relocation.
+            if registry.rows[id as usize].extension {
+                continue;
+            }
             // A batch or the shared stdlib archive may define it; wasm-ld
             // resolves the declaration, as for the registry blob's column.
             let init = crate::llvm_backend::lowering::linked_compiled_function(self, symbol);

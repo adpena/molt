@@ -149,6 +149,7 @@ define_types_runtime_state! {
     compiled_loader_builtin_class,
     compiled_loader_frozen_class,
     compiled_loader_singleton,
+    compiled_extension_loader_class,
     path_finder_class,
     file_finder_class,
 }

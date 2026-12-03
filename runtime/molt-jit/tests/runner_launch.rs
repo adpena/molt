@@ -368,6 +368,7 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
         registry.init_symbols.push(symbol.clone());
         registry.rows.push(molt_ir::ir::ModuleRegistryRowIR {
             name,
+            extension: false,
             init_symbol: Some(symbol),
             static_cells: None,
         });

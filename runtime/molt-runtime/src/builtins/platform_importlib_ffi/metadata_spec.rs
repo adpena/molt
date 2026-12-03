@@ -733,6 +733,7 @@ pub(in super::super) fn importlib_module_from_spec_impl(_py: &PyToken<'_>, spec_
     };
     let mut module_bits = MoltObject::none().bits();
     let out = (|| -> Result<u64, u64> {
+        let mut shared_extension = false;
         let present = {
             let loader = read_loader()?;
             getattr_optional_bits(_py, loader.bits(), create_module_name)?
@@ -748,6 +749,12 @@ pub(in super::super) fn importlib_module_from_spec_impl(_py: &PyToken<'_>, spec_
                 crate::builtins::attributes::get_attr_name(_py, loader.bits(), create_module_name)
                     .map_err(|()| MoltObject::none().bits())?,
             );
+            shared_extension =
+                crate::builtins::types::compiled_loader::is_canonical_extension_alias_create(
+                    _py,
+                    loader.bits(),
+                    create.bits(),
+                );
             drop(loader);
             let created = unsafe { call_callable1(_py, create.bits(), spec.bits()) };
             if exception_pending(_py) {
@@ -783,7 +790,9 @@ pub(in super::super) fn importlib_module_from_spec_impl(_py: &PyToken<'_>, spec_
             }
         }
 
-        importlib_init_module_attrs_impl(_py, spec_bits, module_bits, false)?;
+        if !shared_extension {
+            importlib_init_module_attrs_impl(_py, spec_bits, module_bits, false)?;
+        }
         Ok(module_bits)
     })();
 

@@ -75,10 +75,15 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         runtime: molt_ir::runtime_fn_generated::RuntimeFn,
     ) {
         use super::custody::{CallTarget, RuntimeArg};
-        let [address, payload] = op.operands.as_slice() else {
+        let Some((address, payload)) = op
+            .operands
+            .split_first()
+            .filter(|(_, payload)| payload.len() + 1 == runtime.params())
+        else {
             self.fatal(format!(
-                "{} requires a code address and a payload",
-                runtime.symbol()
+                "{} requires a code address and {} payload operands",
+                runtime.symbol(),
+                runtime.params() - 1
             ));
             return;
         };
@@ -90,12 +95,15 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             return;
         }
         let address = self.operands().resolve(b, *address);
+        let args: Vec<_> = std::iter::once(RuntimeArg::Word(address))
+            .chain(payload.iter().copied().map(RuntimeArg::Operand))
+            .collect();
         let callee = b.runtime_callee(runtime);
         self.runtime_call(
             b,
             op,
             CallTarget::Callee(callee),
-            &[RuntimeArg::Word(address), RuntimeArg::Operand(*payload)],
+            &args,
             ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
             "native_transaction",
             runtime.symbol(),

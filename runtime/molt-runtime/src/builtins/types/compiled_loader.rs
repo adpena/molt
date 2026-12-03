@@ -83,34 +83,36 @@ pub(crate) fn compiled_loader_base_class(py: &PyToken<'_>) -> u64 {
             instance_shape: None,
             native_slots: None,
         },
-        |class_bits, dict_ptr| {
-            let methods = [
-                RuntimeClassMethodSpec::with_signature(
-                    crate::NameId::CreateModule,
-                    NativeCallableKind::MethodDescriptor,
-                    fn_ref!(molt_importlib_compiled_loader_create_module),
-                    2,
-                    RuntimeMethodSignature::new(&[b"self", b"_spec"], false, false),
-                ),
-                RuntimeClassMethodSpec::with_signature(
-                    crate::NameId::ExecModule,
-                    NativeCallableKind::MethodDescriptor,
-                    fn_ref!(molt_importlib_compiled_loader_exec_module),
-                    2,
-                    RuntimeMethodSignature::new(&[b"self", b"module"], false, false),
-                ),
-                RuntimeClassMethodSpec::with_signature(
-                    crate::NameId::LoadModule,
-                    NativeCallableKind::MethodDescriptor,
-                    fn_ref!(molt_importlib_compiled_loader_load_module),
-                    2,
-                    RuntimeMethodSignature::new(&[b"self", b"fullname"], false, false),
-                ),
-            ];
-            loader_class_module(py, dict_ptr, crate::NameId::ImportlibMachinery)
-                && configure_runtime_class_methods(py, class_bits, dict_ptr, &methods)
-        },
+        |class_bits, dict_ptr| configure_compiled_loader_methods(py, class_bits, dict_ptr),
     )
+}
+
+fn configure_compiled_loader_methods(py: &PyToken<'_>, class_bits: u64, dict_ptr: *mut u8) -> bool {
+    let methods = [
+        RuntimeClassMethodSpec::with_signature(
+            crate::NameId::CreateModule,
+            NativeCallableKind::MethodDescriptor,
+            fn_ref!(molt_importlib_compiled_loader_create_module),
+            2,
+            RuntimeMethodSignature::new(&[b"self", b"_spec"], false, false),
+        ),
+        RuntimeClassMethodSpec::with_signature(
+            crate::NameId::ExecModule,
+            NativeCallableKind::MethodDescriptor,
+            fn_ref!(molt_importlib_compiled_loader_exec_module),
+            2,
+            RuntimeMethodSignature::new(&[b"self", b"module"], false, false),
+        ),
+        RuntimeClassMethodSpec::with_signature(
+            crate::NameId::LoadModule,
+            NativeCallableKind::MethodDescriptor,
+            fn_ref!(molt_importlib_compiled_loader_load_module),
+            2,
+            RuntimeMethodSignature::new(&[b"self", b"fullname"], false, false),
+        ),
+    ];
+    loader_class_module(py, dict_ptr, crate::NameId::ImportlibMachinery)
+        && configure_runtime_class_methods(py, class_bits, dict_ptr, &methods)
 }
 
 fn compiled_loader_derived_class(py: &PyToken<'_>, frozen: bool) -> u64 {
@@ -372,6 +374,69 @@ fn compiled_loader_singleton(py: &PyToken<'_>) -> u64 {
     })
 }
 
+/// The linked provider id lives in a private word of an exact non-subclassable
+/// loader. Public ModuleSpec.name mutations do not retarget executable linkage.
+fn compiled_extension_loader(py: &PyToken<'_>, module_id: u32) -> u64 {
+    let class = init_cached_runtime_class_configured(
+        py,
+        &types_state(py).compiled_extension_loader_class,
+        "_MoltExtensionLoader",
+        RuntimeClassLayout {
+            semantics: ClassSemanticPolicy::heap(true, false),
+            native_module: None,
+            // A provider word followed by the ordinary object dictionary tail.
+            layout_size: 16,
+            instance_shape: None,
+            native_slots: None,
+        },
+        // The canonical immutable class has only canonical built-in bases.
+        |class_bits, dict_ptr| configure_compiled_loader_methods(py, class_bits, dict_ptr),
+    );
+    let Some(class_ptr) = obj_from_bits(class).as_ptr() else {
+        return MoltObject::none().bits();
+    };
+    let loader = unsafe { alloc_instance_for_class(py, class_ptr) };
+    if let Some(ptr) = obj_from_bits(loader).as_ptr() {
+        unsafe { ptr.cast::<u64>().write(u64::from(module_id) + 1) };
+    }
+    loader
+}
+
+pub(crate) fn extension_for_compiled_loader(
+    py: &PyToken<'_>,
+    loader: u64,
+) -> Option<crate::builtins::module_table::CompiledExtension> {
+    let class = types_state(py)
+        .compiled_extension_loader_class
+        .load(AtomicOrdering::Acquire);
+    let ptr = obj_from_bits(loader).as_ptr()?;
+    if class == 0 || unsafe { crate::object::object_class_bits(ptr) } != class {
+        return None;
+    }
+    let module_id = unsafe { ptr.cast::<u64>().read() }.checked_sub(1)?;
+    crate::builtins::module_table::compiled_extension_for_id(u32::try_from(module_id).ok()?)
+}
+
+pub(crate) fn is_canonical_extension_alias_create(
+    py: &PyToken<'_>,
+    loader: u64,
+    callable: u64,
+) -> bool {
+    if !extension_for_compiled_loader(py, loader).is_some_and(|extension| extension.is_alias()) {
+        return false;
+    }
+    // Heap loader instances may shadow create_module. Inspect the actual
+    // bound callable without another attribute read or Python callback.
+    obj_from_bits(callable).as_ptr().is_some_and(|ptr| unsafe {
+        object_type_id(ptr) == crate::TYPE_ID_BOUND_METHOD
+            && crate::bound_method_self_bits(ptr) == loader
+            && crate::call::type_policy::callable_matches_runtime_symbol(
+                Some(callable),
+                fn_key!(molt_importlib_compiled_loader_create_module),
+            )
+    })
+}
+
 /// A finder over the immutable application catalog. Merely describing a
 /// compiled module neither initializes it nor publishes into sys.modules.
 /// The descriptor binds subclasses normally, but the spec keeps the existing
@@ -413,15 +478,23 @@ pub(crate) fn molt_importlib_compiled_loader_find_spec_attached_body(
             return MoltObject::none().bits();
         }
         let origin_bits = MoltObject::from_ptr(origin_ptr).bits();
-        let loader_bits = compiled_loader_singleton(py);
-        if loader_bits == 0 || exception_pending(py) {
+        let loader =
+            if let Some(extension) = crate::builtins::module_table::compiled_extension(&name) {
+                crate::builtins::exceptions::ExceptionValue::adopt(
+                    py,
+                    compiled_extension_loader(py, extension.requested_id()),
+                )
+            } else {
+                crate::builtins::exceptions::ExceptionValue::pin(py, compiled_loader_singleton(py))
+            };
+        if loader.bits() == 0 || obj_from_bits(loader.bits()).is_none() || exception_pending(py) {
             dec_ref_bits(py, origin_bits);
             return MoltObject::none().bits();
         }
         let spec = super::module_spec::alloc_module_spec(
             py,
             fullname_bits,
-            loader_bits,
+            loader.bits(),
             origin_bits,
             MoltObject::from_bool(is_package).bits(),
         );
@@ -510,10 +583,15 @@ pub(crate) fn molt_importlib_compiled_loader_attached_body(_py: &crate::PyToken<
 
 pub(crate) fn molt_importlib_compiled_loader_create_module_attached_body(
     _py: &crate::PyToken<'_>,
-    _self_bits: u64,
-    _spec_bits: u64,
+    self_bits: u64,
+    spec_bits: u64,
 ) -> u64 {
-    MoltObject::none().bits()
+    crate::with_attached_entry_nopanic!(_py, py, {
+        extension_for_compiled_loader(py, self_bits).map_or_else(
+            || MoltObject::none().bits(),
+            |extension| extension.create(py, spec_bits),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -537,6 +615,9 @@ pub(crate) fn molt_importlib_compiled_loader_exec_module_attached_body(
     module_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, py, {
+        if let Some(extension) = extension_for_compiled_loader(py, self_bits) {
+            return extension.exec(py, module_bits);
+        }
         let none = MoltObject::none().bits();
         let name = crate::molt_importlib_coerce_module_name_attached_body(
             py,

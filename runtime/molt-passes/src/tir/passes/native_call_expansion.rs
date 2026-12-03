@@ -11,7 +11,7 @@
 //!   %m = Call[invoke_ffi @PyInit_x, molt.pyinit_module_v1] %name
 //! becomes
 //!   %f = NativeSymbolAddr[@PyInit_x]
-//!   %m = CallRuntime[molt_cpython_abi_run_static_extension_init] %f, %name
+//!   %m = CallRuntime[molt_cpython_abi_run_static_extension_init] %f, %name, %spec, %module
 //!
 //!   %r = Call[invoke_ffi @sym, molt.forward_f32_v1] %bytes
 //! becomes

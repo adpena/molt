@@ -17,6 +17,40 @@ recompiled against `libmolt`.
 - Capability and determinism policies apply at build and load time.
 - Build outputs are reproducible and verifiable.
 
+### Compiled module identity (HF-690)
+
+The linked extension plan binds an admitted `PyInit` symbol to the canonical
+extension registry row. A source initializer and a native extension have
+different creation protocols. Carry that distinction from the link decision
+through both compiled finder interfaces and registry initialization. Select the
+provider by registry identity, never by file suffix or a name reconstructed by
+the loader. Alias rows reuse the canonical provider and own no `PyInit`.
+
+Use the selected `ModuleSpec` for extension creation. A multi-phase `PyInit`
+produces a definition. `Py_mod_create`, when present, creates the exact module
+that the import transaction publishes before `Py_mod_exec`. `exec_module`
+executes the prepared object and can only participate in cache publication
+through the transaction that already owns it. A single-phase or legacy
+extension uses its returned module, state registration, and replay protocol.
+Reusing the real spec must preserve the stable linked-provider identity used
+for legacy replay. A descriptive static origin does not acquire a filesystem
+location or become a `__file__`.
+
+Preserve the generated callable exports on that physical module, including
+their ordering relative to provider callbacks and rollback on failure. The
+compiled source loader still creates and executes source namespaces using its
+existing contract. The shared extension initializer owns ABI result validation
+and phase selection. [CPython's extension loading implementation](https://github.com/python/cpython/blob/v3.15.2/Python/importdl.c).
+
+Qualification uses standalone native and linked Wasm guests built against the
+same pinned CPython target as the oracle. Include single-phase replay,
+multi-phase creation and execution, recursive imports, callback failures and
+alias/callable publication. Unmodified MarkupSafe 3.0.3 separately exercises the
+ordinary package path. Its native and Wasm objects link today, but the guest
+fails during publication because the compiled loader has already installed a
+source namespace. Both targets must execute the actual accelerator and match
+the oracle before closing the row.
+
 ---
 
 ## 2. CLI Surface

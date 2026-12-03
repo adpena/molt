@@ -93,7 +93,7 @@ _LOWERING_CONTRACTS = {
         ("i32",),
     ),
     "pyinit_module": (
-        1,
+        3,
         (),
         "molt.pyobject_ptr",
         (),

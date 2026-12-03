@@ -190,13 +190,18 @@ public finder semantics.
 
 ## 3. Compile-time artifacts (the single authority)
 
-The current wire authority is schema 7, magic `MOLTMOD7`, with required
+The current wire authority is schema 8, magic `MOLTMOD8`, with required
 stdlib-provider provenance (`0x10`) alongside file-location provenance (`0x08`)
 and the Fixed flag (`0x20`, §13 D1/M4: `ImportRedirects` names no writer of the
 row). The metadata producer, frontend bootstrap role, worker/cache identity and catalog
 consume the same source-role fact. This does not encode a compiler filesystem
 root as target-runtime authority. The physical layout has a 96-byte header and
-56-byte rows. The header carries the `RuntimeRoot` and intrinsic-manifest
+56-byte rows. An Extension row's relocated thunk takes the attached context,
+creation spec and prepared module and returns an owned module result. The
+runtime passes the real spec to create, the prepared module to execute and
+neither operand on ordinary registry import. Wasm uses that row's relocated
+function-table index. The standalone source dispatcher retains its existing
+module-body signature. The header carries the `RuntimeRoot` and intrinsic-manifest
 fingerprints (`tools/gen_intrinsics.py`), which install refuses on mismatch,
 and the seed and bucket count of a minimal perfect hash (hash, displace and
 compress, as rust-phf builds it) whose displacement and slot tables follow the

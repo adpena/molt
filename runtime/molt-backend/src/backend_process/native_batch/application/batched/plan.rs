@@ -61,6 +61,7 @@ mod tests {
             init_symbols: vec!["initialize".into()],
             rows: vec![molt_ir::ir::ModuleRegistryRowIR {
                 name: "m".into(),
+                extension: false,
                 init_symbol: Some("initialize".into()),
                 static_cells: Some(1),
             }],

@@ -1486,6 +1486,67 @@ def _guard_generated_native_module_init_ops(
     ]
 
 
+def _static_extension_invoke_op(
+    spec: _ExternalNativeModuleInitSpec,
+    *,
+    name_value: str,
+    spec_value: str,
+    module_value: str,
+    output: str,
+) -> SimpleIROp:
+    return {
+        "kind": "invoke_ffi",
+        "args": [name_value, spec_value, module_value],
+        "out": output,
+        "native_callable_export": f"{_STATIC_NATIVE_PYINIT_EXPORT_PREFIX}{spec.module}",
+        "native_callable_binding": "direct_symbol",
+        "native_callable_abi": NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1,
+        "native_callable_symbol": spec.init_symbol,
+    }
+
+
+def _build_registry_extension_init_ops(
+    spec: _ExternalNativeModuleInitSpec,
+    *,
+    register_global_code_id: Callable[[str], int],
+) -> list[SimpleIROp]:
+    # The registry runtime supplies either the creation spec, the already
+    # prepared module, or two None values for ordinary registry import.
+    ops: list[SimpleIROp] = [
+        {"kind": "const_str", "s_value": spec.module, "out": "v0"},
+        _static_extension_invoke_op(
+            spec, name_value="v0", spec_value="p0", module_value="p1", output="v1"
+        ),
+        {"kind": "const_none", "out": "v2"},
+        {"kind": "is", "args": ["p0", "v2"], "out": "v3"},
+        {"kind": "if", "args": ["v3"]},
+        {"kind": "is", "args": ["v1", "v2"], "out": "v4"},
+        {"kind": "if", "args": ["v4"]},
+        {"kind": "else"},
+    ]
+    _append_static_native_callable_publication_ops(
+        ops,
+        module_var="v1",
+        spec=spec,
+        register_global_code_id=register_global_code_id,
+        next_var=5,
+    )
+    ops.extend(
+        [
+            {"kind": "end_if"},
+            {"kind": "end_if"},
+            {"kind": "ret", "args": ["v1"]},
+        ]
+    )
+    # The call site owns failure cleanup. In particular a direct exec_module
+    # call must never remove an existing dictionary entry for this name.
+    return [
+        *_guard_initialization_ops(ops, failure_label=1),
+        {"kind": "label", "value": 1},
+        {"kind": "ret_void", "unwind": True},
+    ]
+
+
 def _build_registry_native_module_init_ops(
     spec: _ExternalNativeModuleInitSpec,
     *,
@@ -1506,59 +1567,36 @@ def _build_registry_native_module_init_ops(
             "alias modules own no init body on the registry lane: "
             f"{spec.module} -> {spec.alias_of}"
         )
+    if spec.is_extension:
+        return _build_registry_extension_init_ops(
+            spec, register_global_code_id=register_global_code_id
+        )
     next_var = 0
     module_name_var = f"v{next_var}"
     next_var += 1
     ops: list[SimpleIROp] = [
         {"kind": "const_str", "s_value": spec.module, "out": module_name_var},
     ]
-    module_var: str
-    if spec.is_extension:
-        module_var = f"v{next_var}"
-        next_var += 1
-        ops.extend(
-            [
-                {
-                    "kind": "invoke_ffi",
-                    "args": [module_name_var],
-                    "out": module_var,
-                    "native_callable_export": (
-                        f"{_STATIC_NATIVE_PYINIT_EXPORT_PREFIX}{spec.module}"
-                    ),
-                    "native_callable_binding": "direct_symbol",
-                    "native_callable_abi": NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1,
-                    "native_callable_symbol": spec.init_symbol,
-                },
-                {
-                    "kind": "check_exception",
-                    "exception_edge": ExceptionEdgeKind.ORIGIN,
-                    "value": 1,
-                },
-            ]
-        )
-    else:
-        module_var = f"v{next_var}"
-        next_var += 1
-        ops.append({"kind": "module_new", "args": [module_name_var], "out": module_var})
-    before_publication = ops
-    ops: list[SimpleIROp] = []
-    if not spec.is_extension:
-        cache_set_var = f"v{next_var}"
-        next_var += 1
-        ops.append(
-            {
-                "kind": "module_cache_set",
-                "args": [module_name_var, module_var],
-                "out": cache_set_var,
-            }
-        )
-    # The runtime publishes static extensions before Py_mod_exec and rolls
-    # back a failed PyInit. Re-publishing here would split that transaction.
+    module_var = f"v{next_var}"
+    next_var += 1
+    cache_set_var = f"v{next_var}"
+    next_var += 1
+    before_publication: list[SimpleIROp] = [
+        *ops,
+        {"kind": "module_new", "args": [module_name_var], "out": module_var},
+    ]
+    ops: list[SimpleIROp] = [
+        {
+            "kind": "module_cache_set",
+            "args": [module_name_var, module_var],
+            "out": cache_set_var,
+        },
+    ]
     next_var = _append_static_native_module_metadata_ops(
         ops,
         module_var=module_var,
         module_name=spec.module,
-        is_extension=spec.is_extension,
+        is_extension=False,
         next_var=next_var,
     )
     next_var = _append_static_native_callable_publication_ops(
@@ -1649,17 +1687,13 @@ def _build_static_native_module_init_ops(
         next_var += 1
         ops.extend(
             [
-                {
-                    "kind": "invoke_ffi",
-                    "args": [module_name_var],
-                    "out": module_var,
-                    "native_callable_export": (
-                        f"{_STATIC_NATIVE_PYINIT_EXPORT_PREFIX}{spec.module}"
-                    ),
-                    "native_callable_binding": "direct_symbol",
-                    "native_callable_abi": NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1,
-                    "native_callable_symbol": spec.init_symbol,
-                },
+                _static_extension_invoke_op(
+                    spec,
+                    name_value=module_name_var,
+                    spec_value=none_var,
+                    module_value=none_var,
+                    output=module_var,
+                ),
                 {
                     "kind": "check_exception",
                     "exception_edge": ExceptionEdgeKind.ORIGIN,
@@ -1950,11 +1984,12 @@ def _append_static_native_module_init_functions(
             if registry_lane
             else _build_static_native_module_init_ops
         )
+        extension_entry = registry_lane and spec.is_extension
         function = {
             "name": init_symbol,
             "module": spec.module,
-            "params": [],
-            "return_abi": "void",
+            "params": ["p0", "p1"] if extension_entry else [],
+            "return_abi": "value" if extension_entry else "void",
             "ops": build_ops(
                 spec,
                 register_global_code_id=register_global_code_id,
