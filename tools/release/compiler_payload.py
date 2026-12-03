@@ -229,7 +229,11 @@ def wasm_facts_record(binary: Path, *, platform: str, arch: str) -> dict[str, An
 
 
 def _stage_stdlib_source_summaries(
-    root: Path, source: Path
+    root: Path,
+    source: Path,
+    *,
+    compiler_path: str,
+    compiler_sha256: str,
 ) -> StdlibSourceSummariesRecord:
     destination = root / STDLIB_SOURCE_SUMMARIES_PATH
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -239,7 +243,11 @@ def _stage_stdlib_source_summaries(
         result = run_git_source_python(
             source,
             "tools/release/stdlib_source_summaries.py",
-            [str(destination.resolve())],
+            [
+                str(destination.resolve()),
+                str((root / compiler_path).resolve(strict=True)),
+                compiler_sha256,
+            ],
             environment=ProcessEnvironment(environment),
             timeout=1800,
         )
@@ -291,7 +299,12 @@ def materialize_sources(
             "launcher": launcher,
             "wasm_facts": wasm_facts,
             "runtime": runtime,
-            "stdlib_source_summaries": _stage_stdlib_source_summaries(root, source),
+            "stdlib_source_summaries": _stage_stdlib_source_summaries(
+                root,
+                source,
+                compiler_path=compiler["path"],
+                compiler_sha256=compiler["sha256"],
+            ),
         },
     )
     return source

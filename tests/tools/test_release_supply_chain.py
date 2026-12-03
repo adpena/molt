@@ -1146,7 +1146,9 @@ def _prepare_release_source(
     monkeypatch.setattr(
         compiler_payload,
         "_stage_stdlib_source_summaries",
-        lambda bundle, _source: stage_stdlib_source_summaries_fixture(bundle),
+        lambda bundle, _source, **_compiler: stage_stdlib_source_summaries_fixture(
+            bundle
+        ),
     )
 
     return snapshot
