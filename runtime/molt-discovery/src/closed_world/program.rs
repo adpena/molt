@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 
-use crate::closed_world::premise::{CallbackReadLog, CallbackReads};
+use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{ModuleContext, ScanUnit, UnitScan, scan_unit};
 use crate::closed_world::scope::ScopeId;
 use crate::closed_world::table::{ModuleTable, module_table};
@@ -224,7 +224,7 @@ struct LocalScans {
 }
 
 impl LocalScans {
-    fn evaluate(module: &ProgramModule<'_, '_>, reads: Option<&CallbackReadLog>) -> Self {
+    fn evaluate(module: &ProgramModule<'_, '_>, reads: Option<&PolicyReadLog>) -> Self {
         let mut evaluation = ModuleEvaluation::observing(
             module.source.tree(),
             module.source.table(),
@@ -292,7 +292,7 @@ struct CachedLocalScans {
     is_package: bool,
     inputs: UnitPolicyInputs,
     opaque_activation_sources: Option<Vec<SourceKey>>,
-    reads: CallbackReads,
+    reads: PolicyReads,
     scans: LocalScans,
 }
 
@@ -326,12 +326,11 @@ impl ProgramScanCache {
     }
 
     fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
-        let inputs = UnitPolicyInputs::from(module.policy);
         if let Some(prior) = self.modules.get(module.name)
             && std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(module.source))
             && prior.context_name.as_deref() == module.context.module_name
             && prior.is_package == module.context.is_package
-            && prior.inputs == inputs
+            && prior.inputs == UnitPolicyInputs::observed(module.policy, &prior.reads)
             && prior.opaque_activation_sources.as_deref() == module.opaque_activation_sources
             && prior.reads.holds_under(module.policy.callback)
         {
@@ -342,19 +341,20 @@ impl ProgramScanCache {
         {
             self.evaluations += 1;
         }
-        let log = CallbackReadLog::default();
+        let log = PolicyReadLog::default();
         let scans = LocalScans::evaluate(module, Some(&log));
+        let reads = log.finish();
         self.modules.insert(
             module.name.into(),
             CachedLocalScans {
                 source: Arc::downgrade(module.source),
                 context_name: module.context.module_name.map(Into::into),
                 is_package: module.context.is_package,
-                inputs,
+                inputs: UnitPolicyInputs::observed(module.policy, &reads),
                 opaque_activation_sources: module
                     .opaque_activation_sources
                     .map(<[SourceKey]>::to_vec),
-                reads: log.finish(),
+                reads,
                 scans: scans.clone(),
             },
         );
@@ -554,6 +554,7 @@ mod tests {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
@@ -1121,6 +1122,73 @@ mod tests {
     }
 
     #[test]
+    fn selected_intrinsic_normal_result_preserves_handler_and_requalifies_on_profile_change() {
+        use crate::catalog_generated::{IdentityMask, PythonIdentity};
+
+        let text = concat!(
+            "import neutral\n",
+            "from _intrinsics import require_intrinsic\n",
+            "probe = require_intrinsic('molt_importlib_zip_archive_path')\n",
+            "try:\n",
+            "    if probe('example.zip') is not None:\n",
+            "        import archive_provider\n",
+            "except Exception:\n",
+            "    import handled_provider\n",
+        );
+        let revision = Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
+        let neutral = Arc::new(ProgramSource::parse("value = 1\n", TargetMinor::Py312).unwrap());
+        let callback = closed_callback();
+        let mut cache = ProgramScanCache::default();
+        for (mask, archive, evaluations) in [
+            (IdentityMask::EMPTY, true, 2),
+            (
+                PythonIdentity::INTRINSIC_IMPORTLIB_ZIP_ARCHIVE_PATH.mask(),
+                false,
+                3,
+            ),
+            (IdentityMask::EMPTY, true, 4),
+        ] {
+            let mut policy = premise_policy(&callback);
+            policy.normal_none_intrinsics = mask;
+            let modules = [
+                ProgramModule {
+                    name: "entry",
+                    source: &revision,
+                    context: ModuleContext {
+                        module_name: Some("entry"),
+                        is_package: false,
+                    },
+                    policy: &policy,
+                    opaque_activation_sources: None,
+                },
+                ProgramModule {
+                    name: "neutral",
+                    source: &neutral,
+                    context: ModuleContext {
+                        module_name: Some("neutral"),
+                        is_package: false,
+                    },
+                    policy: &policy,
+                    opaque_activation_sources: None,
+                },
+            ];
+            let catalog = ProgramCatalog::new(&modules).unwrap();
+            let retained = cache.settle(&catalog, &[ENTRY]).unwrap();
+            let fresh = ProgramScanCache::default()
+                .settle(&catalog, &[ENTRY])
+                .unwrap();
+            assert_eq!(retained.demand(), fresh.demand());
+            assert_eq!(cache.evaluations, evaluations);
+            let imports = &retained.demand().modules[&ENTRY].initializer.scan.imports;
+            assert_eq!(
+                imports.iter().any(|name| name == "archive_provider"),
+                archive
+            );
+            assert!(imports.iter().any(|name| name == "handled_provider"));
+        }
+    }
+
+    #[test]
     fn cached_scans_reject_changed_consumed_callback_reads() {
         let revision = Arc::new(
             ProgramSource::parse(
@@ -1372,6 +1440,7 @@ mod tests {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,

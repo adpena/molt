@@ -933,6 +933,38 @@ executable digest. On its cold pair the transfer eliminated 141 Python
 binding analyses and 141 full scan payload constructions. Opposite-order cold
 pairs gave different wall-time winners.
 
+### Runtime-selected intrinsic results in discovery
+
+A selected runtime feature can guarantee that an exact intrinsic returns
+`None` on normal completion. Call evaluation still tracks exceptions,
+callbacks and operand release. The discovery response records the identity
+bits its local solves consulted, including negative answers and reads from a
+reused solve. A queued transfer remains valid across a change to the selected
+mask only when those answers and its other premise reads still agree.
+
+The December 2 macOS arm64 comparison used public control `c52f613dbc`,
+native Cranelift, the micro standard library and Python 3.15. Each compiler
+built each application once with a fresh application cache and again after
+appending a print to the entry. Each cell lists control and candidate in order.
+
+| Application | Cold Python source scans | Edited Python source scans | Cold build wall (s) | Edited build wall (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Pathlib comparisons | 541 / 332 | 2 / 2 | 15.52 / 15.02 | 3.27 / 3.02 |
+| JSON encoder hooks | 95 / 57 | 74 / 45 | 6.26 / 4.99 | 3.33 / 2.88 |
+| Held-out ETL orders | 538 / 288 | 5 / 5 | 13.31 / 11.12 | 2.51 / 2.60 |
+
+The complete CLI diagnostics count source admissions and consumed Rust
+transfers. Their difference counts Python source scans, including runtime
+support discovery. Both compilers used one initial graph pass for pathlib and
+JSON, and two for ETL including one replay. The reached modules and logical
+owner requests agreed in all three programs. Every shared request returned
+identical fields, and the Python source scanner independently reproduced all
+29 outputs observed under intermediate premises unique to one compiler.
+
+All six candidate guests reproduced their public control's output. Pathlib
+and ETL also matched CPython 3.15.2. JSON retained eight pre-existing
+pretty-print differences for dictionaries whose keys were all skipped.
+
 ### Resident graph replay and source withdrawal
 
 The compiler process batches immutable source projections and position layouts

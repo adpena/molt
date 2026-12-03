@@ -70,6 +70,13 @@ def _member_words(mask: int) -> tuple[int, ...]:
     return tuple((mask >> shift) & word for shift in (0, 64, 128))
 
 
+def identity_words(mask: int) -> tuple[int, ...]:
+    if mask < 0 or mask.bit_length() > 256:
+        raise ValueError("invalid canonical identity mask")
+    word = (1 << 64) - 1
+    return tuple((mask >> shift) & word for shift in (0, 64, 128, 192))
+
+
 def _identity(words: tuple[int, ...]) -> int:
     if len(words) != 4 or any(w < 0 or w.bit_length() > 64 for w in words):
         raise ValueError("invalid canonical identity mask")
@@ -216,11 +223,11 @@ def _decode(
 class ResidentTransfer:
     requests: _ImportScanRequests
     answer: OwnerScanAnswer
-    foreign_slots: frozenset[str]
+    premise_read: ResidentPremiseRead | None
 
     @classmethod
     def decode(
-        cls, answer: OwnerScanAnswer, foreign_slots: frozenset[str] = frozenset()
+        cls, answer: OwnerScanAnswer, premise_read: ResidentPremiseRead | None = None
     ) -> ResidentTransfer | None:
         if answer.transfer is None:
             return None
@@ -237,7 +244,7 @@ class ResidentTransfer:
             for intrinsic in INTRINSIC_NATIVE_INITIALIZERS
         ):
             return None
-        return cls(requests, answer, foreign_slots)
+        return cls(requests, answer, premise_read)
 
 
 _PERSISTED_ANSWER = msgspec.msgpack.Decoder(OwnerScanAnswer)
@@ -306,7 +313,6 @@ class ResidentOwnerScans:
                 or premise.frame_locals_writer
                 or premise.cell_writer
                 or premise.instance_class_writer
-                or premise.normal_none_intrinsics
                 or premise.exact_receivers
                 or premise.resolved_initializers
                 or premise.initializer_refusals
@@ -334,7 +340,7 @@ class ResidentOwnerScans:
         def consume(
             answer: OwnerScanAnswer, reads: ResidentPremiseRead
         ) -> ResidentTransfer | None:
-            resident = ResidentTransfer.decode(answer, reads.foreign_slots)
+            resident = ResidentTransfer.decode(answer, reads)
             if resident is not None:
                 table.stats.owner_consumed += 1
             return resident
@@ -358,6 +364,7 @@ class ResidentOwnerScans:
                 foreign_universe=None
                 if premise.foreign_universe is None
                 else tuple(sorted(premise.foreign_universe)),
+                normal_none_intrinsics=identity_words(premise.normal_none_intrinsics),
                 member_writes=_member_words(premise.member_writes),
                 entry_member_writes=_member_words(premise.entry_member_writes),
                 noncanonical_imports=premise.noncanonical_imports,
@@ -387,8 +394,11 @@ class ResidentOwnerScans:
             ),
         )
         foreign_slots = frozenset(response.foreign_slots)
+        normal_results = _identity(response.normal_result_reads)
         certificates = {
-            observed: ResidentPremiseRead(premise, foreign_slots, observed)
+            observed: ResidentPremiseRead(
+                premise, foreign_slots, observed, normal_results
+            )
             for observed in (False, True)
         }
         for site, answer in zip(jobs, response.answers, strict=True):

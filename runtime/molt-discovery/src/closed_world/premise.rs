@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
+use crate::catalog_generated::{FEATURE_DEPENDENT_NONE_INTRINSICS, IdentityMask};
 use crate::closed_world::cfg::{NameId, Names};
 
 /// The module globals a callback may rebind.
@@ -185,48 +186,61 @@ enum CallbackQuestion {
 
 /// Answers consumed by one local evaluation under a fixed tree/interner.
 #[derive(Debug, Default)]
-pub(super) struct CallbackReads(HashMap<CallbackQuestion, bool>);
+pub(super) struct PolicyReads {
+    namespace: HashMap<CallbackQuestion, bool>,
+    normal_results: IdentityMask,
+}
 
-impl CallbackReads {
+impl PolicyReads {
+    pub(super) fn normal_results(&self) -> IdentityMask {
+        self.normal_results
+    }
+
     /// Foreign-slot membership is the only part of a bounded local premise
     /// a change to one spelled foreign name can affect.
     pub(super) fn named_slots(&self) -> impl Iterator<Item = NameId> + '_ {
-        self.0.keys().filter_map(|question| match *question {
-            CallbackQuestion::ForeignWrite(name) => name,
-            CallbackQuestion::MayRebind(name) | CallbackQuestion::ExplicitSlot(name) => Some(name),
-            CallbackQuestion::Unrestricted | CallbackQuestion::UninternedProviderMember => None,
-        })
+        self.namespace
+            .keys()
+            .filter_map(|question| match *question {
+                CallbackQuestion::ForeignWrite(name) => name,
+                CallbackQuestion::MayRebind(name) | CallbackQuestion::ExplicitSlot(name) => {
+                    Some(name)
+                }
+                CallbackQuestion::Unrestricted | CallbackQuestion::UninternedProviderMember => None,
+            })
     }
 
     pub(super) fn holds_under(&self, premise: &CallbackWritable) -> bool {
-        self.0
+        self.namespace
             .iter()
             .all(|(&question, &answer)| premise.answer(question) == answer)
     }
 }
 
 #[derive(Default)]
-pub(super) struct CallbackReadLog(RefCell<CallbackReads>);
+pub(super) struct PolicyReadLog(RefCell<PolicyReads>);
 
-impl CallbackReadLog {
-    pub(super) fn extend(&self, reads: CallbackReads) {
-        self.0.borrow_mut().0.extend(reads.0);
+impl PolicyReadLog {
+    pub(super) fn extend(&self, reads: PolicyReads) {
+        let mut retained = self.0.borrow_mut();
+        retained.namespace.extend(reads.namespace);
+        retained.normal_results |= reads.normal_results;
     }
 
-    pub(super) fn finish(self) -> CallbackReads {
+    pub(super) fn finish(self) -> PolicyReads {
         self.0.into_inner()
     }
 }
 
 /// A scope-local view of the same premise, optionally recording semantic reads.
 #[derive(Clone, Copy)]
-pub(super) struct CallbackReader<'a> {
+pub(super) struct PolicyReader<'a> {
     premise: &'a CallbackWritable,
-    reads: Option<&'a CallbackReadLog>,
+    reads: Option<&'a PolicyReadLog>,
 }
 
-impl<'a> CallbackReader<'a> {
-    pub(super) fn new(premise: &'a CallbackWritable, reads: Option<&'a CallbackReadLog>) -> Self {
+impl<'a> PolicyReader<'a> {
+    pub(super) fn new(premise: &'a CallbackWritable, reads: Option<&'a PolicyReadLog>) -> Self {
         Self { premise, reads }
     }
 
@@ -248,10 +262,22 @@ impl<'a> CallbackReader<'a> {
         self.read(CallbackQuestion::Unrestricted)
     }
 
+    pub(super) fn normal_none(self, exact_callee: IdentityMask, supplied: IdentityMask) -> bool {
+        // A runtime selection can change only the catalog's feature-dependent
+        // intrinsic results. Remember the negative answers as well as positives.
+        if !FEATURE_DEPENDENT_NONE_INTRINSICS.intersects(exact_callee) {
+            return false;
+        }
+        if let Some(log) = self.reads {
+            log.0.borrow_mut().normal_results |= exact_callee;
+        }
+        supplied.intersects(exact_callee)
+    }
+
     fn read(self, question: CallbackQuestion) -> bool {
         let answer = self.premise.answer(question);
         if let Some(reads) = self.reads {
-            reads.0.borrow_mut().0.insert(question, answer);
+            reads.0.borrow_mut().namespace.insert(question, answer);
         }
         answer
     }
@@ -269,13 +295,13 @@ mod tests {
         assert_eq!(projected.admits(name), explicit.admits(name));
         assert_eq!(projected.admits(name), CallbackWritable::ALL.admits(name));
 
-        let log = CallbackReadLog::default();
-        let reader = CallbackReader::new(&projected, Some(&log));
+        let log = PolicyReadLog::default();
+        let reader = PolicyReader::new(&projected, Some(&log));
         assert!(!reader.writes_slot(name));
         assert!(!log.finish().holds_under(&explicit));
 
-        let log = CallbackReadLog::default();
-        let reader = CallbackReader::new(&projected, Some(&log));
+        let log = PolicyReadLog::default();
+        let reader = PolicyReader::new(&projected, Some(&log));
         assert!(!reader.is_unrestricted());
         assert!(!log.finish().holds_under(&CallbackWritable::ALL));
     }

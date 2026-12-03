@@ -190,6 +190,7 @@ mod tests {
             noncanonical_imports: &[],
             callback_member_writes: Default::default(),
             entry_invalid_members: Default::default(),
+            normal_none_intrinsics: Default::default(),
             foreign_writes_builtins: false,
             target_minor: 12,
             target_sys_platform: None,
