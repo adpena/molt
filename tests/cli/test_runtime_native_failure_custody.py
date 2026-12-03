@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import subprocess
 from pathlib import Path
@@ -32,7 +31,6 @@ def plan(
     archive = tmp_path / "molt_runtime.lib"
     write_test_static_archive(archive)
     monkeypatch.setattr(runtime, "_build_state_root", lambda _root: tmp_path / "state")
-    monkeypatch.setattr(runtime, "_build_slot", lambda: contextlib.nullcontext())
     monkeypatch.setattr(
         runtime, "_runtime_cargo_scratch_lib_path", lambda *_args: archive
     )

@@ -32,9 +32,10 @@ pub fn prepare_native_application_ir(
     code_slots: &CodeSlotBindings,
     stdlib_split: bool,
 ) -> Result<(), FunctionOpShapeDiagnostic> {
-    // The application's first read of a program (HF-847, D2); idempotent.
-    ir.resolve_function_references()
-        .unwrap_or_else(|error| panic!("native application decode failed: {error}"));
+    if !stdlib_split {
+        ir.resolve_function_references()
+            .unwrap_or_else(|error| panic!("native application decode failed: {error}"));
+    }
     code_slots.validate_functions(&ir.functions)?;
     molt_ir::ir::validate_module_slots(module_registry, &ir.functions)?;
     if !stdlib_split {

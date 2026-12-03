@@ -2588,14 +2588,14 @@ fn sys_bootstrap_exposes_existing_dictionary_without_replay() {
         let sys_name = crate::dynamic_attr_name_bits(py, b"sys").unwrap();
         let sys = crate::molt_module_new_attached_body(py, sys_name);
         publish_interpreter_sys_for_test(py, sys);
-        let exposed = crate::builtins::modules::sys_modules_dict_bits(py, sys).unwrap();
+        let modules_name = crate::dynamic_attr_name_bits(py, b"modules").unwrap();
+        let exposed = crate::builtins::attributes::get_attr_name(py, sys, modules_name).unwrap();
         assert_eq!(
             before, exposed,
             "bootstrap exposes the original store, with no copy/replay"
         );
         let found = module_lookup(py, "g4_src").unwrap().unwrap();
         assert_eq!(found, module);
-        let modules_name = crate::dynamic_attr_name_bits(py, b"modules").unwrap();
         let replacement = MoltObject::from_ptr(crate::alloc_dict_with_pairs(py, &[])).bits();
         let namespace = unsafe { crate::module_dict_bits(crate::ptr_from_bits(sys)) };
         unsafe {
@@ -2618,6 +2618,15 @@ fn sys_bootstrap_exposes_existing_dictionary_without_replay() {
                     .unwrap()
             );
         }
+        let internal = crate::builtins::modules::sys_modules_dict_bits(py, sys).unwrap();
+        assert_eq!(internal, before);
+        dec_ref_bits(py, internal);
+        assert_eq!(
+            unsafe { crate::dict_get_in_place(py, crate::ptr_from_bits(namespace), modules_name) }
+                .unwrap(),
+            None,
+            "interpreter dictionary reads cannot recreate a deleted public attribute"
+        );
         let imported = module_ensure(py, test_registry_id("g4_src"));
         assert_eq!(
             imported, module,

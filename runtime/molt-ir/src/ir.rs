@@ -685,6 +685,45 @@ impl FunctionIrContractDigest {
     }
 }
 
+/// A portable source contract plus its admitted function-reference sites.
+/// An optional reference to a runtime symbol and a bound call to a document
+/// row can have the same wire spelling, but their lowered bodies differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedFunctionIrContract {
+    portable: FunctionIrContractDigest,
+    resolved_sites: Option<[u8; 32]>,
+}
+
+impl ResolvedFunctionIrContract {
+    pub fn of(function: &FunctionIR, table: &crate::FunctionTable) -> Result<Self, String> {
+        use sha2::{Digest, Sha256};
+
+        let mut resolved_sites = None;
+        let portable = crate::content_digest::stream_digest(|writer| {
+            write_function_ir_contract_with_sites(function, table, writer, |site| {
+                resolved_sites
+                    .get_or_insert_with(Sha256::new)
+                    .update((site as u64).to_be_bytes());
+            })
+        })?;
+        Ok(Self {
+            portable: FunctionIrContractDigest(portable),
+            resolved_sites: resolved_sites.map(|sites| sites.finalize().into()),
+        })
+    }
+
+    pub fn portable(self) -> FunctionIrContractDigest {
+        self.portable
+    }
+
+    pub fn add_to_key(self, key: &mut crate::content_digest::CompilationCacheKey) {
+        key.precomputed_digest_field(b"function-ir-contract", self.portable.as_bytes());
+        if let Some(sites) = self.resolved_sites {
+            key.precomputed_digest_field(b"resolved-function-reference-sites", &sites);
+        }
+    }
+}
+
 /// Stream the complete versioned FunctionIR contract into a cache digest or
 /// artifact writer without materializing a duplicate O(IR) buffer.
 ///
@@ -696,12 +735,22 @@ pub fn write_function_ir_contract(
     table: &crate::FunctionTable,
     writer: &mut dyn std::io::Write,
 ) -> Result<(), String> {
+    write_function_ir_contract_with_sites(function, table, writer, |_| {})
+}
+
+fn write_function_ir_contract_with_sites(
+    function: &FunctionIR,
+    table: &crate::FunctionTable,
+    writer: &mut dyn std::io::Write,
+    mut resolved_site: impl FnMut(usize),
+) -> Result<(), String> {
     const FUNCTION_IR_CONTRACT_VERSION: &[u8] = b"molt-function-ir-contract-v7\0";
     let symbolized;
     let function = if function.ops.iter().any(|op| op.callee.is_some()) {
         let mut copy = function.clone();
-        for op in &mut copy.ops {
+        for (site, op) in copy.ops.iter_mut().enumerate() {
             if let Some(callee) = op.callee.take() {
+                resolved_site(site);
                 op.s_value = Some(table.symbol(callee).to_string());
             }
         }
@@ -1409,14 +1458,25 @@ impl SimpleIR {
         functions: Vec<FunctionIR>,
         profile: Option<PgoProfileIR>,
     ) -> Result<Self, String> {
+        Self::new_validated_with(
+            functions,
+            profile,
+            crate::function_table::resolve_function_references,
+        )
+    }
+
+    fn new_validated_with(
+        mut functions: Vec<FunctionIR>,
+        profile: Option<PgoProfileIR>,
+        resolve: impl FnOnce(&mut [FunctionIR]) -> Result<(), String>,
+    ) -> Result<Self, String> {
         // As a function store admits each body before assembly: per-function
         // contracts read the wire form, then decode resolves callees, then
         // the program contract reads ids (HF-847 slice 1, D2).
-        let mut functions = functions;
         functions
             .iter()
             .try_for_each(validate_function_transport_contract)
-            .and_then(|()| crate::function_table::resolve_function_references(&mut functions))
+            .and_then(|()| resolve(&mut functions))
             .map_err(|err| format!("invalid SimpleIR contract: {err}"))?;
         let ir = Self { functions, profile };
         validate_program_transport_contract(&ir)
@@ -1424,19 +1484,32 @@ impl SimpleIR {
         Ok(ir)
     }
 
-    /// Resolve wire symbols of a document a Rust producer built by hand (a
-    /// backend entry, a test fixture). Ops already resolved are left as is, so
-    /// a decoded document passes through unchanged (D2).
+    /// Resolve wire symbols and publish dominated cell reads from the complete
+    /// program. A document projected from it keeps these publication decisions.
     pub fn resolve_function_references(&mut self) -> Result<(), String> {
         crate::function_table::resolve_function_references(&mut self.functions)
     }
-}
 
-impl<'de> Deserialize<'de> for SimpleIR {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
+    /// Decode the native producer's projected source document. Its positive
+    /// cell publications came from the whole program; an unmarked read may
+    /// have a conflicting writer outside this object.
+    pub fn deserialize_projected<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        Self::deserialize_with(deserializer, |functions, profile| {
+            Self::new_validated_with(functions, profile, |functions| {
+                crate::function_table::resolve_function_references_in(
+                    functions,
+                    crate::function_table::OutsideSymbols::Reject,
+                )
+            })
+        })
+    }
+
+    fn deserialize_with<'de, D: Deserializer<'de>>(
+        deserializer: D,
+        admit: impl FnOnce(Vec<FunctionIR>, Option<PgoProfileIR>) -> Result<Self, String>,
+    ) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct SimpleIRWire {
             functions: Vec<FunctionIR>,
@@ -1445,7 +1518,16 @@ impl<'de> Deserialize<'de> for SimpleIR {
         }
 
         let wire = SimpleIRWire::deserialize(deserializer)?;
-        Self::new_validated(wire.functions, wire.profile).map_err(serde::de::Error::custom)
+        admit(wire.functions, wire.profile).map_err(serde::de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for SimpleIR {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::deserialize_with(deserializer, Self::new_validated)
     }
 }
 

@@ -30,7 +30,6 @@ from molt.process_environment import ProcessEnvironment
 from molt.cli.cargo_execution import (
     CargoExecutionResult,
     CargoPlanExecutionError,
-    _build_slot,
     _cargo_build_env,
     _run_resolved_cargo_plan,
     _text_output,
@@ -311,15 +310,14 @@ def _ensure_wasm_cpython_abi_staticlib(
             if not json_output:
                 _progress.notice("WASM CPython ABI provider needs a source build")
             stage = "cargo-execution"
-            with _build_slot() as _slot:
-                build = _run_resolved_cargo_plan(
-                    plan,
-                    timeout=cargo_timeout,
-                    json_output=json_output,
-                    label="CPython ABI wasm build",
-                    tempfile_runner=_run_subprocess_captured_to_tempfiles,
-                    progress_label=None if json_output else "CPython ABI wasm build",
-                )
+            build = _run_resolved_cargo_plan(
+                plan,
+                timeout=cargo_timeout,
+                json_output=json_output,
+                label="CPython ABI wasm build",
+                tempfile_runner=_run_subprocess_captured_to_tempfiles,
+                progress_label=None if json_output else "CPython ABI wasm build",
+            )
             if build.returncode != 0:
                 return fail("CPython ABI wasm build failed.")
             stage = "cargo-artifact"
@@ -660,15 +658,14 @@ def _run_runtime_wasm_cargo_build(
         raise ValueError(
             "runtime WASM target directory crossed its resolved Cargo plan"
         )
-    with _build_slot() as _slot:
-        build = _run_resolved_cargo_plan(
-            cargo_plan,
-            timeout=cargo_timeout,
-            json_output=json_output,
-            label="Runtime wasm build",
-            tempfile_runner=_run_subprocess_captured_to_tempfiles,
-            progress_label=None if json_output else "Runtime wasm build",
-        )
+    build = _run_resolved_cargo_plan(
+        cargo_plan,
+        timeout=cargo_timeout,
+        json_output=json_output,
+        label="Runtime wasm build",
+        tempfile_runner=_run_subprocess_captured_to_tempfiles,
+        progress_label=None if json_output else "Runtime wasm build",
+    )
     reported_artifact = _reported_runtime_artifact_from_cargo_stdout(
         build.stdout,
         target_root=target_root,

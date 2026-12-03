@@ -414,7 +414,6 @@ def native_build(tmp_path, runtime_fixture_root, monkeypatch):
     store = ProductStore(tmp_path / "store" / "native-runtime")
     monkeypatch.setattr(runtime, "native_runtime_store", lambda _root: store)
     monkeypatch.setattr(runtime, "_build_state_root", lambda _root: tmp_path / "state")
-    monkeypatch.setattr(runtime, "_build_slot", lambda: contextlib.nullcontext())
     monkeypatch.setattr(runtime, "_build_lock", lock)
     monkeypatch.setattr(runtime, "resolve_runtime_cargo_plan", resolve)
     monkeypatch.setattr(runtime, "_runtime_build_identity_for_plan", identity)
