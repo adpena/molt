@@ -119,6 +119,14 @@ checker = "formal/tests/check_python_positional_spec.py"
 next = "Confirm the single-star tuple conversion rule in native and Wasm, independently from iterator destruction."
 
 [[fixtures.observations]]
+id = "call.live-keyword-default-map-replacement"
+reference_operation = "call.captured_defaults"
+description = "During the first missing keyword's default lookup, a key comparison replaces the captured function's defaults mapping. The first binding uses the original lookup result; the next missing keyword reads the replacement."
+model = "formal/lean/MoltPython/Spec/CallBinding.lean"
+checker = "formal/tests/check_python_captured_defaults.py"
+next = "Run the existing per-key assertion in native and Wasm. Argument-stage code replacement, callable rebinding, and default-value retention are separate observations."
+
+[[fixtures.observations]]
 id = "dict.fromkeys-hash-provenance-and-constructor-result"
 description = "Only an admitted exact source and constructed exact result use cached hashes; a subtype gets every occurrence through its override with no length hint."
 model = "formal/lean/MoltPython/Spec/DictFromKeys.lean"
@@ -429,6 +437,7 @@ sha256 = "00a53b293069b08ef4f0ef07af25b58e9de5fe3f09618e75987497ec636e909b"
 
 [[fixtures.observations]]
 id = "object.original-classcell-required"
+reference_operation = "object.class_cell"
 description = "Fail class construction when the metaclass leaves the original compiler-created class closure cell empty."
 model = "formal/lean/MoltPython/Spec/ClassCell.lean"
 checker = "formal/tests/check_python_descriptor_read.py"
@@ -440,7 +449,8 @@ sha256 = "8b65b22bd921025353bf6fe150f2fac6e71b249655cd03d22d19a6711bb97633"
 
 [[fixtures.observations]]
 id = "object.annotated-assignment-classdictcell-custody"
-description = "For a class with an annotated assignment, pass the class mapping cell and hide its namespace slot after class creation."
+reference_operation = "object.class_annotations"
+description = "The Annotated case observes an eager annotation namespace write on 3.12/3.13 versus a class mapping cell write on 3.14/3.15, with no published cell slot. It does not inspect the captured mapping or cache."
 model = "formal/lean/MoltPython/Spec/ClassAnnotations.lean"
 checker = "formal/tests/check_python_descriptor_read.py"
 next = "Verify the exact compiled metadata and separate annotation value and cache coordinates."
@@ -1322,3 +1332,27 @@ description = "A fresh raise from None in finally keeps the pending exception as
 model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_finally_spec.py"
 next = "Replay the same source at linux-x86_64-py315-cpython-language-gil-native-dev."
+
+[[fixtures]]
+path = "tests/differential/basic/class_mro_entries_with_prepare.py"
+sha256 = "636f1e2cc74d4af0103bc8373110bee031a2bc682d7aa587bbde0b40fab446ff"
+
+[[fixtures.observations]]
+id = "object.class-base-original-after-body"
+reference_operation = "object.class_bases"
+description = "A base adapter supplies the actual inherited methods, while the original adapter survives by identity in __orig_bases__ after prepare and the class body. The fixture uses one adapter and does not expose entry-hook order."
+model = "formal/lean/MoltPython/Spec/ClassBases.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Replay the exact fixture at linux-x86_64-py315-cpython-language-gil-native-dev."
+
+[[fixtures]]
+path = "tests/differential/basic/class_constructor_cell_callbacks.py"
+sha256 = "77b8614d1385698b39d7a85669aaecb09a6c504978c1c83482462438246b7c37"
+
+[[fixtures.observations]]
+id = "object.class-hooks-snapshot-after-deletion"
+reference_operation = "object.class_hooks"
+description = "The first set-name hook deletes the second attribute, but the snapshotted second hook still runs, before subclass initialization. The fixture does not directly inspect namespace state inside initialization."
+model = "formal/lean/MoltPython/Spec/ClassHooks.lean"
+checker = "formal/tests/check_python_descriptor_read.py"
+next = "Replay the exact fixture at linux-x86_64-py315-cpython-language-gil-native-dev and compare the hook-order projection."
