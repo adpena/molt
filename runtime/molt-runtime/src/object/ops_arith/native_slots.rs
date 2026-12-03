@@ -223,6 +223,34 @@ pub(crate) extern "C" fn string_mod_slot(__context: u64, value: u64, args: u64) 
     })
 }
 
+pub(crate) extern "C" fn bytes_mod_slot(context: u64, value: u64, args: u64) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        super::percent_format::binary_percent_format(py, value, args, false)
+    })
+}
+
+pub(crate) extern "C" fn bytes_rmod_slot(context: u64, value: u64, args: u64) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        super::percent_format::binary_percent_format(py, args, value, false)
+    })
+}
+
+pub(crate) extern "C" fn bytearray_mod_slot(context: u64, value: u64, args: u64) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        super::percent_format::binary_percent_format(py, value, args, true)
+    })
+}
+
+pub(crate) extern "C" fn bytearray_rmod_slot(context: u64, value: u64, args: u64) -> u64 {
+    let attached = unsafe { crate::PyToken::from_attached_context(context) };
+    crate::with_attached_entry_nopanic!(attached, py, {
+        super::percent_format::binary_percent_format(py, args, value, true)
+    })
+}
+
 pub(crate) extern "C" fn bytearray_iadd_slot(__context: u64, value: u64, other: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 

@@ -1461,14 +1461,24 @@ fn mod_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
                 .expect("nonzero i64 operands fit i128 division");
             return int_bits_from_i128(_py, remainder);
         }
-        // String % formatting — moved after int fast path.
+        // Exact formatting slots are usable after excluding an overriding
+        // reflected subtype. Such a subtype uses normal numeric arbitration.
         if let Some(ptr) = lhs.as_ptr() {
-            unsafe {
-                if object_type_id(ptr) == TYPE_ID_STRING
-                    && crate::object::iterable::builtin_receiver(_py, ptr)
-                {
-                    return native_slots::string_mod_slot(_py.attached_context(), a, b);
-                }
+            let storage = unsafe { object_type_id(ptr) };
+            let slot: Option<extern "C" fn(u64, u64, u64) -> u64> = match storage {
+                TYPE_ID_STRING => Some(native_slots::string_mod_slot),
+                TYPE_ID_BYTES => Some(native_slots::bytes_mod_slot),
+                TYPE_ID_BYTEARRAY => Some(native_slots::bytearray_mod_slot),
+                _ => None,
+            };
+            if let Some(slot) = slot
+                && unsafe { crate::object::iterable::builtin_receiver(_py, ptr) }
+                && !rhs.as_ptr().is_some_and(|right| unsafe {
+                    object_type_id(right) == storage
+                        && !crate::object::iterable::builtin_receiver(_py, right)
+                })
+            {
+                return slot(_py.attached_context(), a, b);
             }
         }
         if let (Some(l_big), Some(r_big)) = (

@@ -472,6 +472,14 @@ crate::builtins::methods::native_method_table!(string_method_bits, publish_strin
 crate::builtins::methods::native_method_table!(bytes_method_bits, publish_bytes_methods, _py, name, [], comparison: crate::object::ops_compare::SequenceComparison::Bytes => [bytes_richcompare_eq, bytes_richcompare_ne, bytes_richcompare_lt, bytes_richcompare_le, bytes_richcompare_gt, bytes_richcompare_ge], {
 
 }, {
+        crate::NameId::DunderMod => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).bytes, crate::NameId::DunderMod).with_text_signature("($self, value, /)"),
+            fn_ref!(bytes_mod_slot), 2,
+        )),
+        crate::NameId::DunderRmod => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).bytes, crate::NameId::DunderRmod).with_text_signature("($self, value, /)"),
+            fn_ref!(bytes_rmod_slot), 2,
+        )),
         crate::NameId::DunderGetnewargs => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).bytes, crate::NameId::DunderGetnewargs),
@@ -861,6 +869,14 @@ crate::builtins::methods::native_method_table!(bytes_method_bits, publish_bytes_
 crate::builtins::methods::native_method_table!(bytearray_method_bits, publish_bytearray_methods, _py, name, [], comparison: crate::object::ops_compare::SequenceComparison::Bytearray => [bytearray_richcompare_eq, bytearray_richcompare_ne, bytearray_richcompare_lt, bytearray_richcompare_le, bytearray_richcompare_gt, bytearray_richcompare_ge], {
 
 }, {
+        crate::NameId::DunderMod => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).bytearray, crate::NameId::DunderMod).with_text_signature("($self, value, /)"),
+            fn_ref!(bytearray_mod_slot), 2,
+        )),
+        crate::NameId::DunderRmod => Some(builtin_func_bits(
+            _py, NativeCallableSpec::declared(NativeCallableKind::WrapperDescriptor, builtin_classes(_py).bytearray, crate::NameId::DunderRmod).with_text_signature("($self, value, /)"),
+            fn_ref!(bytearray_rmod_slot), 2,
+        )),
         crate::NameId::DunderReduceEx => Some(builtin_func_bits(
             _py,
             NativeCallableSpec::declared(NativeCallableKind::MethodDescriptor, builtin_classes(_py).bytearray, crate::NameId::DunderReduceEx),
