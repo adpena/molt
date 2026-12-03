@@ -8,6 +8,7 @@ import MoltPython.Spec.FilterProtocol
 import MoltPython.Spec.IntConversion
 import MoltPython.Spec.EnumerateProtocol
 import MoltPython.Spec.ReverseSequence
+import MoltPython.Spec.ForwardSequence
 import MoltPython.Spec.FormattedField
 import MoltPython.Spec.FormatDispatch
 import MoltPython.Spec.SumLifecycle
@@ -88,6 +89,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.enumerate_reduction" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.reductionOutputs
     | "builtin.reverse_sequence" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.outputs
     | "builtin.reverse_sequence_state" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.stateOutputs
+    | "builtin.forward_sequence_state" => args.getObjValAs? (List Json) "inputs" >>= ForwardSequence.outputs
     | "builtin.reverse_sequence_length_hint" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.hintOutputs
     | "builtin.reverse_sequence_reentrant_item" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.reentrantItemOutputs
     | "expression.formatted_field" => args.getObjValAs? (List Json) "inputs" >>= FormattedField.outputs

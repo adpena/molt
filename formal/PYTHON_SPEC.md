@@ -1846,6 +1846,21 @@ crossings, wide counters, original source errors, and the versioned
 descriptor signature. They do not cover pickle bytes or compiled parity.
 
 
+### Forward sequence iterator state
+
+`builtin.forward_sequence_state` covers the old sequence fallback for
+`iter(obj)` when its type defines `__getitem__` without an iterator hook.
+Reduction retains the exact source and current index until terminal pull.
+State restoration admits a signed integer before inspecting custody, clamps
+negative values to zero, and does not clamp large valid positions to source
+length. At the maximum signed position, the next pull raises OverflowError
+without invoking the source. A live unsized source returns NotImplemented
+from the direct length hint; the operator then returns its default. A
+retired iterator cannot be restored and returns a zero hint without a
+callback. This reuses the signed admission rule of the reverse iterator.
+These observations do not cover specialized builtin iterator classes,
+arbitrary pickle bytes, or compiled native/Wasm parity.
+
 ### Reverse sequence protocol
 
 `builtin.reverse_sequence` checks that `reversed(x)` returns the explicit

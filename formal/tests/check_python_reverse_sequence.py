@@ -119,7 +119,7 @@ def verify_state(checker, script, sources):
             require_equal(checker, op, row, 2, run([row]).returncode, kind="protocol_error")
     record_reference_pass(checker, op, rows, expected, actual, [
         script, script.with_name("conformance_evidence.py"), sources / "Main.lean",
-        sources / "ReverseSequence.lean",
+        sources / "ReverseSequence.lean", sources / "IteratorStateAdmission.lean",
     ])
     print(f"{len(rows)} reverse sequence state observations matched CPython {sys.version.split()[0]}")
 

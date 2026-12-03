@@ -82,6 +82,7 @@ def main() -> None:
                          "check_python_int_conversion.py",
                          "check_python_enumerate_protocol.py",
                          "check_python_reverse_sequence.py",
+                         "check_python_forward_sequence.py",
                          "check_python_formatted_field.py",
                          "check_python_format_dispatch.py",
                          "check_python_sum_lifecycle.py",

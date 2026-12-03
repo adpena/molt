@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.IteratorStateAdmission
 
 namespace MoltPython.Spec.ReverseSequence
 
@@ -147,18 +148,12 @@ private def observeState (row : Json) : Except String Json := do
     | "after-stop" => pure (advance ⟨-1, true⟩ .item).1
     | "after-fault" => pure (advance ⟨0, true⟩ .fail).1
     | _ => throw "unknown reverse state phase"
-  let accepted : Except String Int ← match mode with
-    | "integer" | "subclass" => pure (.ok index)
-    | "bool" => pure (.ok (if index == 0 then 0 else 1))
-    | "index-only" | "other" => pure (.error "TypeError")
-    | _ => throw "unknown reverse state operand"
+  let accepted ← IteratorStateAdmission.signed width mode index
   let front : Except String Nat := if failLen then .error "LookupError"
     else if len < 0 then .error "ValueError" else .ok len.toNat
-  let limit : Int := (2 : Int) ^ (width - 1)
   let (after, events, outcome) := match accepted with
     | .error e => (before, [], e)
-    | .ok n => if n < -limit || n ≥ limit then (before, [], "OverflowError")
-        else restoreCursor minor before n front
+    | .ok n => restoreCursor minor before n front
   let (advanced, event, value) := advance after .item
   return .arr #[recipe minor subclass before, toJson events, toJson outcome,
     recipe minor subclass after, toJson event, value, recipe minor subclass advanced,
