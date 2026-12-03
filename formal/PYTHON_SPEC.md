@@ -1993,3 +1993,22 @@ and [fast sequence acquisition](https://github.com/python/cpython/blob/v3.15.2/O
 Molt's Python path uses the shared materializer; its native extension
 `PyUnicode_Join` has a separate sequence-size/index path. Guest and
 native extension parity are independent obligations.
+
+### List search across comparison callbacks
+
+`list.search_custody` models the shared observable cursor rule for membership,
+`count`, `index`, and `remove`. An identical object matches without running
+equality. For a distinct object, the comparison can change the receiver; the
+next step reads the current numeric slot, not a snapshot. If the comparison
+matches, `remove` deletes the entry now in that slot, if any, and `index`
+returns the index that was compared. A callback failure preserves the mutation
+and the exception's identity. The probe covers fixed positive and normalized
+negative stops, plus the separate versioned miss: through 3.13, `index`
+renders the missing value and can propagate its failing `__repr__`; from
+3.14, it gives a static diagnostic.
+
+This finite model bounds its scripted mutations and does not model concurrent
+list changes, all rich-comparison dispatch cases, or finalization during
+reference retirement. See CPython's [3.12 list methods](https://github.com/python/cpython/blob/v3.12.16/Objects/listobject.c#L2601)
+and [3.15 list methods](https://github.com/python/cpython/blob/v3.15.2/Objects/listobject.c#L3346).
+Reference parity does not establish native or Wasm guest parity.

@@ -1025,3 +1025,15 @@ model = "formal/lean/MoltPython/Spec/StringJoin.lean"
 checker = "formal/tests/check_python_str_join_custody.py"
 reference_operation = "builtin.str_join_custody"
 next = "Check actual compiled native and Wasm; test native PyUnicode_Join separately because it uses a distinct sequence protocol path."
+
+[[fixtures]]
+path = "tests/differential/basic/list_search_live_callbacks.py"
+sha256 = "53c7273fb9a0530f4b6f1b02b2c9c204ac28929e467d839092df74f09e79453e"
+
+[[fixtures.observations]]
+id = "list.live-search-callback-cursor"
+description = "Membership, count, index and remove advance a live numeric cursor across callback writes, preserve failures, and remove the current slot without re-searching."
+model = "formal/lean/MoltPython/Spec/ListSearchCustody.lean"
+checker = "formal/tests/check_python_list_search_custody.py"
+reference_operation = "list.search_custody"
+next = "Run compiled native and Wasm observations. Add separately scoped evidence for bound-conversion effects and destruction when an item has no other owner."
