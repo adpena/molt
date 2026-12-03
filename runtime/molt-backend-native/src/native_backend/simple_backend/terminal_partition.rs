@@ -236,13 +236,14 @@ impl SimpleBackend {
         serde_json::to_vec(&self.codegen_identity()).expect("serializable target identity")
     }
 
+    /// Prepare the application document after source admission and any
+    /// stdlib projection. Cell publications remain those of its full program.
     pub fn prepare_terminal_archive(
         &mut self,
         mut ir: SimpleIR,
         linkage: NativeBackendModuleContext,
         source_facts: Option<Vec<NativeSourceFunction>>,
     ) -> Result<NativeTerminalArchive, String> {
-        ir.resolve_function_references()?;
         self.admit_program(&ir).map_err(|error| error.to_string())?;
         self.set_module_context(linkage);
         let backend = self.selected_object_backend();

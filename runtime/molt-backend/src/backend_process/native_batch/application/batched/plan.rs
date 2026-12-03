@@ -48,6 +48,160 @@ mod tests {
     use super::*;
 
     #[test]
+    fn projected_application_and_source_worker_preserve_whole_program_cell_proof() {
+        use crate::backend_process::native_batch::NativeBatchInput;
+        use molt_ir::function_table::project_document;
+        use molt_ir::{FunctionId, ModuleRegistryIR};
+        use serde_json::json;
+
+        let read_slot = json!({"module":"m", "index":0, "cell":true, "init_once":true});
+        let write_slot = json!({"module":"m", "index":0, "cell":true});
+        let registry = ModuleRegistryIR {
+            blob: vec![0],
+            init_symbols: vec!["initialize".into()],
+            rows: vec![molt_ir::ir::ModuleRegistryRowIR {
+                name: "m".into(),
+                init_symbol: Some("initialize".into()),
+                static_cells: Some(1),
+            }],
+            ..Default::default()
+        };
+        for ambiguous in [true, false] {
+            let mut rows = vec![
+                json!({"name":"reader", "params":["base"], "return_abi":"value", "ops":[
+                    {"kind":"static_cell_load", "args":["base"], "out":"loaded", "global_slot":read_slot},
+                    {"kind":"ret", "args":["loaded"]}
+                ]}),
+                json!({"name":"initialize", "params":["base"], "return_abi":"void", "ops":[
+                    {"kind":"func_new", "s_value":"provider", "value":0, "out":"created",
+                     "python_signature":{"positional":[], "positional_only":0, "keyword_only":[],
+                         "positional_defaults":0,"keyword_only_defaults":[],"var_positional":false,"var_keyword":false}},
+                    {"kind":"static_cell_set", "args":["base","created"], "global_slot":write_slot},
+                    {"kind":"ret_void"}
+                ]}),
+                json!({"name":"provider", "params":[], "return_abi":"void", "ops":[{"kind":"ret_void"}]}),
+            ];
+            if ambiguous {
+                rows.push(json!({"name":"detached_writer", "params":["base","other"], "return_abi":"void", "ops":[
+                    {"kind":"static_cell_set", "args":["base","other"], "global_slot":write_slot},
+                    {"kind":"ret_void"}
+                ]}));
+            }
+
+            let full: SimpleIR = serde_json::from_value(json!({"functions":rows})).unwrap();
+            assert_eq!(
+                full.functions[0].ops[0].callee,
+                (!ambiguous).then_some(FunctionId(2))
+            );
+            let mut projected = SimpleIR {
+                functions: project_document(
+                    full.functions
+                        .into_iter()
+                        .take(3)
+                        .enumerate()
+                        .map(|(index, row)| (FunctionId::from_index(index), row))
+                        .collect(),
+                    |_| panic!("fixture definitions all remain in the projected document"),
+                ),
+                profile: None,
+            };
+            let document_wire = rmp_serde::to_vec_named(&projected).unwrap();
+            let unsafe_oracle: SimpleIR = rmp_serde::from_slice(&document_wire).unwrap();
+            assert_eq!(
+                unsafe_oracle.functions[0].ops[0].callee,
+                Some(FunctionId(2)),
+                "republishing on the partial document must change the ambiguous case"
+            );
+
+            molt_backend::prepare_native_application_ir(
+                &mut projected,
+                Some(&registry),
+                &Default::default(),
+                true,
+            )
+            .unwrap();
+            let wire = rmp_serde::to_vec_named(&NativeBatchInput::Source(projected)).unwrap();
+            let NativeBatchInput::Source(admitted) = rmp_serde::from_slice(&wire).unwrap() else {
+                panic!("expected a source worker document")
+            };
+            let read = &admitted.functions[0].ops[0];
+            assert_eq!(read.callee, (!ambiguous).then_some(FunctionId(2)));
+            assert_eq!(read.cold().python_signature.is_some(), !ambiguous);
+        }
+    }
+
+    #[test]
+    fn archive_provider_edit_matches_fresh_terminal_jobs() {
+        use molt_backend::tir::cache::CompilationCache;
+        use molt_backend::tir::pipeline_cache::TirCacheLocation;
+
+        let cache_dir = std::env::temp_dir().join(format!(
+            "molt-native-archive-provider-edit-{}",
+            std::process::id(),
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let baseline: SimpleIR = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/checked_provider.json"
+        )))
+        .unwrap();
+        let run = |mut ir: SimpleIR, directory: &std::path::Path| {
+            ir.resolve_function_references().unwrap();
+            let mut carriers = CompilationCache::open(directory.join("carriers"));
+            let (context, facts) = SimpleBackend::prepare_module_context_with_source_facts(
+                &mut ir.functions,
+                Some(&mut carriers),
+            );
+            let mut backend = SimpleBackend::new();
+            backend.tir_cache = TirCacheLocation::Directory(directory.join("tir"));
+            let mut plan = NativeApplicationBatchPlan::from_ir(
+                ir,
+                1,
+                100,
+                Some(context),
+                facts,
+                None,
+                &mut backend,
+            )
+            .unwrap();
+            let definitions: std::collections::BTreeSet<_> = plan
+                .batches
+                .iter()
+                .flatten()
+                .map(|row| row.declaration.name.as_str())
+                .collect();
+            assert!(definitions.contains("molt_main") && definitions.contains("square"));
+            plan.batches
+                .into_iter()
+                .map(|rows| {
+                    let terminal = plan.archive.project(rows).unwrap();
+                    let names = molt_backend::NativeBackendModuleContext::object_dependencies(
+                        &terminal.declarations,
+                    );
+                    let context = plan.archive.linkage.project_object_dependencies(&names);
+                    rmp_serde::to_vec_named(&(terminal, context)).unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let cold = run(baseline.clone(), &cache_dir);
+        assert_eq!(run(baseline.clone(), &cache_dir), cold);
+        let mut edited = baseline.clone();
+        let provider = &mut edited.functions[1];
+        let multiply = provider
+            .ops
+            .iter_mut()
+            .find(|op| op.kind == molt_ir::OpKind::Mul)
+            .unwrap();
+        multiply.kind = molt_ir::OpKind::Add;
+        let warm = run(edited.clone(), &cache_dir);
+        assert_ne!(warm, cold);
+        assert_eq!(run(edited, &cache_dir.join("fresh")), warm);
+        assert_eq!(run(baseline, &cache_dir), cold);
+        let _ = std::fs::remove_dir_all(cache_dir);
+    }
+
+    #[test]
     fn private_provider_is_bound_to_its_body_and_target_in_both_objects() {
         use crate::backend_process::native_batch::NativeBatchInput;
         let ir: SimpleIR = serde_json::from_str(include_str!(concat!(

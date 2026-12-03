@@ -3,7 +3,7 @@ use molt_backend::tir::cache::CompilationCache;
 use molt_backend::{FunctionIR, NativeBackendModuleContext, SimpleIR};
 
 use molt_backend::stdlib_modules::is_user_owned_function;
-use molt_ir::ir::FunctionIrContractDigest;
+use molt_ir::ir::{FunctionIrContractDigest, ResolvedFunctionIrContract};
 
 pub(crate) struct ReachableStdlibPartition {
     pub(crate) user_remaining: Vec<FunctionIR>,
@@ -21,9 +21,13 @@ pub(crate) fn prune_and_partition_native_stdlib(
     module_registry_roots: &std::collections::BTreeSet<String>,
     carrier_cache: Option<&mut CompilationCache>,
 ) -> ReachableStdlibPartition {
-    // The partition boundary reads a decoded program (HF-847, D2); idempotent.
-    ir.resolve_function_references()
-        .unwrap_or_else(|error| panic!("stdlib partition decode failed: {error}"));
+    // The admitted input already published dominated cell reads in the full
+    // program. Reachability and row projection preserve that decision.
+    molt_ir::function_table::resolve_function_references_in(
+        &mut ir.functions,
+        molt_ir::function_table::OutsideSymbols::Reject,
+    )
+    .unwrap_or_else(|error| panic!("stdlib partition decode failed: {error}"));
     // Import bedrock: init bodies are reachable only through the registry
     // blob's MODULE_INIT_TABLE relocations, so the registry's init symbols
     // are dead-function-elimination roots here (invariant I5).
@@ -48,7 +52,8 @@ pub(crate) fn prune_and_partition_native_stdlib(
                     if user_owned {
                         user_facts.push(facts);
                     } else {
-                        stdlib_contracts.push(facts.contract);
+                        stdlib_contracts
+                            .push(facts.contract.map(ResolvedFunctionIrContract::portable));
                     }
                 }
             },

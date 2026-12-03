@@ -751,7 +751,7 @@ fn prune_and_partition_native_stdlib_keeps_only_reachable_stdlib() {
     assert_eq!(
         retained_app[0].contract,
         Some(
-            molt_ir::ir::FunctionIrContractDigest::of(&partition.user_remaining[0], &app_table)
+            molt_ir::ir::ResolvedFunctionIrContract::of(&partition.user_remaining[0], &app_table)
                 .unwrap()
         ),
     );
