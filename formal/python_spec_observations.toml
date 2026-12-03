@@ -1494,3 +1494,15 @@ description = "The class-defined __aenter__ is selected despite the competing in
 model = "formal/lean/MoltPython/Spec/ContextProtocol.lean"
 checker = "formal/tests/check_python_with_special_lookup.py"
 next = "Replay the same async fixture as compiled native and Wasm; use a separate distinguishing exit-hook witness."
+
+[[fixtures]]
+path = "tests/differential/basic/assignment_unpack_error_order.py"
+sha256 = "0de6dcd5e57e2ed5dd82e9c77384777af7ea44df8e5681a1dc940eea04a9416b"
+
+[[fixtures.observations]]
+id = "assignment.fixed-short-iterator-before-target-stores"
+reference_operation = "syntax.fixed_assignment"
+description = "A custom iterable returning one value is acquired and raises ValueError without either target setter running. Per-pull effects and successful stores are separate model cases."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_fixed_assignment.py"
+next = "Run the exact fixture on compiled native and Wasm."

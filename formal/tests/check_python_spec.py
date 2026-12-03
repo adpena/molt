@@ -66,6 +66,7 @@ def main() -> None:
                          "check_python_slice_constant_scope.py",
                          "check_python_augmented_target.py",
                          "check_python_nested_assignment.py",
+                         "check_python_fixed_assignment.py",
                          "check_python_nested_delete.py",
                          "check_python_handler_target.py",
                          "check_python_handler_suspension.py",

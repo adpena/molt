@@ -478,10 +478,48 @@ private def probe (row : Json) : Except String Json := do
   if phase == "rest" && !starred then throw "rest target absent"
   return observe starred phase
 
+/-- The two-target ordinary iterator lane. No target is evaluated before
+    the two required reads and the extra exhaustion probe have succeeded. -/
+def fixedPreflight (length : Nat) (phase : String) : List Json × Except Json (List Publication) :=
+  let trace := [toJson "iter"]
+  if phase == "iter" then (trace, .error raised)
+  else
+    let steps := if phase == "next" && length > 0 then 2 else min 3 (length + 1)
+    let read := trace ++ (List.range steps).map
+      (fun n => Json.arr #[toJson "next", toJson n])
+    if phase == "next" && length > 0 then (read, .error raised)
+    else if length != 2 then (read, .error (arity (length > 2)))
+    else (read, .ok [("x", toJson (1 : Nat)), ("y", toJson (2 : Nat))])
+
+def fixedCommit (phase : String) (events : List Json)
+    (preflight : Except Json (List Publication)) : State × Json :=
+  match preflight with
+  | .error error => (⟨events, []⟩, error)
+  | .ok values =>
+    let (success, done) := assignLeaves phase values ⟨events, []⟩
+    (done, if success then toJson ["returned"] else raised)
+
+theorem failed_fixed_preflight_publishes_nothing
+    (phase : String) (events : List Json) (error : Json) :
+    (fixedCommit phase events (.error error)).1 = ⟨events, []⟩ := rfl
+
+def probeFixed (row : Json) : Except String Json := do
+  let length ← row.getObjValAs? Nat "length"
+  let phase ← row.getObjValAs? String "phase"
+  if length > 4 then throw "unmodeled finite iterator length"
+  unless ["none", "iter", "next", "x", "y"].contains phase do
+    throw "unmodeled iterator or assignment failure"
+  let (prelude, preflight) := fixedPreflight length phase
+  let (state, outcome) := fixedCommit phase prelude preflight
+  return finish state outcome
+
 end NestedAssignment
 
 def nestedAssignmentOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM NestedAssignment.probe
+
+def fixedAssignmentOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM NestedAssignment.probeFixed
 end MoltPython.Spec
 
 namespace MoltPython.Spec

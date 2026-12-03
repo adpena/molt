@@ -157,6 +157,7 @@ private def response (args : Json) : Except String Json := do
     | "syntax.augmented_slice" => args.getObjValAs? (List Json) "inputs" >>= augmentedSliceOutputs
     | "syntax.slice_constant_scope" => args.getObjValAs? (List Json) "inputs" >>= sliceConstantScopeOutputs
     | "syntax.augmented_target" => args.getObjValAs? (List Json) "inputs" >>= augmentedTargetOutputs
+    | "syntax.fixed_assignment" => args.getObjValAs? (List Json) "inputs" >>= fixedAssignmentOutputs
     | "syntax.nested_assignment" => args.getObjValAs? (List Json) "inputs" >>= nestedAssignmentOutputs
     | "syntax.nested_delete" => args.getObjValAs? (List Json) "inputs" >>= nestedDeleteOutputs
     | "control.handler_target" => args.getObjValAs? (List Json) "inputs" >>= handlerTargetOutputs
