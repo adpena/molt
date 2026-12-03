@@ -124,6 +124,89 @@ def verify_state(checker, script, sources):
     print(f"{len(rows)} reverse sequence state observations matched CPython {sys.version.split()[0]}")
 
 
+def observe_hint(row):
+    from operator import length_hint
+
+    trace = []
+    lookup_error, type_error = LookupError("length"), TypeError("length")
+
+    class Sequence:
+        outcome = "initial"
+        cursor = None
+
+        def __len__(self):
+            trace.append("len")
+            if self.outcome == "initial":
+                return {"full": 3, "after-last-item": 1}.get(row["phase"], 0)
+            if self.outcome == "negative":
+                return -1
+            if self.outcome == "lookup-error":
+                raise lookup_error
+            if self.outcome == "type-error":
+                raise type_error
+            if self.cursor is not None:
+                nested, self.cursor = self.cursor, None
+                next(nested, "end")
+            return {"normal": 3, "shrink": 1, "zero": 0}[self.outcome]
+
+        def __getitem__(self, index):
+            trace.append(f"get:{index}")
+            return index
+
+    source = Sequence()
+    cursor = reversed(source)
+    if row["phase"] in ("after-last-item", "after-stop"):
+        next(cursor, "end")
+    trace.clear()
+    source.outcome = row["length_result"]
+    source.cursor = cursor if row["reenter"] else None
+    try:
+        result = length_hint(cursor, 99) if row["operator"] else cursor.__length_hint__()
+    except (TypeError, ValueError, LookupError) as error:
+        if isinstance(error, LookupError):
+            assert error is lookup_error
+        if isinstance(error, TypeError):
+            assert error is type_error
+        result = type(error).__name__
+    events = trace[:]
+    trace.clear()
+    after = next(cursor, "end")
+    return [result, events, after, trace[:], reversed.__length_hint__.__text_signature__]
+
+
+def verify_hint(checker, script, sources):
+    from itertools import product
+
+    op = "builtin.reverse_sequence_length_hint"
+    rows = [
+        {"minor": sys.version_info.minor, "phase": phase, "length_result": length,
+         "reenter": reenter, "operator": operator}
+        for phase, length, reenter, operator in product(
+            ("full", "empty", "after-last-item", "after-stop"),
+            ("normal", "shrink", "zero", "negative", "lookup-error", "type-error"),
+            (False, True), (False, True))
+    ]
+    expected = [observe_hint(row) for row in rows]
+    with tempfile.TemporaryDirectory(prefix="molt-reverse-hint-") as folder:
+        request = Path(folder) / "request.json"
+
+        def run(data):
+            request.write_text(json.dumps({"version": 1, "operation": op, "inputs": data}),
+                               encoding="utf-8")
+            return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
+
+        actual = read_reply(checker, op, run(rows), len(rows))
+        compare_rows(checker, op, rows, expected, actual)
+        for key, value in (("minor", 16), ("length_result", "other"), ("phase", "unknown")):
+            row = dict(rows[0], **{key: value})
+            require_equal(checker, op, row, 2, run([row]).returncode, kind="protocol_error")
+    record_reference_pass(checker, op, rows, expected, actual, [
+        script, script.with_name("conformance_evidence.py"), sources / "Main.lean",
+        sources / "ReverseSequence.lean",
+    ])
+    print(f"{len(rows)} reverse length hint observations matched CPython {sys.version.split()[0]}")
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_reverse_sequence.py /path/to/python_spec")
@@ -160,6 +243,7 @@ def main():
           "3 invalid requests rejected")
 
     verify_state(checker, script, spec_sources)
+    verify_hint(checker, script, spec_sources)
 
 if __name__ == "__main__":
     main()

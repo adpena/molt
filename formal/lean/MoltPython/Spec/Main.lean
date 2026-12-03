@@ -87,6 +87,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.enumerate_reduction" => args.getObjValAs? (List Json) "inputs" >>= EnumerateProtocol.reductionOutputs
     | "builtin.reverse_sequence" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.outputs
     | "builtin.reverse_sequence_state" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.stateOutputs
+    | "builtin.reverse_sequence_length_hint" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.hintOutputs
     | "expression.formatted_field" => args.getObjValAs? (List Json) "inputs" >>= FormattedField.outputs
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs
     | "builtin.sum_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumLifecycle.outputs

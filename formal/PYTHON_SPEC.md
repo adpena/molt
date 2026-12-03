@@ -1867,6 +1867,15 @@ admission bound in the model isn't an actual 32-bit runtime receipt.
 This is not coverage of specialized list/dict iterators, full pickle
 bytes, or compiled native/Wasm parity.
 
+`builtin.reverse_sequence_length_hint` adds direct and `operator.length_hint`
+observations for failed and reentrant length calls. Through 3.13 the hint
+uses the cursor after the source length callback; from 3.14 it uses the
+position saved before that callback. Either route leaves any callback
+advance observable. The public operator returns its default on TypeError;
+a direct method call reports the original error. Both bypass length after
+the cursor releases its source. The model reuses the same activity gate and
+length hint computation as the ordinary reverse and state observers.
+
 
 ### Find the next unclassified behavior
 
