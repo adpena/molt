@@ -1253,3 +1253,27 @@ description = "The exact-dict rest contains unmatched entries after a successful
 model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
 checker = "formal/tests/check_python_mapping_rest.py"
 next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; sorted output does not test insertion order or custom copy/delete behavior."
+
+[[fixtures]]
+path = "tests/differential/stdlib/asyncio_task_cancel_message.py"
+sha256 = "adbbad9fbfd5aecd74d686add5719416cd9f70844f2d96267b59481162bacb44"
+
+[[fixtures.observations]]
+id = "asyncio.task-first-cancellation-message"
+description = "A cancelled Task propagates the original message to the first awaiting observer."
+model = "formal/lean/MoltPython/Spec/TaskCancellation.lean"
+checker = "formal/tests/check_python_cancelled_observers.py"
+reference_operation = "asyncio.cancelled_observers"
+next = "Run the existing compiled fixture; it checks the message, not repeated observations or exception identity."
+
+[[fixtures]]
+path = "tests/differential/stdlib/asyncio_future_cancel_message.py"
+sha256 = "6ee9c316dc997310015e3ac2f78db072f43de5be07bac1a1db8536fd38e14226"
+
+[[fixtures.observations]]
+id = "asyncio.future-cancellation-message-repeats"
+description = "A cancelled Future preserves the message across await and result observations."
+model = "formal/lean/MoltPython/Spec/TaskCancellation.lean"
+checker = "formal/tests/check_python_cancelled_observers.py"
+reference_operation = "asyncio.cancelled_observers"
+next = "Run the existing compiled fixture; it does not check exception identity or every observer order."

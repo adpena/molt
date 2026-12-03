@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, require_equal
+from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 OP = "asyncio.cancelled_observers"
 OBSERVERS = ("await", "result", "exception")
@@ -79,12 +79,19 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         actual = read_reply(checker, OP, run(rows), len(rows))
-        compare_rows(checker, OP, rows, asyncio.run(oracle(rows)), actual)
+        expected = asyncio.run(oracle(rows))
+        compare_rows(checker, OP, rows, expected, actual)
         for key, value in (
             ("kind", "other"), ("message", "other"), ("observers", []), ("observers", ["other"]),
         ):
             wrong = dict(rows[0], **{key: value})
             require_equal(checker, OP, wrong, 2, run([wrong]).returncode, kind="protocol_error")
+    script = Path(__file__).resolve()
+    spec = script.parents[1] / "lean" / "MoltPython" / "Spec"
+    record_reference_pass(checker, OP, rows, expected, actual, [
+        script, script.with_name("conformance_evidence.py"),
+        spec / "Main.lean", spec / "TaskCancellation.lean",
+    ])
     print(f"{len(rows)} cancellation-observer traces matched CPython {sys.version.split()[0]}; "
           "4 invalid requests rejected")
 
