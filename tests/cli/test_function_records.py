@@ -74,6 +74,59 @@ def test_backend_transports_have_canonical_bytes_after_record_hydration() -> Non
             assert binary.getvalue() == expected_binary
 
 
+def test_addressed_lease_ships_verified_bytes_only_for_the_surviving_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from molt.cli.backend_ir_transport import BackendIrProgram
+
+    original = _function()
+    encoded = records.encode_function_body(original)
+    digest = records.function_body_digest(encoded)
+    corrupt = encoded[:-1] + bytes([encoded[-1] ^ 1])
+    with pytest.raises(ValueError, match="wire body digest mismatch"):
+        FunctionDigests([records.FunctionWireSeed(original, digest, encoded=corrupt)])
+
+    changed = {**original, "ops": [{"kind": "ret_void"}]}
+    expected = records.encode_function_body(changed)
+    owner = FunctionDigests(
+        [records.FunctionWireSeed(original, digest, encoded=encoded)]
+    )
+    seen: list[dict[str, object]] = []
+    encode = records.encode_function_body
+
+    def observe(function: dict[str, Any]) -> bytes:
+        seen.append(function)
+        return encode(function)
+
+    monkeypatch.setattr(records, "encode_function_body", observe)
+    program = BackendIrProgram({"functions": [original, changed]}, owner)
+    output = io.BytesIO()
+    program.write(output)
+    wire = msgspec.msgpack.decode(output.getvalue())
+    assert wire["function_bodies"] == [encoded, expected]
+    assert wire["function_digests"] == digest + records.function_body_digest(expected)
+    assert seen and all(function is changed for function in seen)
+
+
+def test_cold_and_cached_source_owner_keep_the_same_executable_bytes() -> None:
+    source = _function()
+    sibling = {**source, "name": "py.m.sibling"}
+    owners = records.source_wire_owners(
+        {source["name"]: {"source_callable_body": True}, sibling["name"]: {}}
+    )
+    payload, cold = records.encode_lowering_record(
+        b"", [source, sibling], wire_owners=owners
+    )
+    _, warm = records.decode_function_records(
+        records.decode_lowering_record(payload), wire_owners=owners
+    )
+    encoded = records.encode_function_body(source)
+    for admitted in (cold, warm):
+        assert isinstance(admitted[0], records.FunctionWireSeed)
+        assert admitted[0].encoded == encoded
+        assert type(admitted[1]) is records.FunctionDigestSeed
+
+
 def test_body_digest_domain_matches_the_backend_receiver() -> None:
     # runtime/molt-ir/src/addressed_program_tests.rs pins the same literals,
     # each computed by CPython's hashlib over the domain tag and the body.
@@ -347,3 +400,87 @@ def test_body_control_facts_travel_with_the_record_and_bind_to_their_body() -> N
         records.decode_function_records(records.decode_lowering_record(tampered))
     with pytest.raises(ValueError, match="align"):
         records.encode_lowering_record(b"", [init, other], controls[:1])
+
+
+def test_published_source_bindings_survive_cold_and_cached_program_assembly() -> None:
+    from molt.cli.function_references import FunctionReferenceIndex
+    from molt.cli.frontend_integration import _plan_module_code_slots
+    from molt.cli.static_module_cells import _symbol_references
+    from molt.source_callable_bodies import PublishedSourceFunction, SourceAssemblyFacts
+
+    name = "py.fixture.call"
+    # Even a string literal can name a function of interest to the cell planner.
+    ops = [
+        {"kind": "trace_enter_slot", "s_value": name, "value": 1},
+        {"kind": "const_str", "out": "v0", "s_value": "other", "source_line": 9},
+        {"kind": "trace_exit"},
+        {"kind": "ret", "args": ["v0"]},
+    ]
+    editable = {"name": name, "module": "fixture", "params": [], "ops": ops}
+    facts = SourceAssemblyFacts(
+        1,
+        4,
+        tuple(sorted({op["kind"] for op in ops})),
+        ((0, "trace_enter_slot", None, name), (1, "const_str", 9, "other")),
+    )
+    source = PublishedSourceFunction(
+        {k: v for k, v in editable.items() if k != "ops"},
+        msgspec.Raw(msgspec.msgpack.encode(ops, order="sorted")),
+        facts,
+    )
+    owners = {name}
+    encoded, cold = records.encode_lowering_record(b"", [source], wire_owners=owners)
+    _, warm = records.decode_function_records(
+        records.decode_lowering_record(encoded), wire_owners=owners
+    )
+    for seed in (cold[0], warm[0]):
+        function = seed.function
+        assert isinstance(function, PublishedSourceFunction)
+        assert records.encode_function_body(function) == records.encode_function_body(
+            editable
+        )
+        assert _plan_module_code_slots("fixture", [function], owners, ())[1] == {
+            name: None
+        }
+        assert _symbol_references([function], {"other", name}) == _symbol_references(
+            [editable], {"other", name}
+        )
+        assert (
+            FunctionReferenceIndex([function]).closure()
+            == FunctionReferenceIndex([editable]).closure()
+        )
+        assert function.opaque
+        encoded_owner = FunctionDigests([seed])
+        assert encoded_owner.encoded_body(function) == records.encode_function_body(
+            editable
+        )
+        replacement = {**function, "return_abi": "exception"}
+        assert isinstance(replacement["ops"], list)
+        replacement["ops"] = [*replacement["ops"][:-1], {"kind": "ret_void"}]
+        assert encoded_owner.encoded_body(replacement) != seed.encoded
+        assert encoded_owner.digest(replacement) == _digest(
+            records.encode_function_body(replacement)
+        )
+
+
+def test_published_source_record_rejects_reassigned_assembly_observations() -> None:
+    from molt.source_callable_bodies import PublishedSourceFunction, SourceAssemblyFacts
+
+    ops = [
+        {"kind": "trace_enter_slot", "s_value": "f", "value": 0},
+        {"kind": "ret_void"},
+    ]
+    facts = SourceAssemblyFacts(
+        0, 2, ("ret_void", "trace_enter_slot"), ((0, "trace_enter_slot", None, "f"),)
+    )
+    row = PublishedSourceFunction(
+        {"name": "f"}, msgspec.Raw(msgspec.msgpack.encode(ops, order="sorted")), facts
+    )
+    encoded, _ = records.encode_lowering_record(b"", [row], wire_owners={"f"})
+    poisoned = msgspec.msgpack.decode(encoded)
+    poisoned[2][0][3][0][2].append("module_get_global")
+    with pytest.raises(ValueError, match="assembly facts digest mismatch"):
+        records.decode_function_records(
+            records.decode_lowering_record(msgspec.msgpack.encode(poisoned)),
+            wire_owners={"f"},
+        )

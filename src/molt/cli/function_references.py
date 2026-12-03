@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from molt import compiled_symbols
+from molt.source_callable_bodies import published_facts
 from molt._intrinsic_symbols import INTRINSIC_SIGNATURES, intrinsic_runtime_symbol_name
 from molt._wasm_abi_generated import COMPILED_EXECUTION_ENTRIES
 from molt.frontend.lowering.op_kinds_generated import (
@@ -67,44 +68,51 @@ class FunctionReferenceIndex:
             if not isinstance(function, Mapping):
                 continue
             name = function.get("name")
-            ops = function.get("ops")
             targets: set[str] = set()
             symbols: set[str] = set()
             publishes_descriptor = False
-            if isinstance(ops, list):
-                for index, op in enumerate(ops):
-                    if not isinstance(op, dict) and not isinstance(op, Mapping):
-                        continue
-                    kind = op.get("kind")
-                    if not isinstance(kind, str):
-                        continue
-                    # Explicit runtime markers survive compiled shadowing.
-                    carried = op.get("runtime_symbol")
-                    if isinstance(carried, str) and carried in _INTRINSIC_SYMBOL_NAMES:
-                        symbols.add(carried)
-                    target = op.get("s_value")
-                    if not isinstance(target, str):
-                        continue
-                    if kind == "call":
-                        if target == DESCRIPTOR_PUBLICATION_SYMBOL:
-                            publishes_descriptor = True
-                        if (
-                            target not in defined
-                            and target not in missing
-                            and compiled_symbols.is_compiled_symbol(target)
-                        ):
-                            missing[target] = f"{target} at {name}[{index}]"
-                    if kind in SIMPLEIR_FUNCTION_REFERENCE_KINDS and target in defined:
-                        targets.add(target)
-                    if kind in _UNSHADOWED_RUNTIME_REFERENCE_KINDS or (
-                        kind in _SHADOWABLE_RUNTIME_REFERENCE_KINDS
-                        and target not in compiled
+            facts = published_facts(function)
+            if facts is None:
+                ops = function.get("ops")
+                rows = (
+                    (i, op.get("kind"), op.get("s_value"), op.get("runtime_symbol"))
+                    for i, op in enumerate(ops if isinstance(ops, list) else ())
+                    if isinstance(op, Mapping)
+                )
+            else:
+                # This compiler-owned sparse record carries no runtime_symbol field.
+                rows = (
+                    (i, kind, target, None)
+                    for i, kind, _, target in facts.string_operands
+                )
+            for index, kind, target, carried in rows:
+                if not isinstance(kind, str):
+                    continue
+                # Explicit runtime markers survive compiled shadowing.
+                if isinstance(carried, str) and carried in _INTRINSIC_SYMBOL_NAMES:
+                    symbols.add(carried)
+                if not isinstance(target, str):
+                    continue
+                if kind == "call":
+                    if target == DESCRIPTOR_PUBLICATION_SYMBOL:
+                        publishes_descriptor = True
+                    if (
+                        target not in defined
+                        and target not in missing
+                        and compiled_symbols.is_compiled_symbol(target)
                     ):
-                        canonical = intrinsic_runtime_symbol_name(target)
-                        if canonical in _INTRINSIC_SYMBOL_NAMES:
-                            symbols.add(canonical)
-                if publishes_descriptor and defined:
-                    targets.update(descriptor_body_symbols(ops) & defined)
+                        missing[target] = f"{target} at {name}[{index}]"
+                if kind in SIMPLEIR_FUNCTION_REFERENCE_KINDS and target in defined:
+                    targets.add(target)
+                if kind in _UNSHADOWED_RUNTIME_REFERENCE_KINDS or (
+                    kind in _SHADOWABLE_RUNTIME_REFERENCE_KINDS
+                    and target not in compiled
+                ):
+                    canonical = intrinsic_runtime_symbol_name(target)
+                    if canonical in _INTRINSIC_SYMBOL_NAMES:
+                        symbols.add(canonical)
+            if publishes_descriptor and defined:
+                targets.update(descriptor_body_symbols(function["ops"]) & defined)
             if isinstance(name, str):
                 # The last row owns graph edges. A reached name also consumes
                 # runtime references carried by its preceding declarations.

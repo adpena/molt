@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from molt.source_callable_bodies import published_facts
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.compiler_analysis.python_namespace_writes import PythonOwnNamespaceWrites
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
@@ -68,6 +69,7 @@ from molt.cli.function_records import (
     encode_lowering_record,
     decode_lowering_record,
     decode_function_records,
+    source_wire_owners,
 )
 from molt.cli.module_graph_cache import (
     _namespace_premise_cache_identity,
@@ -1251,9 +1253,10 @@ def _module_lowering_payload_issue(
     for func in functions:
         try:
             reject_embedded_function_metadata(func)
-            for op in func.get("ops") or ():
-                if isinstance(op, dict):
-                    reject_embedded_operation_metadata(op)
+            if published_facts(func) is None:
+                for op in func.get("ops") or ():
+                    if isinstance(op, dict):
+                        reject_embedded_operation_metadata(op)
         except ValueError as exc:
             return str(exc)
         if func.get("module") != module_name:
@@ -1813,7 +1816,9 @@ def _read_persisted_module_lowering(
             return None
         return miss(_LoweringCacheDisposition.CONDITIONS)
     try:
-        functions, seeds = decode_function_records(view)
+        functions, seeds = decode_function_records(
+            view, wire_owners=source_wire_owners(raw_result.get("function_metadata"))
+        )
     except (ValueError, TypeError, RecursionError):
         return miss(_LoweringCacheDisposition.BODIES)
     result = _admit_module_lowering_bodies(
@@ -1885,6 +1890,7 @@ def _write_persisted_module_lowering(
         encode_frontend_payload(_cache_json_value(metadata), default=_json_ir_default),
         functions,
         body_function_controls(module_name, functions),
+        wire_owners=source_wire_owners(result.get("function_metadata")),
     )
     shared_source_records().put(
         "module-lowering",

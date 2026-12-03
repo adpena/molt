@@ -26,10 +26,10 @@ from molt.cli.backend_ir_transport import (
     BackendIrLease,
     BackendIrProgram,
     _bin_header,
-    _container_header,
 )
 from molt.cli.cache_keys import FunctionDigests
 from molt.cli.function_records import FunctionDigestSeed, function_body_digest
+from molt.msgpack_framing import container_header
 
 from molt.cli import backend_cache, backend_execution, build_output_layout, factgraph
 from molt.cli.backend_artifact_contract import resolve_backend_artifact_contract
@@ -593,8 +593,8 @@ def test_failed_ir_lease_write_leaves_no_partial_lease(tmp_path, monkeypatch):
 def test_binary_ir_container_headers_follow_messagepack_boundaries(
     count, map_header, array_header
 ):
-    assert _container_header(count, array=False) == map_header
-    assert _container_header(count, array=True) == array_header
+    assert container_header(count, array=False) == map_header
+    assert container_header(count, array=True) == array_header
     # The reference encoder frames containers of the same size identically.
     assert msgpack.packb({str(i): 0 for i in range(count)}).startswith(map_header)
     assert msgpack.packb([0] * count).startswith(array_header)

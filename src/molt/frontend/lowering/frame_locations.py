@@ -8,15 +8,15 @@ covers one two-byte position. No source file is needed by the emitted program.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from molt.source_callable_bodies import SourceCallableBody, SourceFrameTemplate
 
 from molt.frontend.lowering.op_kinds_generated import (
     ExceptionEdgeKind,
-    FRONTEND_ARBITRARY_HEAP_EFFECT,
-    CHECK_EXCEPTION_SKIP_KINDS,
-    FRONTEND_EFFECT_PURE_KINDS,
-    FRONTEND_EFFECT_CONTROL_KINDS,
-    FRONTEND_WIRE_KIND,
+    FRAME_LOCATION_RESET_KINDS,
+    FRAME_LOCATION_UNOBSERVED_KINDS,
     WireKinds,
 )
 
@@ -72,42 +72,18 @@ def encode_locations(first_line: int, rows: list[SourcePosition]) -> bytes:
     return bytes(out)
 
 
-_PURE_WIRE = frozenset(
-    FRONTEND_WIRE_KIND[kind]
-    for kind in FRONTEND_EFFECT_PURE_KINDS
-    if kind in FRONTEND_WIRE_KIND
-)
-_CONTROL_WIRE = frozenset(
-    FRONTEND_WIRE_KIND[kind]
-    for kind in FRONTEND_EFFECT_CONTROL_KINDS
-    if kind in FRONTEND_WIRE_KIND
-)
-# Structural control and exception-state transport do not execute a source
-# operation. Reuse the generated callback effects, independently of their
-# control classification. Suspension, returns and Python truthiness remain
-# observers. Region markers execute nothing despite their conservative effects.
-_NO_LOCATION_OBSERVER = frozenset(
-    FRONTEND_WIRE_KIND[kind]
-    for kind in FRONTEND_EFFECT_CONTROL_KINDS
-    if kind in FRONTEND_WIRE_KIND
-    and kind in CHECK_EXCEPTION_SKIP_KINDS
-    and FRONTEND_ARBITRARY_HEAP_EFFECT.get(kind) is False
-    and FRONTEND_WIRE_KIND[kind] not in {WireKinds.RET, WireKinds.RET_VOID}
-) | frozenset(
-    {
-        WireKinds.LINE,
-        WireKinds.CHECK_EXCEPTION,
-        WireKinds.TRY_START,
-        WireKinds.TRY_END,
-    }
-)
-
-
 def publish_frame_locations(
-    functions: list[dict[str, Any]], *, module_code_symbol: str = "molt_main"
+    functions: list[dict[str, Any]],
+    *,
+    module_code_symbol: str = "molt_main",
+    source_frames: dict[str, tuple[SourceCallableBody, SourceFrameTemplate]]
+    | None = None,
 ) -> None:
+    direct = source_frames or {}
     declarations: dict[str, tuple[dict[str, Any], int]] = {}
     for function in functions:
+        if function["name"] in direct:
+            continue
         definitions = {op["out"]: op for op in function["ops"] if op.get("out")}
         reserved = set(definitions) | set(function.get("params", ()))
         tables: dict[int, dict[str, Any]] = {}
@@ -147,6 +123,13 @@ def publish_frame_locations(
     owners: dict[str, str] = {}
     sites: dict[str, set[SourcePosition]] = {owner: set() for owner in declarations}
     for function in functions:
+        if (admitted := direct.get(function["name"])) is not None:
+            owner = function["name"]
+            if owner not in declarations:
+                raise ValueError(f"frame entry has no code-location producer: {owner}")
+            owners[owner] = owner
+            sites[owner].update(SourcePosition(*row) for row in admitted[1].positions)
+            continue
         entry = next(
             (op for op in function["ops"] if op["kind"] == WireKinds.TRACE_ENTER_SLOT),
             None,
@@ -179,6 +162,13 @@ def publish_frame_locations(
 
     for function in functions:
         owner = owners.get(function["name"])
+        if owner is not None and (admitted := direct.get(function["name"])) is not None:
+            body, frame = admitted
+            if len(sites[owner]) == len(frame.positions):
+                continue
+            # Another activation contributed sites to the same code object.
+            # Publish against the joined table using the original operations.
+            function["ops"] = body.materialize_ops(owner)
         reserved = {
             op[field]
             for op in function["ops"]
@@ -201,8 +191,7 @@ def publish_frame_locations(
                 site_owner is not None
                 and entered
                 and position is not None
-                and kind not in _PURE_WIRE
-                and kind not in _NO_LOCATION_OBSERVER
+                and kind not in FRAME_LOCATION_UNOBSERVED_KINDS
                 # A scope restore forwards the incoming execution site. Its
                 # release may run a finalizer, but is not a new source binding
                 # statement; do not replace the incoming site with the scope's
@@ -269,10 +258,7 @@ def publish_frame_locations(
             # location; its exceptional successor publishes at its own label.
             # Retain the known word here rather than repeating an identical
             # store after every operation in an authored statement.
-            if kind in _CONTROL_WIRE and kind not in {
-                WireKinds.TRACE_EXIT,
-                WireKinds.CHECK_EXCEPTION,
-            }:
+            if kind in FRAME_LOCATION_RESET_KINDS:
                 last_location = None
             if kind == WireKinds.TRACE_ENTER_SLOT:
                 entered = True

@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
+from molt.source_callable_bodies import may_contain_operations
 from molt._intrinsic_symbols import INTRINSIC_DEFAULTS, INTRINSIC_SIGNATURES
 from molt._public_objects_generated import PUBLIC_DIRECT_CALL_BINDINGS
 from molt._wasm_abi_generated import WASM_NON_RUNTIME_CALLABLE_INTRINSICS
@@ -634,6 +635,10 @@ class ClosedWorldBinder:
     def bind(self, user: str, func: dict[str, Any]) -> dict[str, Any] | None:
         """The function with its proven sites rewritten, or None if unchanged.
         Every op loses the frontend's module guess."""
+        # A Rust source record carries no module guess. Both inferred foreign
+        # attributes and intrinsic candidates require a live module-global read.
+        if not may_contain_operations(func, {"module_get_global", "module_get_attr"}):
+            return None
         ops = func.get("ops", ())
         replaced = self._runtime_call_candidates(user, func)
         if not any(

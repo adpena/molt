@@ -202,18 +202,28 @@ returns, branches, local assignments, comparisons and method calls. A source
 and target keyed receipt carries the lexical reads, frame layout, dynamic
 receiver slots, and the operations that capture a read across callbacks. The
 build's binding facts select the required captures. Python still selects
-declarations, lowers other bodies, and publishes frame locations. The
-source-body reader currently materializes Rust operations in Python there.
+declarations, lowers other bodies, and publishes declaration location tables.
 
-The next publication step uses the existing `molt_ir::addressed_program`
-function records. The resident compiler must bind the symbol and operand
-captures, publish frame locations and update each owning declaration's location
-table before hashing the final function bytes. The normal backend request also
-needs the selected runtime and its target entry. The release LLVM compiler has
-consumed the three assembled witness functions independently on native and
-Wasm, and rejected all six one-bit digest mutations. The source build still
-assembled those inputs in Python. Count Python body visitor entries and Python
-operation-dictionary materializations separately at their respective boundaries.
+Rust publishes the final operation array when settled binding removes every
+optional read capture and the declaration needs only that array's positions.
+Python binds the declaration's symbol and publishes its location table, then
+carries the encoded array through module caching and the existing
+`molt_ir::addressed_program` transport. Sparse facts let assembly inspect the
+array's operation kinds and symbol references. Required captures, location
+tables shared by multiple activations, and program transforms that rewrite the
+body use the editable representation.
+
+Native LLVM and linked Pure Wasm matched the 231-byte CPython callback fixture.
+On the public base `dbe5084255`, the ordinary textwrap application matched
+108 bytes on a cold build and 111 bytes after a width edit on both targets.
+All four textwrap builds carried 38 Rust operation arrays containing 585
+operations through final program assembly with zero Python operation-dictionary
+decodes. The 181-module SQLGlot replay published all 776 Rust source bodies and
+14,656 operations without decoding their operation arrays. Every Rust function
+record matched the previous source replay byte for byte. Python still emitted
+6,232 bodies, including 181 module initializers and 516 module chunks, and
+visited 226,108 nodes. Matched wall time, CPU, and memory through the public
+build command remain open.
 
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary

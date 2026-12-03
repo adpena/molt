@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
+from time import perf_counter_ns
 
 import msgspec
 
@@ -14,6 +15,8 @@ from molt.compiler_analysis.python_source_keys import (
     decode_python_source_key,
     python_source_contains,
 )
+
+from molt.msgpack_framing import container_header
 
 _OPS_DECODER = msgspec.msgpack.Decoder(list[dict[str, Any]])
 
@@ -24,15 +27,159 @@ class SourceCapture(msgspec.Struct, frozen=True, array_like=True):
     uses: tuple[tuple[int, int], ...]
 
 
+class _BoundEntry(msgspec.Struct, frozen=True):
+    kind: Literal["trace_enter_slot"]
+    s_value: str
+    value: int
+
+
+class SourceFrameTemplate(msgspec.Struct, frozen=True, array_like=True):
+    entry_value: int
+    positions: tuple[tuple[int, int, int, int], ...]
+    kinds: frozenset[str]
+    string_operands: tuple[tuple[int, str, int | None, str], ...]
+    tail_len: int
+    tail: msgspec.Raw
+    aliases: msgspec.Raw
+    end_lines: tuple[tuple[int, int | None], ...]
+
+    def editable_source_ops(
+        self, captures: tuple[SourceCapture, ...]
+    ) -> list[dict[str, Any]]:
+        """Restore the editable source form using an independent decode."""
+        aliases = _OPS_DECODER.decode(self.aliases)
+        if len(aliases) != len(captures):
+            raise ValueError("source frame capture count mismatch")
+        tail = _OPS_DECODER.decode(self.tail)
+        original: list[dict[str, object]] = [
+            {"kind": "trace_enter_slot", "value": self.entry_value}
+        ]
+        for op in tail:
+            if op["kind"] == "frame_set_location":
+                continue
+            if "col_offset" in op:
+                op["source_end_line"] = op["source_line"]
+            original.append(op)
+        # Capture indices and uses refer to the original source operation array.
+        for site, alias in sorted(
+            zip(captures, aliases, strict=True), key=lambda row: row[0].alias
+        ):
+            original.insert(site.alias, alias)
+        for site, alias in zip(captures, aliases, strict=True):
+            for row, operand in site.uses:
+                operands = original[row]["args"]
+                if not isinstance(operands, list):
+                    raise ValueError("source capture use has no operand list")
+                operands[operand] = alias["out"]
+        for index, end_line in self.end_lines:
+            if end_line is None:
+                original[index].pop("source_end_line", None)
+            else:
+                original[index]["source_end_line"] = end_line
+        return original
+
+    def bind(self, symbol: str) -> msgspec.Raw:
+        if not symbol or self.entry_value < 0 or self.tail_len < 1:
+            raise ValueError("invalid source frame entry")
+        header = container_header(self.tail_len, array=True)
+        tail = memoryview(self.tail)
+        if tail[: len(header)] != header:
+            raise ValueError("invalid source frame operation count")
+        entry = msgspec.msgpack.encode(
+            _BoundEntry("trace_enter_slot", symbol, self.entry_value)
+        )
+        return msgspec.Raw(
+            b"".join(
+                (
+                    container_header(self.tail_len + 1, array=True),
+                    entry,
+                    tail[len(header) :],
+                )
+            )
+        )
+
+
+class SourceAssemblyFacts(msgspec.Struct, frozen=True, array_like=True):
+    """Program facts over the exact bound operation array."""
+
+    entry_value: int
+    op_count: int
+    kinds: tuple[str, ...]
+    string_operands: tuple[tuple[int, str, int | None, str], ...]
+
+
+class PublishedSourceFunction(dict[str, Any]):
+    """A canonical function whose operation array can go straight to the backend.
+
+    An ordinary operation read requests the editable representation. The
+    executable record writer can consume the original array without that read.
+    """
+
+    def __init__(
+        self, header: dict[str, Any], ops: msgspec.Raw, facts: SourceAssemblyFacts
+    ):
+        super().__init__(header, ops=ops)
+        self.facts = facts
+        self.decode_ns = 0
+
+    def __iter__(self) -> Iterator[str]:
+        # Mapping copies ask for editable values through __getitem__. This
+        # keeps a copy made by an arbitrary program transform self-contained.
+        return super().__iter__()
+
+    def __getitem__(self, key: str, /) -> object:
+        value = super().__getitem__(key)
+        if key == "ops" and isinstance(value, msgspec.Raw):
+            started = perf_counter_ns()
+            value = _OPS_DECODER.decode(value)
+            self.decode_ns += perf_counter_ns() - started
+            self[key] = value
+        return value
+
+    def get(self, key: object, default: object = None, /) -> object:
+        if isinstance(key, str) and key == "ops" and key in self:
+            return self[key]
+        return super().get(key, default)
+
+    @property
+    def opaque(self) -> bool:
+        return isinstance(dict.__getitem__(self, "ops"), msgspec.Raw)
+
+
+def published_facts(function: Mapping[str, Any]) -> SourceAssemblyFacts | None:
+    if isinstance(function, PublishedSourceFunction) and function.opaque:
+        return function.facts
+    return None
+
+
+def may_contain_operations(
+    function: Mapping[str, Any], kinds: set[str] | frozenset[str]
+) -> bool:
+    facts = published_facts(function)
+    return facts is None or not kinds.isdisjoint(facts.kinds)
+
+
+def string_operands(
+    function: Mapping[str, Any],
+) -> Iterator[tuple[int, str, int | None, str]]:
+    if (facts := published_facts(function)) is not None:
+        yield from facts.string_operands
+        return
+    for index, op in enumerate(function.get("ops", ())):
+        if isinstance(op, Mapping) and isinstance((value := op.get("s_value")), str):
+            yield index, op.get("kind", ""), op.get("source_line"), value
+
+
 @dataclass(frozen=True, slots=True)
 class SourceCallableBody:
     parameters: tuple[str, ...]
     reads: tuple[PythonSourceKey, ...]
     dynamic_receivers: tuple[int, ...]
     max_call_stack: int
-    _ops: msgspec.Raw = field(repr=False)
+    _ops: msgspec.Raw | None = field(repr=False)
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
+    frame_without_optional_captures: SourceFrameTemplate | None = None
 
     _elided: tuple[SourceCapture, ...] = field(default=(), repr=False)
 
@@ -40,9 +187,21 @@ class SourceCallableBody:
         elided = tuple(site for site in self.captures if site.read not in required)
         return replace(self, _elided=elided) if elided else self
 
+    def direct_frame(self) -> SourceFrameTemplate | None:
+        if len(self._elided) == len(self.captures):
+            return self.frame_without_optional_captures
+        return None
+
     def materialize_ops(self, symbol: str) -> list[dict[str, Any]]:
         """Bind the declaration's code-owner symbol at the operation boundary."""
-        ops = _OPS_DECODER.decode(self._ops)
+        if self._ops is not None:
+            ops = _OPS_DECODER.decode(self._ops)
+        elif self.frame_without_optional_captures is not None:
+            ops = self.frame_without_optional_captures.editable_source_ops(
+                self.captures
+            )
+        else:
+            raise ValueError("source callable body has no operation record")
         if (
             not symbol
             or not ops
@@ -90,9 +249,10 @@ class _CallableRecord(msgspec.Struct, frozen=True, array_like=True):
     reads: tuple[PythonSourceKey, ...]
     dynamic_receivers: tuple[int, ...]
     max_call_stack: int
-    ops: msgspec.Raw
+    ops: msgspec.Raw | None
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
+    frame_without_optional_captures: SourceFrameTemplate | None = None
 
 
 class _ModuleRecord(msgspec.Struct, frozen=True, array_like=True):
@@ -119,7 +279,8 @@ def decode_source_callable_record(
     for row in record.bodies:
         owner = decode_python_source_key(row.owner)
         if (
-            owner[-1] not in {"FunctionDef", "Lambda"}
+            (row.ops is None) == (row.frame_without_optional_captures is None)
+            or owner[-1] not in {"FunctionDef", "Lambda"}
             or owner[0] == 0
             or (previous is not None and previous >= owner)
             or len(set(row.parameters + row.locals))
@@ -150,6 +311,7 @@ def decode_source_callable_record(
             row.ops,
             row.locals,
             row.captures,
+            row.frame_without_optional_captures,
         )
         previous = owner
     return SourceCallableBodies(bodies)

@@ -254,3 +254,73 @@ def test_capture_relocations_bind_only_the_observable_lexical_reads() -> None:
     neither = body.bind_captures(set()).materialize_ops("f")
     assert len(neither) == 2
     assert neither[-1]["args"] == ["left", "right"]
+
+
+def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> None:
+    from molt.frontend.lowering.frame_locations import publish_frame_locations
+    from molt.source_callable_bodies import SourceFrameTemplate
+
+    symbol = "py.fixture.f"
+    at_five = dict(source_line=5, source_end_line=5, col_offset=4, end_col_offset=8)
+    original = [
+        {"kind": "trace_enter_slot", "value": 0},
+        {"kind": "get_attr_generic_obj", "s_value": "attr", **at_five},
+        {"kind": "trace_exit"},
+        {"kind": "ret_void"},
+    ]
+    # A borrowed activation adds an earlier location to the same code object.
+    declarations = [
+        {"kind": "const", "value": 1, "out": "line"},
+        {"kind": "code_new", "args": ["file", "name", "line", "none"], "out": "code"},
+        {"kind": "code_slot_set", "s_value": symbol, "args": ["code"]},
+    ]
+    borrowed = [
+        {"kind": "trace_enter_slot", "s_value": symbol, "value": 0},
+        {
+            "kind": "bool",
+            "source_line": 3,
+            "source_end_line": 3,
+            "col_offset": 3,
+            "end_col_offset": 5,
+        },
+    ]
+    # This frame's own table would place its observation in slot one.
+    tail = [
+        {
+            "kind": "frame_set_location",
+            "value": 1,
+            "source_line": 5,
+            "col_offset": 4,
+            "end_col_offset": 8,
+        },
+        {k: v for k, v in original[1].items() if k != "source_end_line"},
+        *original[2:],
+    ]
+    empty = msgspec.Raw(msgspec.msgpack.encode([]))
+    frame = SourceFrameTemplate(
+        0,
+        ((5, 5, 4, 8),),
+        frozenset(op["kind"] for op in original),
+        ((2, "get_attr_generic_obj", 5, "attr"),),
+        len(tail),
+        msgspec.Raw(msgspec.msgpack.encode(tail)),
+        empty,
+        (),
+    )
+    body = SourceCallableBody(
+        (), (), (), 0, None, frame_without_optional_captures=frame
+    )
+    source = [
+        {"name": "initializer", "ops": declarations},
+        {"name": symbol, "ops": [{**original[0], "s_value": symbol}, *original[1:]]},
+        {"name": "borrowed", "ops": borrowed},
+    ]
+    control, direct = copy.deepcopy(source), copy.deepcopy(source)
+    direct[1]["ops"] = frame.bind(symbol)
+    publish_frame_locations(control)
+    publish_frame_locations(direct, source_frames={symbol: (body, frame)})
+    assert direct == control
+    assert [
+        op["value"] for op in direct[1]["ops"] if op["kind"] == "frame_set_location"
+    ] == [2]
+    assert next(op for op in direct[0]["ops"] if op["kind"] == "const_bytes")["bytes"]

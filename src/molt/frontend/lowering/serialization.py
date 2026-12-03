@@ -11,6 +11,13 @@ GeneratorMixinBase (the generated protocol) gives them static checking.
 from __future__ import annotations
 
 from molt import compiled_symbols
+from molt.source_callable_bodies import (
+    PublishedSourceFunction,
+    SourceAssemblyFacts,
+    SourceCallableBody,
+    SourceFrameTemplate,
+    string_operands,
+)
 from molt.frontend.lowering.op_kinds_generated import (
     SIMPLEIR_FUNCTION_REFERENCE_KINDS,
     FrontendOpKind,
@@ -664,17 +671,15 @@ class SerializationMixin(
     ) -> None:
         """Every symbol this module claimed and some op names has a body."""
         defined = {function["name"] for function in funcs_json}
+
         missing = [
-            f"{function['name']} op {index} {op['kind']} -> {target}"
+            f"{function['name']} op {index} {kind} -> {target}"
             for function in funcs_json
-            for index, op in enumerate(function["ops"])
-            if op.get("kind") in SIMPLEIR_FUNCTION_REFERENCE_KINDS
-            and isinstance((target := op.get("s_value")), str)
+            for index, kind, _, target in string_operands(function)
+            if kind in SIMPLEIR_FUNCTION_REFERENCE_KINDS
             and target in self.func_symbol_names
             and target not in defined
-            and not (
-                target in self.declaration_only_symbols and op.get("kind") == "func_new"
-            )
+            and not (target in self.declaration_only_symbols and kind == "func_new")
         ]
         if missing:
             suffix = ", ..." if len(missing) > 8 else ""
@@ -688,6 +693,7 @@ class SerializationMixin(
         self,
         *,
         scope: Literal["program", "module"] = "program",
+        publish_source_frames: bool = False,
     ) -> dict[str, Any]:
         if scope not in {"program", "module"}:
             raise ValueError(f"unsupported IR serialization scope: {scope}")
@@ -700,13 +706,22 @@ class SerializationMixin(
             self._ensure_code_slots_init()
         funcs_json: list[dict[str, Any]] = []
         function_metadata: dict[str, FunctionAssemblyMetadata] = {}
+        source_frames: dict[str, tuple[SourceCallableBody, SourceFrameTemplate]] = {}
         frame_exposed = frame_locals_exposed(
             self.target_python, self._frame_locals_writer()
         )
         # DETERMINISM: sort to ensure stable output regardless of dict insertion order
         for name, data in sorted(self.funcs_map.items()):
             source_body = data.get("source_callable_body")
-            if source_body is None:
+            frame = (
+                source_body.direct_frame()
+                if source_body is not None and publish_source_frames
+                else None
+            )
+            if frame is not None and source_body is not None:
+                source_frames[name] = (source_body, frame)
+                json_ops = None
+            elif source_body is None:
                 json_ops = self.map_ops_to_json(
                     data["ops"],
                     function_name=name,
@@ -744,12 +759,15 @@ class SerializationMixin(
                 if "transferred" in custody:
                     func_entry["parameter_custody"] = custody
             metadata: FunctionAssemblyMetadata = {}
+            if frame is not None:
+                metadata["source_callable_body"] = True
             if declaration := self.callable_declarations.get(name):
                 metadata["callable_declaration"] = declaration
             if "gpu_body_origin" in data:
                 metadata["gpu_body_origin"] = dict(data["gpu_body_origin"])
             if "source_module_publication" in data:
                 boundaries = []
+                assert json_ops is not None
                 for index, op in enumerate(json_ops):
                     if "source_module_publication_boundary" in op:
                         if op.pop("source_module_publication_boundary") is not True:
@@ -773,13 +791,21 @@ class SerializationMixin(
                 # A module-body chunk runs once: the backend optimizes it for
                 # size and keeps its values boxed (`CodeTemperature::Cold`).
                 func_entry["code_temperature"] = "cold"
-            elif any(op.get("kind") == WireKinds.TRACE_ENTER_SLOT for op in json_ops):
+            elif frame is not None or any(
+                op.get("kind") == WireKinds.TRACE_ENTER_SLOT for op in json_ops or ()
+            ):
                 func_entry["execution_context"] = "local"
             # Before 3.13 an observer can close a suspended generator through
             # its frame. The poll must keep its continuation if a bracket survives.
             if frame_exposed or (
                 self.target_python < (3, 13)
-                and any(op.get("kind") == WireKinds.STATE_YIELD for op in json_ops)
+                and (
+                    WireKinds.STATE_YIELD in frame.kinds
+                    if frame
+                    else any(
+                        op.get("kind") == WireKinds.STATE_YIELD for op in json_ops or ()
+                    )
+                )
             ):
                 func_entry["frame_locals_exposed"] = True
             if (sites := self.initializer_sites.get(name)) is not None:
@@ -816,6 +842,20 @@ class SerializationMixin(
                 func_entry["param_types"] = explicit_types
             if self.source_path:
                 func_entry["source_file"] = self.source_path
+            if frame is not None:
+                func_entry = PublishedSourceFunction(
+                    func_entry,
+                    frame.bind(name),
+                    SourceAssemblyFacts(
+                        frame.entry_value,
+                        frame.tail_len + 1,
+                        tuple(sorted(frame.kinds)),
+                        (
+                            (0, WireKinds.TRACE_ENTER_SLOT, None, name),
+                            *frame.string_operands,
+                        ),
+                    ),
+                )
             funcs_json.append(func_entry)
             if metadata:
                 function_metadata[func_entry["name"]] = metadata
@@ -840,7 +880,9 @@ class SerializationMixin(
             is not None
         }
         publish_frame_locations(
-            funcs_json, module_code_symbol=module_init_symbol or "molt_main"
+            funcs_json,
+            module_code_symbol=module_init_symbol or "molt_main",
+            source_frames=source_frames,
         )
         for function in funcs_json:
             if function["name"] in publication_anchors:

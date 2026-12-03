@@ -1,6 +1,9 @@
 //! Lower complete synchronous source bodies from their admitted, canonical tree.
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
+mod publication;
+pub use publication::SourceFrameBody;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_discovery::{
@@ -58,6 +61,7 @@ pub struct CaptureSite {
     pub uses: Vec<(usize, usize)>,
 }
 
+#[derive(Clone)]
 pub struct SourceOp {
     pub op: OpIR,
     pub end_line: Option<u32>,
@@ -69,7 +73,6 @@ impl Serialize for SourceOp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let op = &self.op;
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("kind", &op.kind)?;
         macro_rules! optional {
             ($name:literal, $value:expr) => {
                 if let Some(value) = $value {
@@ -77,24 +80,26 @@ impl Serialize for SourceOp {
                 }
             };
         }
-        optional!("value", &op.value);
-        optional!("s_value", &op.s_value);
-        optional!("bytes", &op.bytes);
+        // Executable function records use lexically sorted MessagePack map keys.
         optional!("args", &op.args);
-        optional!("var", &op.var);
-        optional!("out", &op.out);
-        optional!("type_hint", &op.type_hint);
-        optional!("source_line", &op.source_line);
-        optional!("source_end_line", &self.end_line);
+        optional!("argument_custody", &op.cold().argument_custody);
+        optional!("bytes", &op.bytes);
         optional!("col_offset", &op.col_offset);
         optional!("end_col_offset", &op.end_col_offset);
         optional!("exception_edge", &op.exception_edge);
         optional!("exception_source", &op.cold().exception_source);
-        optional!("argument_custody", &op.cold().argument_custody);
         optional!("keyword_names", &op.cold().keyword_names);
+        map.serialize_entry("kind", &op.kind)?;
+        optional!("out", &op.out);
+        optional!("s_value", &op.s_value);
+        optional!("source_end_line", &self.end_line);
+        optional!("source_line", &op.source_line);
+        optional!("type_hint", &op.type_hint);
         if op.unwind {
             map.serialize_entry("unwind", &true)?;
         }
+        optional!("value", &op.value);
+        optional!("var", &op.var);
         map.end()
     }
 }

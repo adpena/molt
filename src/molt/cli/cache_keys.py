@@ -212,6 +212,10 @@ def _cache_json_value(value: Any) -> Any:
 
 
 def _json_ir_default(value: Any) -> Any:
+    import msgspec
+
+    if isinstance(value, msgspec.Raw):
+        return msgspec.msgpack.decode(value)
     if isinstance(value, DataclassInitField):
         return {"__dataclass_init_field__": list(value.schema())}
     if isinstance(value, complex):
@@ -315,10 +319,11 @@ class FunctionDigests:
     for its lifetime. Optional verification re-encodes seeds once at admission.
     """
 
-    __slots__ = ("_by_identity",)
+    __slots__ = ("_by_identity", "_wire_bodies")
 
     def __init__(self, seeds: Iterable[FunctionDigestSeed] = ()) -> None:
         admitted: dict[int, tuple[dict[str, Any], bytes]] = {}
+        wire_bodies: dict[int, bytes] = {}
         for seed in seeds:
             if (
                 not isinstance(seed, FunctionDigestSeed)
@@ -331,6 +336,10 @@ class FunctionDigests:
             previous = admitted.get(identity)
             if previous is not None and previous[1] != seed.digest:
                 raise ValueError("conflicting function digest seeds")
+            if isinstance(seed, function_records.FunctionWireSeed):
+                if function_records.function_body_digest(seed.encoded) != seed.digest:
+                    raise ValueError("function wire body digest mismatch")
+                wire_bodies[identity] = seed.encoded
             admitted[identity] = (seed.function, seed.digest)
         if os.environ.get("MOLT_VERIFY_FUNCTION_DIGESTS") == "1":
             for function, digest in admitted.values():
@@ -341,10 +350,19 @@ class FunctionDigests:
                     raise ValueError("function digest seed verification failed")
         # Publish only after every seed and optional verification has succeeded.
         self._by_identity = admitted
+        self._wire_bodies = wire_bodies
 
     def release_bodies(self) -> None:
         """End this identity owner's lifetime after the complete lease is published."""
         self._by_identity.clear()
+        self._wire_bodies.clear()
+
+    def encoded_body(self, function: dict[str, Any]) -> bytes:
+        """Use the admitted bytes while assembly preserves the function identity."""
+        held = self._wire_bodies.get(id(function))
+        if held is not None:
+            return held
+        return function_records.encode_function_body(function)
 
     def digest(self, function: object) -> bytes:
         held = self._by_identity.get(id(function))

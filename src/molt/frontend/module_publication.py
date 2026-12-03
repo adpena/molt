@@ -39,6 +39,7 @@ class CallableDeclaration(TypedDict):
 
 class FunctionAssemblyMetadata(TypedDict, total=False):
     source_module_publication: SourceModulePublicationData
+    source_callable_body: Literal[True]
     callable_declaration: CallableDeclaration
     declaration_only: Literal[True]
     gpu_body_origin: dict[str, Any]
@@ -150,6 +151,8 @@ def parse_function_metadata(
                 raise ValueError(f"invalid declaration-only owner {symbol!r}")
         elif symbol not in function_symbols:
             raise ValueError(f"function metadata has no executable owner {symbol!r}")
+        if "source_callable_body" in row and row["source_callable_body"] is not True:
+            raise ValueError(f"invalid source callable body owner {symbol!r}")
         if "callable_declaration" in row:
             _validate_callable_declaration(row["callable_declaration"], symbol=symbol)
         if "source_module_publication" in row:

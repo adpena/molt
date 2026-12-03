@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from .frontend_effects import (
+    _frontend_arbitrary_heap_map,
+    _frontend_truthiness_control_kinds as _frontend_truthiness_control_kinds,
+    frame_location_kinds,
+)
 from .registration import (
     frontend_kinds_for_wire_kind,
     registered_frontend_kinds,
@@ -40,52 +45,6 @@ def _render_py_frozenset(name: str, values: list[str]) -> str:
         out.append(f'        "{value}",\n')
     out.extend(["    }\n", ")\n\n"])
     return "".join(out)
-
-
-def _frontend_truthiness_control_kinds(data: dict) -> set[str]:
-    control = {row["kind"] for row in data.get("simpleir_control_kind", [])}
-    return {
-        frontend_kind
-        for kind in data.get("simpleir_truthiness_semantics_kinds", [])
-        if kind in control
-        for frontend_kind in frontend_kinds_for_wire_kind(data, kind)
-    }
-
-
-def _frontend_arbitrary_heap_map(data: dict) -> dict[str, bool]:
-    """Project opcode callback/global-memory effects to frontend op kinds."""
-
-    opcodes = {
-        row["name"]: row.get("may_access_arbitrary_heap", row["purity"] == "impure")
-        for row in data.get("opcode", [])
-    }
-    effects: dict[str, bool] = {}
-    for row in data.get("kind", []):
-        if row.get("mapper_opcode") not in opcodes:
-            continue
-        for spelling in [row["canonical"], *row.get("aliases", [])]:
-            for kind in frontend_kinds_for_wire_kind(data, spelling):
-                effects[kind] = opcodes[row["mapper_opcode"]]
-    for table in ("frontend_raising_kind", "frontend_check_exception_skip"):
-        for row in data.get(table, []):
-            if row.get("opcode") in opcodes:
-                effects[row["kind"]] = opcodes[row["opcode"]]
-    for kind, effect in _frontend_effect_class_map(data).items():
-        effects.setdefault(kind, effect == "writes_heap")
-    for row in data.get("frontend_effect_kind", []):
-        if row["effect"] == "writes_heap":
-            effects[row["kind"]] = True
-    # Frontend-only CFG condition ops execute Python truthiness on dynamic
-    # operands. Their membership is derived from the existing semantic and
-    # control authorities; there is no parallel callback-control list.
-    effects.update(dict.fromkeys(_frontend_truthiness_control_kinds(data), True))
-    # Pre-serialization transfer operations can have a narrower arbitrary-heap
-    # contract than their preserved Copy opcode or their local memory effects.
-    # Keep that distinction explicit in the existing frontend authority.
-    for row in data.get("frontend_effect_kind", []):
-        if "may_access_arbitrary_heap" in row:
-            effects[row["kind"]] = row["may_access_arbitrary_heap"]
-    return effects
 
 
 def _render_py_binary_image_fact_sets(data: dict) -> str:
@@ -552,6 +511,11 @@ def render_py(data: dict) -> str:
     out.append(")\n\n")
 
     out.append(_render_py_frontend_effect_sets(data))
+    unobserved, resets = frame_location_kinds(data)
+    out.append(
+        _render_py_frozenset("FRAME_LOCATION_UNOBSERVED_KINDS", sorted(unobserved))
+    )
+    out.append(_render_py_frozenset("FRAME_LOCATION_RESET_KINDS", sorted(resets)))
 
     binary = data.get("binary_op", [])
     out.append(

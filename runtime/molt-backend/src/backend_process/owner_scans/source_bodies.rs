@@ -1,6 +1,6 @@
 use super::*;
 use crate::backend_process::syntax_facts::{content_digest, write_record_bytes};
-use molt_backend::source_bodies::{SourceOp, lower_callable_bodies};
+use molt_backend::source_bodies::{SourceFrameBody, SourceOp, lower_callable_bodies};
 use serde::Serialize;
 use std::io;
 use std::path::Path;
@@ -19,9 +19,10 @@ struct Body<'a> {
     reads: Vec<Key>,
     dynamic_receivers: &'a [usize],
     max_call_stack: usize,
-    ops: &'a [SourceOp],
+    ops: Option<&'a [SourceOp]>,
     locals: &'a [String],
     captures: Vec<EncodedCapture<'a>>,
+    frame_without_optional_captures: Option<SourceFrameBody>,
 }
 
 #[derive(Serialize)]
@@ -67,19 +68,23 @@ pub(in crate::backend_process) fn store_body_record(
         bodies: answer
             .admitted
             .iter()
-            .map(|body| Body {
-                owner: encode_key(&body.owner),
-                parameters: &body.parameters,
-                reads: body.reads.iter().map(encode_key).collect(),
-                dynamic_receivers: &body.dynamic_receivers,
-                max_call_stack: body.max_call_stack,
-                ops: &body.ops,
-                locals: &body.locals,
-                captures: body
-                    .captures
-                    .iter()
-                    .map(|site| (encode_key(&site.read), site.alias, site.uses.as_slice()))
-                    .collect(),
+            .map(|body| {
+                let frame = body.frame_without_optional_captures();
+                Body {
+                    owner: encode_key(&body.owner),
+                    parameters: &body.parameters,
+                    reads: body.reads.iter().map(encode_key).collect(),
+                    dynamic_receivers: &body.dynamic_receivers,
+                    max_call_stack: body.max_call_stack,
+                    ops: frame.is_none().then_some(body.ops.as_slice()),
+                    locals: &body.locals,
+                    captures: body
+                        .captures
+                        .iter()
+                        .map(|site| (encode_key(&site.read), site.alias, site.uses.as_slice()))
+                        .collect(),
+                    frame_without_optional_captures: frame,
+                }
             })
             .collect(),
     };

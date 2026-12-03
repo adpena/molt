@@ -154,6 +154,9 @@ def _run_backend_pipeline(
             "static_module_cells"
         ] = prepared_backend_ir.static_cell_diagnostics
         prepared_frontend_run_ticket.frontend_parallel_details[
+            "source_body_publication"
+        ] = prepared_backend_ir.source_publication_counts
+        prepared_frontend_run_ticket.frontend_parallel_details[
             "module_lowering_inputs"
         ] = {
             module: {

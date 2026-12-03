@@ -3235,6 +3235,114 @@ pub fn kind_defers_source_exception_check(kind: OpKind) -> bool {
             | OpKind::TupleNew
     )
 }
+pub fn kind_omits_frame_location(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::BoxFromRawInt
+            | OpKind::CheckException
+            | OpKind::Const
+            | OpKind::ConstBigint
+            | OpKind::ConstBool
+            | OpKind::ConstBytes
+            | OpKind::ConstEllipsis
+            | OpKind::ConstFloat
+            | OpKind::ConstInt
+            | OpKind::ConstNone
+            | OpKind::ConstNotImplemented
+            | OpKind::ConstStr
+            | OpKind::Else
+            | OpKind::EndIf
+            | OpKind::ExceptionClear
+            | OpKind::ExceptionContextSet
+            | OpKind::ExceptionFinallyPendingObserver
+            | OpKind::ExceptionLast
+            | OpKind::ExceptionLastPending
+            | OpKind::ExceptionNewBuiltin
+            | OpKind::ExceptionNewBuiltinEmpty
+            | OpKind::ExceptionNewBuiltinOne
+            | OpKind::ExceptionPop
+            | OpKind::ExceptionPush
+            | OpKind::ExceptionSetLast
+            | OpKind::ExceptionStackClear
+            | OpKind::ExceptionStackDepth
+            | OpKind::ExceptionStackEnter
+            | OpKind::ExceptionStackExit
+            | OpKind::ExceptionStackSetDepth
+            | OpKind::Is
+            | OpKind::IsNot
+            | OpKind::IsPending
+            | OpKind::Jump
+            | OpKind::Label
+            | OpKind::Line
+            | OpKind::LoadConst
+            | OpKind::LoopBreak
+            | OpKind::LoopBreakIfException
+            | OpKind::LoopContinue
+            | OpKind::LoopEnd
+            | OpKind::LoopStart
+            | OpKind::Missing
+            | OpKind::ModuleSlot
+            | OpKind::Phi
+            | OpKind::Reraise
+            | OpKind::StateLabel
+            | OpKind::StaticCellBase
+            | OpKind::StaticCellLoad
+            | OpKind::TryEnd
+            | OpKind::TryStart
+            | OpKind::UnboxToRawInt
+    )
+}
+pub fn kind_resets_frame_location(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::BrIf
+            | OpKind::DropInserted
+            | OpKind::Else
+            | OpKind::EndIf
+            | OpKind::ExceptionClear
+            | OpKind::ExceptionContextSet
+            | OpKind::ExceptionFinallyPendingObserver
+            | OpKind::ExceptionLast
+            | OpKind::ExceptionLastPending
+            | OpKind::ExceptionNewBuiltin
+            | OpKind::ExceptionNewBuiltinEmpty
+            | OpKind::ExceptionNewBuiltinOne
+            | OpKind::ExceptionPop
+            | OpKind::ExceptionPush
+            | OpKind::ExceptionRegionDropsInserted
+            | OpKind::ExceptionSetLast
+            | OpKind::ExceptionStackClear
+            | OpKind::ExceptionStackDepth
+            | OpKind::ExceptionStackEnter
+            | OpKind::ExceptionStackExit
+            | OpKind::ExceptionStackSetDepth
+            | OpKind::Goto
+            | OpKind::GuardLayout
+            | OpKind::If
+            | OpKind::Jump
+            | OpKind::Label
+            | OpKind::LoopBreak
+            | OpKind::LoopBreakIfException
+            | OpKind::LoopBreakIfFalse
+            | OpKind::LoopBreakIfTrue
+            | OpKind::LoopContinue
+            | OpKind::LoopEnd
+            | OpKind::LoopIndexEnd
+            | OpKind::LoopStart
+            | OpKind::Nop
+            | OpKind::Raise
+            | OpKind::Reraise
+            | OpKind::Ret
+            | OpKind::RetVoid
+            | OpKind::StateLabel
+            | OpKind::StateSet
+            | OpKind::StateSwitch
+            | OpKind::StateTransition
+            | OpKind::StateYield
+            | OpKind::TryEnd
+            | OpKind::TryStart
+    )
+}
 impl OpKind {
     /// Whether a SimpleIR kind is consumed as a structural CFG/SSA marker before kind_to_opcode.
     #[inline]

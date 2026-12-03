@@ -63,6 +63,11 @@ proof never extends to foreign imports.
 
 from __future__ import annotations
 
+from molt.source_callable_bodies import (
+    may_contain_operations,
+    published_facts,
+    string_operands,
+)
 from molt.frontend.sema.funcmeta import (
     CALLABLE_TASK_KINDS,
     stateful_function_task_kind,
@@ -518,12 +523,9 @@ def _symbol_references(
     found: dict[str, list[_Reference]] = {}
     for func in program_functions:
         name = func.get("name", "")
-        for index, op in enumerate(func.get("ops", ())):
-            symbol = op.get("s_value")
-            if isinstance(symbol, str) and symbol in symbols:
-                found.setdefault(symbol, []).append(
-                    (name, index, op.get("source_line"), str(op.get("kind")))
-                )
+        for index, kind, line, symbol in string_operands(func):
+            if symbol in symbols:
+                found.setdefault(symbol, []).append((name, index, line, kind))
     return found
 
 
@@ -861,6 +863,8 @@ def _guarded_cell_reads(
     intrinsic_abis: dict[str, tuple[str, int] | str] = {}
     for func in execution.functions:
         function = func.get("name", "")
+        if not may_contain_operations(func, {"module_get_global"}):
+            continue
         ops = func.get("ops", ())
         if not any(op.get("kind") == "if" for op in ops) or any(
             op.get("kind") in UNMODELED_CONTROL for op in ops
@@ -1428,6 +1432,11 @@ def prove_resolved_calls(
     rewritten: dict[str, dict[str, Any]] = {}
     for module, current in views.items():
         for name, func in current.items():
+            if not may_contain_operations(
+                func,
+                {"module_get_global", "call_guarded", "call_func", "call_keywords"},
+            ):
+                continue
             ops = func.get("ops", ())
             reads = _init_once_reads(ops)
             changed: dict[int, list[dict[str, object]]] = {}
@@ -1621,6 +1630,8 @@ def propagate_init_once_values(
     propagated = 0
     for current in views.values():
         for name, func in current.items():
+            if not may_contain_operations(func, {"module_get_global"}):
+                continue
             ops = func.get("ops", ())
             reads = _init_once_reads(ops)
             if not reads:
@@ -1707,6 +1718,9 @@ def _proven_method_loads(
     module = execution.module
     for func in execution.functions:
         name = func.get("name", "")
+        # SourceOp has no program-proved method target until a binder rewrites it.
+        if published_facts(func) is not None:
+            continue
         ops = func.get("ops", ())
         loads = [
             (index, op)

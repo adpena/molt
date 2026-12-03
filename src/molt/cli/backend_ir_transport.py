@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import msgspec
 
-from molt.cli.function_records import encode_function_body
+from molt.msgpack_framing import container_header
 
 if TYPE_CHECKING:
     from molt.backend_protocol import BackendAddressedProgramInput
@@ -27,15 +27,6 @@ if TYPE_CHECKING:
 
 # The header fields the backend admits; the lease carries no other key.
 _LEASE_HEADER_KEYS = ("code_slots", "module_registry", "profile")
-
-
-def _container_header(count: int, *, array: bool) -> bytes:
-    """MessagePack fix/16/32 framing; values use the existing C encoder."""
-    if count < 16:
-        return bytes([(0x90 if array else 0x80) | count])
-    if count < 1 << 16:
-        return bytes([0xDC if array else 0xDE]) + count.to_bytes(2, "big")
-    return bytes([0xDD if array else 0xDF]) + count.to_bytes(4, "big")
 
 
 def _bin_header(length: int) -> bytes:
@@ -128,7 +119,7 @@ class BackendIrProgram:
             raise RuntimeError("complete IR lease already owns the bodies")
         functions = self._functions
         header = sorted((key, ir[key]) for key in _LEASE_HEADER_KEYS if key in ir)
-        handle.write(_container_header(len(header) + 2, array=False))
+        handle.write(container_header(len(header) + 2, array=False))
         fields = [
             *header,
             ("function_bodies", None),
@@ -137,9 +128,9 @@ class BackendIrProgram:
         for key, value in sorted(fields, key=lambda field: field[0]):
             handle.write(encode(key))
             if key == "function_bodies":
-                handle.write(_container_header(len(positions), array=True))
+                handle.write(container_header(len(positions), array=True))
                 for position in positions:
-                    body = encode_function_body(functions[position])
+                    body = self._function_digests.encoded_body(functions[position])
                     handle.write(_bin_header(len(body)))
                     handle.write(body)
             elif key == "function_digests":

@@ -7,6 +7,7 @@ import re
 from tools.generator_io import rustfmt_source
 
 from . import render_wire as _wire
+from .frontend_effects import frame_location_kinds
 from .primitive_effects import render_primitive_effects_rs
 from .registration import registered_simpleir_kinds, frontend_kinds_for_wire_kind
 from .runtime_calls import render_runtime_calls
@@ -210,6 +211,16 @@ def _render_rs_unformatted(data: dict) -> str:
         if frontend and all(name in skip for name in frontend):
             deferred.append(_wire.kind_ref(kind))
     out.append(f"    matches!(kind, {' | '.join(deferred)})\n}}\n")
+    unobserved, resets = frame_location_kinds(data)
+    for name, frame_kinds in (
+        ("kind_omits_frame_location", unobserved),
+        ("kind_resets_frame_location", resets),
+    ):
+        variants = sorted(frame_kinds & registered_simpleir_kinds(data))
+        out.append(f"pub fn {name}(kind: OpKind) -> bool {{\n")
+        out.append(
+            f"    matches!(kind, {' | '.join(map(_wire.kind_ref, variants))})\n}}\n"
+        )
     out.append(_render_simpleir_control_facts(data))
     out.append("\n\n")
     out.append(_render_simpleir_field_roles(data))

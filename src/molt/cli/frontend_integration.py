@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
+from molt.source_callable_bodies import may_contain_operations, published_facts
 from molt.frontend import ClassId, ClassModel, layout_definition_symbol
 from molt.cli.models import _FrontendIntegrationState
 from molt.cli.module_registry import is_dunder_name
@@ -66,6 +67,21 @@ def _plan_module_code_slots(
             raise ValueError(
                 f"Legacy program entry 'molt_main' in module {module_name}"
             )
+        facts = published_facts(func)
+        if facts is not None and not {
+            "code_slots_init",
+            "code_slot_set",
+            "class_code_compiled",
+            "function_init_compiled",
+            "class_set_definition",
+            "load_super_method",
+        }.intersection(facts.kinds):
+            if name not in local_symbols or facts.entry_value < 0:
+                raise ValueError(
+                    f"Missing canonical code owner {name!r} in module {module_name}"
+                )
+            code_symbols.setdefault(name, None)
+            continue
         for op in func.get("ops", []):
             reject_embedded_operation_metadata(op)
             kind = op.get("kind")
@@ -164,6 +180,10 @@ def _global_name_sites(
     func: Mapping[str, Any],
 ) -> Iterator[tuple[int, Mapping[str, Any], str]]:
     """Yield each materialized global access with its position in this body."""
+    if not may_contain_operations(
+        func, _FRAME_GLOBAL_OPS | _MODULE_OBJECT_GLOBAL_OPS | {"dict_set"}
+    ):
+        return
     constants: dict[str, str] = {}
     globals_dicts: set[str] = set()
     own_modules: set[str] = {
@@ -340,6 +360,9 @@ def stamp_foreign_globals(
     on_demand = on_demand_initialized_modules(dep_closures)
     diagnostics: list[str] = []
     for position, func in enumerate(functions):
+        # Foreign-global stamps originate in the Python whole-program binder.
+        if published_facts(func) is not None:
+            continue
         ops = func.get("ops", ())
         if not any(FOREIGN_GLOBAL_FIELD in op for op in ops):
             continue

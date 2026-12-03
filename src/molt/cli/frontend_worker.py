@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Collection, Mapping, Sequence, cast
 
-from molt.source_callable_bodies import SourceCallableBodies
+from molt.source_callable_bodies import PublishedSourceFunction, SourceCallableBodies
 from molt.cli.source_body_publication import (
     SourceBodyPublication,
     SourceBodyPublicationError,
@@ -227,7 +227,7 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
             frontend_phase_timeout,
             phase_name=f"frontend IR lowering ({module_name})",
         ):
-            ir = gen.to_json(scope="module")
+            ir = gen.to_json(scope="module", publish_source_frames=True)
         lower_s = time.perf_counter() - lower_start
     except (CompatibilityError, TimeoutError) as exc:
         worker_finished_ns = time.time_ns()
@@ -307,7 +307,15 @@ def _module_frontend_payload(
         owner = gen.funcs_map.get(body["name"])
         if owner is not None and "source_callable_body" in owner:
             counts["rust_bodies"] += 1
-            counts["rust_ops"] += len(body["ops"])
+            counts["rust_ops"] += (
+                body.facts.op_count
+                if isinstance(body, PublishedSourceFunction) and body.opaque
+                else len(body["ops"])
+            )
+            if isinstance(body, PublishedSourceFunction) and body.opaque:
+                counts["rust_wire_ops"] = (
+                    counts.get("rust_wire_ops", 0) + body.facts.op_count
+                )
         else:
             counts["python_bodies"] += 1
             counts["python_ops"] += len(body["ops"])
@@ -580,7 +588,7 @@ def _lower_module_serial_with_context(
             lowering_context.frontend_phase_timeout,
             phase_name=f"frontend IR lowering ({module_name})",
         ):
-            ir = gen.to_json(scope="module")
+            ir = gen.to_json(scope="module", publish_source_frames=True)
         lower_s = time.perf_counter() - lower_start
     except TimeoutError as exc:
         raise _ModuleLowerError(str(exc), timed_out=True) from exc

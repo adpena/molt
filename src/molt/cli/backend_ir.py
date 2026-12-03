@@ -1,6 +1,11 @@
 from __future__ import annotations
 from molt import compiled_symbols
 
+from molt.source_callable_bodies import (
+    PublishedSourceFunction,
+    may_contain_operations,
+    published_facts,
+)
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
 from molt.compilation_target import ArtifactTarget, Target, TargetKind
@@ -121,6 +126,7 @@ class _PreparedBackendIR:
     # Static module cells (call_anatomy.md 4.5a): eligible modules, their
     # cells' InitOnce facts and why every other module keeps its dictionary.
     static_cell_diagnostics: dict[str, object] = field(default_factory=dict)
+    source_publication_counts: dict[str, int] = field(default_factory=dict)
     declarations: FrontendDeclarationTable | None = None
     plan_seal: str | None = None
     # Provenance of the input module bodies, including ones rewritten or
@@ -705,6 +711,8 @@ def _rewrite_native_import_lanes(
         func["name"] for func in functions if _is_module_init_body(func)
     )
     for function_index, func in enumerate(functions):
+        if not may_contain_operations(func, {"call"}):
+            continue
         ops = func.get("ops")
         if not isinstance(ops, list) or not _has_import_lane_site(ops, init_symbols):
             continue
@@ -816,6 +824,8 @@ def _modules_storing_path(
     found: set[str] = set()
     for module, funcs in module_functions.items():
         for func in funcs:
+            if not may_contain_operations(func, {"module_set_attr"}):
+                continue
             constants = {
                 op.get("out"): op.get("s_value")
                 for op in func.get("ops", ())
@@ -855,6 +865,8 @@ def lower_import_names(
         else _IMPORT_PROTOCOL_SYMBOL["dunder"]
     )
     for function_index, func in enumerate(functions):
+        if not may_contain_operations(func, {"import_name"}):
+            continue
         ops = func.get("ops")
         if not isinstance(ops, list) or not any(
             isinstance(op, dict) and op.get("kind") == "import_name" for op in ops
@@ -2030,6 +2042,15 @@ def _bind_declaration_only_entries(
         return
     published: set[str] = set()
     for position, function in enumerate(functions):
+        facts = published_facts(function)
+        if facts is not None and not any(
+            target in declarations
+            and (
+                kind == "trace_enter_slot" or kind in SIMPLEIR_FUNCTION_REFERENCE_KINDS
+            )
+            for _, kind, _, target in facts.string_operands
+        ):
+            continue
         original = function["ops"]
         replacements: dict[int, tuple[SimpleIROp, SimpleIROp]] = {}
         next_var: int | None = None
@@ -2134,7 +2155,8 @@ def _finalize_gpu_descriptors(
     publications = [
         (index, constants)
         for index, function in enumerate(functions)
-        if (constants := descriptor_publications(function["ops"]))
+        if may_contain_operations(function, {"call"})
+        and (constants := descriptor_publications(function["ops"]))
     ]
     if not publications:
         # No descriptor consumer: reference-body origins remain unvalidated.
@@ -2840,11 +2862,29 @@ def _prepare_backend_ir(
     if emit_ir_error is not None:
         return None, fail(emit_ir_error, json_output, command="build")
     final_function_ids = {id(function) for function in ir.get("functions", ())}
-    surviving_seeds = tuple(
-        seed
-        for seed in integration_state.function_digest_seeds
-        if id(seed.function) in final_function_ids
+    surviving_seeds = []
+    publication = dict(
+        source_bodies=0,
+        opened_bodies=0,
+        opened_ops=0,
+        decode_ns=0,
+        final_wire_bodies=0,
+        final_wire_ops=0,
     )
+    for seed in integration_state.function_digest_seeds:
+        function = seed.function
+        survives = id(function) in final_function_ids
+        if survives:
+            surviving_seeds.append(seed)
+        if isinstance(function, PublishedSourceFunction):
+            publication["source_bodies"] += 1
+            if function.decode_ns:
+                publication["opened_bodies"] += 1
+                publication["opened_ops"] += function.facts.op_count
+                publication["decode_ns"] += function.decode_ns
+            if survives and function.opaque:
+                publication["final_wire_bodies"] += 1
+                publication["final_wire_ops"] += function.facts.op_count
     return _PreparedBackendIR(
         ir=ir,
         declarations=FrontendDeclarationTable(
@@ -2857,7 +2897,8 @@ def _prepare_backend_ir(
             module_layouts=integration_state.global_layouts,
             declaration_only=declaration_only,
         ),
-        function_digest_seeds=surviving_seeds,
+        function_digest_seeds=tuple(surviving_seeds),
+        source_publication_counts=publication,
         reference_index=reference_index,
         module_lowering_inputs=dict(integration_state.module_lowering_inputs),
         function_metadata={
