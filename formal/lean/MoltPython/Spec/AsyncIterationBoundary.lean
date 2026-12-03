@@ -120,6 +120,67 @@ private theorem admission_stop_is_not_loop_exhaustion (minor : Nat) :
   have differs : eventArity (.ok rejected) ≠ eventArity (.ok ended) := by decide
   exact differs (congrArg eventArity h)
 
+private inductive NextBindFailure where
+  | replacementAttribute | callableException | endLoop
+  deriving DecidableEq
+
+private def nextBindFailure (minor : Nat) (inLoop stop : Bool) : NextBindFailure :=
+  if minor < 14 then .replacementAttribute
+  else if inLoop && stop then .endLoop
+  else .callableException
+
+private theorem legacy_descriptor_stop_is_not_exhaustion :
+    nextBindFailure 13 true true ≠ .endLoop := by decide
+
+private theorem modern_descriptor_stop_is_exhaustion_only_in_loop :
+    nextBindFailure 14 true true = .endLoop ∧
+    nextBindFailure 14 false true = .callableException := by decide
+
+private def legacySlotName (name : String) : String :=
+  let bytes := name.toUTF8
+  match String.fromUTF8? (bytes.extract 0 50) with
+  | some clipped => clipped
+  | none =>
+    let clipped := [49,48,47].findSome? fun n => String.fromUTF8? (bytes.extract 0 n)
+    clipped.getD "" ++ "�"
+
+private def legacyNextMessage (name : String) : String :=
+  "object " ++ legacySlotName name ++ " does not have __anext__ method"
+
+private def observeNextDescriptor (minor : Nat) (call scenario : String) : Except String Json := do
+  if !["loop", "plain", "default"].contains call then throw "unknown next call route"
+  let inLoop := call == "loop"
+  let initialTrace : Array Json :=
+    (if inLoop then #[toJson "aiter"] else #[]) ++ #[.arr #[toJson "bind",toJson true,toJson true]]
+  let fail kind message same := Json.arr #[
+    toJson "raise", toJson (kind : String), toJson (message : String), toJson (same : Bool),
+    toJson false, toJson false, Json.null]
+  let result value := Json.arr #[toJson "result", value]
+  let (event,trace) ← match scenario with
+    | "bind-stop" | "bind-lookup" =>
+      let stop := scenario == "bind-stop"
+      let event := match nextBindFailure minor inLoop stop with
+        | .replacementAttribute => fail "AttributeError" (legacyNextMessage "Iterator") false
+        | .endLoop => result (.arr #[])
+        | .callableException =>
+          if stop then fail "StopAsyncIteration" "slot stop" true
+          else fail "LookupError" "slot error" true
+      pure (event, initialTrace)
+    | "non-callable" => pure (fail "TypeError" "'int' object is not callable" false, initialTrace)
+    | "value" | "replacement" =>
+      let value := if inLoop then Json.arr #[toJson "value"] else toJson "value"
+      let trace := initialTrace ++ #[toJson "call",toJson "drive"]
+      let trace := if inLoop && scenario == "replacement" then trace.push (toJson "replacement") else trace
+      pure (result value, trace)
+    | _ => throw "unknown next descriptor scenario"
+  return .arr #[event,.arr trace]
+
+private def nextDescriptorDiagnostic (minor : Nat) (name slot : String) : Json :=
+  let (kind, message) :=
+    if minor < 14 then ("AttributeError", "object " ++ legacySlotName name ++ " does not have " ++ slot ++ " method")
+    else ("LookupError", "lookup failed")
+  .arr #[toJson kind,toJson message,toJson true,toJson true]
+
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   let route ← row.getObjValAs? String "route"
@@ -131,6 +192,12 @@ private def observe (row : Json) : Except String Json := do
     callIterator minor scenario qualified
   | "loop" => loopObservation minor scenario
   | "admission" => admissionObservation minor scenario
+  | "next-descriptor" =>
+    observeNextDescriptor minor (← row.getObjValAs? String "call") scenario
+  | "next-descriptor-diagnostic" =>
+    let slot ← row.getObjValAs? String "slot"
+    if !["__aiter__", "__anext__", "__await__"].contains slot then throw "unknown async descriptor slot"
+    return nextDescriptorDiagnostic minor (← row.getObjValAs? String "name") slot
   | "anext" =>
     let useDefault ← row.getObjValAs? Bool "default"
     let (result, awaited) := callNext minor useDefault (← parseAdvance scenario)

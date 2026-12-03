@@ -35,6 +35,21 @@ def main():
             else:
                 rows.append({"minor": n, "route": mode, "case": scenario, "qualified": False})
                 expected.append(values[0] if mode == "loop" else values)
+    next_fixtures = [script.with_name("anext_descriptor_reference.py"),
+                     script.with_name("anext_descriptor_diagnostics.py")]
+    for i, fixture in enumerate(next_fixtures):
+        capture = io.StringIO()
+        with contextlib.redirect_stdout(capture):
+            runpy.run_path(str(fixture), run_name="__main__")
+        for line in capture.getvalue().splitlines():
+            label, scenario, *observations = json.loads(line)
+            if i == 0:
+                rows.append({"minor": n, "route": "next-descriptor", "case": scenario, "call": label})
+            else:
+                slot, *observations = observations
+                rows.append({"minor": n, "route": "next-descriptor-diagnostic",
+                             "case": label, "name": scenario, "slot": slot})
+            expected.append(observations)
     # Scope names are a CPython-versioned observation, not a normalization.
     capture = io.StringIO()
     with contextlib.redirect_stdout(capture):
@@ -58,7 +73,7 @@ def main():
             require_equal(checker, op, invalid, 2, run([invalid]).returncode, kind="protocol_error")
     src = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, op, rows, expected, actual, [
-        script, *fixtures, script.with_name("conformance_evidence.py"),
+        script, *fixtures, *next_fixtures, script.with_name("conformance_evidence.py"),
         src / "Main.lean", src / "AsyncIterationBoundary.lean",
     ])
     print(f"{len(rows)} async iterator boundary observations matched CPython {sys.version.split()[0]}")

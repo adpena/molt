@@ -1867,6 +1867,15 @@ The "admission" observations check all three phases and the cause/context
 identity, including a StopAsyncIteration that must not terminate normally.
 
 
+Descriptor binding for `__anext__` is a separate call-time phase. Python
+3.12 and 3.13 replace a descriptor binding error with AttributeError
+without making the original exception its context. Python 3.14 and
+3.15 preserve the original exception; in a loop, only
+StopAsyncIteration means exhaustion. Supplying a default to `anext`
+does not convert a binding failure into a result. The checker also
+observes class-level lookup, live replacement of the slot between
+calls, and the legacy 50-byte type name limit in the diagnostic.
+
 ### Forward sequence iterator state
 
 `builtin.forward_sequence_state` covers the old sequence fallback for
