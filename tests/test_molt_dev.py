@@ -15009,8 +15009,8 @@ class TestStorageAuthority:
         assert not linked.exists()
 
     def test_checkout_retirement_acquires_colliding_package_stripes_once(
-        self, tmp_path, monkeypatch
-    ):
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from molt import checkout_state
         from tests.tools.test_disk_guard import _registered_worktree_scope
         from tools import molt_dev_retire
