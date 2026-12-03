@@ -220,21 +220,33 @@ def test_backend_admission_preserves_lockfile_on_its_single_cargo_attempt(
         assert attempts[0][1] == "sccache"
 
 
+@pytest.mark.parametrize(
+    ("native_control", "contender_control"),
+    ((None, None), ("same", "same"), ("left", "right")),
+)
 def test_the_backend_lock_guards_the_cargo_output_of_its_coordinates_target(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    native_control: str | None,
+    contender_control: str | None,
+) -> None:
     """Variants of one target share a lock; another target's build never waits.
 
     The lock guards Cargo's one output beside a coordinate, so it lives in that
-    coordinate's target build control, not in whatever target the project
-    selects by default.
+    coordinate's target build control across project state selections.
     """
     monkeypatch.delenv("MOLT_BUILD_STATE_DIR", raising=False)
     monkeypatch.setenv("MOLT_BUILD_LOCK_TIMEOUT", "0.2")
     native = tmp_path / "a" / "release" / "molt-backend.native_backend"
     wasm = native.with_name("molt-backend.llvm_native_backend")
     other_target = tmp_path / "b" / "release" / native.name
+    if native_control is not None:
+        monkeypatch.setenv("MOLT_BUILD_STATE_DIR", str(tmp_path / native_control))
     with backend_binary._backend_admission_lock(tmp_path, native, "release"):
+        if contender_control is not None:
+            monkeypatch.setenv(
+                "MOLT_BUILD_STATE_DIR", str(tmp_path / contender_control)
+            )
         with backend_binary._backend_admission_lock(tmp_path, other_target, "release"):
             pass
         with pytest.raises(

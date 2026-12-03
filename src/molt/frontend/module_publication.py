@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, TypedDict, cast
 
 from molt.compiler_analysis.python_function_kind import normalize_function_kind
+
+
+def operation_string_operands(
+    function: Mapping[str, Any],
+) -> Iterator[tuple[int, str, int | None, str]]:
+    """Read the string operands of an editable executable function."""
+    for index, op in enumerate(function.get("ops", ())):
+        if isinstance(op, Mapping) and isinstance((value := op.get("s_value")), str):
+            yield index, op.get("kind", ""), op.get("source_line"), value
 
 
 class SourceModulePublication(TypedDict):

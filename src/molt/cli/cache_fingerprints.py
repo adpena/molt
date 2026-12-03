@@ -209,6 +209,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "cli/cache_keys.py": _P,
         "cli/function_records.py": _P,
         "cli/function_references.py": _P,
+        "msgpack_framing.py": _P,
         # Generated tables and semantic helpers that lowering reads.
         "_compiled_declaration_generated.py": _P,
         "_intrinsic_symbols.py": _P,

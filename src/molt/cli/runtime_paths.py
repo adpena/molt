@@ -173,14 +173,13 @@ def _build_state_root_cached(
 def _build_state_root(project_root: Path, cargo_target: Path | None = None) -> Path:
     """The build-control root of ``cargo_target``, by default the project's target.
 
-    State that guards one target's outputs (a lock over Cargo's output
-    directory) names that target, so a build whose outputs live in another
-    target never contends with this project's builds.
+    An explicit Cargo target selects custody of its physical outputs. Callers
+    that use the project's build state can configure that state independently.
     """
     target = _cargo_target_root(project_root) if cargo_target is None else cargo_target
     root = _build_state_root_cached(
         os.fspath(project_root),
-        os.environ.get("MOLT_BUILD_STATE_DIR"),
+        os.environ.get("MOLT_BUILD_STATE_DIR") if cargo_target is None else None,
         os.fspath(target),
         configured_artifact_root_text(os.environ),
     )

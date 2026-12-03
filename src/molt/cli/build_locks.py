@@ -242,8 +242,7 @@ def _build_lock(
         os.fspath(project_root),
         os.fspath(_build_state_root(project_root, cargo_target)),
     )
-    # The build-state root already carries target/session isolation. When an
-    # operator explicitly shares a target/build-state root, mutable Cargo
-    # artifacts must share the same lock regardless of MOLT_SESSION_ID.
+    # An explicit target gives its mutable outputs one lock, including when
+    # callers use distinct project build-state roots or session identifiers.
     with held_build_lock(lock_dir / f"{name}.lock", purpose=f"build ({name})"):
         yield

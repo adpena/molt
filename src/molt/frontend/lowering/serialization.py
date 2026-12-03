@@ -11,13 +11,6 @@ GeneratorMixinBase (the generated protocol) gives them static checking.
 from __future__ import annotations
 
 from molt import compiled_symbols
-from molt.source_callable_bodies import (
-    PublishedSourceFunction,
-    SourceAssemblyFacts,
-    SourceCallableBody,
-    SourceFrameTemplate,
-    string_operands,
-)
 from molt.frontend.lowering.op_kinds_generated import (
     SIMPLEIR_FUNCTION_REFERENCE_KINDS,
     FrontendOpKind,
@@ -28,6 +21,7 @@ from molt.frontend.lowering.op_kinds_generated import (
 )
 
 from typing import (
+    TYPE_CHECKING,
     Any,
     Literal,
     cast,
@@ -38,6 +32,7 @@ from molt.frontend._types import _MOLT_CLOSURE_PARAM, ClassId, MoltOp, MoltValue
 from molt.frontend.module_publication import (
     FunctionAssemblyMetadata,
     inspect_source_module_publication,
+    operation_string_operands,
     parse_source_module_publication,
 )
 from molt.frontend.lowering.serialization_basic_ops import SerializationBasicOpsMixin
@@ -60,6 +55,9 @@ from molt.frontend.lowering.serialization_loop_string_async_ops import (
 from molt.frontend.lowering.serialization_object_attr_ops import (
     SerializationObjectAttrOpsMixin,
 )
+
+if TYPE_CHECKING:
+    from molt.source_callable_bodies import SourceCallableBody, SourceFrameTemplate
 
 
 _MAP_OPS_TO_JSON_KINDS_1: frozenset[FrontendOpKind] = frozenset({"ret_void", "ret"})
@@ -671,11 +669,17 @@ class SerializationMixin(
     ) -> None:
         """Every symbol this module claimed and some op names has a body."""
         defined = {function["name"] for function in funcs_json}
+        if self.source_callable_bodies is None:
+            read_strings = operation_string_operands
+        else:
+            from molt.source_callable_bodies import string_operands
+
+            read_strings = string_operands
 
         missing = [
             f"{function['name']} op {index} {kind} -> {target}"
             for function in funcs_json
-            for index, kind, _, target in string_operands(function)
+            for index, kind, _, target in read_strings(function)
             if kind in SIMPLEIR_FUNCTION_REFERENCE_KINDS
             and target in self.func_symbol_names
             and target not in defined
@@ -843,6 +847,11 @@ class SerializationMixin(
             if self.source_path:
                 func_entry["source_file"] = self.source_path
             if frame is not None:
+                from molt.source_callable_bodies import (
+                    PublishedSourceFunction,
+                    SourceAssemblyFacts,
+                )
+
                 func_entry = PublishedSourceFunction(
                     func_entry,
                     frame.bind(name),

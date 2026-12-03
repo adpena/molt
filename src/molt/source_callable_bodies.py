@@ -15,6 +15,7 @@ from molt.compiler_analysis.python_source_keys import (
     decode_python_source_key,
     python_source_contains,
 )
+from molt.frontend.module_publication import operation_string_operands
 
 from molt.msgpack_framing import container_header
 
@@ -165,9 +166,7 @@ def string_operands(
     if (facts := published_facts(function)) is not None:
         yield from facts.string_operands
         return
-    for index, op in enumerate(function.get("ops", ())):
-        if isinstance(op, Mapping) and isinstance((value := op.get("s_value")), str):
-            yield index, op.get("kind", ""), op.get("source_line"), value
+    yield from operation_string_operands(function)
 
 
 @dataclass(frozen=True, slots=True)
