@@ -5,8 +5,8 @@
 change (the repository-wide policy checks that read every file as data, which
 no importer trace selects), then traces the change with
 ``tools/test_dependency_graph.py`` (first-hop importers and data readers),
-prints both lists for review, runs the importer test files with this
-checkout's interpreter, and records a receipt
+prints cohort counts (use ``--verbose`` for the file lists), runs the importer
+test files with this checkout's interpreter, and records a receipt
 for the exact tree the commit would produce: ``HEAD`` plus the working-tree
 bytes of ``PATHS``, which is what ``git commit --only -- PATHS`` commits.
 
@@ -15,8 +15,9 @@ tree; it reads no test and runs nothing. A change that touches only generator
 outputs (``tools/generator_manifest.toml``) needs no receipt: the generator
 gates check those bytes.
 
-Presubmit runs importers; data readers are listed for review and run in
-postsubmit (owner decision 2026-11-06, docs/design/landing_queue.md 9.10).
+Presubmit runs importers. Data readers run in postsubmit (owner decision
+2026-11-06, docs/design/landing_queue.md 9.10). The receipt retains all file
+lists and the exact importer command.
 Prior art: pytest-testmon and Bazel ``rdeps`` select tests by dependency; this
 tool only moves that selection before the commit.
 """
@@ -426,6 +427,7 @@ def run(
     pytest_args: list[str] | None,
     base: str = "HEAD",
     bypass_importers: str | None = None,
+    verbose: bool = False,
 ) -> int:
     """Gate the tree a commit of ``paths`` would record, against ``base``.
 
@@ -494,18 +496,27 @@ def run(
             "landing-built tests are left to the landing and postsubmit",
             flush=True,
         )
-    print(f"consumer-gate: {len(changed)} changed path(s), tree {tree[:12]}")
-    for label, tests in (
-        ("importers (run now)", run_now),
-        (
-            "importers that need landing-built artifacts (the landing runs them)",
-            [f"{test} <- {', '.join(deps)}" for test, deps in landing_built.items()],
-        ),
-        ("data readers (review; postsubmit runs them)", readers.data_readers),
-    ):
-        print(f"# {label}: {len(tests)}")
-        for test in tests:
-            print(f"  {test}")
+    print(
+        f"consumer-gate: {len(changed)} changed path(s), tree {tree[:12]}. "
+        f"{len(run_now)} importer file(s) now, {len(landing_built)} at landing, "
+        f"{len(readers.data_readers)} data reader(s) at postsubmit",
+        flush=True,
+    )
+    if verbose:
+        for label, tests in (
+            ("importers (run now)", run_now),
+            (
+                "importers that need landing-built artifacts",
+                [
+                    f"{test} <- {', '.join(deps)}"
+                    for test, deps in landing_built.items()
+                ],
+            ),
+            ("data readers (postsubmit)", readers.data_readers),
+        ):
+            print(f"# {label}")
+            for test in tests:
+                print(f"  {test}")
     flaky_reruns: list[str] | None = []
     slow_cases: list[tuple[str, float]] = []
     importer_argv: list[str] = []
@@ -598,9 +609,10 @@ def run(
                     f"{admission.grant.memory_bytes / 1024**3:.1f} GiB; running {workers}",
                     flush=True,
                 )
-            print("consumer-gate: " + " ".join(argv), flush=True)
             report = Path(tempfile.mkdtemp(prefix="consumer-gate-")) / "junit.xml"
             importer_argv = [*argv, f"--junitxml={report}"]
+            if verbose:
+                print("consumer-gate: " + shlex.join(importer_argv), flush=True)
             try:
                 failed = (
                     _COMMANDS.run(
@@ -981,6 +993,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("mode", choices=("run", "check"))
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="run: show selected files and the local importer test command",
+    )
+    parser.add_argument(
         "--pytest-arg",
         action="append",
         default=None,
@@ -1017,6 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
             pytest_args=args.pytest_arg,
             base=args.base,
             bypass_importers=args.bypass_importers,
+            verbose=args.verbose,
         )
     return check(root, args.paths)
 

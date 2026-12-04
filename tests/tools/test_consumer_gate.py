@@ -101,17 +101,39 @@ def test_exact_receipt_checks_ctime_when_config_disables_it(repo: Path) -> None:
     assert not consumer_gate.checkout_matches(repo, tree)
 
 
+@pytest.mark.parametrize("verbose", [False, True])
 def test_run_writes_a_receipt_that_check_accepts_until_the_change_moves(
-    repo, monkeypatch, capsys
-):
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    verbose: bool,
+) -> None:
     seen = _graph(monkeypatch, ("tests/test_lib.py",))
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
 
     assert consumer_gate.check(repo, ["lib.py"]) == 1
     assert "tools/consumer_gate.py run -- lib.py" in capsys.readouterr().err
+    args = [
+        "run",
+        "--root",
+        str(repo),
+        "--pytest-arg=-p",
+        "--pytest-arg=no:cacheprovider",
+    ]
+    if verbose:
+        args.append("--verbose")
+    assert consumer_gate.main([*args, "--", "lib.py"]) == 0
+    output = capsys.readouterr().out
     assert (
-        consumer_gate.run(repo, ["lib.py"], pytest_args=["-p", "no:cacheprovider"]) == 0
+        "1 importer file(s) now, 0 at landing, 0 data reader(s) at postsubmit" in output
     )
+    assert ("  tests/test_lib.py\n" in output) == verbose
+    receipt = consumer_gate.receipt_path(
+        repo, consumer_gate.commit_tree(repo, ["lib.py"])
+    )
+    payload = json.loads(receipt.read_text(encoding="utf-8"))
+    assert payload["importers"] == ["tests/test_lib.py"]
+    assert "tests/test_lib.py" in payload["pytest_argv"]
     assert seen == [["lib.py"]]
     assert consumer_gate.check(repo, ["lib.py"]) == 0
 
