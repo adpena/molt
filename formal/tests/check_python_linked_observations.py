@@ -1,0 +1,153 @@
+"""Bind named, projected observations from real differential fixtures to Lean."""
+import ast
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+from check_python_expr_spec import expression_evidence_sources, flow_expression, literal
+from conformance_evidence import CapturedWitness, compare_rows, read_reply, record_reference_pass
+
+HERE = Path(__file__).resolve()
+ROOT = HERE.parents[2]
+INDEX = HERE.parents[1] / "python_spec_observations.toml"
+SPECS = HERE.parents[1] / "lean/MoltPython/Spec"
+BOOL = "expression.bool_flow"
+TRANSLATE = "str.translate_custody"
+
+
+def fixture_output(index, path, operation, observation_id):
+    entries = [row for row in tomllib.loads(index.source.decode())["fixtures"]
+               if row["path"] == path]
+    if len(entries) != 1 or sum(
+        row["id"] == observation_id and row.get("reference_operation") == operation
+        and row.get("reference_projection") is True
+        for row in entries[0]["observations"]
+    ) != 1:
+        raise RuntimeError(f"missing uniquely declared fixture observation: {path}")
+    captured = CapturedWitness.read(ROOT / path)
+    if captured.digest != entries[0]["sha256"]:
+        raise RuntimeError(f"fixture bytes changed, requalify the projection: {path}")
+    run = subprocess.run([sys.executable, "-I", "-"], input=captured.source,
+                         capture_output=True, timeout=20, check=True)
+    if run.stderr:
+        raise RuntimeError(f"unexpected CPython fixture stderr: {path}")
+    return captured, run.stdout.decode().splitlines()
+
+
+def unique_suffix(lines, prefix):
+    matches = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+    if len(matches) != 1:
+        raise RuntimeError(f"missing or duplicated fixture observation: {prefix!r}")
+    return matches[0]
+
+
+def boolean_projection(index):
+    key = "boolean.flow-demand-and-truth-callback-projection"
+    fixture, lines = fixture_output(
+        index, "tests/differential/basic/condition_flow_truth_custody.py", BOOL, key
+    )
+    configurations = (
+        ("and-value", "value", ("and", 0, 1, 2), [[False, True], [True], [True]]),
+        ("or-value", "value", ("or", 0, 1, 2), [[True, False], [False], [False]]),
+        ("and-condition", "condition", ("and", 0, 1, 2), [[False], [True], [True]]),
+        ("or-condition", "condition", ("or", 0, 1, 2), [[True], [False], [False]]),
+        ("nested-value", "value", ("or", ("and", 0, 1), 2), [[False, True], [True], [True]]),
+        ("nested-condition", "condition", ("or", ("and", 0, 1), 2), [[False, True], [True], [True]]),
+        ("opposite-nested-value", "value", ("and", ("or", 0, 1), 2), [[True, False], [True], [True]]),
+    )
+    inputs, expected, names = [], [], []
+    for name, mode, tree, scripts in configurations:
+        names.append(name)
+        inputs.append(dict(tree=flow_expression(tree)[0], python_minor=sys.version_info.minor,
+                           mode=mode, operands=[dict(label=label, value=literal(i),
+                                                     truth_script=scripts[i])
+                                                for i, label in enumerate("abc")]))
+        result, events = unique_suffix(lines, name + " ").split(" ", 1)
+        if result not in (("True", "False") if mode == "condition" else tuple("abc")):
+            raise RuntimeError(f"invalid result in fixture observation: {name}")
+        calls = ast.literal_eval(events)
+        if type(calls) is not list or any(type(label) is not str or label not in "abc"
+                                         or len(label) != 1 for label in calls):
+            raise RuntimeError(f"invalid Boolean callback trace: {name}")
+        expected.append({"result": result == "True" if mode == "condition" else result,
+                         "truth_calls": calls})
+
+    def project(row, request):
+        outcome, effects = row["outcome"], row["effects"]
+        if type(effects) is not list or any(type(item) is not str for item in effects):
+            raise RuntimeError("model Boolean effects must be a string list")
+        field = "return" if request["mode"] == "condition" else "selected"
+        return {"result": outcome[field],
+                "truth_calls": [item.removeprefix("truth:") for item in effects
+                                if item.startswith("truth:")]}
+
+    return fixture, BOOL, key, "ExpressionProtocol.lean", names, inputs, expected, project
+
+
+def translation_projection(index):
+    key = "str.translate-missing-key-output-projection"
+    fixture, lines = fixture_output(
+        index, "tests/differential/basic/exception_control_flow.py", TRANSLATE, key
+    )
+    result = unique_suffix(lines, "translation-lookup ")
+    inputs = [dict(text=list(map(ord, "abc")), scripts=[])]
+    yield fixture, TRANSLATE, key, "StringTranslate.lean", ["translation-lookup"], inputs, [
+        {"text": list(map(ord, result))}
+    ], lambda row, _: row["result"]
+
+    key = "str.translate-simple-table-output-projection"
+    fixture, lines = fixture_output(index, "tests/differential/basic/parity_strings.py", TRANSLATE, key)
+    # This section contains the result of the translate call, not the maketrans table.
+    starts = [i for i, line in enumerate(lines) if line == "=== Maketrans / translate ==="]
+    if len(starts) != 1 or lines[starts[0] + 2:starts[0] + 3] != ["=== Multiplication edge cases ==="]:
+        raise RuntimeError("unexpected translate fixture output shape")
+    result = lines[starts[0] + 1]
+    inputs = [dict(text=list(map(ord, "hello world")), scripts=[
+        dict(key=ord(c), replies=[dict(kind="code", value=ord(mapped))])
+        for c, mapped in zip("aeiou", "12345", strict=True)
+    ])]
+    yield fixture, TRANSLATE, key, "StringTranslate.lean", ["maketrans-translate-result"], inputs, [
+        {"text": list(map(ord, result))}
+    ], lambda row, _: row["result"]
+
+
+def main():
+    if len(sys.argv) != 2 or sys.implementation.name != "cpython":
+        raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
+    executable = Path(sys.argv[1]).resolve(strict=True)
+    index = CapturedWitness.read(INDEX)
+    groups = [boolean_projection(index), *translation_projection(index)]
+    with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
+        request = Path(tmp) / "request.json"
+        for fixture, op, key, module, names, inputs, expected, project in groups:
+            request.write_text(json.dumps(dict(version=1, operation=op, inputs=inputs)))
+            result = subprocess.run([executable, request], capture_output=True, text=True, timeout=30)
+            output = read_reply(executable, op, result, len(inputs))
+            projected = [project(row, req) for row, req in zip(output, inputs, strict=True)]
+            labels = [{"case": name, "model_request": req, "projected_fields": sorted(row)}
+                      for name, req, row in zip(names, inputs, expected, strict=True)]
+            compare_rows(executable, op, labels, expected, projected)
+            for source in (fixture, index):
+                if CapturedWitness.read(source.path).digest != source.digest:
+                    raise RuntimeError(f"source changed during replay: {source.path.name}")
+            dependencies = (expression_evidence_sources() if op == BOOL else [
+                HERE.with_name("conformance_evidence.py"), SPECS / "Main.lean", SPECS / module,
+            ])
+            record_reference_pass(executable, op, labels, expected, projected,
+                                  [HERE, INDEX, fixture.path, *dependencies],
+                                  executed_fixture=fixture.path, executed_fixture_sha256=fixture.digest,
+                                  fixture_observation_id=key)
+    for invalid in ([], ["case one", "case two"]):
+        try:
+            unique_suffix(invalid, "case ")
+        except RuntimeError:
+            continue
+        raise AssertionError("accepted invalid observation cardinality")
+    print(f"9 projected differential observations matched CPython {sys.version.split()[0]}")
+
+
+if __name__ == "__main__":
+    main()

@@ -2696,3 +2696,18 @@ the executable model cannot exhaust its chosen `2 * length + 2` fuel, for
 any scripts and input, using a measure that accounts for same-position
 retries. This is not a termination claim about arbitrary Python callbacks.
 Concrete dict subclass dispatch and Molt guest conformance remain separate.
+
+### Named projections from existing differential programs
+
+Some existing programs emit more observations than one model can express.
+The checker can execute the exact pinned program and compare only specified
+observations. These receipts carry a fixture observation ID and are reported
+separately from unprojected fixture receipts. A sibling observation using the
+same model, operation and program does not inherit that receipt. A named
+projection is still reference evidence, not a run of a native or Wasm guest.
+
+The first projections compare the selected Boolean result and observed truth
+calls from seven cases, including the Python 3.14 nested value change, and
+two returned strings from the existing translation programs. They do not
+claim the unobserved leaf-evaluation trace, direct object identity, mapping
+effects, table construction, or equivalence of any complete program.

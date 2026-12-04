@@ -5,6 +5,7 @@ from hashlib import file_digest, sha256
 import json
 from math import copysign
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -78,13 +79,22 @@ def require_equal(
     raise AssertionError(f"{boundary} {operation}: {kind} at case {index} ({case_hash[:12]})")
 
 
+def require_unique_json_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"ambiguous JSON object key {key!r}")
+        result[key] = value
+    return result
+
+
 def read_reply(executable, operation, result, count):
     require_equal(
         executable, operation, {"batch_size": count}, 0,
         result.returncode, kind="execution_error",
     )
     try:
-        reply = json.loads(result.stdout)
+        reply = json.loads(result.stdout, object_pairs_hook=require_unique_json_keys)
     except (ValueError, TypeError):
         reply = None
     version = reply.get("version") if isinstance(reply, dict) else None
@@ -143,7 +153,7 @@ class CapturedWitness:
 
 
 def record_reference_pass(executable, operation, cases, expected, observed, source_paths,
-                          *, executed_fixture=None, executed_fixture_sha256=None):
+                          *, executed_fixture=None, executed_fixture_sha256=None, fixture_observation_id=None):
     """Record an exact successful reference batch, never a compiled product run."""
     directory = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
     if not directory:
@@ -184,6 +194,12 @@ def record_reference_pass(executable, operation, cases, expected, observed, sour
         record["executed_fixture"] = fixture
     elif executed_fixture_sha256 is not None:
         raise ValueError("executed fixture digest requires a fixture")
+    if fixture_observation_id is not None:
+        if executed_fixture is None or type(fixture_observation_id) is not str or not re.fullmatch(
+            r"[a-z0-9][a-z0-9_.-]{0,127}", fixture_observation_id
+        ):
+            raise ValueError("an observation projection requires a valid ID and executed fixture")
+        record["fixture_observation_id"] = fixture_observation_id
     _write_receipt(directory, "reference-pass", _canonical(record))
 
 

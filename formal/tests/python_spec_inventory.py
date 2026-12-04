@@ -58,6 +58,12 @@ def read_reference_passes(directory, repo_root):
                     or reference_source_root(fixture) != Path("tests/differential")
                     or fixture not in record["sources"]):
                 raise ValueError("invalid executed fixture in reference comparison receipt")
+        if "fixture_observation_id" in record and (
+            "executed_fixture" not in record
+            or type(record["fixture_observation_id"]) is not str
+            or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,127}", record["fixture_observation_id"])
+        ):
+            raise ValueError(f"invalid fixture observation projection: {path.name}")
         current = True
         for name, source_digest in record["sources"].items():
             source = root / name
@@ -99,6 +105,9 @@ def associate_observations(records, spec, lanes, repo_root, reference_passes=())
             if not identity or identity in seen_ids:
                 raise ValueError(f"invalid or duplicate observation ID: {identity}")
             seen_ids.add(identity)
+            projection_required = observation.get("reference_projection", False)
+            if type(projection_required) is not bool:
+                raise ValueError(f"invalid projection declaration: {identity}")
             refs = [observation.get(key) for key in ("model", "checker")]
             if any(refs) != all(refs):
                 raise ValueError(f"model and checker must be paired: {identity}")
@@ -118,12 +127,19 @@ def associate_observations(records, spec, lanes, repo_root, reference_passes=())
                     executed = evidence.get("executed_fixture")
                     if executed is not None and executed != path:
                         continue
+                    projection = evidence.get("fixture_observation_id")
+                    if projection_required and projection is None:
+                        continue
+                    if projection is not None and projection != identity:
+                        continue
+                    source_scope = ("exact_fixture_projection" if projection is not None
+                                    else "exact_fixture" if executed == path else "model_only")
                     references.append({
                         **{k: evidence[k] for k in (
                             "receipt_sha256", "version", "case_count",
                             "model_executable_sha256", "oracle_executable_sha256",
                         )},
-                        "source_scope": "exact_fixture" if executed == path else "model_only",
+                        "source_scope": source_scope,
                     })
             record.setdefault("observations", []).append({
                 **observation,
@@ -188,6 +204,7 @@ def plan_operation_links(records, coordinates, registered_operations):
             "expected_failure_programs_by_link": Counter(),
             "programs_with_current_exact_oracle_reference": 0,
             "programs_with_current_exact_fixture_reference": 0,
+            "programs_with_current_fixture_projection_reference": 0,
         }
         for row in coordinates
     }
@@ -195,7 +212,7 @@ def plan_operation_links(records, coordinates, registered_operations):
         if record["role"] != "program" or record["scope"] != "cpython_equivalence":
             continue
         observations = record["observations"]
-        exact_versions, fixture_versions = set(), set()
+        exact_versions, fixture_versions, projection_versions = set(), set(), set()
         current = False
         stale_only = False
         for observation in observations:
@@ -218,6 +235,8 @@ def plan_operation_links(records, coordinates, registered_operations):
                 exact_versions.update(receipt["version"] for receipt in receipts)
                 fixture_versions.update(receipt["version"] for receipt in receipts
                                         if receipt.get("source_scope") == "exact_fixture")
+                projection_versions.update(receipt["version"] for receipt in receipts
+                                           if receipt.get("source_scope") == "exact_fixture_projection")
         state = ("current_declared_link" if current else "stale_declared_link" if stale_only
                  else "observation_without_current_operation" if observations else "no_observation")
         failures = set(record["expected_failure_coordinates"])
@@ -230,6 +249,8 @@ def plan_operation_links(records, coordinates, registered_operations):
                 cell["programs_with_current_exact_oracle_reference"] += 1
             if cell["expected_cpython"] in fixture_versions:
                 cell["programs_with_current_exact_fixture_reference"] += 1
+            if cell["expected_cpython"] in projection_versions:
+                cell["programs_with_current_fixture_projection_reference"] += 1
     states = {
         "with_current_fixture_link": sorted(fresh),
         "with_only_stale_fixture_links": sorted(set(stale) - set(fresh)),

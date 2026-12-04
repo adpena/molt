@@ -211,6 +211,41 @@ class ObservationJoinTests(unittest.TestCase):
         self.assertEqual(counts["native"]["programs_with_current_exact_fixture_reference"], 1)
         self.assertEqual(counts["wasm"]["programs_with_current_exact_fixture_reference"], 0)
 
+    def test_projection_binds_only_the_named_observation_and_not_whole_fixture(self):
+        path = "tests/differential/basic/witness.py"
+        fixture = self.root / path
+        fixture.parent.mkdir(parents=True)
+        fixture.write_bytes(b"pass\n")
+        digest = sha256(fixture.read_bytes()).hexdigest()
+        self.records[0].update(path=path, source_sha256=digest, expected_failure_coordinates=[])
+        self.records[1]["expected_failure_coordinates"] = []
+        self.spec["fixtures"][0].update(path=path, sha256=digest)
+        link = self.spec["fixtures"][0]["observations"][0]
+        link.update(reference_operation="shape.trace", reference_projection=True)
+        sibling = self.spec["fixtures"][0]["observations"][1]
+        sibling.update({**link, "id": "two"})
+        sources = {name: sha256((self.root / name).read_bytes()).hexdigest()
+                   for name in ("formal/model.lean", "formal/checker.py", path)}
+        receipt = self.make_receipt(sources=sources, executed_fixture=path,
+                                    fixture_observation_id="one")
+        self.make_receipt(sources=sources, executed_fixture=path)
+        evidence = list(read_reference_passes(receipt.parent, self.root))
+        associate_observations(self.records, self.spec, {}, self.root, evidence)
+        one, two = self.records[0]["observations"]
+        self.assertEqual(one["cpython_receipts"][0]["source_scope"], "exact_fixture_projection")
+        self.assertEqual(two["cpython_receipts"], [])
+        coordinates = [{"id": name, "target": {"reference_python": version}}
+                       for name, version in (("native", "3.15.2"), ("wasm", "3.14.10"))]
+        counts = plan_operation_links(self.records, coordinates, ("shape.trace",))["coordinates"]
+        self.assertEqual(counts["native"]["programs_with_current_fixture_projection_reference"], 1)
+        self.assertEqual(counts["native"]["programs_with_current_exact_fixture_reference"], 0)
+        self.assertEqual(counts["wasm"]["programs_with_current_fixture_projection_reference"], 0)
+
+    def test_projection_cannot_omit_executed_fixture(self):
+        receipt = self.make_receipt(fixture_observation_id="one")
+        with self.assertRaisesRegex(ValueError, "invalid fixture observation projection"):
+            list(read_reference_passes(receipt.parent, self.root))
+
     def test_executed_fixture_must_be_a_digest_bound_differential_source(self):
         for path in ("formal/model.lean", "tests/differential/basic/missing.py", None):
             with self.subTest(path=path):

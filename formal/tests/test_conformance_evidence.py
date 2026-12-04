@@ -7,11 +7,14 @@ import json
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from conformance_evidence import CapturedWitness, read_sccp_reply, record_reference_pass, require_equal
+from conformance_evidence import (
+    CapturedWitness, read_reply, read_sccp_reply, record_reference_pass, require_equal,
+)
 
 
 class SccpEvidenceTests(unittest.TestCase):
@@ -122,6 +125,21 @@ class ObservedValueTypeTests(unittest.TestCase):
             row = json.loads(receipt.read_bytes())
             self.assertEqual(row["executed_fixture"], "tests/differential/basic/example.py")
             self.assertEqual(row["sources"][row["executed_fixture"]], snapshot)
+
+    def test_lean_reply_rejects_ambiguous_repeated_keys(self):
+        accepted = b'{"version":1,"outputs":[{"outcome":{"selected":"a"},"effects":["truth:a"]}]}'
+        result = SimpleNamespace(returncode=0, stdout=accepted)
+        self.assertEqual(read_reply(sys.executable, "shape.trace", result, 1),
+                         [{"outcome": {"selected": "a"}, "effects": ["truth:a"]}])
+        for malformed in (
+            accepted.replace(b'"selected":"a"', b'"selected":"b","selected":"a"'),
+            accepted.replace(b'"version":1', b'"version":2,"version":1'),
+        ):
+            with self.subTest(malformed=malformed), redirect_stderr(StringIO()), \
+                    patch.dict(os.environ, {"MOLT_CONFORMANCE_EVIDENCE_DIR": ""}), \
+                    self.assertRaisesRegex(AssertionError, "protocol_error"):
+                result = SimpleNamespace(returncode=0, stdout=malformed)
+                read_reply(sys.executable, "shape.trace", result, 1)
 
     def test_reference_pass_is_never_written_for_different_wire_outputs(self):
         script = Path(__file__).resolve()

@@ -11,6 +11,18 @@ from pathlib import Path
 from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 
+def expression_evidence_sources():
+    script = Path(__file__).resolve()
+    molt_python = script.parents[1] / "lean/MoltPython"
+    return [
+        script, script.with_name("conformance_evidence.py"),
+        molt_python / "Spec/Main.lean", molt_python / "Spec/ExpressionProtocol.lean",
+        molt_python / "Semantics/EvalExpr.lean", molt_python / "Env.lean",
+        molt_python / "Values.lean", molt_python / "Syntax.lean",
+        molt_python / "Spec/IntDivMod.lean",
+    ]
+
+
 def node(tag, **fields):
     return {"tag": tag, **fields}
 
@@ -347,15 +359,7 @@ def main():
         malformed = {"ops": ["<"], "operands": []}
         require_equal(executable, "expression.compare_trace", malformed, 2,
                       run([malformed], "expression.compare_trace").returncode, kind="protocol_error")
-        script = Path(__file__).resolve()
-        molt_python = script.parents[1] / "lean/MoltPython"
-        expression_sources = [
-            script, script.with_name("conformance_evidence.py"),
-            molt_python / "Spec/Main.lean", molt_python / "Spec/ExpressionProtocol.lean",
-            molt_python / "Semantics/EvalExpr.lean", molt_python / "Env.lean",
-            molt_python / "Values.lean", molt_python / "Syntax.lean",
-            molt_python / "Spec/IntDivMod.lean",
-        ]
+        expression_sources = expression_evidence_sources()
         record_reference_pass(executable, "expression.compare_trace", trace_inputs,
                               trace_expected, trace_outcomes, expression_sources)
         bool_inputs, bool_expected = [], []

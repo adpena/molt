@@ -1949,3 +1949,42 @@ description = "Python numeric wrappers capture reflection admission on entry, re
 model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
 checker = "formal/tests/check_python_reflected_after_forward.py"
 next = "Verify exact baseline and patched runtime with callback-induced type changes, managed/native slot boundaries and both guest backends. Model projection only."
+
+[[fixtures]]
+path = "tests/differential/basic/condition_flow_truth_custody.py"
+sha256 = "d6cdf8b2cb79591a63bca6fa81bce08fcc36b0b4fbcd8de46ee799707630771c"
+
+[[fixtures.observations]]
+id = "boolean.flow-demand-and-truth-callback-projection"
+reference_projection = true
+description = "Seven named value and condition cases compare the selected result and truth callback order, including the nested value change in Python 3.14."
+model = "formal/lean/MoltPython/Spec/ExpressionProtocol.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+reference_operation = "expression.bool_flow"
+next = "Run the existing guest program on applicable coordinates. This projection does not assert the remaining fixture observations, identity, or model-only evaluation events."
+
+[[fixtures]]
+path = "tests/differential/basic/exception_control_flow.py"
+sha256 = "ef6cd6a22df5c2a9a19d32cbab65f9be1886e413a6f6d93b014e753e33e7c338"
+
+[[fixtures.observations]]
+id = "str.translate-missing-key-output-projection"
+reference_projection = true
+description = "The named translation-lookup output preserves characters when the custom lookup raises KeyError."
+model = "formal/lean/MoltPython/Spec/StringTranslate.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+reference_operation = "str.translate_custody"
+next = "Verify compiled guests. This link checks only the returned string, not mapping callback counts or the surrounding handled exception."
+
+[[fixtures]]
+path = "tests/differential/basic/parity_strings.py"
+sha256 = "9a05bfafd773049597a993a3823f27e2f2a42f2cb2fd2d72934039a30a9fcf28"
+
+[[fixtures.observations]]
+id = "str.translate-simple-table-output-projection"
+reference_projection = true
+description = "The selected translate result with an ordinary integer table preserves unmatched characters and maps the specified ASCII vowels."
+model = "formal/lean/MoltPython/Spec/StringTranslate.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+reference_operation = "str.translate_custody"
+next = "Verify compiled guests. The exact fixture projection checks output only, not table construction, callback order, allocation, or dict subclass dispatch."
