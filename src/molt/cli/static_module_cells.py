@@ -714,7 +714,14 @@ def init_dominance(
     reads = [
         function
         for function in execution.functions
-        if may_contain_operations(function, {"module_get_global"})
+        if (facts := published_facts(function)) is None
+        or (
+            "module_get_global" in facts.kinds
+            and any(
+                kind == "const_str" and name in init_once
+                for _, kind, _, name in facts.string_operands
+            )
+        )
     ]
     if not reads:
         return InitDominance()

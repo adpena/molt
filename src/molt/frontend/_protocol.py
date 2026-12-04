@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from molt.frontend.class_model import Member
     from molt.compiler_analysis.native_support_slice import ModuleBodySelection
     from molt.compiler_analysis.python_imports import ModuleExecutionKind
+    from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
     from molt.compiler_analysis.python_imports import ModuleImportContext
     from molt.compiler_analysis.python_imports import ModuleImportFlow
     from molt.compiler_analysis.python_imports import ModuleSourceRole
@@ -106,6 +107,7 @@ if TYPE_CHECKING:
     from molt.frontend.sema import SemaResult
     from molt.frontend.lowering.serialization_context import SerializationContext
     from molt.source_callable_bodies import SourceCallableBodies
+    from molt.frontend.sema.result import SourceFunctionDeclaration
     from molt.frontend.sema.funcmeta import StatefulFunctionFramePlan
     from molt.frontend.sema.funcmeta import StatefulLocalsLayout
     from molt.compiler_analysis.static_truth import StaticTruthKwargs

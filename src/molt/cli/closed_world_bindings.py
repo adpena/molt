@@ -688,12 +688,14 @@ class ClosedWorldBinder:
         if not may_contain_operations(func, {"module_get_global", "module_get_attr"}):
             return None
         replaced = self._runtime_call_candidates(user, func)
-        if (
-            not replaced
-            and (source_facts := published_facts(func)) is not None
-            and _ATTRIBUTE_READ not in source_facts.kinds
-        ):
-            return None
+        if not replaced and (source_facts := published_facts(func)) is not None:
+            # Opaque source bodies carry no speculative module attribute
+            # targets. A foreign receiver needs a published import origin.
+            initializer = self._body(user)
+            if _ATTRIBUTE_READ not in source_facts.kinds or not (
+                initializer.import_results or initializer.submodule_imports
+            ):
+                return None
         ops = func.get("ops", ())
         if not any(
             MODULE_ATTRIBUTE_FIELD in op or op.get("kind") == _ATTRIBUTE_READ

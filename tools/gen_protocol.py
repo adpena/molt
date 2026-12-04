@@ -138,6 +138,8 @@ _TYPE_CHECKING_IMPORTS = {
     "CallForm": "molt.compiler_analysis.python_call_arguments",
     "CallableDeclaration": "molt.frontend.module_publication",
     "FunctionKind": "molt.compiler_analysis.python_function_kind",
+    "ModuleFunctionIndex": "molt.compiler_analysis.python_function_kind",
+    "SourceFunctionDeclaration": "molt.frontend.sema.result",
     "StatefulFunctionFramePlan": "molt.frontend.sema.funcmeta",
     "StatefulLocalsLayout": "molt.frontend.sema.funcmeta",
     "FrameRestoreScope": "molt.frontend.lowering.function_lifecycle",

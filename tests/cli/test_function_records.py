@@ -911,3 +911,54 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
             target_minor=15,
             platform="darwin",
         )
+
+
+def test_opaque_body_stays_closed_without_binding_or_cell_candidates() -> None:
+    from molt.cli.closed_world_bindings import (
+        ClosedWorldBinder,
+        summarize_module_initializer,
+    )
+    from molt.cli.static_module_cells import InitOnce, _ModuleExecution, init_dominance
+    from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
+    from molt.source_callable_bodies import (
+        PublishedSourceFunction,
+        SourceModuleBodyFacts,
+    )
+
+    operations = [
+        {"kind": "const_str", "s_value": "external", "out": "key"},
+        {"kind": "module_get_global", "args": ["module", "key"], "out": "receiver"},
+        {
+            "kind": "get_attr_generic_obj",
+            "args": ["receiver"],
+            "s_value": "member",
+            "out": "value",
+        },
+        {"kind": "ret", "args": ["value"]},
+    ]
+    body = PublishedSourceFunction(
+        {"name": "py.provider.read"},
+        msgspec.Raw(msgspec.msgpack.encode(operations)),
+        SourceModuleBodyFacts(
+            0,
+            len(operations),
+            tuple(operation["kind"] for operation in operations),
+            (
+                (0, "const_str", None, "external"),
+                (2, "get_attr_generic_obj", None, "member"),
+            ),
+        ),
+    )
+    initializer = summarize_module_initializer("provider", [body])
+    binder = ClosedWorldBinder({"provider": initializer}, {}, {}, NO_IMPORT_REDIRECTS)
+    assert binder.bind("provider", body) is None
+    assert body.opaque
+    execution = _ModuleExecution(
+        "provider",
+        [body],
+        lambda: pytest.fail("computed unused call entries"),
+        initializer,
+    )
+    stable = InitOnce("other", function="pyinit.provider", index=1)
+    assert not init_dominance(execution, {"other": stable}).reads
+    assert body.opaque
