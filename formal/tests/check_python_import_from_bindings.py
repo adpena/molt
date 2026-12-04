@@ -1,12 +1,12 @@
 """Compare sequential import binding custody against CPython."""
 import json
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
+from conformance_evidence import (CapturedWitness, compare_rows, read_reply,
+                                  record_reference_pass, require_equal)
 
 
 def main():
@@ -16,7 +16,8 @@ def main():
     op = "import.from_bindings"
     script = Path(__file__).resolve()
     fixture = script.parents[2] / "tests/differential/basic/import_from_sequential_bindings.py"
-    witness = runpy.run_path(str(fixture))
+    snapshot = CapturedWitness.read(fixture)
+    witness = snapshot.namespace()
     rows = witness["rows"]()
     observe = witness["observe"]
     with tempfile.TemporaryDirectory(prefix="molt-import-bindings-") as d:
@@ -40,7 +41,7 @@ def main():
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
         spec_sources / "ImportFromMetadata.lean", spec_sources / "ControlProtocol.lean",
         spec_sources / "CellStore.lean",
-    ])
+    ], executed_fixture=fixture, executed_fixture_sha256=snapshot.digest)
     print(f"{len(rows)} sequential import binding traces matched "
           f"CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")

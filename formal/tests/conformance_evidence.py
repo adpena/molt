@@ -1,4 +1,5 @@
 """Durable first-divergence receipts for the executable formal checks."""
+from dataclasses import dataclass
 from functools import cache
 from hashlib import file_digest, sha256
 import json
@@ -113,6 +114,32 @@ def reference_source_root(name):
     if len(parts) > 2 and parts[:2] == ("tests", "differential") and Path(name).suffix == ".py":
         return Path("tests/differential")
     return None
+
+
+@dataclass(frozen=True)
+class CapturedWitness:
+    """A reviewed, standalone source witness with an immutable execution input."""
+
+    path: Path
+    source: bytes
+
+    @classmethod
+    def read(cls, path):
+        resolved = Path(path).resolve(strict=True)
+        return cls(resolved, resolved.read_bytes())
+
+    @property
+    def digest(self):
+        return sha256(self.source).hexdigest()
+
+    def namespace(self, bindings=None):
+        # Witnesses in this route expose functions or top-level observations;
+        # work relying on runpy path/module installation uses its own adapter.
+        scope = dict(bindings or {})
+        scope.update(__name__="<run_path>", __file__=str(self.path),
+                     __package__="", __spec__=None, __loader__=None, __cached__=None)
+        exec(compile(self.source, str(self.path), "exec", dont_inherit=True), scope)
+        return scope
 
 
 def record_reference_pass(executable, operation, cases, expected, observed, source_paths,

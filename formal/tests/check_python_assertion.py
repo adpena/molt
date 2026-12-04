@@ -1,22 +1,23 @@
 """Compare assertion message custody against CPython."""
 import json
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
+from conformance_evidence import (CapturedWitness, compare_rows, read_reply,
+                                  record_reference_pass, require_equal)
 
 
 def main():
-    if len(sys.argv) != 2 or sys.implementation.name != "cpython":
-        raise SystemExit("usage (CPython): check_python_assertion.py /path/to/python_spec")
+    if len(sys.argv) != 2 or sys.implementation.name != "cpython" or not __debug__:
+        raise SystemExit("usage (unoptimized CPython): check_python_assertion.py /path/to/python_spec")
     checker = Path(sys.argv[1]).resolve(strict=True)
     op = "control.assertion"
     script = Path(__file__).resolve()
     fixture = script.parents[2] / "tests/differential/basic/assert_message_custody.py"
-    witness = runpy.run_path(str(fixture))
+    snapshot = CapturedWitness.read(fixture)
+    witness = snapshot.namespace()
     rows = witness["rows"]()
     observe = witness["observe"]
     with tempfile.TemporaryDirectory(prefix="molt-assertion-") as d:
@@ -39,7 +40,7 @@ def main():
         script, fixture,
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
         spec_sources / "ControlProtocol.lean", spec_sources / "StatementExit.lean",
-    ])
+    ], executed_fixture=fixture, executed_fixture_sha256=snapshot.digest)
     print(f"{len(rows)} assertion message traces matched "
           f"CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")

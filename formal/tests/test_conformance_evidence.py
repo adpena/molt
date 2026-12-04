@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from conformance_evidence import read_sccp_reply, record_reference_pass, require_equal
+from conformance_evidence import CapturedWitness, read_sccp_reply, record_reference_pass, require_equal
 
 
 class SccpEvidenceTests(unittest.TestCase):
@@ -83,6 +83,18 @@ class ObservedValueTypeTests(unittest.TestCase):
               redirect_stderr(StringIO()), self.assertRaises(AssertionError)):
             require_equal(sys.executable, "wire.value", "list-order", left, right)
 
+
+    def test_captured_witness_executes_snapshot_not_current_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "fixture.py"
+            source = b"value = supplied + 1\n"
+            fixture.write_bytes(source)
+            captured = CapturedWitness.read(fixture)
+            fixture.write_text("raise AssertionError('wrong bytes')", encoding="utf-8")
+            scope = captured.namespace({"supplied": 41})
+            self.assertEqual(scope["value"], 42)
+            self.assertEqual(scope["__file__"], str(fixture.resolve()))
+            self.assertEqual(captured.digest, sha256(source).hexdigest())
 
     def test_reference_pass_cannot_rebind_a_previously_executed_fixture(self):
         with tempfile.TemporaryDirectory() as tmp:

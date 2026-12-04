@@ -1,12 +1,12 @@
 """Replay bytes/bytearray join lifecycle using existing CPython observations."""
 import json
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
+from conformance_evidence import (CapturedWitness, compare_rows, read_reply,
+                                  record_reference_pass, require_equal)
 
 LABELS = {
     "join-separator": ("edited_separator", "blocked_resize"),
@@ -27,8 +27,8 @@ def json_value(value):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.implementation.name != "cpython":
-        raise SystemExit("usage (CPython): check_python_bytes_join.py /path/to/python_spec")
+    if len(sys.argv) != 2 or sys.implementation.name != "cpython" or not __debug__:
+        raise SystemExit("usage (unoptimized CPython): check_python_bytes_join.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
     operation = "builtin.bytes_join_custody"
     script = Path(__file__).resolve()
@@ -46,7 +46,8 @@ def main():
         inputs.append({"minor": sys.version_info.minor, "case": case})
         expected.append(json_value((label, *tail)))
 
-    runpy.run_path(str(fixture), init_globals={"print": capture})
+    snapshot = CapturedWitness.read(fixture)
+    snapshot.namespace({"print": capture})
     assert all(positions[key] == len(cases) for key, cases in LABELS.items())
     with tempfile.TemporaryDirectory(prefix="molt-bytes-join-") as d:
         request = Path(d) / "request.json"
@@ -66,7 +67,7 @@ def main():
     record_reference_pass(executable, operation, inputs, expected, reply, [
         script, fixture, script.with_name("conformance_evidence.py"),
         spec / "Main.lean", spec / "BufferCustody.lean",
-    ])
+    ], executed_fixture=fixture, executed_fixture_sha256=snapshot.digest)
     print(f"{len(inputs)} bytes join custody traces matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")
 
