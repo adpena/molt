@@ -768,6 +768,7 @@ class GateConfig:
         touched: list[str],
         *,
         extra: list[str] | None = None,
+        rule_paths: Collection[str] | None = None,
         plan_changes: Collection[PlanEntity] | _EveryPlanEntity | None = None,
         mode: LandingMode = LandingMode.PRESUBMIT,
         recent_failures: Collection[str] = (),
@@ -777,6 +778,8 @@ class GateConfig:
         A rule matches the paths it globs. An edit to the plan file matches the
         rules that claim an entry it changed and every rule it changed, so a
         caller that touches the plan must say what changed (``plan_changes``).
+        Proven generated-only edits can be omitted from ``rule_paths``. The
+        dependency graph and always gates still see the full input.
         Deduplicated commands union their owners' tools. Only rules contributing
         to the merged pytest invocation supply its tools; each selector cohort
         keeps its own. Command binding happens after this policy selection.
@@ -789,6 +792,7 @@ class GateConfig:
         )
 
         plan_touched = PLAN_PATH in touched
+        paths_for_rules = touched if rule_paths is None else rule_paths
         if plan_touched and plan_changes is None:
             raise DriverError(
                 f"{PLAN_PATH} changed but its changed entries are unknown; "
@@ -877,7 +881,9 @@ class GateConfig:
             return self.prerequisites[identifier].cargo_target_access
 
         def matches(rule: GateRule) -> bool:
-            by_path = any(_is_ignored(path, tuple(rule.globs)) for path in touched)
+            by_path = any(
+                _is_ignored(path, tuple(rule.globs)) for path in paths_for_rules
+            )
             by_plan = plan_touched and (
                 isinstance(plan_changes, _EveryPlanEntity)
                 or (
@@ -1498,9 +1504,22 @@ def select_landing_gates(
         plan_changes = EVERY_PLAN_ENTITY
     elif PLAN_PATH in touched:
         plan_changes = _plan_changes(git, upstream, policy)
+    rule_paths = touched
+    if mode is LandingMode.PRESUBMIT and upstream is not None:
+        from tools.perf_methodology import AUTHORITY_PATH, only_lock_fields_changed
+
+        if AUTHORITY_PATH in touched:
+            baseline = git._run(["show", f"{upstream}:{AUTHORITY_PATH}"], check=False)
+            candidate = git._run(["show", f"{commit}:{AUTHORITY_PATH}"], check=False)
+            if (
+                baseline.returncode == candidate.returncode == 0
+                and only_lock_fields_changed(baseline.stdout, candidate.stdout)
+            ):
+                rule_paths = [path for path in touched if path != AUTHORITY_PATH]
     gates, matched_rules = config.select(
         touched,
         extra=extra,
+        rule_paths=rule_paths,
         plan_changes=plan_changes,
         mode=mode,
         recent_failures=recent_failures,

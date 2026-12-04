@@ -39,7 +39,8 @@ SRC_ROOT = REPO_ROOT / "src"
 from molt.exact_json import canonical_json_sha256  # noqa: E402
 from molt.toolchain_identity import stable_file_sha256  # noqa: E402
 
-AUTHORITY = REPO_ROOT / "config" / "perf_methodology.toml"
+AUTHORITY_PATH = "config/perf_methodology.toml"
+AUTHORITY = REPO_ROOT / AUTHORITY_PATH
 SCHEMA = "molt-perf-methodology-v1"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -159,6 +160,18 @@ def render_lock(text: str, *, version: int, digest: str) -> str:
         if count != 1:
             raise ValueError(f"perf methodology authority lacks {pattern!r}")
     return text
+
+
+def only_lock_fields_changed(before: str, after: str) -> bool:
+    """Prove that the authored methodology is unchanged across the two blobs."""
+    try:
+        baseline = parse(before, label="baseline")
+        candidate = parse(after, label="candidate")
+        return candidate.version >= baseline.version and render_lock(
+            before, version=1, digest="0" * 64
+        ) == render_lock(after, version=1, digest="0" * 64)
+    except ValueError:
+        return False
 
 
 def publish_lock(path: Path, text: str, *, version: int, digest: str) -> None:

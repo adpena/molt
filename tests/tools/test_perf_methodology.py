@@ -101,6 +101,19 @@ def test_bump_and_relock_rewrite_only_the_lock(tmp_path: Path) -> None:
     )
 
 
+def test_only_lock_fields_change_without_editing_measurement_scope() -> None:
+    text = pm.AUTHORITY.read_text(encoding="utf-8")
+    baseline = pm.load()
+    updated = pm.render_lock(text, version=baseline.version + 1, digest="1" * 64)
+    assert pm.only_lock_fields_changed(text, updated)
+    assert not pm.only_lock_fields_changed(updated, text)
+    assert not pm.only_lock_fields_changed(text, "[incomplete")
+    authored_change = (
+        updated + '\n[[methodology]]\npath = "tools/gate_yield.py"\nrole = "test"\n'
+    )
+    assert not pm.only_lock_fields_changed(text, authored_change)
+
+
 def test_comparison_verdict_authorities_are_governed_not_unlocked_mechanics() -> None:
     methodology = pm.load()
     owners = {
