@@ -1734,3 +1734,15 @@ model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_nested_assignment.py"
 reference_operation = "syntax.nested_assignment"
 next = "Run the same differential witness under native and linked Wasm. Check original failure identity, setter order and nonrollback independently of compilation."
+
+[[fixtures]]
+path = "tests/differential/basic/import_registry_get_lifecycle.py"
+sha256 = "560f24359d087e5783a4e3bd71fb01b71fedee028ee3fcc0ad30f708ab37a540"
+
+[[fixtures.observations]]
+id = "import.registry-get-callback-custody"
+description = "Observe public registry get calls and returned identity when a lookup callback rebinds or deletes the registry or raises the original exception, distinguishing built-in import with a retained entry from importlib. Does not establish locked, initializing or retirement routes."
+model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
+checker = "formal/tests/check_python_import_registry_get.py"
+reference_operation = "import.registry_get"
+next = "Run exact native and linked Wasm witnesses and check callback order and identity against each versioned CPython oracle."
