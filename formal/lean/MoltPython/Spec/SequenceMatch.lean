@@ -46,8 +46,49 @@ private theorem sole_discard_never_reads_length_or_items (len : Nat)
     observeSequence "sole-discard" len iterator shrinks =
       Lean.Json.arr #[Lean.toJson ([] : List String), Lean.toJson ["sole-discard"]] := rfl
 
+private def liveSuffixIndex (currentLength distance : Nat) : Int :=
+  (currentLength : Int) - (distance : Int)
+
+private theorem live_suffix_index_is_negative (currentLength distance : Nat)
+    (shortened : currentLength < distance) :
+    liveSuffixIndex currentLength distance < 0 := by
+  unfold liveSuffixIndex
+  omega
+
+/-! Selected two-suffix observation. Each read uses a distinct live length and
+a throwing hook prevents every later callback. The index sent to the subject
+is signed: admission does not ensure a later callback returns enough items. -/
+private def observeLiveSuffixPair (initial first second : Nat) (fault : String) :
+    Lean.Json := Id.run do
+  let output (trace : List String) (answer : Lean.Json) :=
+    Lean.Json.arr #[Lean.toJson trace, answer]
+  let failure := Lean.Json.arr #[Lean.toJson "error", Lean.toJson "RuntimeError", Lean.toJson true]
+  let mut trace : List String := ["length:admission"]
+  if fault == "admission" then return output trace failure
+  trace := trace ++ allWildcardEffects initial
+  if initial < 2 then return output trace (Lean.toJson ["miss"])
+  let mut results : Array Lean.Json := #[Lean.toJson "live-suffix"]
+  for (position, length, distance) in [("first", first, 2), ("second", second, 1)] do
+    trace := trace ++ ["length:" ++ position]
+    if fault == "length-" ++ position then return output trace failure
+    trace := trace ++ allWildcardEffects length
+    let index := liveSuffixIndex length distance
+    trace := trace ++ ["item:" ++ toString index]
+    if fault == "item-" ++ position then return output trace failure
+    results := results.push (Lean.toJson (100 + index))
+  return output trace (.arr results)
+
 private def sequenceProbe (row : Lean.Json) : Except String Lean.Json := do
   let mode ← row.getObjValAs? String "pattern"
+  if mode == "two-live-suffixes" then
+    let initial ← row.getObjValAs? Nat "initial"
+    let first ← row.getObjValAs? Nat "first"
+    let second ← row.getObjValAs? Nat "second"
+    let fault ← row.getObjValAs? String "fault"
+    if initial > 4 || first > 4 || second > 4 then throw "outside modeled live suffix lengths"
+    if !["none", "admission", "length-first", "item-first", "length-second", "item-second"].contains fault then
+      throw "bad live suffix fault"
+    return observeLiveSuffixPair initial first second fault
   let len ← row.getObjValAs? Nat "length"
   let iterator ← row.getObjValAs? String "iterator"
   let shrinks ← row.getObjValAs? Bool "shrinks"

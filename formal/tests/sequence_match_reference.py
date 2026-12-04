@@ -10,9 +10,51 @@ def cases():
         yield dict(pattern=p, length=n, iterator=it, shrinks=s)
     for n, it in product(range(5), ("normal", "fail")):
         yield dict(pattern="sole-discard", length=n, iterator=it, shrinks=False)
+    for n, first, second, fault in product(
+        range(4), (0, 1, 4), (0, 1, 4),
+        ("none", "admission", "length-first", "item-first", "length-second", "item-second"),
+    ):
+        yield dict(pattern="two-live-suffixes", initial=n, first=first, second=second, fault=fault)
+
+
+def observe_live_suffix_pair(row):
+    events = []
+    failure = RuntimeError("length or item")
+    lengths = iter((
+        ("admission", row["initial"]), ("first", row["first"]), ("second", row["second"]),
+    ))
+    item_positions = iter(("first", "second"))
+
+    class Subject(list):
+        def __len__(self):
+            position, length = next(lengths)
+            events.append(f"length:{position}")
+            if row["fault"] in (position, f"length-{position}"):
+                raise failure
+            events.append(f"length:{length}")
+            return length
+
+        def __getitem__(self, index):
+            position = next(item_positions)
+            events.append(f"item:{index}")
+            if row["fault"] == f"item-{position}":
+                raise failure
+            return 100 + index
+
+    subject = Subject()
+    answer = ["miss"]
+    try:
+        match subject:
+            case [*_, first, second]:
+                answer = ["live-suffix", first, second]
+    except RuntimeError as reason:
+        answer = ["error", type(reason).__name__, reason is failure]
+    return [events, answer]
 
 
 def observe(row):
+    if row["pattern"] == "two-live-suffixes":
+        return observe_live_suffix_pair(row)
     events = []
     underlying = [1, 2, 3, 4][:row["length"]]
     error = RuntimeError("iterator")

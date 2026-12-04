@@ -26,8 +26,13 @@ def main():
         reply = read_reply(checker, op, run(rows), len(rows))
         expected = [observe(row) for row in rows]
         compare_rows(checker, op, rows, expected, reply)
-        for key, value in (("pattern", "invalid"), ("length", 0), ("iterator", "unknown")):
-            invalid = dict(rows[0], **{key: value})
+        live = next(row for row in rows if row["pattern"] == "two-live-suffixes")
+        invalid_rows = [
+            dict(rows[0], pattern="invalid"), dict(rows[0], length=0),
+            dict(rows[0], iterator="unknown"), dict(live, first=5),
+            dict(live, second=-1), dict(live, fault="unknown"),
+        ]
+        for invalid in invalid_rows:
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
     script = Path(__file__).resolve()
@@ -38,7 +43,7 @@ def main():
         spec_sources / "SequenceMatch.lean",
     ])
     print(f"{len(rows)} sequence pattern traces matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          f"{len(invalid_rows)} invalid requests rejected")
 
 
 if __name__ == "__main__":
