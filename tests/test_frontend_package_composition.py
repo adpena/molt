@@ -720,13 +720,22 @@ def test_protocol_covers_full_class_attr_surface() -> None:
     )
 
 
-def test_protocol_preserves_function_kind_state_authority() -> None:
-    """Function-kind state is live semantic data, not a string cache."""
+def test_protocol_preserves_source_declaration_authority() -> None:
+    """Consumers retain the typed declaration and its live function kind."""
     annotations = _protocol_attr_annotations()
 
-    assert annotations["module_declared_funcs"] == "dict[str, FunctionKind]"
     assert (
-        inspect.signature(SimpleTIRGenerator._lookup_func_kind).return_annotation
+        annotations["source_module_functions"]
+        == "Mapping[str, SourceFunctionDeclaration]"
+    )
+    assert (
+        inspect.signature(
+            SimpleTIRGenerator._module_function_declaration
+        ).return_annotation
+        == "SourceFunctionDeclaration | None"
+    )
+    assert (
+        inspect.signature(SimpleTIRGenerator._known_function_kind).return_annotation
         == "FunctionKind | None"
     )
 
