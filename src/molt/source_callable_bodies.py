@@ -110,12 +110,21 @@ class SourceInitializerStore(msgspec.Struct, frozen=True, forbid_unknown_fields=
     producer: Mapping[str, object] | None
 
 
+class SourceInitializerDeclaration(
+    msgspec.Struct, frozen=True, forbid_unknown_fields=True
+):
+    signature: SignatureWire
+    class_cell: bool
+
+
 class SourceInitializerAssembly(
     msgspec.Struct, frozen=True, forbid_unknown_fields=True
 ):
     module_object_index: int
     stores: tuple[SourceInitializerStore, ...]
-    declarations: dict[str, SignatureWire] = msgspec.field(default_factory=dict)
+    declarations: dict[str, SourceInitializerDeclaration] = msgspec.field(
+        default_factory=dict
+    )
 
 
 class SourceAssemblyFacts(msgspec.Struct, frozen=True, array_like=True):

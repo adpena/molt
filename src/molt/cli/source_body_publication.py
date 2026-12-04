@@ -29,6 +29,7 @@ from molt.cli.function_records import (
 from molt.cli.module_source import _ModuleSourceLease
 from molt.compiled_symbols import module_function_prefix, module_init_symbol
 from molt.file_publication import PublicationDurability, atomic_write_bytes
+from molt.frontend._types import _MOLT_CLOSURE_PARAM
 from molt.frontend.module_publication import FunctionAssemblyMetadata
 from molt.source_callable_bodies import (
     PublishedSourceFunction,
@@ -215,17 +216,21 @@ def read_module_initializer(
                 or function.get("source_file") != context.filename
             ):
                 raise ValueError("module declaration has no executable owner")
-            signature = initializer.initializer.declarations.get(name)
-            if signature is None:
+            declaration = initializer.initializer.declarations.get(name)
+            if declaration is None:
                 raise ValueError("module declaration lost its exact signature")
+            signature = declaration.signature
             positional = signature["positional"]
             keyword_only = signature["keyword_only"]
             posonly = signature["positional_only"]
+            transport_params = [_MOLT_CLOSURE_PARAM] if declaration.class_cell else []
+            transport_params.extend(positional)
+            transport_params.extend(keyword_only)
             if (
                 not 0 <= posonly <= len(positional)
                 or signature["var_positional"]
                 or signature["var_keyword"]
-                or function.get("params") != [*positional, *keyword_only]
+                or function.get("params") != transport_params
             ):
                 raise ValueError("module declaration lost its supported call shape")
             metadata[name] = {
@@ -239,7 +244,7 @@ def read_module_initializer(
                     "varkw": None,
                     "positional_default_count": signature["positional_defaults"],
                     "keyword_defaults": signature["keyword_only_defaults"],
-                    "freevars": [],
+                    "freevars": ["__class__"] if declaration.class_cell else [],
                     "cellvars": [],
                 },
             }

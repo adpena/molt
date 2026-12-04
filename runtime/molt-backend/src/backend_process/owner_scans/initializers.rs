@@ -32,10 +32,16 @@ struct InitializerStore<'a> {
 }
 
 #[derive(Serialize)]
+struct InitializerDeclaration<'a> {
+    signature: &'a PythonSignature,
+    class_cell: bool,
+}
+
+#[derive(Serialize)]
 struct InitializerAssembly<'a> {
     module_object_index: usize,
     stores: Vec<InitializerStore<'a>>,
-    declarations: BTreeMap<&'a str, &'a PythonSignature>,
+    declarations: BTreeMap<&'a str, InitializerDeclaration<'a>>,
 }
 
 /// This destination consumes the initializer's original body, so these
@@ -70,12 +76,23 @@ fn initializer_assembly<'a>(
         if let Some(out) = op.out.as_deref() {
             definitions.insert(out, op);
         }
-        if op.kind == OpKind::FuncNew
+        if matches!(op.kind, OpKind::FuncNew | OpKind::FuncNewClosure)
             && let Some((symbol, signature)) = op
                 .s_value
                 .as_deref()
                 .zip(op.cold().python_signature.as_ref())
-            && assembly.declarations.insert(symbol, signature).is_some()
+            && assembly
+                .declarations
+                .insert(
+                    symbol,
+                    InitializerDeclaration {
+                        signature,
+                        // Source initializer closures are admitted only for
+                        // the single settled lexical __class__ cell.
+                        class_cell: op.kind == OpKind::FuncNewClosure,
+                    },
+                )
+                .is_some()
         {
             return Err(format!("initializer declares {symbol} multiple times"));
         }

@@ -47,6 +47,21 @@ def _index_files(root: Path) -> list[Path]:
     return sorted(index.glob(f"*{records.INDEX_SUFFIX}")) if index.is_dir() else []
 
 
+def test_mixed_legacy_index_preserves_import_scan_addresses() -> None:
+    from molt.cli.frontend_record_files import parse_index
+
+    digest = b"a" * 64
+    index = (
+        b"molt-frontend-record-index v1\n"
+        b"import-scan " + b"1" * 24 + b" " + digest + b"\n"
+        b"module-analysis " + b"2" * 24 + b" " + digest + b"\n"
+    )
+    accepted = parse_index(index)
+    assert accepted is not None
+    assert list(accepted) == [("import-scan", "1" * 24)]
+    assert parse_index(index.replace(digest, b"wrong_digest")) is None
+
+
 def test_records_are_blobs_named_by_their_bytes_and_shared_when_equal(
     tmp_path: Path,
 ) -> None:
@@ -74,7 +89,9 @@ def test_records_are_blobs_named_by_their_bytes_and_shared_when_equal(
     }
     peer = FrontendRecordFiles(tmp_path)
     assert _read(peer, "import-scan", _OTHER, max_bytes=_LIMIT) == b'{"scan": 1}'
-    assert _read(peer, "activation-classes", _KEY, max_bytes=_LIMIT) == b'{"analysis": 2}'
+    assert (
+        _read(peer, "activation-classes", _KEY, max_bytes=_LIMIT) == b'{"analysis": 2}'
+    )
     assert _read(peer, "activation-classes", _OTHER, max_bytes=_LIMIT) is None
 
 
