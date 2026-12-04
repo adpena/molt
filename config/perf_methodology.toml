@@ -116,8 +116,8 @@ schema = "molt-perf-methodology-v1"
 # v190: Replay validated source revisions during discovery.
 # v191: Bind deferred-body and static import scans used to admit benchmark dependencies.
 # v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
-version = 209
-content_sha256 = "c65af862e77d06a272bf5e2ed9b8c3f6f5554f13de3c46a1dfcb3d24bcbf6806"
+version = 210
+content_sha256 = "3ba03e2b150caa31124ed2ea8d43878a0676d3f664bc099bc77cf08f125410df"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -866,6 +866,14 @@ reason = "builds, admits or launches the Rust syntax-facts binary; the raw names
 [[mechanics]]
 path = "src/molt/cli/rust_cpu_policy.py"
 reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
+
+[[methodology]]
+path = "src/molt/backend_environment.py"
+role = "projects backend settings and diagnostic observations carried by measured compiler requests"
+
+[[methodology]]
+path = "src/molt/backend_environment.json"
+role = "defines which backend settings can affect compilation, diagnostics, and artifact reuse"
 
 [[methodology]]
 path = "src/molt/cli/syntax_facts.py"

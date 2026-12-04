@@ -183,7 +183,7 @@ def test_wasm_preparation_checks_host_profile_locks_and_joint_memory(
     assert not CARGO_EXEC._cargo_plans_can_overlap(compiler, runtime)
 
 
-@pytest.mark.usefixtures("no_ambient_guard_caps")
+@pytest.mark.usefixtures("no_ambient_guard_caps", "admitted_build_capacity")
 @pytest.mark.parametrize(
     "mode", ["parallel", "serialized", "busy", "busy-serial", "interrupt"]
 )
