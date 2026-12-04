@@ -1,6 +1,7 @@
 """Compare mapping-pattern admission and key lookup order with actual CPython."""
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,11 @@ def main():
         raise SystemExit("usage (CPython): check_python_mapping_match.py /path/to/python_spec")
     checker = Path(sys.argv[1]).resolve(strict=True)
     op = "pattern.mapping_keys"
-    rows = list(cases())
+    base_rows = list(cases())
+    fixture = Path(__file__).resolve().parents[2] / "tests/differential/basic/match_mapping_value_custody.py"
+    custody = runpy.run_path(str(fixture))
+    custody_rows = custody["cases"]()
+    rows = base_rows + custody_rows
     with tempfile.TemporaryDirectory(prefix="molt-mapping-match-") as d:
         request = Path(d) / "request.json"
 
@@ -24,21 +29,26 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         reply = read_reply(checker, op, run(rows), len(rows))
-        expected = [observe(row) for row in rows]
+        expected = [observe(row) for row in base_rows] + [
+            custody["observe"](row) for row in custody_rows
+        ]
         compare_rows(checker, op, rows, expected, reply)
         for key, value in (("receiver", "invalid"), ("first", "other"), ("literal", 0)):
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
+        for invalid in ({"custody": "unknown", "arity": 3}, {"custody": "missing", "arity": 2}):
+            require_equal(checker, op, invalid, 2, run([invalid]).returncode,
+                          kind="protocol_error")
     script = Path(__file__).resolve()
     spec_sources = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, op, rows, expected, reply, [
-        script, script.with_name("mapping_match_reference.py"),
+        script, fixture, script.with_name("mapping_match_reference.py"),
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
         spec_sources / "MappingMatch.lean",
     ])
     print(f"{len(rows)} mapping pattern traces matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          "5 invalid requests rejected")
 
 
 if __name__ == "__main__":

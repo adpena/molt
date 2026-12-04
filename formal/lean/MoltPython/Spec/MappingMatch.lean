@@ -6,26 +6,86 @@ set_option autoImplicit false
 
 namespace MoltPython.Spec
 
-private inductive KeyStage where
-  | missing | duplicate | materialized (first second : Int)
+private inductive KeyFailure where
+  | missing | duplicate | raised
 
-private def fetchKeys (first second : String) (getter : String → Option Int) :
-    List String × KeyStage :=
-  let events := ["get:" ++ first]
-  match getter first with
-  | none => (events, .missing)
-  | some a =>
-    if first == second then (events, .duplicate)
-    else
-      let events := events ++ ["get:" ++ second]
-      match getter second with
-      | none => (events, .missing)
-      | some b => (events, .materialized a b)
+private inductive KeyLookup (α : Type) where
+  | missing | raised | got (value : α)
 
-private theorem missing_first_stops_before_duplicate (first second : String)
-    (getter : String → Option Int) (miss : getter first = none) :
-    fetchKeys first second getter = (["get:" ++ first], .missing) := by
+private inductive KeyStage (α : Type) where
+  | failed (reason : KeyFailure) (ownedRev : List (String × α))
+  | materialized (values : List (String × α))
+
+/- Resolve key expressions before entering this stage. Fresh results remain
+   owned until the complete lookup succeeds; on failure the partial tuple
+   is released in reverse acquisition order. Key labels are exact strings. -/
+private def fetchKeys {α : Type} (getter : String → KeyLookup α)
+    (ownedRev : List (String × α)) :
+    List String → List String × KeyStage α
+  | [] => ([], .materialized ownedRev.reverse)
+  | key :: rest =>
+    if ownedRev.any (fun slot => slot.1 == key) then ([], .failed .duplicate ownedRev)
+    else match getter key with
+      | .missing => (["get:" ++ key], .failed .missing ownedRev)
+      | .raised => (["get:" ++ key], .failed .raised ownedRev)
+      | .got value =>
+        let (steps, result) := fetchKeys getter ((key, value) :: ownedRev) rest
+        (("get:" ++ key) :: steps, result)
+
+private theorem missing_first_stops_before_duplicate {α : Type} (key : String)
+    (rest : List String) (getter : String → KeyLookup α) (miss : getter key = .missing) :
+    fetchKeys getter [] (key :: rest) = (["get:" ++ key], .failed .missing []) := by
   simp [fetchKeys, miss]
+
+private theorem duplicate_keeps_owned_and_skips_get {α : Type} (key : String)
+    (rest : List String) (ownedRev : List (String × α)) (getter : String → KeyLookup α)
+    (seen : ownedRev.any (fun slot => slot.1 == key) = true) :
+    fetchKeys getter ownedRev (key :: rest) = ([], .failed .duplicate ownedRev) := by
+  simp [fetchKeys, seen]
+
+private def releaseKeys {α : Type} (owned : List (String × α)) : List String :=
+  owned.map (fun slot => "drop:" ++ slot.1)
+
+private def compareKeys (reject : Option String) :
+    List (String × Unit) → List String × Bool
+  | [] => ([], true)
+  | (key, _) :: rest =>
+    let compared := ["compare:" ++ key, "drop:" ++ key]
+    if reject == some key then (compared ++ releaseKeys rest, false)
+    else
+      let (events, accepted) := compareKeys reject rest
+      (compared ++ events, accepted)
+
+private theorem rejected_slot_releases_unvisited_without_comparing
+    (key : String) (rest : List (String × Unit)) :
+    compareKeys (some key) ((key, ()) :: rest) =
+      (["compare:" ++ key, "drop:" ++ key] ++ releaseKeys rest, false) := by
+  simp [compareKeys]
+
+private def mappingCustodyProbe (r : Lean.Json) : Except String Lean.Json := do
+  let mode ← r.getObjValAs? String "custody"
+  if !["missing", "error", "duplicate", "reject", "normal"].contains mode then
+    throw "invalid mapping custody case"
+  let count ← r.getObjValAs? Nat "arity"
+  if count != 3 && count != 4 then throw "invalid mapping custody arity"
+  let earlyKeys := if count == 3 then ["a", "b"] else ["a", "b", "c"]
+  let last := if count == 3 then "c" else "d"
+  let lastKey := if mode == "duplicate" then (if count == 3 then "b" else "c") else last
+  let getter (key : String) : KeyLookup Unit :=
+    if key == last && mode == "error" then .raised
+    else if key == last && mode == "missing" then .missing else .got ()
+  let (gets, branch) := fetchKeys getter [] (earlyKeys ++ [lastKey])
+  let miss := Lean.toJson "miss"
+  let err (kind : String) (same : Bool) :=
+    Lean.Json.arr #[Lean.toJson kind, Lean.toJson same]
+  let (tail, outcome) := match branch with
+    | .failed .missing ownedRev => (releaseKeys ownedRev, miss)
+    | .failed .raised ownedRev => (releaseKeys ownedRev, err "RuntimeError" true)
+    | .failed .duplicate ownedRev => (releaseKeys ownedRev, err "ValueError" false)
+    | .materialized owned =>
+      let (events, ok) := compareKeys (if mode == "reject" then some "b" else none) owned
+      (events, if ok then Lean.toJson "matched" else miss)
+  return Lean.Json.arr #[Lean.toJson (["length", "bind"] ++ gets ++ tail), outcome]
 
 private def mappingProbe (r : Lean.Json) : Except String Lean.Json := do
   let receiver ← r.getObjValAs? String "receiver"
@@ -44,21 +104,25 @@ private def mappingProbe (r : Lean.Json) : Except String Lean.Json := do
   let length := if receiver == "mapping" then ["length"] else []
   if small then return reply length miss
   let synth := receiver == "mapping" || receiver == "dict-subclass"
-  let getter (key : String) : Option Int :=
-    if key == "a" then some (if receiver == "dict-subclass" then 7 else 1)
-    else if key == "b" then some 2 else none
-  let (getEvents, branch) := fetchKeys first second getter
+  let getter (key : String) : KeyLookup Int :=
+    if key == "a" then .got (if receiver == "dict-subclass" then 7 else 1)
+    else if key == "b" then .got 2 else .missing
+  let (getEvents, branch) := fetchKeys getter [] [first, second]
   let events := length ++ ["key:first", "key:second"] ++
     (if synth then ["acquire:get"] ++ getEvents else [])
-  return reply events (match branch with
-    | .missing => miss
-    | .duplicate => Lean.toJson ["error", "ValueError"]
-    | .materialized a b =>
-      if literal && a != 99 then miss
+  match branch with
+  | .failed .missing _ => return reply events miss
+  | .failed .duplicate _ => return reply events (Lean.toJson ["error", "ValueError"])
+  | .materialized [(_, a), (_, b)] =>
+    return reply events (if literal && a != 99 then miss
       else Lean.Json.arr #[Lean.toJson "match", Lean.toJson a, Lean.toJson b])
+  | _ => throw "invalid two-key model state"
 
 def mappingMatchOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
-  inputs.mapM mappingProbe
+  inputs.mapM fun row => do
+    match row.getObjVal? "custody" with
+    | .ok _ => mappingCustodyProbe row
+    | .error _ => mappingProbe row
 
 /-! Marked pattern collections have a single inherited flag, independent of
 the possibly overlapping virtual ABC relationships. A bounded chain suffices

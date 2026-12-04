@@ -1284,6 +1284,18 @@ checker = "formal/tests/check_python_mapping_match.py"
 next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; dotted-key order, mapping admission, duplicate keys and custom getter effects need an independent product fixture."
 
 [[fixtures]]
+path = "tests/differential/basic/match_mapping_value_custody.py"
+sha256 = "dbf08c485ecaf49fcef51cd02ae18424c382e6d9f25becdb13ef7ec7f3d76e94"
+
+[[fixtures.observations]]
+id = "pattern.mapping-acquired-value-custody"
+reference_operation = "pattern.mapping_keys"
+description = "A late missing key, error or duplicate releases partial acquisitions in reverse without comparing; successful acquisition releases compared positions and an unvisited suffix in forward order."
+model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
+checker = "formal/tests/check_python_mapping_match.py"
+next = "Run real native and Wasm after mapping protocol dispatch and shared key acquisitions are implemented. Four CPython reference versions only; no Molt guest custody evidence."
+
+[[fixtures]]
 path = "tests/differential/basic/match_class_positional_kw_order.py"
 sha256 = "0808e6132ec4a08e0c38d17e948234216c448a0aaaccf7e607e929adfc8d3605"
 

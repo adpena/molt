@@ -1375,6 +1375,18 @@ dict overrides, not arbitrary equality, mapping registration changes, or
 rest copying. Callback order here is an observation of the pinned CPython
 source, not an extra promise added to the PEP.
 
+The [value custody fixture](../tests/differential/basic/match_mapping_value_custody.py)
+extends this same operation to three and four distinct acquired values.
+A missing or throwing later getter, or a duplicate resolved key, releases
+earlier values in reverse acquisition order before any comparison. A getter
+exception retains identity. After successful acquisition comparisons release
+each encountered value in order. A failed comparison releases the unused
+suffix in forward order without comparing it. The model uses exact string key
+identities and fresh values that have no other owner. It does not model
+arbitrary hash/equality reentry, traceback-owned values, or guest finalizers.
+[CPython's key helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L440-L518)
+is the source boundary for partial-result ownership and referral to subpatterns.
+
 The [Molt frontend](https://github.com/adpena/molt/blob/4af9132eb904544b641d4ecc52d4375293a3b5ae/src/molt/frontend/visitors/pattern_match.py#L272-L339)
 currently admits dictionaries and emits storage-level gets interleaved
 with subpatterns. Actual frontend IR confirms this path on all four target
