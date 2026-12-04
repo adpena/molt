@@ -132,4 +132,78 @@ def outputs (rows : List Json) : Except String (List Json) :=
     pure (Json.mkObj [("events", toJson ((admission epoch p).map renderEvent)),
       ("result", result)])
 
+/- One holder and one waiter, already initializing child with an ordinary ready
+   parent; no circular dependency, third contender or observer registry mutation.
+   An acquire-entry observes a registry state, not a wait duration or lock proof. -/
+inductive BusyApi where
+  | importlib | builtin
+  deriving DecidableEq, Repr
+
+inductive BusyEpoch where
+  | py312 | py313and314 | py315
+  deriving DecidableEq, Repr
+
+inductive BusyOutcome where
+  | returnedOriginal | returnedOrphan | reloaded
+  deriving DecidableEq, Repr
+
+inductive AcquireView where
+  | initializing | ready | absent
+  deriving DecidableEq, Repr
+
+def busyOutcome (epoch : BusyEpoch) (api : BusyApi) (failed : Bool) : BusyOutcome :=
+  if failed then
+    if epoch = .py312 ∧ api = .builtin then .returnedOrphan else .reloaded
+  else .returnedOriginal
+
+def busyAcquireViews (epoch : BusyEpoch) (api : BusyApi) (failed : Bool) :
+    List AcquireView :=
+  .initializing :: match epoch, api, failed with
+  | .py312, .importlib, false | .py313and314, .importlib, false => [.ready]
+  | .py313and314, .builtin, true | .py315, _, true => [.absent]
+  | _, _, _ => []
+
+def busyRegistered : BusyOutcome → Bool
+  | .returnedOrphan => false
+  | _ => true
+
+theorem busy_orphan_iff (epoch : BusyEpoch) (api : BusyApi) (failed : Bool) :
+    busyOutcome epoch api failed = .returnedOrphan ↔
+      epoch = .py312 ∧ api = .builtin ∧ failed = true := by
+  cases epoch <;> cases api <;> cases failed <;> decide
+
+theorem busy_retry_on_modern_failure (api : BusyApi) :
+    busyOutcome .py315 api true = .reloaded ∧
+      busyAcquireViews .py315 api true = [.initializing, .absent] := by
+  cases api <;> decide
+
+def renderAcquireView : AcquireView → String
+  | .initializing => "initializing"
+  | .ready => "ready"
+  | .absent => "absent"
+
+def renderBusyOutcome : BusyOutcome → String
+  | .returnedOriginal => "original"
+  | .returnedOrphan => "orphan"
+  | .reloaded => "reloaded"
+
+def busyOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let minor ← row.getObjValAs? Nat "minor"
+    let name ← row.getObjValAs? String "api"
+    let failed ← row.getObjValAs? Bool "holder_fails"
+    let epoch ← match minor with
+      | 12 => pure BusyEpoch.py312
+      | 13 | 14 => pure BusyEpoch.py313and314
+      | 15 => pure BusyEpoch.py315
+      | _ => throw "unsupported busy child version"
+    let api ← match name with
+      | "importlib" => pure BusyApi.importlib
+      | "builtin" => pure BusyApi.builtin
+      | _ => throw "unsupported busy child API"
+    let result := busyOutcome epoch api failed
+    pure (Json.mkObj [("outcome", toJson (renderBusyOutcome result)),
+      ("registered", toJson (busyRegistered result)),
+      ("acquires", toJson ((busyAcquireViews epoch api failed).map renderAcquireView))])
+
 end MoltImportAdmission

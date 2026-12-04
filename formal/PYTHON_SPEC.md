@@ -2559,6 +2559,20 @@ are harness controls, not Lean output. The underlying fallback is in
 [CPython 3.15.2](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py#L1209-L1222).
 No concurrency, general registry effects or compiled Molt parity is implied.
 
+`import.busy_child` uses the same import admission specification for one
+holder and one waiter on an already-initializing dotted child. When the
+holder fails, CPython 3.12's builtin import can return the original rolled
+back object in this scheduled case; its importlib call and both APIs on
+3.13–3.15 retry and publish a replacement. Success retains the original child.
+The checker observes the registry at actual acquire-function entry using
+two entry observation hooks in isolated GIL-enabled CPython processes, not wait
+duration, lock ownership, or
+deadlock behavior. The retry loader succeeds; a second failure, cancellation,
+other contenders and compiled Molt are not covered. The version distinction
+is visible in the builtin admission path in CPython
+[3.12.16](https://github.com/python/cpython/blob/v3.12.16/Python/import.c#L2864-L2880)
+and [3.13.18](https://github.com/python/cpython/blob/v3.13.18/Python/import.c#L3809-L3844).
+
 `import.registry_get` extends that same boundary to a public mapping's
 `get` callback. In these probes an initialized module returned by the
 callback is still accepted in 3.12 when that callback replaces or deletes
