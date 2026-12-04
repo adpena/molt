@@ -2583,6 +2583,19 @@ distinguishes the warm builtin control that bypasses the public mapping.
 This is not a model of initialization, multithreaded races, or arbitrary
 Python mappings, and does not advertise new Molt support.
 
+### Result identity for neutral set operations
+
+`set.result_custody` distinguishes equality of contents from identity of the
+returned object. In the tested cases only construction from an exact
+`frozenset` and its `copy()` may return that same object. Neutral union,
+intersection and difference return an object distinct from the receiver, even
+for immutable storage and when the result has the same elements. A subclass is not
+an exact object, and the tested set-storage paths bypass its iterator while
+a generic iterable still calls its own iterator. The check covers exact
+set/frozenset and their two controlled subclasses, empty storage and two
+small integer keys. It does not qualify arbitrary callbacks, operands,
+compiled guest parity or any optimization that elides allocation.
+
 ### Reinitializing an existing list
 
 `list.reinitialize` distinguishes argument admission from destructive
