@@ -769,7 +769,7 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
     ),
     AllowedRawSubprocessUse(
         "src/molt/cli/syntax_facts.py",
-        "_StdioHost.__init__",
+        "_CompilerHost.__init__",
         "Popen",
         "interactive molt-backend --stdio child with explicit process custody: "
         "the operation owns its pipes, its stderr goes to a temporary file, and "
@@ -777,7 +777,7 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
     ),
     AllowedRawSubprocessUse(
         "src/molt/cli/syntax_facts.py",
-        "_StdioHost.close",
+        "_CompilerHost.close",
         "process.kill",
         "stops only this operation's own --stdio child, after its stdin closed "
         "and a bounded wait expired",
