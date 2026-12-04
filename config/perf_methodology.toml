@@ -852,6 +852,10 @@ path = "src/molt/cli/backend_compile.py"
 reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
 
 [[mechanics]]
+path = "src/molt/cli/backend_execution.py"
+reason = "verifies and reads the existing compiler daemon connection; the admitted compiler owns source facts and the benchmark owns its workload, sampling and verdicts"
+
+[[mechanics]]
 path = "src/molt/cli/build_inputs.py"
 reason = "builds, admits or launches the Rust syntax-facts binary; the raw namespace summary it returns is pinned by molt-discovery's oracle tests (HF-938 Q1), so this transport cannot move a number"
 

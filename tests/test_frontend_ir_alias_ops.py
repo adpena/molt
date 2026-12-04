@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+from tests.compiled_declaration_support import compiled_declaration
 from tests.namespace_summary_test_support import rust_own_namespace_writes
 
 from molt.compiler_analysis.python_imports import ModuleSourceRole
@@ -368,34 +369,24 @@ def test_dead_static_module_branch_preserves_names_without_executing_import() ->
         module_name="dead_module_metadata_probe",
         target_python=sys.version_info[:2],
     )
-    constants = {op.result.name: op.args[0] for op in ops if op.kind == "CONST_STR"}
     producers = {op.result.name: op for op in ops}
-    code = next(
-        op
-        for op in ops
-        if op.kind == "CODE_NEW" and constants.get(op.args[1].name) == "<module>"
-    )
-    names_tuple = producers[code.args[5].name]
-    assert names_tuple.kind == "TUPLE_NEW"
-    names = tuple(constants[arg.name] for arg in names_tuple.args)
+    (code,) = [op for op in ops if op.kind == "NAMESPACE_CODE_COMPILED"]
+    packed = producers[code.args[0].name]
+    assert packed.kind == "CONST_BYTES"
+    declaration = compiled_declaration(packed.args[0])
+    assert declaration.module_scope and declaration.name == "<module>"
     # co_names follows compiler visitation, before dead-code removal. Use an
     # independent CPython oracle rather than the frontend's own collector.
     reference = compile(source, "<dead-module-metadata>", "exec", dont_inherit=True)
-    assert names == reference.co_names
-    assert "Callable" in names
-    assert "molt_msgpack_parse_scalar_obj" not in constants.values()
-    assert "live" in constants.values()
-    for dead_name in ("typing", "Callable"):
-        values = {value for value, name in constants.items() if name == dead_name}
-        assert values
-        consumers = [
-            op
-            for op in ops
-            if any(isinstance(arg, MoltValue) and arg.name in values for arg in op.args)
-        ]
-        assert consumers == [names_tuple], (
-            "dead imports may occur only in code metadata"
-        )
+    assert declaration.code_names == reference.co_names
+    assert "Callable" in declaration.code_names
+    assert any(op.kind == "CONST_STR" and op.args == ["live"] for op in ops)
+    executable_names = {
+        argument for op in ops for argument in op.args if isinstance(argument, str)
+    }
+    assert executable_names.isdisjoint(
+        {"typing", "Callable", "molt_msgpack_parse_scalar_obj"}
+    ), "dead imports may occur only in code metadata"
 
 
 def test_raw_dict_increment_uses_runtime_admission_for_bound_operands() -> None:

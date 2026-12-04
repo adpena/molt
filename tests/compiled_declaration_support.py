@@ -13,6 +13,7 @@ class Declaration:
     positional_count: int
     posonly_count: int
     varnames: tuple[str, ...]
+    code_names: tuple[str, ...]
     freevars: tuple[str, ...]
     cellvars: tuple[str, ...]
     filename: str
@@ -49,7 +50,7 @@ def compiled_declaration(value: bytes) -> Declaration:
         return tuple(items)
 
     name, qualname, filename, _ = (text() for _ in range(4))
-    varnames, _, freevars, cellvars = (names() for _ in range(4))
+    varnames, code_names, freevars, cellvars = (names() for _ in range(4))
     assert offset == len(value)
     assert name is not None and qualname is not None and filename is not None
     return Declaration(
@@ -60,6 +61,7 @@ def compiled_declaration(value: bytes) -> Declaration:
         positional_count,
         posonly_count,
         varnames,
+        code_names,
         freevars,
         cellvars,
         filename,
