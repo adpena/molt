@@ -16,7 +16,7 @@ pub fn visit_function_reference_targets(
     table: &FunctionTable,
     mut visit: impl FnMut(&str),
 ) {
-    super::app_callable_manifest::visit_gpu_descriptor_body_symbols(function, &mut visit);
+    super::visit_gpu_descriptor_body_symbols(function, &mut visit);
     for op in &function.ops {
         if let Some(callee) = op.callee {
             visit(table.symbol(callee));
@@ -77,7 +77,7 @@ pub fn reachable_functions(
         for target in function.ops.iter().filter_map(|op| op.callee) {
             visit(target);
         }
-        super::app_callable_manifest::visit_gpu_descriptor_body_symbols(function, |symbol| {
+        super::visit_gpu_descriptor_body_symbols(function, |symbol| {
             let by_symbol = symbols
                 .get_or_insert_with(|| molt_ir::function_table::function_ids_by_symbol(functions));
             if let Some(&id) = by_symbol.get(symbol) {
@@ -94,23 +94,35 @@ pub fn reachable_with_callees(
     extra_roots: &BTreeSet<String>,
     callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
+    reachable_with_symbols(
+        functions.iter().map(|function| function.name.as_str()),
+        extra_roots,
+        callees,
+    )
+}
+
+pub fn reachable_with_symbols<'a>(
+    symbols: impl ExactSizeIterator<Item = &'a str>,
+    extra_roots: &BTreeSet<String>,
+    callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
+) -> FunctionSet {
     if backend_env::var(BackendEnv::MOLT_DISABLE_DEAD_FUNC_ELIM).is_ok() {
-        let mut reachable = FunctionSet::with_capacity(functions.len());
-        for index in 0..functions.len() {
+        let mut reachable = FunctionSet::with_capacity(symbols.len());
+        for index in 0..symbols.len() {
             reachable.insert(FunctionId::from_index(index));
         }
         return reachable;
     }
-    reachable_from_roots(functions, extra_roots, callees)
+    reachable_from_symbols(symbols, extra_roots, callees)
 }
 
-pub(super) fn reachable_from_roots(
-    functions: &[crate::FunctionIR],
+pub(super) fn reachable_from_symbols<'a>(
+    symbols: impl ExactSizeIterator<Item = &'a str>,
     extra_roots: &BTreeSet<String>,
     mut callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
-    let mut reachable = FunctionSet::with_capacity(functions.len());
-    if functions.is_empty() {
+    let mut reachable = FunctionSet::with_capacity(symbols.len());
+    if symbols.len() == 0 {
         return reachable;
     }
     // Roots: (1) the first function (entry), (2) protected runtime entry
@@ -126,8 +138,8 @@ pub(super) fn reachable_from_roots(
     // call them, so the BFS discovers them. molt_isolate_* functions are kept
     // whole: the runtime calls them as extern "C" symbols for dynamic imports
     // and isolate startup, which no IR edge shows.
-    for (index, function) in functions.iter().enumerate() {
-        if is_protected_runtime_entrypoint(&function.name) || extra_roots.contains(&function.name) {
+    for (index, symbol) in symbols.enumerate() {
+        if is_protected_runtime_entrypoint(symbol) || extra_roots.contains(symbol) {
             seed(FunctionId::from_index(index), &mut reachable, &mut queue);
         }
     }

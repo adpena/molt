@@ -325,9 +325,10 @@ fn kept_wire_bytes_are_the_shipped_bytes_and_decode_to_the_admitted_body() {
         let position = digests.iter().position(|d| d == digest).unwrap();
         // Independent oracle: the producer's own named-field encoding.
         let shipped = rmp_serde::to_vec_named(&source.ir.functions[position]).unwrap();
-        assert_eq!(
-            wire.retained_bytes(),
-            shipped.len() + 2 * std::mem::size_of::<usize>()
+        assert_eq!(wire.bytes.as_ref(), shipped.as_slice());
+        assert!(
+            wire.retained_bytes() > shipped.len() + 2 * std::mem::size_of::<usize>(),
+            "retention charges both the exact wire and its admitted symbolic facts"
         );
         assert_eq!(
             contracts(&[wire.decode().unwrap()]),

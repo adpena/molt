@@ -17,12 +17,14 @@ use hashlink::LinkedHashMap;
 pub struct ResidentCache<K, V> {
     entries: LinkedHashMap<K, Entry<V>, RandomState>,
     bytes: usize,
+    leased_bytes: usize,
     max_bytes: Option<usize>,
 }
 
 struct Entry<V> {
     value: V,
     bytes: usize,
+    leases: usize,
 }
 
 impl<K: Eq + Hash, V> ResidentCache<K, V> {
@@ -30,6 +32,7 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
         Self {
             entries: LinkedHashMap::with_hasher(RandomState::new()),
             bytes: 0,
+            leased_bytes: 0,
             max_bytes,
         }
     }
@@ -73,10 +76,38 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
         self.entries.to_back(key).map(|entry| &entry.value)
     }
 
+    /// Keep this charge resident until the owner releases its lease. Multiple
+    /// leases share one charge. The caller releases each successful lease.
+    pub fn lease(&mut self, key: &K) -> Option<&V> {
+        let entry = self.entries.to_back(key)?;
+        if entry.leases == 0 {
+            self.leased_bytes += entry.bytes;
+        }
+        entry.leases = entry
+            .leases
+            .checked_add(1)
+            .expect("resident lease overflow");
+        Some(&entry.value)
+    }
+
+    pub fn release_lease(&mut self, key: &K) {
+        let entry = self
+            .entries
+            .get_mut(key)
+            .expect("leased entry remains resident");
+        entry.leases = entry.leases.checked_sub(1).expect("live resident lease");
+        if entry.leases == 0 {
+            self.leased_bytes -= entry.bytes;
+        }
+    }
+
     pub fn remove<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
     {
+        if self.leased_bytes != 0 && self.entries.get(key).is_some_and(|entry| entry.leases != 0) {
+            return None;
+        }
         let entry = self.entries.remove(key)?;
         self.bytes -= entry.bytes;
         self.reclaim_sparse_storage();
@@ -100,6 +131,9 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
             .filter(|bytes| *bytes >= Self::inline_charge())
             .expect("released bytes belong to the retained allocation");
         self.bytes -= released;
+        if entry.leases != 0 {
+            self.leased_bytes -= released;
+        }
         Some(())
     }
 
@@ -114,7 +148,13 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
     fn entry_charge(&self, allocation_bytes: usize) -> Option<usize> {
         allocation_bytes
             .checked_add(Self::inline_charge())
-            .filter(|bytes| self.max_bytes.is_none_or(|max| *bytes <= max))
+            .filter(|bytes| {
+                *bytes
+                    <= self
+                        .max_bytes
+                        .unwrap_or(usize::MAX)
+                        .saturating_sub(self.leased_bytes)
+            })
     }
 
     /// Replace and promote, or reject an oversized entry without displacing
@@ -132,6 +172,14 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
         allocation_bytes: usize,
         mut retire: impl FnMut(V),
     ) {
+        if self.leased_bytes != 0
+            && self
+                .entries
+                .get(&key)
+                .is_some_and(|entry| entry.leases != 0)
+        {
+            return;
+        }
         if let Some(old) = self.entries.remove(&key) {
             self.bytes -= old.bytes;
             retire(old.value);
@@ -143,13 +191,39 @@ impl<K: Eq + Hash, V> ResidentCache<K, V> {
         // Subtraction avoids overflow, including an explicitly unbounded cache.
         let max = self.max_bytes.unwrap_or(usize::MAX);
         while self.bytes > max - bytes {
-            let (_, oldest) = self.entries.pop_front().expect("charged resident entry");
+            let oldest = self.pop_oldest_unleased();
             self.bytes -= oldest.bytes;
             retire(oldest.value);
         }
         self.bytes += bytes;
-        self.entries.insert(key, Entry { value, bytes });
+        self.entries.insert(
+            key,
+            Entry {
+                value,
+                bytes,
+                leases: 0,
+            },
+        );
         self.reclaim_sparse_storage();
+    }
+
+    fn pop_oldest_unleased(&mut self) -> Entry<V> {
+        if self.leased_bytes == 0 {
+            return self.entries.pop_front().expect("charged resident entry").1;
+        }
+        let mut cursor = self.entries.cursor_front_mut();
+        while let Some((_, entry)) = cursor.current() {
+            if entry.leases == 0 {
+                return cursor
+                    .current_entry()
+                    .ok()
+                    .expect("selected resident entry")
+                    .remove_entry()
+                    .1;
+            }
+            cursor.move_next();
+        }
+        unreachable!("the admission charge fits beside leased entries");
     }
 
     fn reclaim_sparse_storage(&mut self) {

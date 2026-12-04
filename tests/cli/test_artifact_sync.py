@@ -1347,7 +1347,7 @@ def test_admission_cache_export_fences_consumed_stdlib_generation(
             ),
             ".partition.json": json.dumps(
                 {
-                    "schema": "stdlib-partition-v2-exact-linkage-abi",
+                    "schema": "stdlib-partition-v3",
                     "body_hash": hashlib.sha256(b"body").hexdigest(),
                     "function_count": 1,
                     "functions": ["molt_main"],

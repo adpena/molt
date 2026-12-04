@@ -4,9 +4,10 @@ use std::path::Path;
 use molt_backend::SimpleIR;
 
 use super::super::super::io_limits::ensure_output_parent_dir;
+use super::super::partition::prune_and_partition_recording;
 use super::super::{
-    prune_and_partition_native_stdlib, shared_stdlib_partition_manifest,
-    shared_stdlib_split_function_names, validate_shared_stdlib_partition,
+    shared_stdlib_partition_manifest, shared_stdlib_split_function_names,
+    validate_shared_stdlib_partition,
 };
 use super::request::NativeStdlibCachePrepare;
 
@@ -17,6 +18,7 @@ pub(crate) struct PreparedStdlibPartition {
     pub(crate) current_partition_manifest: String,
     pub(crate) module_context: molt_backend::NativeBackendModuleContext,
     pub(crate) app_callable_manifest: molt_backend::passes::AppCallableManifest,
+    pub(crate) release_observers: molt_ir::PartitionReleaseObservers,
 }
 
 pub(crate) fn prepare_stdlib_partition(
@@ -24,13 +26,17 @@ pub(crate) fn prepare_stdlib_partition(
     request: &NativeStdlibCachePrepare<'_>,
     module_registry_roots: &std::collections::BTreeSet<String>,
     stdlib_path: &Path,
+    split_names: Option<
+        &mut std::collections::BTreeMap<String, molt_backend::passes::SourceSplitNames>,
+    >,
 ) -> io::Result<PreparedStdlibPartition> {
-    let partition = prune_and_partition_native_stdlib(
+    let partition = prune_and_partition_recording(
         ir,
         request.entry_module,
         request.explicit_stdlib_modules,
         module_registry_roots,
         molt_backend::tir::cache::CompilationCache::open_backend_namespace().as_mut(),
+        split_names,
     );
     ensure_output_parent_dir(stdlib_path.to_str().unwrap_or(""))?;
 
@@ -38,6 +44,7 @@ pub(crate) fn prepare_stdlib_partition(
         &partition.stdlib_funcs,
         partition.stdlib_contracts.as_deref(),
         &partition.module_context,
+        ir.profile.as_ref(),
     )
     .map_err(|err| {
         io::Error::new(
@@ -56,6 +63,9 @@ pub(crate) fn prepare_stdlib_partition(
         ));
     }
 
+    let release_observers = molt_backend::tir::passes::release_observability::partition_observers(
+        &partition.stdlib_funcs,
+    );
     Ok(PreparedStdlibPartition {
         user_remaining: partition.user_remaining,
         user_facts: partition.user_facts,
@@ -63,5 +73,6 @@ pub(crate) fn prepare_stdlib_partition(
         current_partition_manifest,
         module_context: partition.module_context,
         app_callable_manifest: partition.app_callable_manifest,
+        release_observers,
     })
 }

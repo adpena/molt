@@ -249,17 +249,20 @@ fn shared_stdlib_partition_manifest_tracks_names_and_bodies() {
         molt_backend::SimpleBackend::prepare_module_context(&mut changed_functions);
     let context_changed_context =
         molt_backend::SimpleBackend::prepare_module_context(&mut context_changed_functions);
-    let ordered = shared_stdlib_partition_manifest(&ordered_functions, None, &ordered_context)
-        .expect("partition manifest");
-    let reordered =
-        shared_stdlib_partition_manifest(&reordered_functions, None, &reordered_context)
+    let ordered =
+        shared_stdlib_partition_manifest(&ordered_functions, None, &ordered_context, None)
             .expect("partition manifest");
-    let body_changed = shared_stdlib_partition_manifest(&changed_functions, None, &changed_context)
-        .expect("partition manifest");
+    let reordered =
+        shared_stdlib_partition_manifest(&reordered_functions, None, &reordered_context, None)
+            .expect("partition manifest");
+    let body_changed =
+        shared_stdlib_partition_manifest(&changed_functions, None, &changed_context, None)
+            .expect("partition manifest");
     let execution_context_changed = shared_stdlib_partition_manifest(
         &context_changed_functions,
         None,
         &context_changed_context,
+        None,
     )
     .expect("execution-context-mutated partition manifest");
     let mut altered_context_json =
@@ -269,7 +272,7 @@ fn shared_stdlib_partition_manifest_tracks_names_and_bodies() {
     let altered_context: molt_backend::NativeBackendModuleContext =
         serde_json::from_value(altered_context_json).expect("deserialize altered linkage context");
     let linkage_changed =
-        shared_stdlib_partition_manifest(&ordered_functions, None, &altered_context)
+        shared_stdlib_partition_manifest(&ordered_functions, None, &altered_context, None)
             .expect("linkage-mutated partition manifest");
 
     assert_eq!(ordered, reordered);
@@ -284,7 +287,7 @@ fn shared_stdlib_partition_manifest_tracks_names_and_bodies() {
     );
     assert!(ordered.contains("\"molt_init_sys\""));
     assert!(ordered.contains("\"sys__version\""));
-    assert!(ordered.contains("\"schema\":\"stdlib-partition-v2-exact-linkage-abi\""));
+    assert!(ordered.contains("\"schema\":\"stdlib-partition-v3\""));
 }
 
 #[test]
@@ -736,11 +739,16 @@ fn prune_and_partition_native_stdlib_keeps_only_reachable_stdlib() {
         &partition.stdlib_funcs,
         Some(retained),
         &partition.module_context,
+        None,
     )
     .expect("retained contracts");
-    let rehashed =
-        shared_stdlib_partition_manifest(&partition.stdlib_funcs, None, &partition.module_context)
-            .expect("canonical contracts of the remapped stdlib");
+    let rehashed = shared_stdlib_partition_manifest(
+        &partition.stdlib_funcs,
+        None,
+        &partition.module_context,
+        None,
+    )
+    .expect("canonical contracts of the remapped stdlib");
     assert_eq!(projected, rehashed);
     let app_table = molt_ir::FunctionTable::of(&partition.user_remaining);
     let retained_app = partition
@@ -773,6 +781,7 @@ fn prune_and_partition_native_stdlib_keeps_only_reachable_stdlib() {
             &uncached.stdlib_funcs,
             uncached.stdlib_contracts.as_deref(),
             &uncached.module_context,
+            None,
         )
         .unwrap(),
         projected,

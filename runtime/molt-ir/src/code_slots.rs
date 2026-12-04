@@ -16,6 +16,50 @@ use crate::ir_schema::{FunctionOpShapeDiagnostic, OpShapeDiagnostic, OpShapeViol
 #[serde(transparent)]
 pub struct CodeSlotBindings(BTreeMap<String, u64>);
 
+/// The program-owned slots used by one operation. The declaration and count
+/// checks can be composed without reopening the body that produced them.
+#[derive(Clone, Debug)]
+pub(crate) struct CodeSlotUse {
+    index: usize,
+    kind: crate::OpKind,
+    class: Option<String>,
+    code: Option<Option<String>>,
+    count: Option<Option<i64>>,
+}
+
+impl CodeSlotUse {
+    pub(crate) fn of(index: usize, op: &crate::OpIR) -> Option<Self> {
+        let class = op.cold().class_definition.as_ref();
+        let code = matches!(
+            op.kind,
+            crate::OpKind::CodeSlotSet
+                | crate::OpKind::NamespaceCodeCompiled
+                | crate::OpKind::FunctionInitCompiled
+                | crate::OpKind::TraceEnterSlot
+        );
+        let count = op.kind == crate::OpKind::CodeSlotsInit;
+        if class.is_none() && !code && !count {
+            return None;
+        }
+        Some(Self {
+            index,
+            kind: op.kind,
+            class: class.cloned(),
+            code: code.then(|| op.s_value.clone()),
+            count: count.then_some(op.value),
+        })
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.class.as_ref().map_or(0, String::capacity)
+            + self
+                .code
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map_or(0, String::capacity)
+    }
+}
+
 impl TryFrom<BTreeMap<String, u64>> for CodeSlotBindings {
     type Error = String;
 
@@ -89,50 +133,53 @@ impl CodeSlotBindings {
     ) -> Result<(), FunctionOpShapeDiagnostic> {
         for function in functions {
             for (op_index, op) in function.ops.iter().enumerate() {
-                let unbound_class_definition = op
-                    .cold()
-                    .class_definition
-                    .as_deref()
-                    .is_some_and(|symbol| !self.0.contains_key(symbol));
-                let violation = match op.kind {
-                    _ if unbound_class_definition => Some(OpShapeViolation::UnboundClassDefinition),
-                    crate::OpKind::CodeSlotSet
-                    | crate::OpKind::NamespaceCodeCompiled
-                    | crate::OpKind::FunctionInitCompiled
-                    | crate::OpKind::TraceEnterSlot
-                        if op
-                            .s_value
-                            .as_deref()
-                            .is_none_or(|symbol| !self.0.contains_key(symbol)) =>
-                    {
-                        Some(OpShapeViolation::UnboundCodeSlot)
-                    }
-                    crate::OpKind::CodeSlotsInit if op.value != i64::try_from(self.len()).ok() => {
-                        Some(OpShapeViolation::CodeSlotCount {
-                            expected: self.len(),
-                            actual: op.value,
-                        })
-                    }
-                    _ => None,
-                };
-                if let Some(violation) = violation {
-                    return Err(FunctionOpShapeDiagnostic {
-                        function: function.name.clone(),
-                        op_index,
-                        shape: OpShapeDiagnostic {
-                            family: if violation == OpShapeViolation::UnboundClassDefinition {
-                                "class_layout"
-                            } else {
-                                "code_metadata"
-                            },
-                            kind: op.kind.to_string(),
-                            violation,
-                        },
-                    });
+                if let Some(requirement) = CodeSlotUse::of(op_index, op) {
+                    self.validate_use(&function.name, &requirement)?;
                 }
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn validate_use(
+        &self,
+        function: &str,
+        requirement: &CodeSlotUse,
+    ) -> Result<(), FunctionOpShapeDiagnostic> {
+        let violation = if requirement
+            .class
+            .as_deref()
+            .is_some_and(|symbol| !self.0.contains_key(symbol))
+        {
+            OpShapeViolation::UnboundClassDefinition
+        } else if requirement.code.as_ref().is_some_and(|code| {
+            code.as_deref()
+                .is_none_or(|symbol| !self.0.contains_key(symbol))
+        }) {
+            OpShapeViolation::UnboundCodeSlot
+        } else if let Some(actual) = requirement.count
+            && actual != i64::try_from(self.len()).ok()
+        {
+            OpShapeViolation::CodeSlotCount {
+                expected: self.len(),
+                actual,
+            }
+        } else {
+            return Ok(());
+        };
+        Err(FunctionOpShapeDiagnostic {
+            function: function.to_owned(),
+            op_index: requirement.index,
+            shape: OpShapeDiagnostic {
+                family: if violation == OpShapeViolation::UnboundClassDefinition {
+                    "class_layout"
+                } else {
+                    "code_metadata"
+                },
+                kind: requirement.kind.to_string(),
+                violation,
+            },
+        })
     }
 }
 

@@ -1,6 +1,7 @@
 use molt_backend::module_registry::ApplicationRegistryPacker;
-use molt_backend::tir::pipeline_cache::request_parallel_map;
-use molt_ir::addressed_program::{AddressedProgram, ProgramAssemblyError};
+use molt_ir::addressed_program::{
+    AddressedProgram, FunctionDigest, ProgramAssemblyError, ResolvedProgram,
+};
 
 use super::super::DaemonIrSource;
 use super::super::cache::DaemonCache;
@@ -10,19 +11,20 @@ use crate::backend_process::owner_scans::OwnerSession;
 
 /// Only a complete, validated assembly can carry a codegen input observation.
 pub(super) enum DaemonJobDocument {
-    Ready(Box<molt_backend::BackendIrDocument>, AddressedInputIdentity),
+    Ready(Box<ResolvedProgram>, AddressedInputIdentity),
     MissingFunctions(Vec<usize>),
 }
 
 /// Capture the exact lease bytes, admit its shipped bodies, and fill missing
 /// positions from the one resident store. Shipped bytes enter the store before
 /// assembly (resident handles are pinned first, so admission cannot evict
-/// them); resident bodies decode on the request's compiler pool, outside the
-/// store lock. The result is the document a complete lease gives.
+/// them). Current validation and links read the same facts a complete lease
+/// supplies. Resident bodies are opened only when a later stage needs them.
 pub(super) fn read_daemon_job_document(
     source: &DaemonIrSource,
     cache: &DaemonCache,
     owners: Option<&mut OwnerSession>,
+    before_body_admission: impl FnOnce(&[FunctionDigest]),
 ) -> Result<DaemonJobDocument, String> {
     let DaemonIrSource::Lease(path) = source else {
         return Err("missing ir for cache miss".to_string());
@@ -36,6 +38,7 @@ pub(super) fn read_daemon_job_document(
     >(&mut captured, true)
     .map_err(|error| lease_error(format!("invalid msgpack IR: {error}")))?;
     let lease = captured.identity();
+    before_body_admission(program.digests());
     let (pinned, held) = match cache.admit_program(&program, |digest| {
         owners
             .as_ref()
@@ -49,14 +52,6 @@ pub(super) fn read_daemon_job_document(
         .iter()
         .map(|digest| digest.to_string())
         .collect();
-    let decoded = if pinned.is_empty() {
-        Vec::new()
-    } else {
-        request_parallel_map(pinned, |wire| wire.decode())
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(lease_error)?
-    };
     // A missing input leaves the connection's typed bodies available for the
     // next request. Move them only after every wire body has been admitted.
     if let Some(owners) = owners {
@@ -65,8 +60,8 @@ pub(super) fn read_daemon_job_document(
     }
     // Both admission and assembly visit the remaining unshipped positions in
     // program order.
-    let mut resident = decoded.into_iter();
-    let assembled = program.assemble(|_, _| resident.next());
+    let mut resident = pinned.into_iter();
+    let assembled = program.resolve(|_, _| resident.next());
     match assembled {
         Ok(document) => Ok(DaemonJobDocument::Ready(
             Box::new(document),
@@ -109,7 +104,7 @@ mod tests {
         file.write_all(bytes).unwrap();
         drop(file);
         let source = DaemonIrSource::Lease(path.to_str().unwrap().to_owned());
-        let result = read_daemon_job_document(&source, cache, owners);
+        let result = read_daemon_job_document(&source, cache, owners, |_| {});
         std::fs::remove_file(&path).expect("remove owned input fixture");
         result
     }
@@ -133,7 +128,7 @@ mod tests {
             let DaemonJobDocument::Ready(document, identity) = result.unwrap() else {
                 panic!("empty lease must assemble without missing functions");
             };
-            assert!(document.ir.functions.is_empty());
+            assert!(document.declarations().is_empty());
             assert!(identity.function_digests.is_empty());
             assert_eq!(identity.lease.size, 37);
             assert_eq!(
@@ -242,10 +237,9 @@ mod tests {
             format!("{held}{declared}{wire_digest}")
         );
         let names: Vec<_> = document
-            .ir
-            .functions
+            .declarations()
             .iter()
-            .map(|function| function.name.as_str())
+            .map(|function| function.symbol())
             .collect();
         assert_eq!(names, ["pyinit.provider", "py.provider.read", "wire_body"]);
         assert!(!owners.holds_initializer(&held));

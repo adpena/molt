@@ -6,7 +6,7 @@ use crate::call_binding::PythonSignature;
 use crate::deterministic_hash::HashMap;
 use crate::ir::GlobalSlotRef;
 use crate::tir::cfg::CFG;
-use crate::tir::dominators::SimpleProgramPoint;
+use crate::tir::dominators::{SimpleExecutionDominance, SimpleProgramPoint};
 use crate::tir::simple_def_use::{SimpleDefinitionFacts, SimpleDefinitionSite};
 use crate::{FunctionIR, FunctionId, OpIR, OpKind};
 use std::cell::OnceCell;
@@ -34,39 +34,39 @@ fn stored_cell(op: &OpIR) -> Option<(&GlobalSlotRef, &str)> {
 }
 
 #[derive(Default)]
-enum Written {
+enum Written<'a> {
     #[default]
     Unwritten,
-    Function(FunctionId, PythonSignature),
+    Function(FunctionId, &'a PythonSignature),
     Ambiguous,
 }
 
-pub(super) fn link_reads(functions: &mut [FunctionIR]) -> usize {
-    let mut cells: HashMap<String, HashMap<u32, Written>> = HashMap::default();
-    for slot in functions
-        .iter()
-        .flat_map(|function| &function.ops)
-        .filter_map(dominated_cell)
-    {
-        if let Some(indices) = cells.get_mut(&slot.module) {
-            indices.entry(slot.index).or_default();
-        } else {
-            cells
-                .entry(slot.module.clone())
-                .or_default()
-                .entry(slot.index)
-                .or_default();
-        }
-    }
-    if cells.is_empty() {
-        return 0;
-    }
-    for function in functions.iter() {
-        // Definition availability is needed only for a cell read elsewhere
-        // in the program. Build the point graph only for an actual creator.
+#[derive(Debug)]
+pub(crate) struct FunctionCellPublications {
+    reads: Vec<(usize, GlobalSlotRef)>,
+    writes: Vec<(
+        GlobalSlotRef,
+        Option<(PublicationProvider, PythonSignature)>,
+    )>,
+}
+
+#[derive(Debug)]
+enum PublicationProvider {
+    Bound(FunctionId),
+    Symbol(String),
+}
+
+impl FunctionCellPublications {
+    pub(crate) fn of(function: &FunctionIR, dominance: Option<&SimpleExecutionDominance>) -> Self {
+        let mut facts = Self {
+            reads: Vec::new(),
+            writes: Vec::new(),
+        };
         let definitions = OnceCell::new();
         let execution = OnceCell::new();
-        let creation = |name: &str, store: usize| -> Option<(FunctionId, &PythonSignature)> {
+        let creation = |name: &str,
+                        store: usize|
+         -> Option<(PublicationProvider, PythonSignature)> {
             let definitions = definitions
                 .get_or_init(|| SimpleDefinitionFacts::compute(&function.params, &function.ops));
             let definition = definitions.unique_definition(name)?;
@@ -77,44 +77,151 @@ pub(super) fn link_reads(functions: &mut [FunctionIR]) -> usize {
             if op.kind != OpKind::FuncNew || op.cold().task_kind.is_some() {
                 return None;
             }
-            let id = op.callee?;
+            let provider = if let Some(id) = op.callee {
+                PublicationProvider::Bound(id)
+            } else {
+                PublicationProvider::Symbol(op.s_value.clone()?)
+            };
             let signature = op.cold().python_signature.as_ref()?;
-            let points =
-                execution.get_or_init(|| CFG::build(&function.ops).execution_points(&function.ops));
+            let points = dominance.unwrap_or_else(|| {
+                execution.get_or_init(|| CFG::build(&function.ops).execution_points(&function.ops))
+            });
             points
                 .definition_available(definition, SimpleProgramPoint::Before(store))
-                .then_some((id, signature))
+                .then(|| (provider, signature.clone()))
         };
         for (index, op) in function.ops.iter().enumerate() {
-            let Some((slot, value)) = stored_cell(op) else {
-                continue;
-            };
+            if let Some(slot) = dominated_cell(op) {
+                facts.reads.push((index, slot.clone()));
+            }
+            if let Some((slot, value)) = stored_cell(op) {
+                facts.writes.push((slot.clone(), creation(value, index)));
+            }
+        }
+        facts
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.reads.capacity() * size_of::<(usize, GlobalSlotRef)>()
+            + self
+                .reads
+                .iter()
+                .map(|(_, slot)| slot.module.capacity())
+                .sum::<usize>()
+            + self.writes.capacity()
+                * size_of::<(
+                    GlobalSlotRef,
+                    Option<(PublicationProvider, PythonSignature)>,
+                )>()
+            + self
+                .writes
+                .iter()
+                .map(|(slot, value)| {
+                    slot.module.capacity()
+                        + value.as_ref().map_or(0, |(provider, signature)| {
+                            let symbol = match provider {
+                                PublicationProvider::Bound(_) => 0,
+                                PublicationProvider::Symbol(symbol) => symbol.capacity(),
+                            };
+                            symbol
+                                + [
+                                    &signature.positional,
+                                    &signature.keyword_only,
+                                    &signature.keyword_only_defaults,
+                                ]
+                                .into_iter()
+                                .map(|names| {
+                                    names.capacity() * size_of::<String>()
+                                        + names.iter().map(String::capacity).sum::<usize>()
+                                })
+                                .sum::<usize>()
+                        })
+                })
+                .sum::<usize>()
+    }
+}
+
+pub(crate) struct PublishedRead<'a> {
+    pub(crate) index: usize,
+    pub(crate) callee: FunctionId,
+    pub(crate) signature: &'a PythonSignature,
+}
+
+pub(crate) fn resolve_publications<'a>(
+    facts: &[&'a FunctionCellPublications],
+    resolve: impl Fn(&str) -> Option<FunctionId>,
+) -> Vec<Vec<PublishedRead<'a>>> {
+    let mut cells: HashMap<&str, HashMap<u32, Written<'a>>> = HashMap::default();
+    for row in facts {
+        for (_, slot) in &row.reads {
+            cells
+                .entry(&slot.module)
+                .or_default()
+                .entry(slot.index)
+                .or_default();
+        }
+    }
+    for row in facts {
+        for (slot, creation) in &row.writes {
             let Some(written) = cells
-                .get_mut(&slot.module)
+                .get_mut(slot.module.as_str())
                 .and_then(|indices| indices.get_mut(&slot.index))
             else {
                 continue;
             };
             *written = match written {
-                Written::Unwritten => creation(value, index)
-                    .map_or(Written::Ambiguous, |(id, signature)| {
-                        Written::Function(id, signature.clone())
-                    }),
+                Written::Unwritten => creation
+                    .as_ref()
+                    .and_then(|(provider, signature)| {
+                        match provider {
+                            PublicationProvider::Bound(id) => Some(*id),
+                            PublicationProvider::Symbol(symbol) => resolve(symbol),
+                        }
+                        .map(|id| Written::Function(id, signature))
+                    })
+                    .unwrap_or(Written::Ambiguous),
                 _ => Written::Ambiguous,
             };
         }
     }
+    facts
+        .iter()
+        .map(|row| {
+            row.reads
+                .iter()
+                .filter_map(|(index, slot)| {
+                    let Written::Function(callee, signature) =
+                        cells.get(slot.module.as_str())?.get(&slot.index)?
+                    else {
+                        return None;
+                    };
+                    Some(PublishedRead {
+                        index: *index,
+                        callee: *callee,
+                        signature,
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+pub(super) fn link_reads(functions: &mut [FunctionIR]) -> usize {
+    let facts: Vec<_> = functions
+        .iter()
+        .map(|function| FunctionCellPublications::of(function, None))
+        .collect();
+    let by_symbol = super::function_ids_by_symbol(functions);
+    let publications = resolve_publications(&facts.iter().collect::<Vec<_>>(), |symbol| {
+        by_symbol.get(symbol).copied()
+    });
     let mut count = 0;
-    for op in functions.iter_mut().flat_map(|function| &mut function.ops) {
-        let Some(slot) = dominated_cell(op) else {
-            continue;
-        };
-        if let Some(Written::Function(id, shape)) = cells
-            .get(&slot.module)
-            .and_then(|indices| indices.get(&slot.index))
-        {
-            op.callee = Some(*id);
-            op.set_cold(|cold| cold.python_signature = Some(shape.clone()));
+    for (function, reads) in functions.iter_mut().zip(publications) {
+        for read in reads {
+            let op = &mut function.ops[read.index];
+            op.callee = Some(read.callee);
+            op.set_cold(|cold| cold.python_signature = Some(read.signature.clone()));
             count += 1;
         }
     }

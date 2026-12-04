@@ -1,12 +1,10 @@
 use std::collections::BTreeSet;
 
-use molt_ir::function_table::function_ids_by_symbol;
-use molt_ir::intrinsic_names_generated::{INTRINSIC_SYMBOLS, canonical_intrinsic_name};
-use molt_ir::tir::op_kinds_generated::{SimpleIrCallTargetRole, simpleir_call_target_role};
-use molt_ir::{BackendIrDocument, FunctionId, FunctionReferenceRole, OpKind};
+use molt_ir::addressed_program::{FunctionLinkFacts, ResolvedProgram};
+use molt_ir::deterministic_hash::HashMap;
+use molt_ir::{BackendIrDocument, FunctionId, FunctionReferenceRole, ModuleRegistryIR};
 
-use super::app_callable_manifest::visit_gpu_descriptor_body_symbols;
-use super::dead_functions::reachable_from_roots;
+use super::dead_functions::reachable_from_symbols;
 
 pub struct StdlibProjectionRoots<'a> {
     pub entry_module: &'a str,
@@ -20,83 +18,128 @@ pub struct LinkProjection {
     pub stdlib_body_positions: Vec<usize>,
 }
 
-/// Project the finalized program before backend optimization and runtime
-/// feature admission. Link policy remains a caller decision.
+struct LinkDeclaration<'a> {
+    symbol: &'a str,
+    module: Option<&'a str>,
+    is_extern: bool,
+}
+
 pub fn project_link_requirements(
     document: &BackendIrDocument,
     compiled_symbol_prefixes: &[String],
     stdlib: Option<StdlibProjectionRoots<'_>>,
 ) -> LinkProjection {
     let functions = &document.ir.functions;
-    let defined = function_ids_by_symbol(functions);
+    let facts: Vec<_> = functions
+        .iter()
+        .map(|function| {
+            FunctionLinkFacts::of(function, |id| functions[id.index()].name.as_str().into())
+        })
+        .collect();
+    project_links(
+        functions
+            .iter()
+            .map(|function| LinkDeclaration {
+                symbol: &function.name,
+                module: function.module.as_deref(),
+                is_extern: function.is_extern,
+            })
+            .collect(),
+        &document.module_registry,
+        facts.iter(),
+        compiled_symbol_prefixes,
+        stdlib,
+    )
+}
+
+pub fn project_addressed_link_requirements(
+    program: &ResolvedProgram,
+    compiled_symbol_prefixes: &[String],
+    stdlib: Option<StdlibProjectionRoots<'_>>,
+) -> LinkProjection {
+    let functions = program.declarations();
+    project_links(
+        functions
+            .iter()
+            .map(|function| LinkDeclaration {
+                symbol: function.symbol(),
+                module: function.module(),
+                is_extern: function.is_extern(),
+            })
+            .collect(),
+        &program.module_registry,
+        (0..functions.len()).map(|index| program.link_facts(FunctionId::from_index(index))),
+        compiled_symbol_prefixes,
+        stdlib,
+    )
+}
+
+/// Link policy is a caller decision. Source addresses and preparsed bodies
+/// supply the same symbolic input to this graph projection.
+fn project_links<'a>(
+    functions: Vec<LinkDeclaration<'_>>,
+    registry: &Option<ModuleRegistryIR>,
+    rows: impl Iterator<Item = &'a FunctionLinkFacts>,
+    compiled_symbol_prefixes: &[String],
+    stdlib: Option<StdlibProjectionRoots<'_>>,
+) -> LinkProjection {
+    let defined: HashMap<_, _> = functions
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.symbol, FunctionId::from_index(index)))
+        .collect();
     let mut references = Vec::with_capacity(functions.len());
     let mut missing = Vec::new();
     let mut missing_names = BTreeSet::new();
-    for function in functions {
+    for (function, row) in functions.iter().zip(rows) {
         let mut edges = Vec::new();
-        let mut intrinsic_symbols = BTreeSet::new();
-        for (position, op) in function.ops.iter().enumerate() {
-            if let Some(name) = op.cold().runtime_symbol.as_deref()
-                && INTRINSIC_SYMBOLS.binary_search(&name).is_ok()
-            {
-                intrinsic_symbols.insert(name);
-            }
-            let Some(name) = op
-                .callee
-                .map(|id| functions[id.index()].name.as_str())
-                .or(op.s_value.as_deref())
-            else {
-                continue;
-            };
-            let definition = op.callee.or_else(|| defined.get(name).copied());
+        let mut intrinsic_symbols = row.runtime_symbols.clone();
+        for site in &row.sites {
+            let name = site.symbol.as_ref();
+            let definition = site.callee.or_else(|| defined.get(name).copied());
             if matches!(
-                op.kind.function_reference_role(),
+                site.role,
                 FunctionReferenceRole::Optional | FunctionReferenceRole::Required
             ) && let Some(target) = definition
             {
                 edges.push(target);
             }
-            if op.kind == OpKind::Call
+            if site.direct_call
                 && definition.is_none()
                 && compiled_symbol_prefixes
                     .iter()
                     .any(|prefix| name.starts_with(prefix))
                 && missing_names.insert(name)
             {
-                missing.push(format!("{name} at {}[{position}]", function.name));
+                missing.push(format!("{name} at {}[{}]", function.symbol, site.position));
             }
-            let shadowable = matches!(
-                simpleir_call_target_role(op.kind),
-                Some(SimpleIrCallTargetRole::ExternalOrRuntime)
-            ) || op.kind.has_function_reference_s_value();
-            if matches!(op.kind, OpKind::ConstStr | OpKind::BuiltinFunc)
-                || (shadowable && definition.is_none_or(|id| functions[id.index()].is_extern))
+            if let Some(symbol) = site.shadowable_intrinsic
+                && definition.is_none_or(|id| functions[id.index()].is_extern)
             {
-                let canonical = canonical_intrinsic_name(name);
-                if INTRINSIC_SYMBOLS.binary_search(&canonical).is_ok() {
-                    intrinsic_symbols.insert(canonical);
-                }
+                intrinsic_symbols.insert(symbol);
             }
         }
-        visit_gpu_descriptor_body_symbols(function, |name| {
-            if let Some(&target) = defined.get(name) {
-                edges.push(target);
-            }
-        });
+        edges.extend(
+            row.gpu_body_symbols(|name| defined.contains_key(name))
+                .filter_map(|name| defined.get(name).copied()),
+        );
         references.push((edges, intrinsic_symbols));
     }
 
-    let registry_roots = document
-        .module_registry
+    let registry_roots = registry
         .as_ref()
         .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
         .unwrap_or_default();
     let closure = |roots: &BTreeSet<String>| {
-        reachable_from_roots(functions, roots, |id, visit| {
-            for &target in &references[id.index()].0 {
-                visit(target);
-            }
-        })
+        reachable_from_symbols(
+            functions.iter().map(|row| row.symbol),
+            roots,
+            |id, visit| {
+                for &target in &references[id.index()].0 {
+                    visit(target);
+                }
+            },
+        )
     };
     let runtime_symbols = closure(&registry_roots)
         .iter()
@@ -107,7 +150,7 @@ pub fn project_link_requirements(
     if let Some(stdlib) = stdlib {
         let reached = closure(stdlib.symbols);
         for (position, function) in functions.iter().enumerate() {
-            if function.module.as_ref().is_some_and(|module| {
+            if function.module.is_some_and(|module| {
                 module != "__main__"
                     && module != stdlib.entry_module
                     && stdlib.modules.contains(module)
@@ -116,7 +159,7 @@ pub fn project_link_requirements(
                 stdlib_body_positions.push(position);
             }
         }
-        stdlib_body_positions.sort_by_key(|&position| functions[position].name.as_str());
+        stdlib_body_positions.sort_by_key(|&position| functions[position].symbol);
     }
     let compiled_call_issue = (!missing.is_empty()).then(|| {
         let suffix = if missing.len() > 8 { ", ..." } else { "" };

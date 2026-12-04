@@ -41,27 +41,35 @@ impl ClassId {
 /// Requires: `functions` is one whole document as decoded.
 /// Raises: Err naming both statements on a collision.
 pub fn check_class_identities(functions: &[FunctionIR]) -> Result<(), String> {
+    check_class_symbols(
+        functions
+            .iter()
+            .flat_map(|function| function.ops.iter().filter_map(class_symbol)),
+    )
+}
+
+pub(crate) fn class_symbol(op: &crate::OpIR) -> Option<&str> {
+    op.cold().class_definition.as_deref().or_else(|| {
+        op.cold()
+            .exact_method
+            .as_ref()
+            .map(|method| method.0.as_str())
+    })
+}
+
+pub(crate) fn check_class_symbols<'a>(
+    symbols: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
     let mut seen: HashMap<ClassId, &str> = HashMap::default();
-    for function in functions {
-        for op in &function.ops {
-            let Some(symbol) = op.cold().class_definition.as_deref().or_else(|| {
-                op.cold()
-                    .exact_method
-                    .as_ref()
-                    .map(|method| method.0.as_str())
-            }) else {
-                continue;
-            };
-            let id = ClassId::of_definition(symbol);
-            match seen.insert(id, symbol) {
-                Some(other) if other != symbol => {
-                    return Err(format!(
-                        "class statements `{other}` and `{symbol}` share ClassId {:016x}",
-                        id.0
-                    ));
-                }
-                _ => {}
-            }
+    for symbol in symbols {
+        let id = ClassId::of_definition(symbol);
+        if let Some(other) = seen.insert(id, symbol)
+            && other != symbol
+        {
+            return Err(format!(
+                "class statements `{other}` and `{symbol}` share ClassId {:016x}",
+                id.0
+            ));
         }
     }
     Ok(())

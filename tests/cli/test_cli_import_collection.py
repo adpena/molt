@@ -13295,7 +13295,7 @@ def _write_shared_stdlib_test_contract(stdlib_obj: Path, cache_key: str) -> str:
     cli_backend_cache._stdlib_object_partition_manifest_sidecar_path(
         stdlib_obj
     ).write_text(
-        '{"body_hash":"test","function_count":1,"functions":["pyinit.sys"],"schema":"stdlib-partition-v2-exact-linkage-abi"}',
+        '{"body_hash":"test","function_count":1,"functions":["pyinit.sys"],"schema":"stdlib-partition-v3"}',
         encoding="utf-8",
     )
     cli_backend_cache._stdlib_object_digest_sidecar_path(stdlib_obj).write_text(
@@ -32875,7 +32875,7 @@ def test_try_cached_backend_candidates_rejects_native_hit_with_unresolved_user_m
     cli_backend_cache._stdlib_object_partition_manifest_sidecar_path(
         stdlib_object
     ).write_text(
-        '{"body_hash":"test","function_count":1,"functions":["pyinit.tkinter"],"schema":"stdlib-partition-v2-exact-linkage-abi"}\n',
+        '{"body_hash":"test","function_count":1,"functions":["pyinit.tkinter"],"schema":"stdlib-partition-v3"}\n',
         encoding="utf-8",
     )
     cli_backend_cache._stdlib_object_digest_sidecar_path(stdlib_object).write_text(
@@ -32939,7 +32939,7 @@ def test_shared_stdlib_cache_rejects_unresolved_stdlib_module_reference(
         (
             '{"body_hash":"test","function_count":1,'
             '"functions":["py.collections.UserDict_copy"],'
-            '"schema":"stdlib-partition-v2-exact-linkage-abi"}\n'
+            '"schema":"stdlib-partition-v3"}\n'
         ),
         encoding="utf-8",
     )
@@ -33010,7 +33010,7 @@ def test_backend_daemon_output_sync_rejects_synced_native_output_with_unresolved
     cli_backend_cache._stdlib_object_partition_manifest_sidecar_path(
         stdlib_object
     ).write_text(
-        '{"body_hash":"test","function_count":1,"functions":["pyinit.tkinter"],"schema":"stdlib-partition-v2-exact-linkage-abi"}\n',
+        '{"body_hash":"test","function_count":1,"functions":["pyinit.tkinter"],"schema":"stdlib-partition-v3"}\n',
         encoding="utf-8",
     )
     cli_backend_cache._stdlib_object_digest_sidecar_path(stdlib_object).write_text(

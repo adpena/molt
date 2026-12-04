@@ -340,7 +340,18 @@ impl SimpleBackend {
         NativeBackendModuleContext,
         Option<Vec<NativeSourceFunction>>,
     ) {
-        NativeBackendModuleContext::with_source_facts(functions, carrier_cache, true)
+        NativeBackendModuleContext::with_source_facts(functions, carrier_cache, true, None)
+    }
+
+    pub fn prepare_module_context_observing_splits(
+        functions: &mut Vec<FunctionIR>,
+        carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
+        names: &mut std::collections::BTreeMap<String, crate::passes::SourceSplitNames>,
+    ) -> (
+        NativeBackendModuleContext,
+        Option<Vec<NativeSourceFunction>>,
+    ) {
+        NativeBackendModuleContext::with_source_facts(functions, carrier_cache, true, Some(names))
     }
 
     pub fn set_module_context(&mut self, context: NativeBackendModuleContext) {

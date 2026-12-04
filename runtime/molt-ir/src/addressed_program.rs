@@ -12,7 +12,7 @@
 //! owned symbolic bodies, and final assembly binds the shared symbol table.
 //!
 //! Validation splits along the same line: each admitted body passes
-//! [`validate_function_transport_contract`] once, and every assembled program
+//! [`crate::ir::validate_function_transport_contract`] once, and every assembled program
 //! passes [`validate_program_transport_contract`].
 
 use crate::deterministic_hash::{HashMap, HashSet};
@@ -24,6 +24,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
 
+use crate::FunctionId;
 use crate::code_slots::CodeSlotBindings;
 use crate::content_digest::bytes_to_lower_hex;
 use crate::ir::registry_catalog::{
@@ -31,8 +32,21 @@ use crate::ir::registry_catalog::{
 };
 use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, PgoProfileIR, SimpleIR,
-    validate_function_transport_contract, validate_function_transport_execution,
-    validate_module_slots, validate_program_transport_contract,
+    validate_function_transport_execution, validate_module_slots,
+    validate_program_transport_contract,
+};
+
+mod app_callable;
+mod facts;
+mod link;
+pub use app_callable::{
+    AppCallableKind, AppCallableManifest, AppCallableRequirements, FunctionCallableFacts,
+    admit_app_callable_requirements, collect_app_callable_requirements,
+    compute_app_callable_manifest, compute_app_callable_manifest_checked,
+};
+use facts::{FunctionAdmissionFacts, FunctionBinding};
+pub use link::{
+    FunctionLinkFacts, LinkSite, builtin_callable_symbol, visit_gpu_descriptor_body_symbols,
 };
 
 /// Domain tag of a function body digest. The CLI's
@@ -161,20 +175,23 @@ const ARC_HEADER_BYTES: usize = 2 * std::mem::size_of::<usize>();
 
 /// The exact bytes of one function body that passed admission (I1): they
 /// hash to the digest that names them, decode, and pass
-/// [`validate_function_transport_contract`]. Only lease admission constructs
+/// [`crate::ir::validate_function_transport_contract`]. Only lease admission constructs
 /// one, so a resident store holds nothing else. Cheap to clone.
 #[derive(Clone)]
-pub struct AdmittedWireBody(Arc<[u8]>);
+pub struct AdmittedWireBody {
+    bytes: Arc<[u8]>,
+    facts: Arc<FunctionAdmissionFacts>,
+}
 
 impl AdmittedWireBody {
     /// Decode the body again (I2). Decoding is deterministic, so the value
     /// equals the one admission validated; this skips the per-function check.
     /// An error means the decoder itself broke its invariant.
     pub fn decode(&self) -> Result<FunctionIR, String> {
-        rmp_serde::from_slice(&self.0).map_err(|error| {
+        rmp_serde::from_slice(&self.bytes).map_err(|error| {
             format!(
                 "admitted function body {} no longer decodes: {error}",
-                FunctionDigest::of_body(&self.0)
+                FunctionDigest::of_body(&self.bytes)
             )
         })
     }
@@ -182,7 +199,10 @@ impl AdmittedWireBody {
     /// The bytes a store charges for keeping this body: its length plus the
     /// `Arc` header.
     pub fn retained_bytes(&self) -> usize {
-        self.0.len().saturating_add(ARC_HEADER_BYTES)
+        self.bytes
+            .len()
+            .saturating_add(2 * ARC_HEADER_BYTES)
+            .saturating_add(self.facts.retained_bytes())
     }
 }
 
@@ -212,6 +232,8 @@ impl WireRetention for KeepWire {
 struct ShippedBody {
     function: FunctionIR,
     wire: Option<AdmittedWireBody>,
+    facts: Option<Arc<FunctionAdmissionFacts>>,
+    origin: BodyOrigin,
 }
 
 /// Decode and admit one body while the lease is read. The decoder can reuse
@@ -233,12 +255,22 @@ impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBody<R> {
                 let digest = FunctionDigest::of_body(bytes);
                 let function = rmp_serde::from_slice(bytes)
                     .map_err(|error| E::custom(format!("function body {digest}: {error}")))?;
-                validate_function_transport_contract(&function)
+                let execution = validate_function_transport_execution(&function)
                     .map_err(|error| E::custom(format!("invalid SimpleIR contract: {error}")))?;
-                let wire = R::KEEP.then(|| AdmittedWireBody(Arc::from(bytes)));
+                let facts = R::KEEP
+                    .then(|| Arc::new(FunctionAdmissionFacts::of(&function, execution.as_ref())));
+                let wire = facts.as_ref().map(|facts| AdmittedWireBody {
+                    bytes: Arc::from(bytes),
+                    facts: Arc::clone(facts),
+                });
                 Ok(AdmittedBody(
                     digest,
-                    ShippedBody { function, wire },
+                    ShippedBody {
+                        function,
+                        wire,
+                        facts,
+                        origin: BodyOrigin::ShippedWire,
+                    },
                     PhantomData,
                 ))
             }
@@ -352,6 +384,192 @@ pub struct AddressedProgram {
     compiler_owned: bool,
 }
 
+/// A closed addressed generation. Bindings belong to this generation, while
+/// its original bodies retain their wire or compiler-owned representation.
+pub struct ResolvedProgram {
+    declarations: Vec<FunctionDeclaration>,
+    rows: Vec<ResolvedRow>,
+    pub profile: Option<PgoProfileIR>,
+    pub module_registry: Option<ModuleRegistryIR>,
+    pub code_slots: CodeSlotBindings,
+}
+
+/// Metadata for an addressed row. Body admission is explicit even if the
+/// original definition has no operations.
+#[derive(Clone)]
+pub struct FunctionDeclaration(FunctionIR);
+
+impl FunctionDeclaration {
+    pub fn from_body(function: &FunctionIR) -> Self {
+        Self(function.declaration())
+    }
+
+    pub fn symbol(&self) -> &str {
+        &self.0.name
+    }
+
+    pub fn module(&self) -> Option<&str> {
+        self.0.module.as_deref()
+    }
+
+    pub fn is_extern(&self) -> bool {
+        self.0.is_extern
+    }
+
+    /// Introduce a declaration for a provider owned outside the current
+    /// executable partition.
+    pub fn external_provider(&self) -> Result<FunctionIR, String> {
+        self.0.extern_declaration()
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        let header = &self.0;
+        let names = |items: &Vec<String>| {
+            items.capacity() * std::mem::size_of::<String>()
+                + items.iter().map(String::capacity).sum::<usize>()
+        };
+        header.name.capacity()
+            + header.module.as_ref().map_or(0, String::capacity)
+            + header.source_file.as_ref().map_or(0, String::capacity)
+            + names(&header.params)
+            + header.param_types.as_ref().map_or(0, names)
+            + header.parameter_custody.capacity() * std::mem::size_of::<crate::ParameterCustody>()
+    }
+}
+
+struct ResolvedRow {
+    digest: FunctionDigest,
+    source: Option<ProgramBodySource>,
+    facts: Arc<FunctionAdmissionFacts>,
+    bindings: Vec<FunctionBinding>,
+}
+
+enum ProgramBodySource {
+    Admitted(FunctionIR, BodyOrigin),
+    Resident(AdmittedWireBody),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyOrigin {
+    ShippedWire,
+    CompilerOwned,
+    ResidentWire,
+}
+
+/// A selected function and the binding recipe of its exact program. Opening
+/// selected functions is independent and can use the request's compiler pool.
+pub struct ResolvedBody {
+    source: ProgramBodySource,
+    bindings: Vec<FunctionBinding>,
+}
+
+impl ResolvedBody {
+    pub fn materialize(self) -> Result<(FunctionIR, BodyOrigin), String> {
+        let (mut function, origin) = match self.source {
+            ProgramBodySource::Admitted(function, origin) => (function, origin),
+            ProgramBodySource::Resident(body) => (body.decode()?, BodyOrigin::ResidentWire),
+        };
+        for binding in self.bindings {
+            let op = &mut function.ops[binding.index];
+            op.callee = Some(binding.target);
+            if let Some(signature) = binding.publication {
+                op.set_cold(|cold| cold.python_signature = Some(signature));
+            } else {
+                op.s_value = None;
+            }
+        }
+        Ok((function, origin))
+    }
+}
+
+impl ResolvedProgram {
+    pub fn declarations(&self) -> &[FunctionDeclaration] {
+        &self.declarations
+    }
+
+    pub fn digest(&self, id: FunctionId) -> FunctionDigest {
+        self.rows[id.index()].digest
+    }
+
+    pub fn operation_count(&self, id: FunctionId) -> usize {
+        self.rows[id.index()].facts.operation_count
+    }
+
+    pub fn body_origin(&self, id: FunctionId) -> Option<BodyOrigin> {
+        self.rows[id.index()]
+            .source
+            .as_ref()
+            .map(|source| match source {
+                ProgramBodySource::Admitted(_, origin) => *origin,
+                ProgramBodySource::Resident(_) => BodyOrigin::ResidentWire,
+            })
+    }
+
+    pub fn link_facts(&self, id: FunctionId) -> &FunctionLinkFacts {
+        &self.rows[id.index()].facts.link
+    }
+
+    pub fn callable_facts(&self, id: FunctionId) -> &FunctionCallableFacts {
+        &self.rows[id.index()].facts.callables
+    }
+
+    pub fn callees(&self, id: FunctionId) -> impl Iterator<Item = FunctionId> + '_ {
+        self.rows[id.index()]
+            .bindings
+            .iter()
+            .map(|entry| entry.target)
+    }
+
+    pub fn bindings(
+        &self,
+        id: FunctionId,
+    ) -> impl Iterator<
+        Item = (
+            usize,
+            FunctionId,
+            Option<&crate::call_binding::PythonSignature>,
+        ),
+    > {
+        self.rows[id.index()]
+            .bindings
+            .iter()
+            .map(|binding| (binding.index, binding.target, binding.publication.as_ref()))
+    }
+
+    /// Move a selected original body with this generation's decisions. The
+    /// caller opens the result only if it needs to lower the body.
+    pub fn take_body(&mut self, id: FunctionId) -> Result<ResolvedBody, String> {
+        let row = &mut self.rows[id.index()];
+        let source = row.source.take().ok_or_else(|| {
+            format!(
+                "compiled function `{}` was already materialized",
+                self.declarations[id.index()].symbol()
+            )
+        })?;
+        Ok(ResolvedBody {
+            source,
+            bindings: std::mem::take(&mut row.bindings),
+        })
+    }
+
+    pub fn into_document(
+        mut self,
+        materialize: impl FnOnce(Vec<ResolvedBody>) -> Result<Vec<FunctionIR>, String>,
+    ) -> Result<BackendIrDocument, String> {
+        let bodies = (0..self.rows.len())
+            .map(|index| self.take_body(FunctionId::from_index(index)))
+            .collect::<Result<_, _>>()?;
+        Ok(BackendIrDocument {
+            ir: SimpleIR {
+                functions: materialize(bodies)?,
+                profile: self.profile,
+            },
+            module_registry: self.module_registry,
+            code_slots: self.code_slots,
+        })
+    }
+}
+
 impl AddressedProgram {
     /// Admit bodies already held by the compiler. The body address is the
     /// same as a native lease, while assembly takes ownership of the original
@@ -391,12 +609,15 @@ impl AddressedProgram {
                 .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
             let digest = FunctionDigest::of_function(&function)?;
             observations.push(project(&function, digest, execution.as_ref())?);
+            let facts = Arc::new(FunctionAdmissionFacts::of(&function, execution.as_ref()));
             if shipped
                 .insert(
                     digest,
                     ShippedBody {
                         function,
                         wire: None,
+                        facts: Some(facts),
+                        origin: BodyOrigin::CompilerOwned,
                     },
                 )
                 .is_some()
@@ -607,6 +828,75 @@ impl AddressedProgram {
         self.shipped
             .iter()
             .filter_map(|(digest, body)| body.wire.as_ref().map(|wire| (*digest, wire)))
+    }
+
+    /// Admit current declarations and symbolic dependencies without decoding
+    /// the resident bodies that back them.
+    pub fn resolve(
+        self,
+        mut resident: impl FnMut(usize, &FunctionDigest) -> Option<AdmittedWireBody>,
+    ) -> Result<ResolvedProgram, ProgramAssemblyError> {
+        let Self {
+            digests,
+            mut shipped,
+            profile,
+            module_registry,
+            code_slots,
+            ..
+        } = self;
+        let mut rows = Vec::with_capacity(digests.len());
+        let mut declarations = Vec::with_capacity(digests.len());
+        let mut missing = Vec::new();
+        for (position, digest) in digests.into_iter().enumerate() {
+            let (source, facts) = if let Some(body) = shipped.remove(&digest) {
+                let facts = body
+                    .facts
+                    .unwrap_or_else(|| Arc::new(FunctionAdmissionFacts::of(&body.function, None)));
+                (
+                    ProgramBodySource::Admitted(body.function, body.origin),
+                    facts,
+                )
+            } else if let Some(body) = resident(position, &digest) {
+                let facts = Arc::clone(&body.facts);
+                (ProgramBodySource::Resident(body), facts)
+            } else {
+                missing.push(position);
+                continue;
+            };
+            declarations.push(facts.declaration.clone());
+            rows.push(ResolvedRow {
+                digest,
+                source: Some(source),
+                facts,
+                bindings: Vec::new(),
+            });
+        }
+        if !missing.is_empty() {
+            return Err(ProgramAssemblyError::MissingFunctions(missing));
+        }
+        let projection = rows
+            .iter()
+            .map(|row| row.facts.as_ref())
+            .collect::<Vec<_>>();
+        let bindings = facts::resolve(
+            &projection,
+            &declarations,
+            module_registry.as_ref(),
+            &code_slots,
+        )
+        .map_err(|error| {
+            ProgramAssemblyError::Invalid(format!("invalid SimpleIR contract: {error}"))
+        })?;
+        for (row, bindings) in rows.iter_mut().zip(bindings) {
+            row.bindings = bindings;
+        }
+        Ok(ResolvedProgram {
+            declarations: declarations.into_iter().map(FunctionDeclaration).collect(),
+            rows,
+            profile,
+            module_registry,
+            code_slots,
+        })
     }
 
     /// Compose the program in order. `resident(position, digest)` supplies a

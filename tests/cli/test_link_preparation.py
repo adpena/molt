@@ -1,5 +1,6 @@
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
+import json
 from pathlib import Path
 from threading import Thread
 from typing import cast
@@ -45,6 +46,46 @@ class _Host:
 
     def close(self) -> None:
         self.closed = True
+
+
+def test_link_prepare_has_only_requested_observation_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from molt.backend_environment import environment_keys
+
+    host = object.__new__(syntax_facts._CompilerHost)
+    host.program_head = None
+    messages: list[bytes] = []
+
+    def respond(line: bytes) -> tuple[syntax_facts._Response, int]:
+        messages.append(line)
+        report = LinkPrepareResponse(
+            generation=1,
+            missing_functions=(),
+            runtime_symbols=(),
+            compiled_call_issue=None,
+            stdlib_body_positions=(),
+        )
+        return syntax_facts._Response(ok=True, pong=False, link_prepare=report), 0
+
+    monkeypatch.setattr(host, "_exchange_line", respond)
+    for name in environment_keys("observation"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MOLT_ENTRY_MODULE", "ambient")
+    request = LinkPrepareRequest(
+        ir_path="lease.msgpack",
+        target_triple=None,
+        compiled_symbol_prefixes=(),
+        entry_module="current",
+        stdlib_modules=(),
+        stdlib_roots=(),
+    )
+    assert host.prepare_link(request).generation == 1
+    assert "env" not in json.loads(messages[0])
+
+    monkeypatch.setenv("MOLT_BACKEND_TIMING", "1")
+    assert host.prepare_link(request).generation == 1
+    assert json.loads(messages[1])["env"] == {"MOLT_BACKEND_TIMING": "1"}
 
 
 def test_second_build_close_waits_for_held_program(

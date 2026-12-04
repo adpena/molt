@@ -4,12 +4,15 @@ use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use std::path::Path;
 
 #[cfg(feature = "native-backend")]
-#[cfg(feature = "native-backend")]
 use crate::backend_process::{NativeTargetOptions, shared_stdlib_archive_path_from_env};
 
 #[cfg(feature = "native-backend")]
 use super::native_batch::compile_native_application_artifact_to_path;
+#[cfg(feature = "native-backend")]
+use super::prepared_link::PreparedProgram;
 use super::protocol::{DaemonJobRequest, DaemonJobTarget};
+#[cfg(molt_backend_daemon)]
+use super::shared_stdlib_cache::RetainedStdlibSource;
 #[cfg(feature = "native-backend")]
 use super::shared_stdlib_cache::{NativeStdlibCachePrepare, prepare_native_application_artifact};
 
@@ -84,16 +87,41 @@ impl ResolvedJobTarget {
         }
     }
 
+    #[cfg(feature = "native-backend")]
     pub(crate) fn compile(
         self,
         document: molt_backend::BackendIrDocument,
         log_prefix: &str,
     ) -> Result<CompiledJobOutput, String> {
-        let molt_backend::BackendIrDocument {
-            ir,
-            module_registry,
-            code_slots,
-        } = document;
+        self.compile_program(
+            PreparedProgram::Materialized(Box::new(document)),
+            log_prefix,
+            #[cfg(molt_backend_daemon)]
+            None,
+        )
+    }
+
+    #[cfg(molt_backend_daemon)]
+    pub(crate) fn compile_prepared(
+        self,
+        document: PreparedProgram,
+        log_prefix: &str,
+        resident: &super::daemon::DaemonCache,
+        retained_stdlib: &mut RetainedStdlibSource,
+    ) -> Result<CompiledJobOutput, String> {
+        self.compile_program(document, log_prefix, Some((resident, retained_stdlib)))
+    }
+
+    #[cfg(feature = "native-backend")]
+    fn compile_program(
+        self,
+        document: PreparedProgram,
+        log_prefix: &str,
+        #[cfg(molt_backend_daemon)] resident: Option<(
+            &super::daemon::DaemonCache,
+            &mut RetainedStdlibSource,
+        )>,
+    ) -> Result<CompiledJobOutput, String> {
         match self {
             #[cfg(feature = "native-backend")]
             Self::Native {
@@ -101,7 +129,6 @@ impl ResolvedJobTarget {
                 stdlib_archive_path,
                 output_path,
             } => {
-                let mut ir = ir;
                 let expected_stdlib_cache_key =
                     backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
                 let expected_stdlib_cache_manifest =
@@ -110,23 +137,45 @@ impl ResolvedJobTarget {
                     .unwrap_or_else(|_| "__main__".to_string());
                 let have_entry_module = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE).is_ok();
                 let explicit_stdlib_modules = molt_backend::stdlib_modules_from_env()?;
-                let compile_options = prepare_native_application_artifact(
-                    &mut ir,
-                    NativeStdlibCachePrepare {
-                        native_output_kind: options.output_kind,
-                        target_triple: options.target_triple.as_deref(),
-                        stdlib_archive_path: stdlib_archive_path.as_deref(),
-                        expected_cache_key: expected_stdlib_cache_key.as_deref(),
-                        expected_cache_manifest: expected_stdlib_cache_manifest.as_deref(),
-                        have_entry_module,
-                        entry_module: &entry_module,
-                        explicit_stdlib_modules: explicit_stdlib_modules.as_ref(),
-                        log_prefix,
-                        module_registry,
-                        code_slots,
-                    },
-                )
-                .map_err(|err| err.to_string())?;
+                let mut request = NativeStdlibCachePrepare {
+                    native_output_kind: options.output_kind,
+                    target_triple: options.target_triple.as_deref(),
+                    stdlib_archive_path: stdlib_archive_path.as_deref(),
+                    expected_cache_key: expected_stdlib_cache_key.as_deref(),
+                    expected_cache_manifest: expected_stdlib_cache_manifest.as_deref(),
+                    have_entry_module,
+                    entry_module: &entry_module,
+                    explicit_stdlib_modules: explicit_stdlib_modules.as_ref(),
+                    log_prefix,
+                    module_registry: None,
+                    code_slots: Default::default(),
+                };
+                let (ir, compile_options) = match document {
+                    PreparedProgram::Materialized(document) => {
+                        let molt_backend::BackendIrDocument {
+                            mut ir,
+                            module_registry,
+                            code_slots,
+                        } = *document;
+                        request.module_registry = module_registry;
+                        request.code_slots = code_slots;
+                        let options = prepare_native_application_artifact(&mut ir, request)
+                            .map_err(|error| error.to_string())?;
+                        (ir, options)
+                    }
+                    #[cfg(molt_backend_daemon)]
+                    PreparedProgram::Addressed(document) => {
+                        let (resident, retained_stdlib) =
+                            resident.expect("addressed job has resident custody");
+                        super::shared_stdlib_cache::prepare_addressed_native_application(
+                            *document,
+                            request,
+                            resident,
+                            retained_stdlib,
+                        )
+                        .map_err(|error| error.to_string())?
+                    }
+                };
 
                 let emitted = compile_native_application_artifact_to_path(
                     ir,

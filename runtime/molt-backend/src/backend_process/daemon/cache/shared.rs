@@ -6,6 +6,7 @@ use molt_ir::addressed_program::{AddressedProgram, AdmittedWireBody, FunctionDig
 use super::state::DaemonLru;
 use crate::backend_process::origin::DaemonCacheEntry;
 use crate::backend_process::protocol::DaemonCacheKey;
+use crate::backend_process::shared_stdlib_cache::RetainedStdlibPartition;
 
 /// The daemon's compiled-output cache, shared by concurrent connections.
 ///
@@ -13,9 +14,28 @@ use crate::backend_process::protocol::DaemonCacheKey;
 /// compile. `begin` gives single-flight per key: the first caller compiles,
 /// and concurrent callers for the same key wait, then reuse its output.
 pub(crate) struct DaemonCache {
-    lru: Mutex<DaemonLru>,
+    lru: Arc<Mutex<DaemonLru>>,
     max_bytes: Option<usize>,
     in_flight: Mutex<HashMap<Arc<DaemonCacheKey>, Arc<InFlight>>>,
+}
+
+/// One charged lease on a current archive plan, released even if a
+/// connection leaves preparation without submitting a compile.
+pub(crate) struct StdlibPlanLease {
+    lru: Arc<Mutex<DaemonLru>>,
+    plan: Arc<RetainedStdlibPartition>,
+}
+
+impl StdlibPlanLease {
+    pub(crate) fn plan(&self) -> &RetainedStdlibPartition {
+        &self.plan
+    }
+}
+
+impl Drop for StdlibPlanLease {
+    fn drop(&mut self) {
+        lock(&self.lru).release_stdlib(*self.plan.authority());
+    }
 }
 
 #[derive(Default)]
@@ -57,7 +77,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl DaemonCache {
     pub(crate) fn new(max_bytes: Option<usize>) -> Self {
         Self {
-            lru: Mutex::new(DaemonLru::new(max_bytes)),
+            lru: Arc::new(Mutex::new(DaemonLru::new(max_bytes))),
             max_bytes,
             in_flight: Mutex::new(HashMap::default()),
         }
@@ -78,6 +98,57 @@ impl DaemonCache {
         value: Arc<DaemonCacheEntry>,
     ) {
         lock(&self.lru).insert_artifact(module, function, value);
+    }
+
+    pub(crate) fn lease_stdlib(&self, key: [u8; 32]) -> Option<StdlibPlanLease> {
+        lock(&self.lru)
+            .lease_stdlib(key)
+            .map(|plan| self.stdlib_lease(plan))
+    }
+
+    pub(crate) fn pin_stdlib(
+        &self,
+        order: &[FunctionDigest],
+        target: Option<&str>,
+    ) -> Option<StdlibPlanLease> {
+        let candidates = lock(&self.lru).stdlib_candidates();
+        let mut matching = candidates.into_iter().filter_map(|candidate| {
+            let plan = candidate.upgrade()?;
+            plan.covers_order(order.iter().copied(), target)
+                .then(|| (*plan.authority(), candidate))
+        });
+        let (key, candidate) = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        let mut lru = lock(&self.lru);
+        if !lru.has_stdlib_candidate(&candidate, &key) {
+            return None;
+        }
+        lru.lease_stdlib(key).map(|plan| self.stdlib_lease(plan))
+    }
+
+    fn stdlib_lease(&self, plan: Arc<RetainedStdlibPartition>) -> StdlibPlanLease {
+        StdlibPlanLease {
+            lru: Arc::clone(&self.lru),
+            plan,
+        }
+    }
+
+    /// Install a newly verified archive plan and keep its exact generation
+    /// charged through the caller's application publication. A pinned
+    /// generation or an insufficient budget can prevent replacement.
+    pub(crate) fn install_stdlib(
+        &self,
+        plan: Arc<RetainedStdlibPartition>,
+    ) -> Option<StdlibPlanLease> {
+        let key = *plan.authority();
+        let mut lru = lock(&self.lru);
+        if !lru.insert_retained_stdlib(plan) {
+            return None;
+        }
+        let plan = lru.lease_stdlib(key).expect("newly installed archive plan");
+        Some(self.stdlib_lease(plan))
     }
 
     #[cfg(test)]

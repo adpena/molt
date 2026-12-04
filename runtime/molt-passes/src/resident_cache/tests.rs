@@ -64,6 +64,29 @@ fn eviction_releases_key_and_value_owners_immediately() {
 }
 
 #[test]
+fn a_leased_entry_stays_charged_with_multiple_owners() {
+    let mut cache = ResidentCache::new(None);
+    cache.insert(1, "archive plan", 64);
+    let plan_bytes = cache.bytes();
+    cache.max_bytes = Some(plan_bytes * 2);
+    assert_eq!(cache.lease(&1), Some(&"archive plan"));
+    assert_eq!(cache.lease(&1), Some(&"archive plan"));
+    cache.insert(2, "wire", 64);
+    cache.insert(3, "later wire", 64);
+    assert_eq!(cache.peek(&1), Some(&"archive plan"));
+    assert_eq!(cache.peek(&2), None);
+    assert_eq!(cache.bytes(), plan_bytes * 2);
+    cache.insert(4, "too large while leased", 65);
+    assert_eq!(cache.peek(&3), Some(&"later wire"));
+    cache.release_lease(&1);
+    assert_eq!(cache.remove(&1), None);
+    cache.release_lease(&1);
+    cache.insert(5, "more wire", 64);
+    assert_eq!(cache.peek(&1), None);
+    assert_eq!(cache.bytes(), plan_bytes * 2);
+}
+
+#[test]
 fn recency_matches_an_independent_sequence_model() {
     let mut probe = ResidentCache::new(None);
     probe.insert(0_u32, 0_u64, 0);

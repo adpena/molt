@@ -157,17 +157,30 @@ impl NativeBatchObjectJob {
     /// Close the object input contract before serialization by projecting just
     /// the rows this job can consume. The worker has no other context path.
     pub(crate) fn close_dependencies(mut self, context: &NativeBackendModuleContext) -> Self {
-        let mut names = NativeBackendModuleContext::object_dependencies(self.ir.declarations());
-        if let Some(manifest) = &self.app_callable_manifest {
-            names.extend(manifest.names().cloned());
-        }
-        if let Some(registry) = &self.module_registry {
-            names.extend(registry.relocation_roots().map(str::to_owned));
-        }
+        let names = Self::dependency_names(
+            self.ir.declarations(),
+            self.app_callable_manifest.as_ref(),
+            self.module_registry.as_ref(),
+        );
         self.module_context = context.project_object_dependencies(&names);
         self.external_function_names
             .retain(|name| names.contains(name));
         self
+    }
+
+    pub(crate) fn dependency_names(
+        declarations: &[molt_backend::FunctionIR],
+        app_callable_manifest: Option<&molt_backend::passes::AppCallableManifest>,
+        module_registry: Option<&ModuleRegistryIR>,
+    ) -> BTreeSet<String> {
+        let mut names = NativeBackendModuleContext::object_dependencies(declarations);
+        if let Some(manifest) = app_callable_manifest {
+            names.extend(manifest.names().cloned());
+        }
+        if let Some(registry) = module_registry {
+            names.extend(registry.relocation_roots().map(str::to_owned));
+        }
+        names
     }
 }
 

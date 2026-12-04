@@ -109,8 +109,9 @@ impl CallableMetadata {
                         }
                     }
                     molt_ir::OpKind::BuiltinFunc => {
-                        if let Some(name) = &op.s_value {
-                            metadata.escaped_callable_targets.insert(name.clone());
+                        if let Some(name) = molt_ir::addressed_program::builtin_callable_symbol(op)
+                        {
+                            metadata.escaped_callable_targets.insert(name.to_owned());
                         }
                     }
                     _ => {}

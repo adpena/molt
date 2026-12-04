@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
 use molt_ir::addressed_program::{AdmittedWireBody, FunctionDigest};
 use molt_ir::deterministic_hash::HashMap;
@@ -6,6 +7,7 @@ use molt_passes::resident_cache::ResidentCache;
 
 use crate::backend_process::origin::DaemonCacheEntry;
 use crate::backend_process::protocol::DaemonCacheKey;
+use crate::backend_process::shared_stdlib_cache::RetainedStdlibPartition;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ArtifactGeneration(u64);
@@ -33,16 +35,19 @@ impl ResidentArtifact {
 enum ResidentKey {
     Artifact(ArtifactGeneration),
     Function(FunctionDigest),
+    Stdlib([u8; 32]),
 }
 
 enum ResidentValue {
     Artifact(Box<ResidentArtifact>),
     Function(AdmittedWireBody),
+    Stdlib(Arc<RetainedStdlibPartition>),
 }
 
 pub(crate) struct DaemonLru {
     resident: ResidentCache<ResidentKey, ResidentValue>,
     artifacts: ArtifactIndex,
+    stdlib_archives: BTreeMap<[u8; 32], Weak<RetainedStdlibPartition>>,
     next_generation: ArtifactGeneration,
 }
 
@@ -51,6 +56,7 @@ impl DaemonLru {
         Self {
             resident: ResidentCache::new(max_bytes),
             artifacts: ArtifactIndex::default(),
+            stdlib_archives: BTreeMap::new(),
             next_generation: ArtifactGeneration(0),
         }
     }
@@ -161,14 +167,23 @@ impl DaemonLru {
 
     fn insert_resident(&mut self, key: ResidentKey, value: ResidentValue, bytes: usize) {
         let aliases = &mut self.artifacts;
-        self.resident.insert_retiring(key, value, bytes, |retired| {
-            if let ResidentValue::Artifact(artifact) = retired {
-                for key in artifact.keys.iter().flatten() {
-                    let alias = aliases.remove(key.as_ref()).expect("live artifact alias");
-                    assert_eq!(alias, artifact.generation);
+        let archives = &mut self.stdlib_archives;
+        self.resident
+            .insert_retiring(key, value, bytes, |retired| match retired {
+                ResidentValue::Artifact(artifact) => {
+                    for key in artifact.keys.iter().flatten() {
+                        let alias = aliases.remove(key.as_ref()).expect("live artifact alias");
+                        assert_eq!(alias, artifact.generation);
+                    }
                 }
-            }
-        });
+                ResidentValue::Stdlib(plan) => {
+                    let index = archives
+                        .remove(plan.authority())
+                        .expect("live stdlib archive");
+                    debug_assert_eq!(index.as_ptr(), Arc::as_ptr(&plan));
+                }
+                ResidentValue::Function(_) => {}
+            });
         self.reclaim_sparse_artifact_index();
     }
 
@@ -182,7 +197,7 @@ impl DaemonLru {
     pub(crate) fn get_function(&mut self, digest: FunctionDigest) -> Option<AdmittedWireBody> {
         match self.resident.get(&ResidentKey::Function(digest))? {
             ResidentValue::Function(wire) => Some(wire.clone()),
-            ResidentValue::Artifact(_) => unreachable!("function keys hold functions"),
+            _ => unreachable!("function keys hold functions"),
         }
     }
 
@@ -195,15 +210,60 @@ impl DaemonLru {
         );
     }
 
+    pub(crate) fn lease_stdlib(&mut self, key: [u8; 32]) -> Option<Arc<RetainedStdlibPartition>> {
+        let ResidentValue::Stdlib(plan) = self.resident.lease(&ResidentKey::Stdlib(key))? else {
+            unreachable!("stdlib keys hold partitions");
+        };
+        Some(Arc::clone(plan))
+    }
+
+    pub(crate) fn release_stdlib(&mut self, key: [u8; 32]) {
+        self.resident.release_lease(&ResidentKey::Stdlib(key));
+    }
+
+    pub(crate) fn stdlib_candidates(&self) -> Vec<Weak<RetainedStdlibPartition>> {
+        self.stdlib_archives.values().cloned().collect()
+    }
+
+    pub(crate) fn has_stdlib_candidate(
+        &self,
+        candidate: &Weak<RetainedStdlibPartition>,
+        key: &[u8; 32],
+    ) -> bool {
+        self.stdlib_archives
+            .get(key)
+            .is_some_and(|current| Weak::ptr_eq(current, candidate))
+    }
+
+    pub(crate) fn insert_retained_stdlib(&mut self, plan: Arc<RetainedStdlibPartition>) -> bool {
+        let bytes = plan.retained_bytes().saturating_add(
+            std::mem::size_of::<([u8; 32], Weak<RetainedStdlibPartition>)>()
+                + 5 * std::mem::size_of::<usize>(),
+        );
+        let key = *plan.authority();
+        let candidate = Arc::downgrade(&plan);
+        self.insert_resident(ResidentKey::Stdlib(key), ResidentValue::Stdlib(plan), bytes);
+        if let Some(ResidentValue::Stdlib(current)) = self.resident.get(&ResidentKey::Stdlib(key))
+            && Arc::as_ptr(current) == candidate.as_ptr()
+        {
+            self.stdlib_archives.insert(key, candidate);
+            return true;
+        }
+        false
+    }
+
     /// Health counts lookup keys, preserving their original reporting unit.
     pub(crate) fn health_usage(&self) -> (usize, usize, usize) {
-        let functions = self
-            .resident
-            .values()
-            .filter(|value| matches!(value, ResidentValue::Function(_)))
-            .count();
+        let (functions, stdlib) =
+            self.resident
+                .values()
+                .fold((0, 0), |(functions, stdlib), value| match value {
+                    ResidentValue::Function(_) => (functions + 1, stdlib),
+                    ResidentValue::Stdlib(_) => (functions, stdlib + 1),
+                    ResidentValue::Artifact(_) => (functions, stdlib),
+                });
         (
-            functions + self.artifacts.len(),
+            functions + stdlib + self.artifacts.len(),
             self.resident.bytes(),
             functions,
         )

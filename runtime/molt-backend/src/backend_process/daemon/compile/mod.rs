@@ -5,11 +5,12 @@ use super::cache::{DaemonCache, Flight, try_write_cached_daemon_job_output};
 use crate::backend_process::job_response as response;
 use crate::backend_process::native_job::ResolvedJobTarget;
 use crate::backend_process::owner_scans::OwnerSession;
-use crate::backend_process::prepared_link::{PreparedLink, PreparedLinkSession};
+use crate::backend_process::prepared_link::{PreparedLink, PreparedLinkSession, PreparedProgram};
 use crate::backend_process::protocol::schema_generated::{LinkPrepareRequest, LinkPrepareResponse};
 use crate::backend_process::protocol::{
     DaemonArtifactCacheKeys, DaemonIrSource, DaemonJobRequest, DaemonJobResponse,
 };
+use crate::backend_process::shared_stdlib_cache::RetainedStdlibSource;
 
 /// Use the same bounded, content-addressed reader as a direct daemon compile.
 pub(crate) fn prepare_daemon_link(
@@ -19,9 +20,12 @@ pub(crate) fn prepare_daemon_link(
     owners: &mut OwnerSession,
 ) -> Result<LinkPrepareResponse, String> {
     let source = DaemonIrSource::Lease(request.ir_path.clone());
-    match document::read_daemon_job_document(&source, cache, Some(owners))? {
+    let document = document::read_daemon_job_document(&source, cache, Some(owners), |order| {
+        prepared.pin_stdlib(order, request.target_triple.as_deref(), cache);
+    });
+    let response = document.and_then(|document| match document {
         document::DaemonJobDocument::Ready(document, input) => {
-            prepared.prepare(request, document, input)
+            prepared.prepare(request, PreparedProgram::Addressed(document), input)
         }
         document::DaemonJobDocument::MissingFunctions(positions) => Ok(LinkPrepareResponse {
             generation: None,
@@ -34,7 +38,11 @@ pub(crate) fn prepare_daemon_link(
             compiled_call_issue: None,
             stdlib_body_positions: Vec::new(),
         }),
+    });
+    if response.is_err() {
+        prepared.discard_stdlib_attempt();
     }
+    response
 }
 
 /// Compiles one job for a connection. A panicking compile is a compiler bug:
@@ -143,11 +151,19 @@ fn compile_job<Slot>(
     };
     let _slot = compile_slot();
 
-    let (document, input) = if let Some(held) = held {
-        (*held.document, held.input)
+    let (document, input, mut retained_stdlib) = if let Some(held) = held {
+        (
+            held.document,
+            held.input,
+            RetainedStdlibSource::Prepared(held.retained_stdlib),
+        )
     } else {
-        match document::read_daemon_job_document(&job.ir_source, cache, None) {
-            Ok(document::DaemonJobDocument::Ready(document, input)) => (*document, input),
+        match document::read_daemon_job_document(&job.ir_source, cache, None, |_| {}) {
+            Ok(document::DaemonJobDocument::Ready(document, input)) => (
+                PreparedProgram::Addressed(document),
+                input,
+                RetainedStdlibSource::Direct(None),
+            ),
             Ok(document::DaemonJobDocument::MissingFunctions(positions)) => {
                 return response::daemon_job_needs_functions_response(job.id, positions);
             }
@@ -155,7 +171,12 @@ fn compile_job<Slot>(
         }
     };
 
-    let compiled_output = match target.compile(document, "MOLT_BACKEND(daemon)") {
+    let compiled_output = match target.compile_prepared(
+        document,
+        "MOLT_BACKEND(daemon)",
+        cache,
+        &mut retained_stdlib,
+    ) {
         Ok(output) => output,
         Err(err) => return response::daemon_job_error_response(job.id, err),
     };
@@ -167,6 +188,7 @@ fn compile_job<Slot>(
         keys.function.as_ref(),
         compiled_output,
         input,
+        retained_stdlib,
     ) {
         Ok((warnings, origin)) => response::daemon_job_success_response(job.id, warnings, origin),
         Err(err) => response::daemon_job_error_response(job.id, err),

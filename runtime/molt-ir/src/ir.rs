@@ -274,6 +274,20 @@ pub fn validate_module_slots(
     registry: Option<&ModuleRegistryIR>,
     functions: &[FunctionIR],
 ) -> Result<(), ir_schema::FunctionOpShapeDiagnostic> {
+    validate_module_registry(registry)?;
+    for function in functions {
+        for (index, op) in function.ops.iter().enumerate() {
+            if let Some(requirement) = ModuleSlotUse::of(index, op) {
+                requirement.validate(registry, &function.name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_module_registry(
+    registry: Option<&ModuleRegistryIR>,
+) -> Result<(), ir_schema::FunctionOpShapeDiagnostic> {
     if let Some(registry) = registry {
         registry
             .validate()
@@ -287,43 +301,79 @@ pub fn validate_module_slots(
                 },
             })?;
     }
-    for function in functions {
-        for (op_index, op) in function.ops.iter().enumerate() {
-            // A static cell names a block the registry sizes (call_anatomy.md
-            // 4.5a): its module is cell-eligible and the cell is in bounds.
-            let cell_module = match (op.kind, &op.cold().global_slot) {
-                (crate::OpKind::StaticCellBase, _) => Some((op.s_value.as_deref(), 0)),
-                (_, Some(slot)) if slot.cell => Some((Some(slot.module.as_str()), slot.index)),
-                _ => None,
-            };
-            let unbound_cell = cell_module.is_some_and(|(module, index)| {
-                module.is_none_or(|module| {
-                    registry
-                        .and_then(|registry| registry.static_cells(module))
-                        .is_none_or(|count| {
-                            index >= count && op.kind != crate::OpKind::StaticCellBase
-                        })
-                })
-            });
-            if unbound_cell
-                || op.kind == crate::OpKind::ModuleSlot
-                    && op.s_value.as_deref().is_none_or(|name| {
-                        registry.is_none_or(|registry| registry.resolve_module_slot(name).is_err())
-                    })
-            {
-                return Err(ir_schema::FunctionOpShapeDiagnostic {
-                    function: function.name.clone(),
-                    op_index,
-                    shape: ir_schema::OpShapeDiagnostic {
-                        family: "module_registry",
-                        kind: op.kind.to_string(),
-                        violation: ir_schema::OpShapeViolation::UnboundModuleSlot,
-                    },
-                });
-            }
-        }
-    }
     Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ModuleSlotUse {
+    index: usize,
+    kind: crate::OpKind,
+    cell: Option<(Option<String>, u32)>,
+    slot: Option<Option<String>>,
+}
+
+impl ModuleSlotUse {
+    pub(crate) fn of(index: usize, op: &OpIR) -> Option<Self> {
+        let cell = match (op.kind, &op.cold().global_slot) {
+            (crate::OpKind::StaticCellBase, _) => Some((op.s_value.clone(), 0)),
+            (_, Some(slot)) if slot.cell => Some((Some(slot.module.clone()), slot.index)),
+            _ => None,
+        };
+        let slot = (op.kind == crate::OpKind::ModuleSlot).then(|| op.s_value.clone());
+        (cell.is_some() || slot.is_some()).then_some(Self {
+            index,
+            kind: op.kind,
+            cell,
+            slot,
+        })
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.cell
+            .as_ref()
+            .and_then(|(symbol, _)| symbol.as_ref())
+            .map_or(0, String::capacity)
+            + self
+                .slot
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map_or(0, String::capacity)
+    }
+
+    pub(crate) fn validate(
+        &self,
+        registry: Option<&ModuleRegistryIR>,
+        function: &str,
+    ) -> Result<(), ir_schema::FunctionOpShapeDiagnostic> {
+        // A static cell names a block the registry sizes (call_anatomy.md
+        // 4.5a): its module is cell-eligible and the cell is in bounds.
+        let unbound_cell = self.cell.as_ref().is_some_and(|(module, index)| {
+            module.as_deref().is_none_or(|module| {
+                registry
+                    .and_then(|registry| registry.static_cells(module))
+                    .is_none_or(|count| {
+                        *index >= count && self.kind != crate::OpKind::StaticCellBase
+                    })
+            })
+        });
+        let unbound_module = self.slot.as_ref().is_some_and(|slot| {
+            slot.as_deref().is_none_or(|name| {
+                registry.is_none_or(|registry| registry.resolve_module_slot(name).is_err())
+            })
+        });
+        if !unbound_cell && !unbound_module {
+            return Ok(());
+        }
+        Err(ir_schema::FunctionOpShapeDiagnostic {
+            function: function.to_owned(),
+            op_index: self.index,
+            shape: ir_schema::OpShapeDiagnostic {
+                family: "module_registry",
+                kind: self.kind.to_string(),
+                violation: ir_schema::OpShapeViolation::UnboundModuleSlot,
+            },
+        })
+    }
 }
 
 /// The full backend IR document: the function stream plus the per-build
@@ -925,7 +975,14 @@ impl FunctionIR {
 
     pub fn extern_declaration(&self) -> Result<Self, String> {
         self.function_signature()?;
-        Ok(Self {
+        let mut declaration = self.declaration();
+        declaration.is_extern = true;
+        Ok(declaration)
+    }
+
+    /// Copy the declaration without opening or copying any operations.
+    pub(crate) fn declaration(&self) -> Self {
+        Self {
             name: self.name.clone(),
             module: self.module.clone(),
             return_abi: self.return_abi,
@@ -933,7 +990,7 @@ impl FunctionIR {
             ops: Vec::new(),
             param_types: self.param_types.clone(),
             source_file: self.source_file.clone(),
-            is_extern: true,
+            is_extern: self.is_extern,
             execution_context: self.execution_context,
             codegen_partition: self.codegen_partition,
             frame_locals_exposed: self.frame_locals_exposed,
@@ -941,7 +998,7 @@ impl FunctionIR {
             code_temperature: self.code_temperature,
             execution_kind: self.execution_kind,
             parameter_custody: self.parameter_custody.clone(),
-        })
+        }
     }
 }
 
@@ -1104,42 +1161,25 @@ impl FunctionIR {
 }
 
 pub fn validate_extern_call_abis(ir: &SimpleIR) -> Result<(), String> {
-    let mut function_names = BTreeSet::new();
-    for function in &ir.functions {
-        if !function_names.insert(function.name.as_str()) {
+    validate_declared_function_names(&ir.functions)?;
+    for caller in ir.functions.iter().filter(|function| !function.is_extern) {
+        for (index, op) in caller.ops.iter().enumerate() {
+            if let Some(site) = CrossFunctionUse::of(index, op) {
+                site.validate_abi(&ir.functions, caller, op.callee)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_declared_function_names(functions: &[FunctionIR]) -> Result<(), String> {
+    let mut names = BTreeSet::new();
+    for function in functions {
+        if !names.insert(function.name.as_str()) {
             return Err(format!(
                 "duplicate FunctionIR name `{}` would merge definition and declaration ownership",
                 function.name
             ));
-        }
-    }
-
-    for caller in ir.functions.iter().filter(|function| !function.is_extern) {
-        for op in &caller.ops {
-            let Some(callee) = extern_direct_callee(op) else {
-                continue;
-            };
-            let declaration = function_row(&ir.functions, callee, &caller.name)?;
-            let count = op.args.as_ref().map_or(0, Vec::len);
-            let guarded = (op.kind == crate::OpKind::CallGuarded)
-                .then(|| GuardedDispatch::from_proof(op.proven_target));
-            let arguments = guarded.map_or(CompiledCallArguments::Positional(count), |dispatch| {
-                CompiledCallArguments::Captured(count, dispatch)
-            });
-            if declaration.is_extern {
-                declaration.validate_extern_call(
-                    &caller.name,
-                    arguments,
-                    op.passes_execution_context,
-                )?;
-            } else if guarded == Some(GuardedDispatch::Required) {
-                arguments.validate(
-                    declaration.signature_metadata(),
-                    &caller.name,
-                    &declaration.name,
-                    "required compiled",
-                )?;
-            }
         }
     }
     Ok(())
@@ -1178,68 +1218,201 @@ fn validate_parameter_custody(func: &FunctionIR) -> Result<(), String> {
 /// leading closure parameter itself. A runtime entry in the boxed runtime ABI
 /// never adopts. A proven guarded call enters the same machine entry with
 /// the captured callable removed. A speculative call binds at runtime.
-fn validate_direct_call_custody(ir: &SimpleIR) -> Result<(), String> {
-    for caller in ir.functions.iter().filter(|function| !function.is_extern) {
-        for (op_index, op) in caller.ops.iter().enumerate() {
-            let captured = op.kind == crate::OpKind::CallGuarded && op.proven_target;
-            if !captured
-                && !matches!(
-                    simpleir_call_target_role(op.kind),
-                    Some(
-                        SimpleIrCallTargetRole::InternalRequired
-                            | SimpleIrCallTargetRole::ExternalOrRuntime
-                    )
-                )
-            {
-                continue;
-            }
-            let arity = op.args.as_ref().map_or(0, Vec::len);
-            let Some(callee) = op.callee else {
-                let Some(symbol) = op.s_value.as_deref() else {
-                    continue;
-                };
-                if op.cold().argument_custody.is_some()
-                    && crate::runtime_fn_generated::runtime_boxed_abi(symbol, arity).is_some()
-                {
-                    return Err(format!(
-                        "function `{}` op#{op_index}: runtime entry `{symbol}` borrows its operands; argument_custody names a source call",
-                        caller.name
-                    ));
-                }
-                continue;
-            };
-            let target = function_row(&ir.functions, callee, &caller.name)?;
-            let symbol = target.name.as_str();
-            let closure = usize::from(
-                target
-                    .params
-                    .first()
-                    .is_some_and(|param| param == crate::MOLT_CLOSURE_PARAM_NAME),
-            );
-            let first_argument = usize::from(captured);
-            for position in first_argument..arity {
-                let operand = op
-                    .cold()
-                    .argument_custody
-                    .as_ref()
-                    .and_then(|custody| custody.get(position))
-                    .copied()
-                    .unwrap_or_default();
-                let parameter = target
-                    .parameter_custody
-                    .get(position - first_argument + closure)
-                    .copied()
-                    .unwrap_or_default();
-                if operand != parameter {
-                    return Err(format!(
-                        "function `{}` op#{op_index}: operand {position} custody {operand:?} disagrees with parameter custody {parameter:?} of `{symbol}`",
-                        caller.name
-                    ));
-                }
-            }
+#[derive(Debug)]
+pub(crate) struct CrossFunctionUse<'a> {
+    index: usize,
+    kind: crate::OpKind,
+    passes_context: bool,
+    arguments: usize,
+    guarded: Option<GuardedDispatch>,
+    custody: Option<std::borrow::Cow<'a, [ParameterCustody]>>,
+    symbol: Option<std::borrow::Cow<'a, str>>,
+}
+
+impl<'a> CrossFunctionUse<'a> {
+    pub(crate) fn of(index: usize, op: &'a OpIR) -> Option<Self> {
+        let guarded = (op.kind == crate::OpKind::CallGuarded)
+            .then(|| GuardedDispatch::from_proof(op.proven_target));
+        if op.kind.function_reference_role() == crate::FunctionReferenceRole::None
+            && op.callee.is_none()
+            && !op.passes_execution_context
+            && !Self::checks_custody(op.kind, guarded)
+        {
+            return None;
+        }
+        Some(Self {
+            index,
+            kind: op.kind,
+            passes_context: op.passes_execution_context,
+            arguments: op.args.as_ref().map_or(0, Vec::len),
+            guarded,
+            custody: op
+                .cold()
+                .argument_custody
+                .as_deref()
+                .map(std::borrow::Cow::Borrowed),
+            symbol: op.s_value.as_deref().map(std::borrow::Cow::Borrowed),
+        })
+    }
+
+    pub(crate) fn into_owned(self) -> CrossFunctionUse<'static> {
+        CrossFunctionUse {
+            custody: self
+                .custody
+                .map(|value| std::borrow::Cow::Owned(value.into_owned())),
+            symbol: self
+                .symbol
+                .map(|value| std::borrow::Cow::Owned(value.into_owned())),
+            ..self
         }
     }
-    Ok(())
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.custody
+            .as_ref()
+            .map_or(0, |items| std::mem::size_of_val(items.as_ref()))
+            + self.symbol.as_ref().map_or(0, |symbol| symbol.len())
+    }
+
+    pub(crate) fn index(&self) -> usize {
+        self.index
+    }
+
+    fn is_direct(&self) -> bool {
+        matches!(
+            self.kind,
+            crate::OpKind::Call | crate::OpKind::CallInternal | crate::OpKind::CallGuarded
+        )
+    }
+
+    fn checks_custody(kind: crate::OpKind, guarded: Option<GuardedDispatch>) -> bool {
+        guarded == Some(GuardedDispatch::Required)
+            || matches!(
+                simpleir_call_target_role(kind),
+                Some(
+                    SimpleIrCallTargetRole::InternalRequired
+                        | SimpleIrCallTargetRole::ExternalOrRuntime
+                )
+            )
+    }
+
+    pub(crate) fn validate_context(
+        &self,
+        functions: &[FunctionIR],
+        caller: &FunctionIR,
+        callee: Option<crate::FunctionId>,
+    ) -> Result<(), String> {
+        let target = callee
+            .map(|id| function_row(functions, id, &caller.name))
+            .transpose()?;
+        let inherited =
+            target.filter(|row| row.execution_context == ExecutionContextPolicy::Inherited);
+        if self.passes_context {
+            let Some(target) = target else {
+                return Err(format!(
+                    "execution-context call metadata in `{}` names no compiled function",
+                    caller.name
+                ));
+            };
+            if inherited.is_none() {
+                return Err(format!(
+                    "execution-context call metadata targets non-inherited function `{}`",
+                    target.name
+                ));
+            }
+        }
+        if let Some(target) = inherited {
+            if self.is_direct() && !self.passes_context {
+                return Err(format!(
+                    "inherited execution-context function `{}` requires direct threaded call metadata",
+                    target.name
+                ));
+            }
+            if self.kind.has_function_reference_s_value() {
+                return Err(format!(
+                    "inherited execution-context function `{}` cannot escape as an indirect callable",
+                    target.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_abi(
+        &self,
+        functions: &[FunctionIR],
+        caller: &FunctionIR,
+        callee: Option<crate::FunctionId>,
+    ) -> Result<(), String> {
+        let Some(callee) = callee.filter(|_| self.is_direct() && !caller.is_extern) else {
+            return Ok(());
+        };
+        let target = function_row(functions, callee, &caller.name)?;
+        let arguments = self.guarded.map_or(
+            CompiledCallArguments::Positional(self.arguments),
+            |dispatch| CompiledCallArguments::Captured(self.arguments, dispatch),
+        );
+        if target.is_extern {
+            target.validate_extern_call(&caller.name, arguments, self.passes_context)?;
+        } else if self.guarded == Some(GuardedDispatch::Required) {
+            arguments.validate(
+                target.signature_metadata(),
+                &caller.name,
+                &target.name,
+                "required compiled",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Raw direct calls agree with the callee's ownership of each argument.
+    /// A runtime entry borrows its words, and a speculative call binds at runtime.
+    pub(crate) fn validate_custody(
+        &self,
+        functions: &[FunctionIR],
+        caller: &FunctionIR,
+        callee: Option<crate::FunctionId>,
+    ) -> Result<(), String> {
+        if caller.is_extern || !Self::checks_custody(self.kind, self.guarded) {
+            return Ok(());
+        }
+        let index = self.index;
+        let Some(callee) = callee else {
+            if let Some(symbol) = self.symbol.as_deref()
+                && self.custody.is_some()
+                && crate::runtime_fn_generated::runtime_boxed_abi(symbol, self.arguments).is_some()
+            {
+                return Err(format!(
+                    "function `{}` op#{index}: runtime entry `{symbol}` borrows its operands; argument_custody names a source call",
+                    caller.name
+                ));
+            }
+            return Ok(());
+        };
+        let target = function_row(functions, callee, &caller.name)?;
+        let closure = usize::from(target.signature_metadata().has_closure);
+        let first = usize::from(self.guarded == Some(GuardedDispatch::Required));
+        for position in first..self.arguments {
+            let operand = self
+                .custody
+                .as_deref()
+                .and_then(|items| items.get(position))
+                .copied()
+                .unwrap_or_default();
+            let parameter = target
+                .parameter_custody
+                .get(position - first + closure)
+                .copied()
+                .unwrap_or_default();
+            if operand != parameter {
+                return Err(format!(
+                    "function `{}` op#{index}: operand {position} custody {operand:?} disagrees with parameter custody {parameter:?} of `{}`",
+                    caller.name, target.name
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// An ordinary source call (CPython's CALL) adopts its callable, so the
@@ -1896,51 +2069,24 @@ pub fn validate_function_transport_execution(
 /// contexts, extern call ABIs and direct-call custody. Every assembled program
 /// runs it, after each function passed [`validate_function_transport_contract`].
 pub fn validate_program_transport_contract(ir: &SimpleIR) -> Result<(), String> {
-    let inherited = |id: crate::FunctionId| {
-        ir.functions
-            .get(id.index())
-            .filter(|func| func.execution_context == ExecutionContextPolicy::Inherited)
-            .map(|func| func.name.as_str())
-    };
     for (caller, op) in ir
         .functions
         .iter()
-        .flat_map(|func| func.ops.iter().map(move |op| (func, op)))
+        .flat_map(|function| function.ops.iter().map(move |op| (function, op)))
     {
-        if let Some(callee) = op.callee {
-            function_row(&ir.functions, callee, &caller.name)?;
-        }
-        if op.passes_execution_context {
-            let Some(callee) = op.callee else {
-                return Err(format!(
-                    "execution-context call metadata in `{}` names no compiled function",
-                    caller.name
-                ));
-            };
-            if inherited(callee).is_none() {
-                return Err(format!(
-                    "execution-context call metadata targets non-inherited function `{}`",
-                    ir.functions[callee.index()].name
-                ));
-            }
-        }
-        if let Some(target) = extern_direct_callee(op).and_then(inherited)
-            && !op.passes_execution_context
-        {
-            return Err(format!(
-                "inherited execution-context function `{target}` requires direct threaded call metadata"
-            ));
-        }
-        if op.kind.has_function_reference_s_value()
-            && let Some(target) = op.callee.and_then(inherited)
-        {
-            return Err(format!(
-                "inherited execution-context function `{target}` cannot escape as an indirect callable"
-            ));
+        if let Some(site) = CrossFunctionUse::of(0, op) {
+            site.validate_context(&ir.functions, caller, op.callee)?;
         }
     }
     validate_extern_call_abis(ir)?;
-    validate_direct_call_custody(ir)
+    for caller in ir.functions.iter().filter(|function| !function.is_extern) {
+        for (index, op) in caller.ops.iter().enumerate() {
+            if let Some(site) = CrossFunctionUse::of(index, op) {
+                site.validate_custody(&ir.functions, caller, op.callee)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4578,14 +4724,15 @@ mod json_parse_tests {
             // The declaration takes over its second Python parameter. The
             // leading closure parameter is supplied by the callee itself.
             ir.functions[1].parameter_custody = vec![Borrowed, Borrowed, Transferred, Borrowed];
-            let error = super::validate_direct_call_custody(&ir).unwrap_err();
+            let error = super::validate_program_transport_contract(&ir).unwrap_err();
             assert!(
                 error.contains("operand 1 custody Borrowed disagrees"),
                 "{kind}: {error}"
             );
             ir.functions[0].ops[0].cold_mut().argument_custody =
                 Some(vec![Borrowed, Transferred, Borrowed]);
-            super::validate_direct_call_custody(&ir).expect("exact custody enters the raw entry");
+            super::validate_program_transport_contract(&ir)
+                .expect("exact custody enters the raw entry");
             let encoded = serde_json::to_vec(&ir).unwrap();
             let decoded: SimpleIR =
                 serde_json::from_slice(&encoded).expect("exact custody survives transport");
@@ -4595,7 +4742,7 @@ mod json_parse_tests {
             );
             ir.functions[0].ops[0].cold_mut().argument_custody =
                 Some(vec![Transferred, Transferred, Borrowed]);
-            let error = super::validate_direct_call_custody(&ir).unwrap_err();
+            let error = super::validate_program_transport_contract(&ir).unwrap_err();
             assert!(
                 error.contains("operand 0 custody Transferred disagrees"),
                 "{kind}: {error}"
@@ -4605,7 +4752,7 @@ mod json_parse_tests {
         guarded.functions[1].parameter_custody = vec![Transferred, Borrowed, Borrowed];
         guarded.functions[0].ops[0].cold_mut().argument_custody =
             Some(vec![Transferred, Transferred, Transferred]);
-        super::validate_direct_call_custody(&guarded)
+        super::validate_program_transport_contract(&guarded)
             .expect("a guarded call's adoption is its own instruction fact");
 
         for has_closure in [false, true] {
@@ -4618,7 +4765,7 @@ mod json_parse_tests {
             ir.functions[1].parameter_custody = parameters;
             ir.functions[0].ops[0].cold_mut().argument_custody =
                 Some(vec![Transferred, Transferred, Borrowed, Borrowed]);
-            let error = super::validate_direct_call_custody(&ir)
+            let error = super::validate_program_transport_contract(&ir)
                 .expect_err("moving a transfer to a different parameter changes ownership");
             assert!(
                 error.contains("operand 1 custody Transferred disagrees"),
@@ -4626,7 +4773,7 @@ mod json_parse_tests {
             );
             ir.functions[0].ops[0].cold_mut().argument_custody =
                 Some(vec![Transferred, Borrowed, Transferred, Borrowed]);
-            super::validate_direct_call_custody(&ir)
+            super::validate_program_transport_contract(&ir)
                 .expect("the callable is captured and every Python argument matches");
         }
 
@@ -4655,7 +4802,7 @@ mod json_parse_tests {
             }],
             profile: None,
         };
-        let error = super::validate_direct_call_custody(&runtime).unwrap_err();
+        let error = super::validate_program_transport_contract(&runtime).unwrap_err();
         assert!(error.contains("borrows its operands"), "{error}");
     }
 }

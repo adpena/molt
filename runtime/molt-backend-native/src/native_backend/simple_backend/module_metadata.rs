@@ -736,7 +736,103 @@ pub struct NativeSourceFunction {
 }
 
 #[cfg(feature = "native-backend")]
+impl NativeSourceFunction {
+    pub fn record_split(
+        &mut self,
+        outcome: Option<crate::passes::SourceSplitOutcome>,
+        limit: usize,
+    ) {
+        if outcome == Some(crate::passes::SourceSplitOutcome::RefusedBody) {
+            self.unsplittable_at = Some(limit);
+        }
+    }
+}
+
+/// The ABI and source contract issued for an already outlined definition.
+#[cfg(feature = "native-backend")]
+#[derive(Clone)]
+pub struct NativePreparedSource {
+    pub facts: NativeSourceFunction,
+    pub abi: NativeFunctionLinkageAbi,
+}
+
+#[cfg(feature = "native-backend")]
 impl NativeBackendModuleContext {
+    pub fn retained_bytes(&self) -> usize {
+        self.function_linkage_abis
+            .iter()
+            .map(|(symbol, row)| {
+                std::mem::size_of::<(String, NativeFunctionLinkageAbi)>()
+                    + 3 * std::mem::size_of::<usize>()
+                    + symbol.capacity()
+                    + row.param_types.capacity() * std::mem::size_of::<crate::tir::types::TirType>()
+                    + row.parameter_custody.capacity()
+                        * std::mem::size_of::<molt_ir::ParameterCustody>()
+            })
+            .sum()
+    }
+    pub fn join(mut self, other: Self) -> Self {
+        for (symbol, abi) in other.function_linkage_abis {
+            assert!(
+                self.function_linkage_abis.insert(symbol, abi).is_none(),
+                "two native definition owners"
+            );
+        }
+        self
+    }
+
+    pub fn from_prepared_sources<'a>(
+        rows: impl IntoIterator<Item = (&'a str, &'a NativePreparedSource)>,
+    ) -> Self {
+        Self {
+            function_linkage_abis: rows
+                .into_iter()
+                .map(|(name, row)| (name.to_owned(), row.abi.clone()))
+                .collect(),
+        }
+    }
+
+    /// Freeze the exact shared native ABI for the materialized subset using the
+    /// enclosing declaration table. Retained providers use their earlier rows
+    /// only when their current resolved input is independently admitted.
+    pub fn prepare_linkage_sources(
+        defined: &[&FunctionIR],
+        table: &molt_ir::FunctionTable,
+        carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
+    ) -> (Vec<NativePreparedSource>, usize) {
+        let carriers = super::linkage_carriers::linkage_carriers(defined, table, carrier_cache);
+        let contracts = carriers
+            .contracts
+            .map(|items| items.into_iter().map(Some).collect())
+            .unwrap_or_else(|| vec![None; defined.len()]);
+        let sources = defined
+            .iter()
+            .zip(carriers.rows)
+            .zip(contracts)
+            .map(|((function, carriers), contract)| {
+                let source_signature = function
+                    .function_signature()
+                    .unwrap_or_else(|error| panic!("invalid linkage ABI source: {error}"));
+                NativePreparedSource {
+                    facts: NativeSourceFunction {
+                        contract,
+                        unsplittable_at: None,
+                    },
+                    abi: NativeFunctionLinkageAbi {
+                        source_signature,
+                        parameter_custody: function.parameter_custody.clone(),
+                        return_type: source_signature
+                            .returns_value
+                            .then_some(carriers.return_type),
+                        param_types: carriers.param_types,
+                        return_availability: Default::default(),
+                    },
+                }
+            })
+            .collect();
+        (sources, carriers.reused)
+    }
+
     /// Exact names whose context rows this object can consume. The generated
     /// defined-function edges include indirect/name-taking and task references;
     /// callable metadata contributes runtime callable constructors as well.
@@ -852,13 +948,14 @@ impl NativeBackendModuleContext {
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
     ) -> Self {
-        Self::with_source_facts(functions, carrier_cache, false).0
+        Self::with_source_facts(functions, carrier_cache, false, None).0
     }
 
     pub(in crate::native_backend::simple_backend) fn with_source_facts(
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
         retain_source_facts: bool,
+        mut split_names: Option<&mut BTreeMap<String, crate::passes::SourceSplitNames>>,
     ) -> (Self, Option<Vec<NativeSourceFunction>>) {
         let mut ir = SimpleIR {
             functions: std::mem::take(functions),
@@ -867,7 +964,7 @@ impl NativeBackendModuleContext {
         let max_ops = crate::passes::max_function_ops();
         let mut preparation =
             retain_source_facts.then(|| vec![NativeSourceFunction::default(); ir.functions.len()]);
-        crate::passes::split_megafunctions_with_custody(
+        crate::passes::split_megafunctions_observing(
             &mut ir,
             max_ops,
             |_, _| true,
@@ -876,6 +973,13 @@ impl NativeBackendModuleContext {
                     && let Some(rows) = preparation.as_mut()
                 {
                     rows[id.index()].unsplittable_at = Some(max_ops);
+                }
+            },
+            |symbol, names| {
+                if !names.is_empty()
+                    && let Some(rows) = split_names.as_deref_mut()
+                {
+                    rows.insert(symbol.to_owned(), names);
                 }
             },
         );
@@ -901,47 +1005,25 @@ impl NativeBackendModuleContext {
             .filter(|function| !function.is_extern)
             .collect();
         let table = molt_ir::FunctionTable::of(functions);
-        let carriers = super::linkage_carriers::linkage_carriers(&defined, &table, carrier_cache);
+        let (sources, reused_carriers) =
+            Self::prepare_linkage_sources(&defined, &table, carrier_cache);
         if let Some(rows) = preparation.as_mut() {
             rows.resize(functions.len(), NativeSourceFunction::default());
-            if let Some(contracts) = carriers.contracts {
-                assert_eq!(defined.len(), contracts.len());
-                for (row, digest) in rows
-                    .iter_mut()
-                    .zip(functions.iter())
-                    .filter_map(|(row, function)| (!function.is_extern).then_some(row))
-                    .zip(contracts)
-                {
-                    row.contract = Some(digest);
-                }
+            for (row, source) in rows
+                .iter_mut()
+                .zip(functions.iter())
+                .filter_map(|(row, function)| (!function.is_extern).then_some(row))
+                .zip(&sources)
+            {
+                row.contract = source.facts.contract;
             }
         }
-        let reused_carriers = carriers.reused;
-        let function_linkage_abis = defined
-            .iter()
-            .zip(carriers.rows)
-            .map(|(function, carriers)| {
-                let source_signature = function
-                    .function_signature()
-                    .unwrap_or_else(|error| panic!("invalid linkage ABI source: {error}"));
-                let return_type = source_signature
-                    .returns_value
-                    .then_some(carriers.return_type);
-                (
-                    function.name.clone(),
-                    NativeFunctionLinkageAbi {
-                        source_signature,
-                        parameter_custody: function.parameter_custody.clone(),
-                        param_types: carriers.param_types,
-                        return_type,
-                        return_availability: Default::default(),
-                    },
-                )
-            })
-            .collect();
-        let context = Self {
-            function_linkage_abis,
-        };
+        let context = Self::from_prepared_sources(
+            defined
+                .iter()
+                .zip(&sources)
+                .map(|(function, row)| (function.name.as_str(), row)),
+        );
         if let Some(started) = started {
             let carrier_count = context
                 .function_linkage_abis

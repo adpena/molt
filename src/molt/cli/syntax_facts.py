@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
+from molt.backend_environment import environment_keys, request_environment_inputs
 from molt.cli.owner_scans import ResidentOwnerScans
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
@@ -226,12 +227,19 @@ class _CompilerHost:
         | LinkPrepareRequest
         | LinkReleaseRequest,
     ) -> tuple[_Response, int, int]:
-        line = (
-            _ENCODER.encode(
-                {"version": BACKEND_DAEMON_PROTOCOL_VERSION, operation: request}
-            )
-            + b"\n"
-        )
+        message: dict[str, object] = {
+            "version": BACKEND_DAEMON_PROTOCOL_VERSION,
+            operation: request,
+        }
+        if isinstance(request, LinkPrepareRequest):
+            observation = {
+                name: os.environ[name]
+                for name in environment_keys("observation")
+                if name in os.environ
+            }
+            if observation:
+                message["env"] = request_environment_inputs(observation)
+        line = _ENCODER.encode(message) + b"\n"
         response, received = self._exchange_line(line)
         if (
             self.program_head is not None

@@ -14,12 +14,33 @@ pub(crate) struct ReachableStdlibPartition {
     pub(crate) app_callable_manifest: AppCallableManifest,
 }
 
+#[cfg(test)]
 pub(crate) fn prune_and_partition_native_stdlib(
     ir: &mut SimpleIR,
     entry_module: &str,
     stdlib_modules: Option<&std::collections::BTreeSet<String>>,
     module_registry_roots: &std::collections::BTreeSet<String>,
     carrier_cache: Option<&mut CompilationCache>,
+) -> ReachableStdlibPartition {
+    prune_and_partition_recording(
+        ir,
+        entry_module,
+        stdlib_modules,
+        module_registry_roots,
+        carrier_cache,
+        None,
+    )
+}
+
+pub(crate) fn prune_and_partition_recording(
+    ir: &mut SimpleIR,
+    entry_module: &str,
+    stdlib_modules: Option<&std::collections::BTreeSet<String>>,
+    module_registry_roots: &std::collections::BTreeSet<String>,
+    carrier_cache: Option<&mut CompilationCache>,
+    split_names: Option<
+        &mut std::collections::BTreeMap<String, molt_backend::passes::SourceSplitNames>,
+    >,
 ) -> ReachableStdlibPartition {
     // The admitted input already published dominated cell reads in the full
     // program. Reachability and row projection preserve that decision.
@@ -35,11 +56,18 @@ pub(crate) fn prune_and_partition_native_stdlib(
     // Compute the app resolver on the reached program while all app and
     // stdlib definitions are still visible in the same function table.
     let app_callable_manifest = molt_backend::compute_app_callable_manifest_checked(&ir.functions);
-    let (module_context, source_facts) =
+    let (module_context, source_facts) = if let Some(names) = split_names {
+        molt_backend::SimpleBackend::prepare_module_context_observing_splits(
+            &mut ir.functions,
+            carrier_cache,
+            names,
+        )
+    } else {
         molt_backend::SimpleBackend::prepare_module_context_with_source_facts(
             &mut ir.functions,
             carrier_cache,
-        );
+        )
+    };
     let mut user_facts = Vec::new();
     let mut stdlib_contracts = Vec::new();
     let (user_remaining, stdlib_funcs) =

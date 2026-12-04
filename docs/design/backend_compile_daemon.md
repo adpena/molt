@@ -250,7 +250,18 @@ typed key, context and index entry. The index adds a numeric LRU lookup to an
 archive hit.
 Replacing a key unlinks just that lookup. Eviction unlinks every remaining key
 in the generation. In-flight readers retain their own `Arc` to the original
-emission; a later lookup can only see a currently admitted generation.
+emission. A later lookup can only see a currently admitted generation.
+A prepared-link connection can lease one uniquely matching closed stdlib plan
+from the same LRU. The plan stays charged and protected from eviction until
+the last lease releases it. The candidate index contains archive plans only.
+Selection compares the candidate's target and source digest order before
+body promotion. Final preparation checks the exact archive authority. If
+leases leave too little room for a new entry, the cache declines retention
+and the full-body retry can still finish with its request-owned bodies.
+The lease transfers into the held link generation and survives commit through
+application output publication. A newly verified replacement plan is installed
+and leased atomically under the same LRU lock, so it has the same protection.
+Refusal, explicit release and connection close release the lease.
 The budget is explicitly an ownership charge: allocator headers/slack, table
 capacity rounding, active compiles, flight waiters and outputs retained by callers are
 not process RSS. The mutation reclamation rule bounds historical table/free-node
@@ -333,8 +344,10 @@ for the partial-lease/ordered-assembly observation and its admission limits.
 
 A compatible native compiler advertises `held_link` on ping. The CLI can then
 submit one finalized addressed lease for runtime-symbol and shared-stdlib
-projection. The receiver keeps the validated document with its exact input
-identity and target until that connection commits or releases the generation.
+projection. The receiver keeps the admitted program with its exact input identity and
+target until that connection commits or releases the generation. The daemon
+projects inputs from per-body facts and carries typed declarations for bodies
+that remain encoded. The stdio receiver keeps a materialized document.
 The commit uses the existing native artifact emitter and does not reopen the IR
 lease. Stdio and the daemon share the generation owner. Existing jobs and source
 queries retain their existing wire shapes.
@@ -393,22 +406,35 @@ program's digests and no `ir_path`, or `Lease` with a nonempty MessagePack
 path. A probe without digests, a null probe path or a retired inline `ir` is an
 error.
 
-The daemon keeps each admitted body as the exact bytes the CLI shipped
-(`AdmittedWireBody`, HF-996 S1) in its one resident cache, under the one
-`MOLT_BACKEND_DAEMON_CACHE_MB` budget, beside compiled artifacts. Only lease
-admission constructs one, after the digest, the decode and the per-function
-validation pass, so a later decode of the same bytes yields an already
-validated value and assembly does not check it again. An entry charges its
-byte length plus its `Arc` header. A compile decodes the resident bodies it
-needs in parallel on the request's compiler pool, outside the store lock, and
-owns the decoded program; eviction during a compile drops only the store's
-bytes. Shipped bodies move into the program without a clone. Until
-2026-11-29 the store kept decoded `FunctionIR` (856 bytes per `OpIR` inline):
-565 MB for the seven-import program's 2,675 bodies against 44 MB of wire
-bytes, and every assembly cloned the resident bodies. Validation splits into a
-per-function part, run once when a body enters the store, and a cross-function
-part (inherited execution contexts, extern call ABIs, direct-call custody,
-source call forms, code slots and module slots), run on every assembly.
+The daemon keeps each admitted body's exact MessagePack bytes and immutable
+function facts (`AdmittedWireBody`) in its resident cache alongside compiled
+artifacts and closed stdlib plans, under `MOLT_BACKEND_DAEMON_CACHE_MB`. Lease
+admission verifies the digest and per-function contract before admitting the
+body. Wire and compiler-owned bodies share the same fact producer. The facts
+record symbolic calls, slot references, link roots, and callable contributions.
+Each entry charges its bytes, facts and shared allocation headers. Current
+program admission resolves the facts in canonical body order and checks
+cross-function execution contexts, extern call ABIs, direct-call custody,
+source calls, code slots and module slots. A resident decode recovers the
+validated original body on demand, outside the store lock, using the current
+program's resolved bindings. Shipped bodies move into the program directly.
+
+A held prepared-link request can build an application against a published
+shared stdlib archive while its resident library bodies stay encoded. The
+current closed stdlib cohort must reproduce the selected source digests,
+resolved providers, publication facts, symbolic ABI dependencies and split-name
+collision answers captured when the archive was prepared. The archive key binds
+the producer and target, and the partition manifest binds function contracts,
+linkage ABIs of definitions and dependencies, and the PGO profile. Current app
+preparation verifies the exact published archive, projects its required
+externs and honors release observers while materializing application bodies.
+When the closure or dependencies change, or the archive cannot be admitted,
+ordinary partitioning materializes the required bodies and can publish a new
+archive plan.
+
+Until 2026-11-29 the store held decoded `FunctionIR` (856 inline bytes per
+`OpIR`). The seven-import program's 2,675 bodies used 565 MB against 44 MB of
+wire bytes, and assembly cloned every resident body.
 
 After S1, the daemon's idle footprint was the freed transient of the last
 compile (the decoded program and the compile working set), which macOS
@@ -429,14 +455,14 @@ artifact cache key already relies on the same seeds (the payload digest is a
 Merkle node over them), so protocol 5 adds no new trust; `MOLT_VERIFY_FUNCTION_DIGESTS=1`
 re-encodes every seed. Every shipped body is verified by its receiver.
 
-Costs per build: the CLI reads N memoized digests and hex-joins 32·N bytes into
-the probe; the daemon parses them and does N hash lookups under one lock;
-assembly decodes N resident bodies in parallel without validating them again
-(2,675 bodies: 103-128 ms serial, 29-39 ms on 16 threads, against a 57-68 ms
-serial clone of decoded bodies before HF-996 S1) and runs the cross-function
-validation. A shipped body costs what every body cost before: one encode, one
-SHA-256, one decode and one validation, plus one copy of its bytes into the
-store.
+The CLI reads N memoized digests and hex-joins 32·N bytes into the probe. The
+daemon parses them and looks up resident bodies under one lock. It validates
+cross-function facts for the current program and decodes only the resident
+bodies needed by the selected compilation path. Before the closed stdlib cut,
+decoding all 2,675 resident bodies took 103-128 ms serially or 29-39 ms on
+16 threads. The older serial clone of all decoded bodies took 57-68 ms. Each
+shipped body pays for encoding, hashing, decoding, validation, fact extraction
+and retaining its wire bytes.
 
 Historical donor measurements on 2026-10-23 (macOS arm64, the same host,
 alternating builds of base 60166bada and the addressed-transport protocol-3

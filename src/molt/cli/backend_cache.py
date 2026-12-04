@@ -2167,4 +2167,4 @@ _SHARED_STDLIB_CACHE_SCHEMA_VERSION = "stdlib-v5-module-owned"
 _SHARED_STDLIB_MANIFEST_SCHEMA_VERSION = "stdlib-manifest-v2-archive"
 
 
-_SHARED_STDLIB_PARTITION_SCHEMA_VERSION = "stdlib-partition-v2-exact-linkage-abi"
+_SHARED_STDLIB_PARTITION_SCHEMA_VERSION = "stdlib-partition-v3"

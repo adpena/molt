@@ -66,6 +66,34 @@ fn split_chunk_names_are_injective_and_reserved_against_the_full_module_namespac
 }
 
 #[test]
+fn a_new_exact_source_name_invalidates_an_earlier_split() {
+    use crate::passes::prepare_source_split;
+    let source = "stdlib_callable";
+    let candidate = split_chunk_name(source, 0);
+    let original = BTreeSet::from([source.to_owned()]);
+    let first = prepare_source_split(
+        adversarial_named_large_function(source),
+        2,
+        &mut original.clone(),
+        1,
+    );
+    assert!(!first.chunks.is_empty());
+    assert!(first.names.matches(&original));
+
+    let blocked = BTreeSet::from([source.to_owned(), candidate]);
+    assert!(!first.names.matches(&blocked));
+    let second = prepare_source_split(
+        adversarial_named_large_function(source),
+        2,
+        &mut blocked.clone(),
+        2,
+    );
+    assert!(second.chunks.is_empty());
+    assert!(second.names.matches(&blocked));
+    assert!(!second.names.matches(&original));
+}
+
+#[test]
 fn source_split_only_retains_rejections_that_survive_partitioning() {
     use crate::passes::{SourceSplitOutcome, split_megafunctions_with_custody};
     let colliding = adversarial_named_large_function("app");

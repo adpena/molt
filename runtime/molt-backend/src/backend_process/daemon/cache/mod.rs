@@ -10,6 +10,6 @@ pub(crate) use health::{DaemonStats, daemon_cache_limit_bytes};
 #[cfg(feature = "native-backend")]
 pub(crate) use job::capture_native_output;
 pub(crate) use job::try_write_cached_daemon_job_output;
-pub(crate) use shared::{DaemonCache, Flight};
+pub(crate) use shared::{DaemonCache, Flight, StdlibPlanLease};
 #[cfg(test)]
 pub(crate) use state::DaemonLru;

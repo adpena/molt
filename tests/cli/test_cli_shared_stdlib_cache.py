@@ -268,7 +268,7 @@ def _manifest(cache_key: str) -> str:
 
 
 def _partition_manifest(name: str = "partition-a") -> str:
-    return f'{{"body_hash":"{name}","function_count":1,"functions":["pyinit.sys"],"schema":"stdlib-partition-v2-exact-linkage-abi"}}'
+    return f'{{"body_hash":"{name}","function_count":1,"functions":["pyinit.sys"],"schema":"stdlib-partition-v3"}}'
 
 
 def _write_object_digest_sidecar(stdlib_object: Path) -> None:

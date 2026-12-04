@@ -1,21 +1,48 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
 use molt_backend::SimpleIR;
+use molt_backend::passes::SourceSplitNames;
 
 use super::super::native_batch::NativeApplicationArtifactOptions;
 
+#[cfg(molt_backend_daemon)]
+mod addressed;
 mod materialize;
 #[cfg(test)]
 pub(crate) use materialize::MATERIALIZED;
 mod partition;
 mod request;
 
+#[cfg(molt_backend_daemon)]
+pub(crate) use addressed::{
+    RetainedStdlibPartition, RetainedStdlibSource, prepare_addressed_native_application,
+};
 pub(crate) use request::NativeStdlibCachePrepare;
 
 pub(crate) fn prepare_native_application_artifact<'a>(
     ir: &mut SimpleIR,
+    request: NativeStdlibCachePrepare<'a>,
+) -> io::Result<NativeApplicationArtifactOptions<'a>> {
+    prepare_native_application_recording(ir, request, None)
+}
+
+fn validate_native_partition_request(request: &NativeStdlibCachePrepare<'_>) -> io::Result<()> {
+    request
+        .native_output_kind
+        .validate_shared_stdlib(request.stdlib_archive_path.is_some(), request.target_triple)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    super::super::native_artifact::validate_shared_stdlib_cache_output(request.stdlib_archive_path)
+}
+
+type StdlibPartitionObserver<'a> =
+    &'a mut dyn FnMut(&partition::PreparedStdlibPartition, BTreeMap<String, SourceSplitNames>);
+
+fn prepare_native_application_recording<'a>(
+    ir: &mut SimpleIR,
     mut request: NativeStdlibCachePrepare<'a>,
+    mut observe: Option<StdlibPartitionObserver<'_>>,
 ) -> io::Result<NativeApplicationArtifactOptions<'a>> {
     request
         .code_slots
@@ -23,13 +50,7 @@ pub(crate) fn prepare_native_application_artifact<'a>(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     molt_ir::ir::validate_module_slots(request.module_registry.as_ref(), &ir.functions)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-    request
-        .native_output_kind
-        .validate_shared_stdlib(request.stdlib_archive_path.is_some(), request.target_triple)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    super::super::native_artifact::validate_shared_stdlib_cache_output(
-        request.stdlib_archive_path,
-    )?;
+    validate_native_partition_request(&request)?;
     let mut module_context = None;
     let mut source_facts = None;
     let mut app_callable_manifest = None;
@@ -48,20 +69,25 @@ pub(crate) fn prepare_native_application_artifact<'a>(
             request.expected_cache_manifest,
             request.target_triple,
         )?;
-        let mut prepared =
-            partition::prepare_stdlib_partition(ir, &request, &module_registry_roots, stdlib_path)?;
+        let mut split_names = std::collections::BTreeMap::new();
+        let mut prepared = partition::prepare_stdlib_partition(
+            ir,
+            &request,
+            &module_registry_roots,
+            stdlib_path,
+            observe.as_ref().map(|_| &mut split_names),
+        )?;
         // The application module cannot see the partition's bodies; record
         // what they can observe of releases while this holds both (design 79,
         // fact 1).
         if let Some(registry) = request.module_registry.as_mut() {
-            registry.partition_release_observers = Some(
-                molt_backend::tir::passes::release_observability::partition_observers(
-                    &prepared.stdlib_funcs,
-                ),
-            );
+            registry.partition_release_observers = Some(prepared.release_observers.clone());
         }
         module_context = Some(prepared.module_context.clone());
         let stdlib_count = prepared.stdlib_funcs.len();
+        if let Some(observe) = observe.as_mut() {
+            observe(&prepared, split_names);
+        }
         let can_reuse = request.can_reuse_stdlib_cache();
         let reuse = || {
             if !can_reuse {

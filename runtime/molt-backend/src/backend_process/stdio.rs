@@ -87,7 +87,11 @@ impl StdioSession {
                 )
             })
             .map_err(|error| error.to_string())?;
-        self.prepared.prepare(request, Box::new(document), input)
+        self.prepared.prepare(
+            request,
+            super::prepared_link::PreparedProgram::Materialized(Box::new(document)),
+            input,
+        )
     }
 
     fn compile_link(
@@ -103,8 +107,12 @@ impl StdioSession {
             };
             let target = ResolvedJobTarget::resolve(&job)?;
             let held = self.prepared.take(generation, &job.target)?;
+            let super::prepared_link::PreparedProgram::Materialized(document) = held.document
+            else {
+                return Err("stdio link preparation requires a materialized lease".into());
+            };
             let CompiledJobOutput::WrittenToPath { codegen, output } =
-                target.compile(*held.document, "MOLT_BACKEND(stdio)")?;
+                target.compile(*document, "MOLT_BACKEND(stdio)")?;
             Ok(EmissionOrigin::new(
                 ProducerKind::OneShot,
                 held.input,

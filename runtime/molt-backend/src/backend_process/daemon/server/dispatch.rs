@@ -107,6 +107,7 @@ fn handle_versioned_request(
             || req.owner_scans.is_some()
             || req.syntax_facts.is_some()
         {
+            prepared.discard_stdlib_attempt();
             return refuse("link preparation requires a separate request".into());
         }
         let _slot = state.compile_slot();

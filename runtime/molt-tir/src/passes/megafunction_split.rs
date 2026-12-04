@@ -503,7 +503,7 @@ pub fn split_large_function(
 ) -> Result<(FunctionIR, Vec<FunctionIR>), Box<FunctionIR>> {
     plan_large_function_split(func, max_ops, occupied_function_names).map_err(|refusal| {
         match refusal {
-            SplitRefusal::Body(function, _) | SplitRefusal::OccupiedSymbol(function) => function,
+            SplitRefusal::Body(function, _) | SplitRefusal::OccupiedSymbol(function, _) => function,
         }
     })
 }
@@ -512,7 +512,7 @@ enum SplitRefusal {
     /// The reason is absent only for a function this pass never plans: a
     /// protected runtime entry or one within the budget.
     Body(Box<FunctionIR>, Option<SplitRefusalReason>),
-    OccupiedSymbol(Box<FunctionIR>),
+    OccupiedSymbol(Box<FunctionIR>, Vec<String>),
 }
 
 /// Why a function above the op budget stays whole. Every backend compiles
@@ -789,7 +789,7 @@ fn plan_large_function_split(
         .iter()
         .any(|name| occupied_function_names.contains(name))
     {
-        return Err(SplitRefusal::OccupiedSymbol(Box::new(func)));
+        return Err(SplitRefusal::OccupiedSymbol(Box::new(func), chunk_names));
     }
 
     // Payload shape selects the chunk transport algorithm, never the owner ABI.
@@ -1272,11 +1272,134 @@ pub enum SourceSplitOutcome {
     RefusedBody,
 }
 
+/// A source split's complete reads of the occupied-name table. An unchanged
+/// body can reuse its split only when replay sees the same answers in order.
+#[derive(Clone)]
+pub struct SourceSplitNames(Vec<(String, bool)>);
+
+impl SourceSplitNames {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn matches(&self, occupied: &BTreeSet<String>) -> bool {
+        self.0
+            .iter()
+            .all(|(name, exists)| occupied.contains(name) == *exists)
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<(String, bool)>()
+            + self
+                .0
+                .iter()
+                .map(|(name, _)| name.capacity())
+                .sum::<usize>()
+    }
+}
+
+pub struct SourceSplit {
+    pub body: FunctionIR,
+    pub chunks: Vec<FunctionIR>,
+    pub outcome: Option<SourceSplitOutcome>,
+    pub names: SourceSplitNames,
+}
+
+/// Split one body in its enclosing document's order. Appended IDs are in
+/// that document's scope even when another owner supplies the other bodies.
+pub fn prepare_source_split(
+    function: FunctionIR,
+    max_ops: usize,
+    occupied: &mut BTreeSet<String>,
+    first_chunk: usize,
+) -> SourceSplit {
+    let operation_count = function.ops.len();
+    if operation_count <= max_ops {
+        return SourceSplit {
+            body: function,
+            chunks: Vec::new(),
+            outcome: None,
+            names: SourceSplitNames(Vec::new()),
+        };
+    }
+    match plan_large_function_split(function, max_ops, occupied) {
+        Ok((mut body, chunks)) => {
+            eprintln!(
+                "MOLT_BACKEND: split `{}` ({} ops) into {} chunks",
+                body.name,
+                operation_count,
+                chunks.len()
+            );
+            let mut next = first_chunk;
+            for op in body
+                .ops
+                .iter_mut()
+                .filter(|op| op.kind == molt_ir::OpKind::CallInternal)
+            {
+                op.callee = Some(molt_ir::FunctionId::from_index(next));
+                op.s_value = None;
+                next += 1;
+            }
+            assert_eq!(next - first_chunk, chunks.len(), "one stub call per chunk");
+            let names = SourceSplitNames(
+                chunks
+                    .iter()
+                    .map(|chunk| (chunk.name.clone(), false))
+                    .collect(),
+            );
+            SourceSplit {
+                body,
+                chunks,
+                outcome: Some(SourceSplitOutcome::Replaced),
+                names,
+            }
+        }
+        Err(SplitRefusal::Body(function, reason)) => {
+            if let Some(reason) = reason {
+                eprintln!(
+                    "MOLT_BACKEND: kept `{}` ({} ops) whole: {reason:?}",
+                    function.name, operation_count,
+                );
+            }
+            SourceSplit {
+                body: *function,
+                chunks: Vec::new(),
+                outcome: Some(SourceSplitOutcome::RefusedBody),
+                names: SourceSplitNames(Vec::new()),
+            }
+        }
+        Err(SplitRefusal::OccupiedSymbol(function, candidates)) => SourceSplit {
+            body: *function,
+            chunks: Vec::new(),
+            outcome: None,
+            names: SourceSplitNames(
+                candidates
+                    .into_iter()
+                    .map(|name| {
+                        let exists = occupied.contains(&name);
+                        (name, exists)
+                    })
+                    .collect(),
+            ),
+        },
+    }
+}
+
 pub fn split_megafunctions_with_custody(
     ir: &mut SimpleIR,
     max_ops: usize,
     should_split: impl Fn(molt_ir::FunctionId, &FunctionIR) -> bool,
+    report: impl FnMut(molt_ir::FunctionId, SourceSplitOutcome),
+) -> BTreeMap<String, String> {
+    split_megafunctions_observing(ir, max_ops, should_split, report, |_, _| {})
+}
+
+pub fn split_megafunctions_observing(
+    ir: &mut SimpleIR,
+    max_ops: usize,
+    should_split: impl Fn(molt_ir::FunctionId, &FunctionIR) -> bool,
     mut report: impl FnMut(molt_ir::FunctionId, SourceSplitOutcome),
+    mut observe_names: impl FnMut(&str, SourceSplitNames),
 ) -> BTreeMap<String, String> {
     let mut split_sources = BTreeMap::new();
     let mut new_functions: Vec<FunctionIR> = Vec::new();
@@ -1292,55 +1415,25 @@ pub fn split_megafunctions_with_custody(
 
     for (index, func) in old_functions.into_iter().enumerate() {
         let id = molt_ir::FunctionId::from_index(index);
-        let op_count = func.ops.len();
-        if !should_split(id, &func) || op_count <= max_ops {
+        if !should_split(id, &func) {
             new_functions.push(func);
             continue;
         }
-        match plan_large_function_split(func, max_ops, &mut occupied_function_names) {
-            Ok((stub, chunks)) => {
-                report(id, SourceSplitOutcome::Replaced);
-                eprintln!(
-                    "MOLT_BACKEND: split `{}` ({} ops) into {} chunks",
-                    stub.name,
-                    op_count,
-                    chunks.len()
-                );
-                for chunk in &chunks {
-                    split_sources.insert(chunk.name.clone(), stub.name.clone());
-                }
-                // The stub's calls are this pass's own, one per chunk in order.
-                let mut stub = stub;
-                let mut next = base + appended.len();
-                for op in stub
-                    .ops
-                    .iter_mut()
-                    .filter(|op| op.kind == molt_ir::OpKind::CallInternal)
-                {
-                    op.callee = Some(molt_ir::FunctionId::from_index(next));
-                    op.s_value = None;
-                    next += 1;
-                }
-                assert_eq!(
-                    next - base - appended.len(),
-                    chunks.len(),
-                    "one stub call per chunk"
-                );
-                new_functions.push(stub);
-                appended.extend(chunks);
-            }
-            Err(SplitRefusal::Body(original, reason)) => {
-                report(id, SourceSplitOutcome::RefusedBody);
-                if let Some(reason) = reason {
-                    eprintln!(
-                        "MOLT_BACKEND: kept `{}` ({} ops) whole: {reason:?}",
-                        original.name, op_count
-                    );
-                }
-                new_functions.push(*original);
-            }
-            Err(SplitRefusal::OccupiedSymbol(original)) => new_functions.push(*original),
+        let split = prepare_source_split(
+            func,
+            max_ops,
+            &mut occupied_function_names,
+            base + appended.len(),
+        );
+        if let Some(outcome) = split.outcome {
+            report(id, outcome);
         }
+        observe_names(&split.body.name, split.names);
+        for chunk in &split.chunks {
+            split_sources.insert(chunk.name.clone(), split.body.name.clone());
+        }
+        new_functions.push(split.body);
+        appended.extend(split.chunks);
     }
 
     new_functions.extend(appended);

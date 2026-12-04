@@ -48,7 +48,15 @@ pub fn is_user_owned_function(
     entry_module: &str,
     stdlib_modules: Option<&BTreeSet<String>>,
 ) -> bool {
-    let Some(module) = function.module.as_deref() else {
+    is_user_owned_module(function.module.as_deref(), entry_module, stdlib_modules)
+}
+
+pub fn is_user_owned_module(
+    module: Option<&str>,
+    entry_module: &str,
+    stdlib_modules: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(module) = module else {
         return true;
     };
     if module == entry_module || module == "__main__" {

@@ -95,7 +95,7 @@ def _write_complete_stdlib_contract(
     cli_backend_cache._stdlib_object_partition_manifest_sidecar_path(
         stdlib_obj
     ).write_text(
-        '{"body_hash":"test","function_count":1,"functions":["pyinit.sys"],"schema":"stdlib-partition-v2-exact-linkage-abi"}\n',
+        '{"body_hash":"test","function_count":1,"functions":["pyinit.sys"],"schema":"stdlib-partition-v3"}\n',
         encoding="utf-8",
     )
     cli_backend_cache._stdlib_object_digest_sidecar_path(stdlib_obj).write_text(

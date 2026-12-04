@@ -15,7 +15,7 @@ use crate::deterministic_hash::HashMap;
 
 use crate::FunctionIR;
 
-mod published;
+pub(crate) mod published;
 
 impl crate::FunctionReferenceRole {
     /// A stable cell gains a required target when Rust publishes the function
@@ -248,37 +248,20 @@ pub fn resolve_function_references_in(
     let mut resolved: Vec<(usize, usize, FunctionId)> = Vec::new();
     for (function_index, function) in functions.iter().enumerate() {
         for (op_index, op) in function.ops.iter().enumerate() {
-            let role = op.function_reference_role();
-            if role == crate::FunctionReferenceRole::None {
-                continue;
-            }
             if op.callee.is_some() {
                 // Already decoded: an internal transport of a resolved document.
                 continue;
             }
-            let Some(symbol) = op.s_value.as_deref().filter(|s| !s.is_empty()) else {
-                // A wire direct call always names its target. An optional
-                // function ID means the target may be a runtime import.
-                if role == crate::FunctionReferenceRole::Required || op.kind == crate::OpKind::Call
-                {
-                    return Err(format!(
-                        "{} op#{op_index}: {} missing static target symbol",
-                        function.name, op.kind
-                    ));
-                }
-                continue;
-            };
-            match by_symbol.get(symbol) {
-                Some(&id) => resolved.push((function_index, op_index, id)),
-                None if role == crate::FunctionReferenceRole::Required
-                    && outside == OutsideSymbols::Reject =>
-                {
-                    return Err(format!(
-                        "{}: `{}` names `{symbol}`, which no function in the program defines or declares",
-                        function.name, op.kind
-                    ));
-                }
-                None => {}
+            if let Some(id) = bind_function_reference(
+                &function.name,
+                op_index,
+                op.kind,
+                op.function_reference_role(),
+                op.s_value.as_deref(),
+                &by_symbol,
+                outside,
+            )? {
+                resolved.push((function_index, op_index, id));
             }
         }
     }
@@ -288,6 +271,35 @@ pub fn resolve_function_references_in(
         op.s_value = None;
     }
     crate::class_identity::check_class_identities(functions)
+}
+
+pub(crate) fn bind_function_reference(
+    caller: &str,
+    index: usize,
+    kind: crate::OpKind,
+    role: crate::FunctionReferenceRole,
+    symbol: Option<&str>,
+    symbols: &HashMap<&str, FunctionId>,
+    outside: OutsideSymbols,
+) -> Result<Option<FunctionId>, String> {
+    use crate::FunctionReferenceRole::{None as NonReference, Required};
+    if role == NonReference {
+        return Ok(None);
+    }
+    let Some(symbol) = symbol.filter(|value| !value.is_empty()) else {
+        if role == Required || kind == crate::OpKind::Call {
+            return Err(format!(
+                "{caller} op#{index}: {kind} missing static target symbol"
+            ));
+        }
+        return Ok(None);
+    };
+    match symbols.get(symbol).copied() {
+        None if role == Required && outside == OutsideSymbols::Reject => Err(format!(
+            "{caller}: `{kind}` names `{symbol}`, which no function in the program defines or declares"
+        )),
+        target => Ok(target),
+    }
 }
 
 /// Rewrite every `callee` in `functions` through `map` (old index -> new

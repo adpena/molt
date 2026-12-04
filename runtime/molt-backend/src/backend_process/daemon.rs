@@ -12,10 +12,9 @@ pub(crate) use super::protocol::{
 };
 #[cfg(test)]
 pub(crate) use super::protocol::{DaemonJobRequest, DaemonJobTarget};
+pub(crate) use cache::{DaemonCache, StdlibPlanLease};
 #[cfg(test)]
-pub(crate) use cache::{
-    DaemonCache, DaemonLru, default_daemon_cache_bytes_from_physical_mem_bytes,
-};
+pub(crate) use cache::{DaemonLru, default_daemon_cache_bytes_from_physical_mem_bytes};
 #[cfg(test)]
 pub(crate) use compile::compile_single_job;
 pub(crate) use server::run_daemon;
