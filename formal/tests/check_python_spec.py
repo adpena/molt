@@ -91,6 +91,7 @@ def main() -> None:
                          "check_python_int_conversion.py",
                          "check_python_math_remainder.py",
                          "check_python_modular_power.py",
+                         "check_python_power_dispatch.py",
                          "check_python_enumerate_protocol.py",
                          "check_python_reverse_sequence.py",
                          "check_python_forward_sequence.py",

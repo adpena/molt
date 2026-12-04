@@ -120,7 +120,55 @@ private def probe (row : Json) (inplace : String := "omit") : Except String Json
     | none => callbackError (prior ++ events)
     | some preferred => invoke relation direct reflected (schedule relation preferred) (prior ++ events)
 
+/-- Python-wrapper power only. The numeric C slot selection and descriptor
+    observation semantics are separate from this plain-method schedule. -/
+def powerSchedule (minor : Nat) (ternary : Bool) (relation : Relation) : List Direction :=
+  if ternary && minor < 14 then [.forward]
+  else schedule relation (relation == .overrides)
+
+theorem old_ternary_power_cannot_reflect
+    (minor : Nat) (relation : Relation) (legacy : minor < 14) :
+    powerSchedule minor true relation = [.forward] := by
+  simp [powerSchedule, legacy]
+
+theorem same_type_power_cannot_reflect (minor : Nat) (ternary : Bool) :
+    powerSchedule minor ternary .same = [.forward] := by
+  unfold powerSchedule
+  split <;> rfl
+
+private def invokePower (ternary : Bool) (direct reflected : Action) :
+    List Direction → List Json → Json
+  | [], events => answer events (toJson ["unsupported"])
+  | direction :: rest, events =>
+    let (slot, action) := if direction == .forward then ("pow", direct) else ("rpow", reflected)
+    let argc : Nat := if ternary then 1 else 0
+    let now := events ++ [.arr #[toJson slot, toJson true, toJson true, toJson argc, toJson ternary]]
+    match action with
+    | .accepts => answer now (.arr #[toJson "returned", toJson true])
+    | .raises => callbackError now
+    | .declines => invokePower ternary direct reflected rest now
+
+def powerProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unknown power target minor"
+  let ternary ← match ← row.getObjValAs? String "form" with
+    | "binary" | "explicit-none" => pure false
+    | "ternary" | "ternary-slot" => pure true
+    | _ => throw "unknown power call form"
+  let relation ← match ← row.getObjValAs? String "relation" with
+    | "same" => pure Relation.same
+    | "inherits" => pure Relation.inherits
+    | "overrides" => pure Relation.overrides
+    | "unrelated" => pure Relation.unrelated
+    | _ => throw "unknown power operand relation"
+  let direct ← row.getObjValAs? String "forward" >>= parseAction
+  let reflected ← row.getObjValAs? String "reflected" >>= parseAction
+  return invokePower ternary direct reflected (powerSchedule minor ternary relation) []
+
 end ReflectedDispatch
+
+def powerDispatchOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ReflectedDispatch.powerProbe
 
 def reflectedDispatchOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM fun row => ReflectedDispatch.probe row
