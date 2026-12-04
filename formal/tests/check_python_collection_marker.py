@@ -5,8 +5,8 @@ import subprocess
 import sys
 import tempfile
 
-from collection_marker_reference import cases, observe
-from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
+from conformance_evidence import (CapturedWitness, compare_rows, read_reply,
+                                  record_reference_pass, require_equal)
 
 
 def main():
@@ -14,7 +14,11 @@ def main():
         raise SystemExit("usage (CPython): check_python_collection_marker.py /path/to/python_spec")
     checker = Path(sys.argv[1]).resolve(strict=True)
     op = "pattern.collection_marker"
-    rows = list(cases())
+    script = Path(__file__).resolve()
+    fixture = script.parents[2] / "tests/differential/basic/match_collection_marker_protocol.py"
+    snapshot = CapturedWitness.read(fixture)
+    witness = snapshot.namespace()
+    rows = list(witness["cases"]())
     with tempfile.TemporaryDirectory(prefix="molt-collection-marker-") as d:
         request = Path(d) / "request.json"
 
@@ -24,19 +28,18 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         reply = read_reply(checker, op, run(rows), len(rows))
-        expected = [observe(row) for row in rows]
+        expected = [witness["observe"](row) for row in rows]
         compare_rows(checker, op, rows, expected, reply)
         for key, value in (("actions", False), ("actions", []), ("actions", ["root-map", "child-seq", "invalid"])):
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
-    script = Path(__file__).resolve()
     spec_sources = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, op, rows, expected, reply, [
-        script, script.with_name("collection_marker_reference.py"),
+        script, fixture,
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
         spec_sources / "MappingMatch.lean",
-    ])
+    ], executed_fixture=fixture, executed_fixture_sha256=snapshot.digest)
     print(f"{len(rows)} collection marker traces matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")
 

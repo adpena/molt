@@ -1782,3 +1782,39 @@ model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_augmented_slice.py"
 reference_operation = "syntax.augmented_slice"
 next = "Compare each supported version on native and linked Wasm; do not infer unrelated slice constant or built-in container behavior."
+
+[[fixtures]]
+path = "tests/differential/basic/match_class_admission_protocol.py"
+sha256 = "878728003a4c0ee46a5c41b4f054e0ec9757d962388592fff761cea793dae640"
+
+[[fixtures.observations]]
+id = "pattern.class-operand-admission-and-effects"
+description = "Reject tuple operands and non-type objects with an __instancecheck__ hook without invoking that hook; observe exact subject versus metaclass instance and truth hooks, and match-args access and fallback ordering for empty, positional and keyword forms."
+model = "formal/lean/MoltPython/Spec/DescriptorRead.lean"
+checker = "formal/tests/check_python_class_admission.py"
+reference_operation = "pattern.class_admission"
+next = "Check exact native and linked Wasm class-pattern operand validation and metaclass errors, including the language's separate runtime rules from isinstance."
+
+[[fixtures]]
+path = "tests/differential/basic/match_collection_marker_protocol.py"
+sha256 = "6711e48d811c35a3fb869882aeadabd44554183d0d28426a5cd33fe88e69daca"
+
+[[fixtures.observations]]
+id = "pattern.collection-marker-and-registration"
+description = "Trace first mapping or sequence pattern selection versus independent ABC membership across ancestor and descendant registration and new subclass inheritance."
+model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
+checker = "formal/tests/check_python_collection_marker.py"
+reference_operation = "pattern.collection_marker"
+next = "Qualify class marker routing under actual native and Wasm runtime registration; no claim about mapping key or sequence extraction here."
+
+[[fixtures]]
+path = "tests/differential/basic/match_sequence_unpack_callbacks.py"
+sha256 = "0ed3ae97f1a93df082a8bf7c88da62e3cfc1a2478248460a40e58bc090ee1a76"
+
+[[fixtures.observations]]
+id = "pattern.sequence-unpack-callback-custody"
+description = "Observe fixed and starred sequence extraction callbacks, skipped-star live suffix access, and all-wildcard behavior separately, including mutation and original exception identity on the covered routes."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_sequence_match.py"
+reference_operation = "pattern.sequence_unpack"
+next = "Compare actual native and linked Wasm fixture against each pinned CPython; the existing length/index source path is not guest parity."

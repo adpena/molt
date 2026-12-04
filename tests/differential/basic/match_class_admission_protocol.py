@@ -109,3 +109,8 @@ def observe(row):
     except LookupError as exc:
         status = ["error", str(exc), "same" if errors.get(str(exc)) is exc else "replaced"]
     return [events, status]
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps([[row, observe(row)] for row in cases()], separators=(",", ":")))

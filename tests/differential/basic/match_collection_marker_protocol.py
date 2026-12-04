@@ -45,3 +45,8 @@ def observe(row):
 
     trace.append(read([Root, Child, Deep, New]))
     return trace
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps([[row, observe(row)] for row in cases()], separators=(",", ":")))
