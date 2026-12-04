@@ -534,6 +534,13 @@ pub(crate) unsafe fn materialize_iterable_pointers(
         None
     };
     let next_iter = second_owner.as_ref().map_or(iter, |owner| owner.as_ptr());
+    let native_next = if fast {
+        // The CPython list materializer captures the second iterator's slot
+        // before consulting the first iterator's user-visible length hint.
+        unsafe { crate::api::object::capture_native_iter_next(next_iter) }
+    } else {
+        None
+    };
     let consult = !matches!(kind, SequenceMaterialization::Tuple)
         || unsafe { (hooks_or_stubs().tuple_uses_length_hint)() };
     let hint = if consult {
@@ -562,7 +569,12 @@ pub(crate) unsafe fn materialize_iterable_pointers(
         return None;
     };
     loop {
-        let item = unsafe { crate::api::object::PyIter_Next(next_iter) };
+        let item = match native_next {
+            Some(slot) => unsafe {
+                crate::api::object::native_iter_next_with_slot(next_iter, slot)
+            },
+            None => unsafe { crate::api::object::PyIter_Next(next_iter) },
+        };
         if item.is_null() {
             break;
         }
