@@ -1,0 +1,418 @@
+//! Synthetic application entries share the ordinary addressed-body publisher.
+
+use super::{initializers, wire};
+use molt_discovery::TargetMinor;
+use molt_ir::addressed_program::AddressedProgram;
+use molt_ir::ir::{BackendIrDocument, FunctionReturnAbi, SimpleIR};
+use molt_ir::{FunctionIR, OpIR, OpKind};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+fn function(name: &str, abi: FunctionReturnAbi, ops: Vec<OpIR>) -> FunctionIR {
+    FunctionIR {
+        name: name.to_owned(),
+        return_abi: abi,
+        ops,
+        ..FunctionIR::default()
+    }
+}
+
+fn operands(kind: OpKind, args: &[&str], out: Option<&str>) -> OpIR {
+    let mut op = OpIR::new(kind);
+    op.args = Some(args.iter().map(|argument| (*argument).to_owned()).collect());
+    op.out = out.map(str::to_owned);
+    op
+}
+
+fn value(kind: OpKind, literal: i64, out: Option<&str>) -> OpIR {
+    let mut op = OpIR::new(kind);
+    op.value = Some(literal);
+    op.out = out.map(str::to_owned);
+    op
+}
+
+fn text(literal: &str, out: &str) -> OpIR {
+    let mut op = OpIR::new(OpKind::ConstStr);
+    op.s_value = Some(literal.to_owned());
+    op.out = Some(out.to_owned());
+    op
+}
+
+fn call(symbol: &str, args: &[&str], out: &str) -> OpIR {
+    let mut op = operands(OpKind::Call, args, Some(out));
+    op.s_value = Some(symbol.to_owned());
+    op
+}
+
+fn none(out: &str) -> OpIR {
+    let mut op = OpIR::new(OpKind::ConstNone);
+    op.out = Some(out.to_owned());
+    op
+}
+
+/// Runtime setup stops at its first pending error. CFG markers and explicit
+/// checks are already accounted for by the generated operation authority.
+fn guard(ops: Vec<OpIR>, check_at_entry: bool) -> Vec<OpIR> {
+    let mut guarded = Vec::with_capacity(2 * ops.len() + 3);
+    let check = || value(OpKind::CheckException, 1, None);
+    if check_at_entry {
+        guarded.push(check());
+    }
+    for op in ops {
+        let needs_check = !op.kind.is_exception_check() && !op.kind.is_structural();
+        guarded.push(op);
+        if needs_check {
+            guarded.push(check());
+        }
+    }
+    guarded.push(value(OpKind::Label, 1, None));
+    let mut unwind = OpIR::new(OpKind::RetVoid);
+    unwind.unwind = true;
+    guarded.push(unwind);
+    guarded
+}
+
+fn prefix(input: &wire::ProgramApplicationEntries, minor: TargetMinor, slots: i64) -> Vec<OpIR> {
+    let mut ops = vec![value(OpKind::CodeSlotsInit, slots, None)];
+    for (number, raw, boxed) in [
+        (3, "v3_raw", "v3"),
+        (i64::from(minor.minor()), "v4_raw", "v4"),
+        (i64::from(input.version_micro), "v5_raw", "v5"),
+    ] {
+        ops.push(value(OpKind::Const, number, Some(raw)));
+        ops.push(operands(OpKind::Box, &[raw], Some(boxed)));
+    }
+    ops.push(text(&input.version_release, "v6"));
+    ops.push(value(
+        OpKind::Const,
+        i64::from(input.version_serial),
+        Some("v7_raw"),
+    ));
+    ops.push(operands(OpKind::Box, &["v7_raw"], Some("v7")));
+    ops.push(call(
+        "molt_sys_set_version_info",
+        &["v3", "v4", "v5", "v6", "v7"],
+        "v8",
+    ));
+    ops
+}
+
+fn dispatcher(mut ops: Vec<OpIR>, modules: &[wire::ProgramApplicationImport]) -> FunctionIR {
+    let mut next = 9;
+    let mut temp = || {
+        let name = format!("v{next}");
+        next += 1;
+        name
+    };
+    let module = temp();
+    let missing = temp();
+    let unloaded = temp();
+    ops.extend([
+        operands(OpKind::ModuleCacheGet, &["p0"], Some(&module)),
+        none(&missing),
+        operands(OpKind::Is, &[&module, &missing], Some(&unloaded)),
+        operands(OpKind::If, &[&unloaded], None),
+    ]);
+    for (index, row) in modules.iter().enumerate() {
+        let expected = temp();
+        let matches = temp();
+        let initialized = temp();
+        ops.extend([
+            text(&row.module, &expected),
+            operands(OpKind::StringEq, &["p0", &expected], Some(&matches)),
+            operands(OpKind::If, &[&matches], None),
+            call(&row.symbol, &[], &initialized),
+        ]);
+        if index + 1 < modules.len() {
+            ops.push(OpIR::new(OpKind::Else));
+        }
+    }
+    ops.extend((0..=modules.len()).map(|_| OpIR::new(OpKind::EndIf)));
+    let loaded = temp();
+    ops.extend([
+        operands(OpKind::ModuleCacheGet, &["p0"], Some(&loaded)),
+        operands(OpKind::Ret, &[&loaded], None),
+    ]);
+    FunctionIR {
+        params: vec!["p0".to_owned()],
+        param_types: Some(vec!["i64".to_owned()]),
+        ..function(
+            "molt_isolate_import",
+            FunctionReturnAbi::Value,
+            guard(ops, false),
+        )
+    }
+}
+
+/// Resolve only calls made by these wrappers. Emit the same symbolic slot
+/// operands used elsewhere; the final document still owns the registry IDs.
+fn bind_registry(mut ops: Vec<OpIR>, rows: &[wire::ProgramApplicationImport]) -> Vec<OpIR> {
+    if rows.is_empty() {
+        return ops;
+    }
+    let mut next = 1 + ops
+        .iter()
+        .filter_map(|op| op.out.as_deref()?.strip_prefix('v')?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    let mut bound = Vec::with_capacity(ops.len() + 2 * rows.len());
+    for mut op in ops.drain(..) {
+        if op.kind == OpKind::Call
+            && let Some(row) = rows
+                .iter()
+                .find(|row| Some(row.symbol.as_str()) == op.s_value.as_deref())
+        {
+            let slot = format!("v{next}");
+            let boxed = format!("v{}", next + 1);
+            next += 2;
+            let mut read = OpIR::new(OpKind::ModuleSlot);
+            read.s_value = Some(row.module.clone());
+            read.out = Some(slot.clone());
+            bound.push(read);
+            bound.push(operands(OpKind::Box, &[&slot], Some(&boxed)));
+            op.args = Some(vec![boxed]);
+            op.s_value = Some("molt_module_ensure".to_owned());
+        }
+        bound.push(op);
+    }
+    bound
+}
+
+fn build(
+    input: &wire::ProgramApplicationEntries,
+    minor: TargetMinor,
+) -> Result<Vec<FunctionIR>, String> {
+    let slots =
+        i64::try_from(input.code_slots).map_err(|_| "invalid application code-slot count")?;
+    let store = Path::new(&input.store);
+    let mut bindings = BTreeSet::new();
+    if !store.is_absolute()
+        || input.source_imports.is_some() && !input.registry_imports.is_empty()
+        || input.registry_imports.iter().any(|row| {
+            row.module.is_empty()
+                || !bindings.insert(row.symbol.as_str())
+                || ![
+                    Some(input.entry_symbol.as_str()),
+                    input.sys_initializer.as_deref(),
+                    input.spawn_initializer.as_deref(),
+                ]
+                .contains(&Some(row.symbol.as_str()))
+        })
+        || input.entry_symbol.is_empty()
+        || input.trampoline_target.as_ref().is_some_and(|target| {
+            input.source_imports.is_none() || target.is_empty() || *target == input.entry_symbol
+        })
+        || input.sys_initializer.as_ref().is_some_and(String::is_empty)
+        || input
+            .spawn_initializer
+            .as_ref()
+            .is_some_and(String::is_empty)
+        || input.source_imports.as_ref().is_some_and(|rows| {
+            let mut names = BTreeSet::new();
+            rows.iter().any(|row| {
+                row.module.is_empty() || row.symbol.is_empty() || !names.insert(&row.module)
+            })
+        })
+    {
+        return Err("invalid synthetic application entry inputs".into());
+    }
+    let mut functions = Vec::with_capacity(5);
+    if let Some(target) = &input.trampoline_target {
+        functions.push(FunctionIR {
+            module: Some("__main__".to_owned()),
+            ..function(
+                &input.entry_symbol,
+                FunctionReturnAbi::Void,
+                vec![call(target, &[], "v0"), OpIR::new(OpKind::RetVoid)],
+            )
+        });
+    }
+    let bootstrap = prefix(input, minor, slots);
+    let mut attached = bootstrap.clone();
+    if let Some(symbol) = &input.sys_initializer {
+        attached.push(call(symbol, &[], "v9"));
+    }
+    let mut host = attached.clone();
+    host.extend([
+        call(&input.entry_symbol, &[], "v1"),
+        OpIR::new(OpKind::RetVoid),
+    ]);
+    functions.push(function(
+        "molt_host_init",
+        FunctionReturnAbi::Void,
+        bind_registry(guard(host, true), &input.registry_imports),
+    ));
+    if let Some(symbol) = &input.spawn_initializer {
+        let mut next = if input.sys_initializer.is_some() {
+            10
+        } else {
+            9
+        };
+        let mut temp = || {
+            let name = format!("v{next}");
+            next += 1;
+            name
+        };
+        let spawning = temp();
+        let mut check = call("molt_startup_entry_is_spawn", &[], &spawning);
+        check.type_hint = Some("bool".to_owned());
+        attached.extend([
+            check,
+            operands(OpKind::If, &[&spawning], None),
+            call(symbol, &[], &temp()),
+            OpIR::new(OpKind::Else),
+            call(&input.entry_symbol, &[], &temp()),
+            OpIR::new(OpKind::EndIf),
+        ]);
+    } else {
+        attached.push(call(&input.entry_symbol, &[], "v1"));
+    }
+    attached.push(OpIR::new(OpKind::RetVoid));
+    functions.push(function(
+        "molt_main",
+        FunctionReturnAbi::Void,
+        bind_registry(guard(attached, true), &input.registry_imports),
+    ));
+    let mut isolate = bootstrap.clone();
+    isolate.extend([none("v9"), operands(OpKind::Ret, &["v9"], None)]);
+    functions.push(function(
+        "molt_isolate_bootstrap",
+        FunctionReturnAbi::Value,
+        guard(isolate, false),
+    ));
+    if let Some(rows) = &input.source_imports {
+        functions.push(dispatcher(bootstrap, rows));
+    }
+    Ok(functions)
+}
+
+impl super::OwnerSession {
+    pub(super) fn publish_application_entries(
+        &mut self,
+        input: Option<&wire::ProgramApplicationEntries>,
+        minor: TargetMinor,
+    ) -> Result<Option<Vec<wire::ProgramInitializerBody>>, String> {
+        let Some(input) = input else { return Ok(None) };
+        if input.hold_for_link && !cfg!(feature = "native-backend") {
+            return Err("this compiler cannot hold application entries for linking".into());
+        }
+        let mut document = BackendIrDocument {
+            ir: SimpleIR {
+                functions: build(input, minor)?,
+                profile: None,
+            },
+            module_registry: None,
+            code_slots: Default::default(),
+        };
+        let mut headers = if input.hold_for_link {
+            initializers::function_headers(&mut document)?
+        } else {
+            Vec::new()
+        }
+        .into_iter();
+        let (program, mut bodies) =
+            AddressedProgram::from_compiler_document_projected(document, |function, digest, _| {
+                initializers::project_body(function, digest, None, headers.next())
+            })?;
+        if input.hold_for_link
+            && program
+                .digests()
+                .iter()
+                .any(|digest| self.initializer_owners.contains_key(digest))
+        {
+            return Err("a source initializer owns a synthetic application body".into());
+        }
+        let store = Path::new(&input.store);
+        for (digest, body) in program.digests().iter().zip(&mut bodies) {
+            body.wire_size = Some(initializers::publish_body(
+                store,
+                *digest,
+                &program.encode_compiler_body(digest)?,
+            )?);
+        }
+        self.held_application = input.hold_for_link.then_some(program);
+        Ok(Some(bodies))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct Baseline {
+        minor: u8,
+        request: wire::ProgramApplicationEntries,
+        functions: Vec<FunctionIR>,
+    }
+
+    fn baselines() -> std::collections::BTreeMap<String, Baseline> {
+        serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/synthetic_application_entries.json"
+        ))
+        .expect("captured Python application entries")
+    }
+
+    #[test]
+    fn each_application_entry_matches_the_previous_operation_stream() {
+        for (name, baseline) in baselines() {
+            let minor = TargetMinor::from_minor(baseline.minor).unwrap();
+            let actual = build(&baseline.request, minor).unwrap();
+            assert_eq!(
+                rmp_serde::to_vec_named(&actual).unwrap(),
+                rmp_serde::to_vec_named(&baseline.functions).unwrap(),
+                "{name}",
+            );
+            for function in &actual {
+                molt_ir::ir::validate_function_transport_execution(function).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "native-backend")]
+    fn changed_application_withdraws_old_bodies_from_the_resident_owner() {
+        let mut baseline = baselines().remove("named_full_spawn").unwrap();
+        let minor = TargetMinor::from_minor(baseline.minor).unwrap();
+        baseline.request.store = std::env::temp_dir().to_str().unwrap().to_owned();
+        baseline.request.hold_for_link = true;
+        let mut session = super::super::OwnerSession::default();
+        let old = session
+            .publish_application_entries(Some(&baseline.request), minor)
+            .unwrap()
+            .unwrap();
+        let digest = |body: &wire::ProgramInitializerBody| {
+            molt_ir::addressed_program::FunctionDigest::parse_concatenated_hex(&body.digest)
+                .unwrap()[0]
+        };
+        assert!(
+            old.iter()
+                .all(|body| session.holds_initializer(&digest(body)))
+        );
+        baseline.request.code_slots += 1;
+        let current = session
+            .publish_application_entries(Some(&baseline.request), minor)
+            .unwrap()
+            .unwrap();
+        assert!(
+            old.iter()
+                .all(|body| !session.holds_initializer(&digest(body)))
+        );
+        assert!(session.take_initializers([digest(&old[0])]).is_err());
+        let current: Vec<_> = current.iter().map(digest).collect();
+        let owned = session.take_initializers(current.iter().copied()).unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].digests(), current);
+    }
+
+    #[test]
+    fn mismatched_registry_and_source_dispatch_cannot_be_published() {
+        let mut cases = baselines();
+        let mut source = cases.remove("source_named").unwrap().request;
+        source.registry_imports = cases.remove("script").unwrap().request.registry_imports;
+        assert!(build(&source, TargetMinor::from_minor(13).unwrap()).is_err());
+        let mut compiled = cases.remove("named_full_spawn").unwrap().request;
+        compiled.registry_imports[0].symbol = "different_provider".into();
+        assert!(build(&compiled, TargetMinor::from_minor(14).unwrap()).is_err());
+    }
+}

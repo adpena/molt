@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.application_entry_support import fixture_application_entries
+
 from molt.compiler_analysis.python_function_kind import FunctionKind
 
 from tests.source_declaration_support import module_function
@@ -4176,6 +4178,9 @@ def test_backend_ir_isolate_import_is_bounded_by_runtime_dispatch_roots(
         known_classes={},
     )
     prepared, error = BACKEND_IR._prepare_backend_ir(
+        publish_application_entries=lambda plan: fixture_application_entries(
+            tmp_path, plan, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION.minor
+        ),
         entry_module="demo",
         module_graph=module_graph,
         logical_source_path_by_module={
@@ -4254,6 +4259,9 @@ def test_backend_ir_isolate_import_roots_runtime_support_closure(
         known_classes={},
     )
     prepared, error = BACKEND_IR._prepare_backend_ir(
+        publish_application_entries=lambda plan: fixture_application_entries(
+            tmp_path, plan, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION.minor
+        ),
         entry_module="demo",
         module_graph=module_graph,
         logical_source_path_by_module={
@@ -4371,6 +4379,9 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
     )
 
     prepared, error = BACKEND_IR._prepare_backend_ir(
+        publish_application_entries=lambda plan: fixture_application_entries(
+            tmp_path, plan, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION.minor
+        ),
         entry_module="demo",
         module_graph=module_graph,
         logical_source_path_by_module={

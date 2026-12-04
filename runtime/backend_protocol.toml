@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 19
+version = 20
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -565,6 +565,32 @@ fields = [
 ]
 
 [[struct]]
+name = "ProgramApplicationImport"
+doc = "A named module initializer in the source-target import dispatcher."
+fields = [
+  { name = "module", type = "str" },
+  { name = "symbol", type = "str" },
+]
+
+[[struct]]
+name = "ProgramApplicationEntries"
+doc = "Runtime application initialization owned by the admitted compiler."
+fields = [
+  { name = "store", type = "str" },
+  { name = "hold_for_link", type = "bool", doc = "Keep the complete addressed entry bodies in the pinned link owner." },
+  { name = "version_micro", type = "u8" },
+  { name = "version_release", type = "str" },
+  { name = "version_serial", type = "u8" },
+  { name = "code_slots", type = "u64" },
+  { name = "entry_symbol", type = "str" },
+  { name = "trampoline_target", type = "str?" },
+  { name = "sys_initializer", type = "str?" },
+  { name = "spawn_initializer", type = "str?" },
+  { name = "registry_imports", type = "[ProgramApplicationImport]", doc = "Only the symbolic rows used by the entry, sys and spawn calls." },
+  { name = "source_imports", type = "[ProgramApplicationImport]?", doc = "Absent when the runtime dispatches using the relocated module registry." },
+]
+
+[[struct]]
 name = "ProgramInitializer"
 doc = "One admitted source offered for whole initializer lowering against the program layout."
 fields = [
@@ -704,6 +730,7 @@ fields = [
   { name = "projections", type = "ProgramProjections?" },
   { name = "splices", type = "ProgramSpliceInputs?" },
   { name = "initializers", type = "ProgramInitializers?" },
+  { name = "application_entries", type = "ProgramApplicationEntries?" },
 ]
 
 [[struct]]
@@ -738,6 +765,7 @@ fields = [
   { name = "layout_hits", type = "[ProgramLayoutHit]" },
   { name = "splices", type = "[ProgramSplice]" },
   { name = "initializers", type = "[ProgramInitializerResult]" },
+  { name = "application_entries", type = "[ProgramInitializerBody]?" },
 ]
 
 [[struct]]

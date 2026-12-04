@@ -1,5 +1,6 @@
 //! Synchronous, revision-owned deferred source queries on the frontend carrier.
 
+mod application_entries;
 mod initializers;
 mod program;
 pub(super) mod source_bodies;
@@ -206,6 +207,7 @@ pub(super) struct OwnerSession {
     evaluation: OwnerEvaluationCache,
     revisions: SourceRevisions,
     held_initializers: BTreeMap<String, initializers::HeldInitializer>,
+    held_application: Option<molt_ir::addressed_program::AddressedProgram>,
     pending_initializers: BTreeMap<String, initializers::PendingInitializer>,
     initializer_owners: HashMap<FunctionDigest, String>,
 }
@@ -221,9 +223,13 @@ impl OwnerSession {
             let module = &candidate.authority.context.module;
             for digest in candidate.program.digests() {
                 if self
-                    .initializer_owners
-                    .get(digest)
-                    .is_some_and(|owner| !replaced.contains(owner))
+                    .held_application
+                    .as_ref()
+                    .is_some_and(|body| body.ships(digest))
+                    || self
+                        .initializer_owners
+                        .get(digest)
+                        .is_some_and(|owner| !replaced.contains(owner))
                     || new_owners.insert(*digest, module.clone()).is_some()
                 {
                     return Err(format!("multiple owners of compiler body {digest}"));
@@ -253,6 +259,10 @@ impl OwnerSession {
     #[cfg(feature = "native-backend")]
     pub(super) fn holds_initializer(&self, digest: &FunctionDigest) -> bool {
         self.initializer_owners.contains_key(digest)
+            || self
+                .held_application
+                .as_ref()
+                .is_some_and(|body| body.ships(digest))
     }
 
     #[cfg(feature = "native-backend")]
@@ -261,14 +271,35 @@ impl OwnerSession {
         digests: impl IntoIterator<Item = FunctionDigest>,
     ) -> Result<Vec<molt_ir::addressed_program::AddressedProgram>, String> {
         let mut requested = BTreeMap::<&str, BTreeSet<_>>::new();
+        let mut application = BTreeSet::new();
         for digest in digests {
+            if self
+                .held_application
+                .as_ref()
+                .is_some_and(|body| body.ships(&digest))
+            {
+                application.insert(digest);
+                continue;
+            }
             let module = self
                 .initializer_owners
                 .get(&digest)
                 .ok_or_else(|| format!("unavailable held initializer body {digest}"))?;
             requested.entry(module).or_default().insert(digest);
         }
-        let mut fragments = Vec::with_capacity(requested.len());
+        let mut fragments =
+            Vec::with_capacity(requested.len() + usize::from(!application.is_empty()));
+        if !application.is_empty() {
+            let held = self
+                .held_application
+                .as_mut()
+                .expect("admitted application owner");
+            fragments.push(held.take_compiler_fragment(&application)?);
+            if held.digests().is_empty() {
+                self.held_application = None;
+            }
+        }
+
         let mut consumed_modules = Vec::new();
         for (module, digests) in requested {
             let held = self
@@ -295,6 +326,7 @@ impl OwnerSession {
         if self.operation != Some(operation) {
             self.revisions.slots.clear();
             self.held_initializers.clear();
+            self.held_application = None;
             self.pending_initializers.clear();
             self.initializer_owners.clear();
             self.program = program::ProgramState::default();

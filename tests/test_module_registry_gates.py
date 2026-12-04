@@ -18,6 +18,8 @@ G7  test_module_registry_schema_authority_is_synchronized — the blob layout
 """
 
 from __future__ import annotations
+
+from tests.application_entry_support import fixture_application_entries
 from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 from molt import compiled_symbols
 
@@ -848,6 +850,9 @@ def _prepare_binary_ir(
         known_classes={},
     )
     prepared, error = BACKEND_IR._prepare_backend_ir(
+        publish_application_entries=lambda plan: fixture_application_entries(
+            tmp_path, plan, _DEFAULT_TARGET_PYTHON_VERSION.minor
+        ),
         validate_inputs=lambda: None,
         entry_module="demo",
         module_graph=module_graph,

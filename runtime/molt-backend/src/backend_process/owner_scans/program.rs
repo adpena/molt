@@ -244,6 +244,11 @@ impl OwnerSession {
         {
             return Err("duplicate program entry".into());
         }
+        if request.application_entries.is_some() && request.initializers.is_some() {
+            return Err(
+                "application entries require the completed source initializer request".into(),
+            );
+        }
         if same
             && request.entries.iter().all(|e| {
                 self.program
@@ -257,6 +262,8 @@ impl OwnerSession {
                 request.target_sys_platform.as_deref(),
                 request.initializers.as_ref(),
             )?;
+            let application_entries =
+                self.publish_application_entries(request.application_entries.as_ref(), target)?;
             let (projection_hits, layout_hits) = self.program.projections.apply(request);
             return Ok(wire::ProgramRevisionResponse {
                 revision: request.revision,
@@ -264,6 +271,7 @@ impl OwnerSession {
                 layout_hits,
                 splices: splices::admit(request, target),
                 initializers,
+                application_entries,
                 entries: request
                     .entries
                     .iter()
@@ -333,6 +341,8 @@ impl OwnerSession {
             request.target_sys_platform.as_deref(),
             request.initializers.as_ref(),
         )?;
+        let application_entries =
+            self.publish_application_entries(request.application_entries.as_ref(), target)?;
         // Publish the revision only after every root and initializer is ready.
         self.program.sources = sources;
         self.program.revision = Some(request.revision);
@@ -368,6 +378,7 @@ impl OwnerSession {
             layout_hits,
             splices: splices::admit(request, target),
             initializers,
+            application_entries,
             entries: request
                 .entries
                 .iter()

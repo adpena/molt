@@ -46,7 +46,9 @@ from molt.backend_protocol_generated import (
     ModuleSyntaxFacts,
     NamespaceSummaryFacts,
     ProgramProjectionGroup,
+    ProgramApplicationEntries,
     ProgramInitializer,
+    ProgramInitializerBody,
     ProgramInitializerResult,
     ProgramInitializers,
     ProgramSourceLayout,
@@ -969,6 +971,7 @@ class SyntaxFactsTable:
         projections: ProgramProjections | None = None,
         splices: ProgramSpliceInputs | None = None,
         initializers: ProgramInitializers | None = None,
+        application_entries: ProgramApplicationEntries | None = None,
     ) -> ProgramRevisionResponse:
         if self._resolved is None:
             self._resolved = self._producer()
@@ -995,12 +998,35 @@ class SyntaxFactsTable:
                 projections=projections,
                 splices=splices,
                 initializers=initializers,
+                application_entries=application_entries,
             )
             response, sent, received = host.program(request)
         self.stats.program_waves += 1
         self.stats.program_request_bytes += sent
         self.stats.program_response_bytes += received
         return response
+
+    def publish_application_entries(
+        self,
+        target: TargetPythonVersion,
+        platform: str | None,
+        plan: ProgramApplicationEntries,
+    ) -> tuple[Path, tuple[ProgramInitializerBody, ...]]:
+        from msgspec.structs import replace
+
+        if self._resolved is None:
+            self._resolved = self._producer()
+        if self._resolved.store is None:
+            raise SyntaxFactsError("application entries require an issuer body store")
+        store = self._resolved.store.resolve()
+        response = self._program_step(
+            target, platform, application_entries=replace(plan, store=str(store))
+        )
+        if response.application_entries is None:
+            raise SyntaxFactsError(
+                "the compiler omitted its synthetic application bodies"
+            )
+        return store, response.application_entries
 
     def initializer_source(
         self,

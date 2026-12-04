@@ -106,7 +106,11 @@ pub(super) struct HeldInitializer {
     pub(super) authority: wire::ProgramInitializerReceipt,
 }
 
-fn publish_body(store: &Path, digest: FunctionDigest, bytes: &[u8]) -> Result<u64, String> {
+pub(super) fn publish_body(
+    store: &Path,
+    digest: FunctionDigest,
+    bytes: &[u8],
+) -> Result<u64, String> {
     let name = digest.to_string();
     let path = store
         .join("module-bodies")
@@ -118,7 +122,7 @@ fn publish_body(store: &Path, digest: FunctionDigest, bytes: &[u8]) -> Result<u6
 }
 
 /// Record the existing assembly projection over each admitted operation array.
-fn project_body(
+pub(super) fn project_body(
     function: &FunctionIR,
     digest: FunctionDigest,
     initializer: Option<(
@@ -150,7 +154,7 @@ fn project_body(
     })
 }
 
-fn function_headers(
+pub(super) fn function_headers(
     document: &mut molt_ir::ir::BackendIrDocument,
 ) -> Result<Vec<serde_json::Value>, String> {
     document
@@ -651,6 +655,7 @@ mod tests {
             changed: Vec::new(),
             withdrawn: Vec::new(),
             entries: Vec::new(),
+            application_entries: None,
             projections: None,
             splices: None,
             initializers: Some(wire::ProgramInitializers {

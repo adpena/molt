@@ -605,6 +605,37 @@ class ProgramSplice(
     release_sites: tuple[SourceKey, ...]
 
 
+class ProgramApplicationImport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A named module initializer in the source-target import dispatcher."""
+
+    module: str
+    symbol: str
+
+
+class ProgramApplicationEntries(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Runtime application initialization owned by the admitted compiler."""
+
+    store: str
+    # Keep the complete addressed entry bodies in the pinned link owner.
+    hold_for_link: bool
+    version_micro: int
+    version_release: str
+    version_serial: int
+    code_slots: int
+    entry_symbol: str
+    trampoline_target: str | None
+    sys_initializer: str | None
+    spawn_initializer: str | None
+    # Only the symbolic rows used by the entry, sys and spawn calls.
+    registry_imports: tuple[ProgramApplicationImport, ...]
+    # Absent when the runtime dispatches using the relocated module registry.
+    source_imports: tuple[ProgramApplicationImport, ...] | None
+
+
 class ProgramInitializer(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -757,6 +788,7 @@ class ProgramRevisionRequest(
     projections: ProgramProjections | None
     splices: ProgramSpliceInputs | None
     initializers: ProgramInitializers | None
+    application_entries: ProgramApplicationEntries | None
 
 
 class ProgramModuleResult(
@@ -794,6 +826,7 @@ class ProgramRevisionResponse(
     layout_hits: tuple[ProgramLayoutHit, ...]
     splices: tuple[ProgramSplice, ...]
     initializers: tuple[ProgramInitializerResult, ...]
+    application_entries: tuple[ProgramInitializerBody, ...] | None
 
 
 class LinkPrepareRequest(

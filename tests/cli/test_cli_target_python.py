@@ -1,3 +1,4 @@
+from tests.application_entry_support import fixture_application_entries
 from molt import compiled_symbols
 from molt.cli.build_request import BuildRequest
 import ast
@@ -467,6 +468,9 @@ def test_backend_ir_bootstraps_target_python_without_sys_import(tmp_path: Path) 
         known_classes={},
     )
     prepared, error = cli_backend_ir._prepare_backend_ir(
+        publish_application_entries=lambda plan: fixture_application_entries(
+            tmp_path, plan, 13
+        ),
         validate_inputs=lambda: None,
         entry_module="__main__",
         module_graph={"__main__": source_path},

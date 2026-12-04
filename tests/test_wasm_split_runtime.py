@@ -225,27 +225,6 @@ def test_generate_split_worker_js_lifecycle_contract() -> None:
     assert "reservedRuntime" not in worker_js
 
 
-def test_build_isolate_import_ops_initializes_code_slots() -> None:
-    from molt.cli.backend_ir import _build_isolate_import_ops
-
-    ops = _build_isolate_import_ops(
-        code_slot_count=17,
-        version_ops=[],
-        module_init_symbols=[("sys", "pyinit.sys")],
-    )
-
-    assert ops[0] == {"kind": "code_slots_init", "value": 17}
-    assert not any(op.get("kind") == "code_slot_set" for op in ops)
-    init_idx = next(i for i, op in enumerate(ops) if op.get("s_value") == "pyinit.sys")
-    assert ops[init_idx + 1] == {
-        "kind": "check_exception",
-        "exception_edge": "origin",
-        "value": 1,
-    }
-    assert ops[-2] == {"kind": "label", "value": 1}
-    assert ops[-1] == {"kind": "ret_void", "unwind": True}
-
-
 def wasm_split_build_command(
     source_file: Path,
     output_dir: Path,

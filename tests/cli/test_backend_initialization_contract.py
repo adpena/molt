@@ -1,6 +1,12 @@
 """Startup wrappers preserve failures before publishing usable execution state."""
 
 from __future__ import annotations
+
+from tests.application_entry_support import (
+    application_entry_receipts,
+    fixture_application_entries,
+    legacy_application_entries,
+)
 from molt import compiled_symbols
 
 from molt.cli.build_output_layout import _runtime_facts_target
@@ -11,13 +17,15 @@ import ast
 from copy import deepcopy
 from pathlib import Path
 
+import msgspec
 import pytest
 
+from molt.backend_protocol_generated import (
+    ProgramApplicationEntries,
+    ProgramInitializerBody,
+)
+
 from molt.cli.backend_ir import (
-    _build_entry_main_ops,
-    _build_isolate_bootstrap_ops,
-    _build_isolate_import_ops,
-    _build_version_info_ops,
     _guard_initialization_ops,
     _prepare_backend_ir,
 )
@@ -31,7 +39,7 @@ from molt.cli.cache_keys import FunctionDigests
 from molt.cli.models import _FrontendIntegrationState
 from molt.cli.output import fail
 from molt.frontend import SimpleTIRGenerator
-from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT
+from molt.target_python import _SUPPORTED_TARGET_PYTHON_BY_SHORT, TargetPythonVersion
 
 
 from tests.compiled_declaration_support import compiled_declaration
@@ -86,110 +94,158 @@ def test_emitted_ir_fences_source_after_bytes_are_staged(
         assert output.read_bytes() == b"previous IR"
 
 
-def test_bootstrap_guards_setup_before_later_work_without_clearing() -> None:
-    ops = _build_isolate_bootstrap_ops(
-        code_slot_count=17,
-        version_ops=[{"kind": "const_str", "s_value": "3.12", "out": "version"}],
-    )
-    assert [op["kind"] for op in ops] == [
-        "code_slots_init",
-        "check_exception",
-        "const_str",
-        "check_exception",
-        "const_none",
-        "check_exception",
-        "ret",
-        "label",
-        "ret_void",
-    ]
-    assert {op["value"] for op in ops if op["kind"] == "check_exception"} == {
-        ops[-2]["value"]
-    }
-    assert ops[-1] == {"kind": "ret_void", "unwind": True}
-
-
-def test_entry_guards_include_late_insertions() -> None:
-    ops = _build_entry_main_ops(
-        entry_init="pyinit.main",
-        code_slot_count=5,
-        version_ops=[{"kind": "const_str", "s_value": "3.12", "out": "version"}],
-    )
-    ops.insert(2, {"kind": "call", "s_value": "pyinit.sys", "args": [], "out": "sys"})
-    guarded = _guard_initialization_ops(ops, check_at_entry=True)
-    assert guarded[0]["kind"] == "check_exception"
-    assert guarded[1] == {"kind": "code_slots_init", "value": 5}
-    assert not any(op["kind"] == "exception_clear" for op in guarded)
-    for index, op in enumerate(guarded):
-        if op["kind"] in {"call", "code_slots_init", "const_str"}:
-            assert guarded[index + 1]["kind"] == "check_exception"
-
-
-def test_import_setup_and_each_module_call_share_one_failure_exit() -> None:
-    ops = _build_isolate_import_ops(
-        code_slot_count=17,
-        version_ops=_build_version_info_ops(
-            target_python=_SUPPORTED_TARGET_PYTHON_BY_SHORT["3.13"]
-        ),
-        module_init_symbols=[("sys", "pyinit.sys"), ("json", "pyinit.json")],
-    )
-    assert not any(op["kind"] == "exception_clear" for op in ops)
-    assert ops[1] == {"kind": "check_exception", "exception_edge": "origin", "value": 1}
-    for index, op in enumerate(ops[:-2]):
-        if op["kind"] in {"call", "module_cache_get", "const_str", "string_eq"}:
-            assert ops[index + 1] == {
-                "kind": "check_exception",
-                "exception_edge": "origin",
-                "value": 1,
-            }
-    assert ops[-2] == {"kind": "label", "value": 1}
-    assert ops[-1] == {"kind": "ret_void", "unwind": True}
-    assert not any(
-        left == right and left["kind"] == "check_exception"
-        for left, right in zip(ops, ops[1:])
-    )
-
-
-@pytest.mark.parametrize("minor", [12, 13, 14])
-def test_import_commits_target_before_module_access_with_unique_values(
-    minor: int,
+@pytest.mark.parametrize("defect", [None, "wrong_abi", "missing_body"])
+def test_application_entry_admission_uses_held_bodies_before_opening_wire(
+    tmp_path: Path, defect: str | None
 ) -> None:
-    version = _SUPPORTED_TARGET_PYTHON_BY_SHORT[f"3.{minor}"]
-    version_ops = _build_version_info_ops(target_python=version)
-    ops = _build_isolate_import_ops(
-        code_slot_count=17,
-        version_ops=version_ops,
-        module_init_symbols=[("token", "pyinit.token")],
+    from molt.cli.source_body_publication import (
+        SourceBodyPublicationError,
+        read_application_entries,
     )
-    setter = next(
-        i
-        for i, op in enumerate(ops)
-        if op.get("s_value") == "molt_sys_set_version_info"
+
+    baseline = legacy_application_entries()["named_full_spawn"]
+    plan = msgspec.convert(
+        dict(baseline["request"], hold_for_link=True), type=ProgramApplicationEntries
     )
-    assert len(ops[setter]["args"]) == 5
-    values = {op["out"]: op for op in ops if "out" in op}
-    actual = []
-    for argument in ops[setter]["args"]:
-        value = values[argument]
-        if value["kind"] == "box":
-            value = values[value["args"][0]]
-        actual.append(
-            value["s_value"] if value["kind"] == "const_str" else value["value"]
+    functions = baseline["functions"]
+    if defect == "wrong_abi":
+        functions[0]["return_abi"] = "value"
+    receipts = application_entry_receipts(tmp_path, functions, held=True)
+    if defect == "missing_body":
+        receipts = receipts[:-1]
+    for path in tmp_path.rglob("*.msgpack"):
+        path.unlink()
+    if defect is not None:
+        with pytest.raises(SourceBodyPublicationError):
+            read_application_entries(tmp_path, plan, receipts)
+        return
+    seeds = read_application_entries(tmp_path, plan, receipts)
+    assert [seed.function["name"] for seed in seeds] == [
+        function["name"] for function in functions
+    ]
+    assert all(seed.function.opaque and seed.function.decode_ns == 0 for seed in seeds)
+    with pytest.raises(FileNotFoundError):
+        FunctionDigests(seeds).encoded_body(seeds[0].function)
+
+
+def test_materialization_requests_completed_application_bodies_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from types import SimpleNamespace
+
+    from molt.cli import backend_ir, frontend_execution
+    from molt.cli.backend_ir_transport import BackendIrProgram
+    from molt.cli.frontend_pipeline import _FrontendMaterialization
+    from molt.cli.models import (
+        _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
+        _PreparedFrontendRunTicket,
+    )
+    from molt.compilation_target import TargetKind
+
+    expected = legacy_application_entries()["script"]
+    target = _SUPPORTED_TARGET_PYTHON_BY_SHORT["3.12"]
+    source = tmp_path / "main.py"
+    state = _FrontendIntegrationState(functions=[], known_classes={})
+    observed: list[ProgramApplicationEntries] = []
+
+    def lower(*, prepared_frontend_run_ticket: _PreparedFrontendRunTicket) -> None:
+        del prepared_frontend_run_ticket
+        init = compiled_symbols.module_init_symbol("__main__")
+        state.functions.append(
+            {
+                "name": init,
+                "module": "__main__",
+                "return_abi": "void",
+                "params": [],
+                "ops": [{"kind": "ret_void"}],
+            }
         )
-    assert tuple(actual) == (
-        version.major,
-        version.minor,
-        version.micro,
-        version.release,
-        version.serial,
+        state.global_code_ids.update({f"obj.{index}": index for index in range(9)})
+
+    def publish(
+        version: TargetPythonVersion,
+        platform: str | None,
+        plan: ProgramApplicationEntries,
+    ) -> tuple[Path, tuple[ProgramInitializerBody, ...]]:
+        assert version is target and platform == "linux"
+        assert plan == msgspec.convert(
+            dict(expected["request"], store="", hold_for_link=True),
+            type=ProgramApplicationEntries,
+        )
+        observed.append(plan)
+        return tmp_path, application_entry_receipts(
+            tmp_path, expected["functions"], held=True
+        )
+
+    monkeypatch.setattr(frontend_execution, "_run_frontend_pipeline", lower)
+    bundle = SimpleNamespace(
+        prepared_frontend_run_ticket=SimpleNamespace(
+            frontend_parallel_details={},
+            frontend_layer_execution_context=SimpleNamespace(
+                target_sys_platform="linux",
+                module_graph_metadata=SimpleNamespace(
+                    logical_source_path_by_module={"__main__": "main.py"},
+                    namespace_portions_by_module={},
+                    module_source_role_by_module={"__main__": "user"},
+                ),
+            ),
+        ),
+        module_graph={"__main__": source},
+        known_modules={"__main__"},
+        stdlib_allowlist=set(),
+        integration_state=state,
+        module_order=("__main__",),
+        runtime_import_dispatch_roots=set(),
+        spawn_enabled=False,
+        output_layout=SimpleNamespace(
+            emit_ir_path=None, facts_target=_runtime_facts_target(TargetKind.NATIVE)
+        ),
+        module_source_catalog=SimpleNamespace(
+            initializer_sources={}, validate=lambda: None
+        ),
+        native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
+        syntax_facts=SimpleNamespace(
+            publish_application_entries=publish, stats=SimpleNamespace(payload=dict)
+        ),
+        materialization=_FrontendMaterialization(),
     )
-    assert setter < next(
-        i for i, op in enumerate(ops) if op["kind"] == "module_cache_get"
+    keywords = dict(
+        entry_module="__main__",
+        target=TargetKind.NATIVE,
+        target_python=target,
+        stdlib_profile="micro",
+        pgo_profile_summary=None,
+        runtime_feedback_summary=None,
+        fail=fail,
+        json_output=True,
+        defer_link_policy=True,
+        hold_initializers=True,
     )
-    assert setter < next(
-        i for i, op in enumerate(ops) if op.get("s_value") == "pyinit.token"
+    prepared, error = backend_ir.materialize_tir_closure(bundle, **keywords)
+    assert prepared is not None and error is None
+    assert backend_ir.materialize_tir_closure(bundle, **keywords)[0] is prepared
+    assert len(observed) == 1
+    functions = prepared.ir["functions"]
+    assert [function["name"] for function in functions[1:]] == [
+        function["name"] for function in expected["functions"]
+    ]
+    assert all(
+        function.opaque and function.decode_ns == 0 for function in functions[1:]
     )
-    outputs = [op["out"] for op in ops if "out" in op]
-    assert len(outputs) == len(set(outputs))
+    program = BackendIrProgram(prepared.ir, prepared.take_function_digests())
+    positions = program.positions_to_ship_for_link()
+    assert positions == (0,)
+    for path in tmp_path.rglob("*.msgpack"):
+        path.unlink()
+    wire = io.BytesIO()
+    program.write(wire, shipped=positions)
+    lease = msgspec.msgpack.decode(wire.getvalue())
+    assert len(lease["function_digests"]) == 4 * 32
+    assert len(lease["function_bodies"]) == 1
+    assert msgspec.msgpack.decode(lease["function_bodies"][0])[
+        "name"
+    ] == compiled_symbols.module_init_symbol("__main__")
 
 
 def test_guard_preserves_control_structure_and_uses_fresh_exit_label() -> None:
@@ -234,23 +290,6 @@ def test_startup_control_projection_uses_exact_registry_wire_kinds() -> None:
     assert "if" in SIMPLEIR_STRUCTURAL_KINDS
     assert "IF" not in SIMPLEIR_STRUCTURAL_KINDS
     assert "exception_new_builtin" not in SIMPLEIR_STRUCTURAL_KINDS
-
-
-def test_serialized_bootstrap_matches_native_signature_fixture() -> None:
-    import json
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[2]
-    fixture = json.loads(
-        (root / "tests/fixtures/bootstrap_return_abi.json").read_text(encoding="utf-8")
-    )
-    emitted = {
-        "name": "molt_isolate_bootstrap",
-        "params": [],
-        "return_abi": "value",
-        "ops": _build_isolate_bootstrap_ops(code_slot_count=17, version_ops=[]),
-    }
-    assert json.loads(json.dumps(emitted)) == fixture
 
 
 @pytest.mark.parametrize("target", ["native", "wasm", "llvm", "mlir"])
@@ -314,6 +353,9 @@ def test_module_initializers_solely_own_code_and_globals_publication(
         expected_slots[init] = deepcopy(slots[0])
 
     prepared, error = _prepare_backend_ir(
+        publish_application_entries=lambda plan: fixture_application_entries(
+            tmp_path, plan, version.minor
+        ),
         validate_inputs=lambda: None,
         entry_module=entry_module,
         module_graph=module_graph,
@@ -350,6 +392,10 @@ def test_module_initializers_solely_own_code_and_globals_publication(
         range(len(state.global_code_ids))
     )
     functions = {function["name"]: function for function in prepared.ir["functions"]}
+    assert all(
+        functions[name].opaque
+        for name in ("molt_main", "molt_host_init", "molt_isolate_bootstrap")
+    )
     assert {"molt_main", "molt_host_init"} <= functions.keys()
     original = {seed.function["name"]: seed for seed in state.function_digest_seeds}
     retained = {seed.function["name"]: seed for seed in prepared.function_digest_seeds}
@@ -365,7 +411,7 @@ def test_module_initializers_solely_own_code_and_globals_publication(
     owner = FunctionDigests(prepared.function_digest_seeds)
     for function in functions.values():
         assert owner.digest(function) == function_body_digest(
-            encode_function_body(function)
+            owner.encoded_body(function)
         )
     for name, function in functions.items():
         expected = (

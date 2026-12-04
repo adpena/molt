@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import msgspec
 
 from molt.backend_protocol_generated import (
+    ProgramApplicationEntries,
     ProgramInitializer,
     ProgramInitializerBody,
     ProgramInitializerCallableSupply,
@@ -118,6 +119,8 @@ def _read_module_body(
     facts: SourceAssemblyFacts,
     header: dict[str, Any] | None,
     materialize: Callable[[str], bytes] | None,
+    *,
+    retained: bool = False,
 ) -> FunctionWireSeed:
     if (
         not facts.kinds
@@ -126,25 +129,81 @@ def _read_module_body(
     ):
         raise ValueError("module body has no verified assembly facts")
     digest = bytes.fromhex(record.digest)
-    if record.wire_size is not None:
-        encoded = _read_initializer_body(store, record.digest, record.wire_size)
+    size = record.wire_size
+    if size is not None and not retained:
+        encoded = _read_initializer_body(store, record.digest, size)
         return FunctionWireSeed(
             read_published_function(encoded, facts), digest, encoded=encoded
         )
-    if header is None or header.pop("ops", None) != [] or materialize is None:
+    if (
+        header is None
+        or header.pop("ops", None) != []
+        or (size is None and materialize is None)
+    ):
         raise ValueError("held module body has no header or materializer")
     materialized: bytes | None = None
 
     def load() -> bytes:
         nonlocal materialized
         if materialized is None:
-            materialized = materialize(record.digest)
+            if size is None:
+                assert materialize is not None
+                materialized = materialize(record.digest)
+            else:
+                materialized = _read_initializer_body(store, record.digest, size)
         return materialized
 
     function = PublishedSourceFunction(
         header, lambda: published_operations(load()), facts
     )
     return FunctionWireSeed(function, digest, encoded=load)
+
+
+def read_application_entries(
+    store: Path,
+    plan: ProgramApplicationEntries,
+    records: tuple[ProgramInitializerBody, ...],
+) -> tuple[FunctionWireSeed, ...]:
+    expected = [
+        ("molt_host_init", None, "void", []),
+        ("molt_main", None, "void", []),
+        ("molt_isolate_bootstrap", None, "value", []),
+    ]
+    if plan.trampoline_target is not None:
+        expected.insert(0, (plan.entry_symbol, "__main__", "void", []))
+    if plan.source_imports is not None:
+        expected.append(("molt_isolate_import", None, "value", ["p0"]))
+    try:
+        seeds = []
+        for body, (name, module, abi, params) in zip(records, expected, strict=True):
+            facts, header = msgspec.msgpack.decode(
+                bytes.fromhex(body.assembly),
+                type=tuple[SourceAssemblyFacts, dict[str, Any] | None],
+            )
+            if (
+                body.wire_size is None
+                or body.wire_size <= 0
+                or (header is not None) != plan.hold_for_link
+            ):
+                raise ValueError("synthetic application body has invalid lease custody")
+            seed = _read_module_body(
+                store, body, facts, header, None, retained=plan.hold_for_link
+            )
+            function = seed.function
+            if (
+                function.get("name") != name
+                or function.get("module") != module
+                or function.get("return_abi") != abi
+                or function.get("params") != params
+                or function.get("is_extern", False)
+            ):
+                raise ValueError(
+                    "synthetic application body has a different owner or ABI"
+                )
+            seeds.append(seed)
+        return tuple(seeds)
+    except (OSError, ValueError, msgspec.DecodeError) as error:
+        raise SourceBodyPublicationError(str(error)) from error
 
 
 def read_module_initializer(

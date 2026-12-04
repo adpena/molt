@@ -1,5 +1,9 @@
 from __future__ import annotations
 from molt import compiled_symbols
+from molt.backend_protocol_generated import (
+    ProgramApplicationEntries,
+    ProgramApplicationImport,
+)
 
 from molt.source_callable_bodies import (
     PublishedSourceFunction,
@@ -90,7 +94,7 @@ from molt.cli import runtime_features as _runtime_features
 from molt.target_python import TargetPythonVersion
 
 if TYPE_CHECKING:
-    from molt.cli.function_records import FunctionDigestSeed
+    from molt.cli.function_records import FunctionDigestSeed, FunctionWireSeed
     from molt.cli.frontend_pipeline import _PreparedFrontendPipelineBundle
     from molt.cli.models import PgoProfileSummary, RuntimeFeedbackSummary
 
@@ -129,65 +133,6 @@ class _PreparedBackendIR:
         return digests
 
 
-def _build_version_info_ops(
-    *,
-    target_python: TargetPythonVersion,
-) -> list[SimpleIROp]:
-    major = target_python.major
-    minor = target_python.minor
-    micro = target_python.micro
-    version_release = target_python.release
-    version_serial = target_python.serial
-    return [
-        {"kind": "const", "value": major, "out": "v3_raw"},
-        {"kind": "box", "args": ["v3_raw"], "out": "v3"},
-        {"kind": "const", "value": minor, "out": "v4_raw"},
-        {"kind": "box", "args": ["v4_raw"], "out": "v4"},
-        {"kind": "const", "value": micro, "out": "v5_raw"},
-        {"kind": "box", "args": ["v5_raw"], "out": "v5"},
-        {"kind": "const_str", "s_value": version_release, "out": "v6"},
-        {"kind": "const", "value": version_serial, "out": "v7_raw"},
-        {"kind": "box", "args": ["v7_raw"], "out": "v7"},
-        {
-            "kind": "call",
-            "s_value": "molt_sys_set_version_info",
-            "args": ["v3", "v4", "v5", "v6", "v7"],
-            "out": "v8",
-        },
-    ]
-
-
-def _build_entry_main_ops(
-    *,
-    entry_init: str,
-    version_ops: Sequence[SimpleIROp],
-    code_slot_count: int,
-) -> list[SimpleIROp]:
-    # The host has already initialized and attached the runtime. This body
-    # owns only application initialization in that attached context.
-    return [
-        {"kind": "code_slots_init", "value": code_slot_count},
-        *version_ops,
-        # Pending startup errors are preserved. The completed wrapper is guarded
-        # after all late code-slot, sys-init, and spawn-override insertions.
-        {
-            "kind": "call",
-            "s_value": entry_init,
-            "args": [],
-            "out": "v1",
-        },
-        {"kind": "ret_void"},
-    ]
-
-
-def _entry_call_index(entry_ops: Sequence[Mapping[str, Any]], entry_init: str) -> int:
-    return next(
-        idx
-        for idx, op in enumerate(entry_ops)
-        if op.get("kind") == "call" and op.get("s_value") == entry_init
-    )
-
-
 def _next_tir_var_index(ops: Sequence[Mapping[str, Any]]) -> int:
     used_vars: set[int] = set()
     for op in ops:
@@ -200,105 +145,10 @@ def _next_tir_var_index(ops: Sequence[Mapping[str, Any]]) -> int:
     return max(used_vars, default=-1) + 1
 
 
-def _append_entry_sys_init_op(
-    entry_ops: list[SimpleIROp],
-    *,
-    entry_init: str,
-    next_var: int,
-    lazy: bool = False,
-) -> int:
-    sys_init = compiled_symbols.module_init_symbol("sys")
-    if lazy:
-        # Lazy sys init: check module cache first, only call the sys init body if
-        # the module is not yet initialised.  This mirrors the pattern emitted
-        # by _emit_module_load in the frontend so that sys initialisation is
-        # deferred until the first real import.
-        name_var = f"v{next_var}"
-        next_var += 1
-        cache_var = f"v{next_var}"
-        next_var += 1
-        none_var = f"v{next_var}"
-        next_var += 1
-        is_none_var = f"v{next_var}"
-        next_var += 1
-        sys_out_var = f"v{next_var}"
-        next_var += 1
-        entry_call_idx = _entry_call_index(entry_ops, entry_init)
-        entry_ops[entry_call_idx:entry_call_idx] = [
-            {"kind": "const_str", "s_value": "sys", "out": name_var},
-            {"kind": "module_cache_get", "args": [name_var], "out": cache_var},
-            {"kind": "const_none", "out": none_var},
-            {"kind": "is", "args": [cache_var, none_var], "out": is_none_var},
-            {"kind": "if", "args": [is_none_var]},
-            {
-                "kind": "call",
-                "s_value": sys_init,
-                "args": [],
-                "out": sys_out_var,
-            },
-            {"kind": "end_if"},
-        ]
-    else:
-        sys_out_var = f"v{next_var}"
-        next_var += 1
-        entry_call_idx = _entry_call_index(entry_ops, entry_init)
-        entry_ops[entry_call_idx:entry_call_idx] = [
-            {
-                "kind": "call",
-                "s_value": sys_init,
-                "args": [],
-                "out": sys_out_var,
-            }
-        ]
-    return next_var
-
-
-def _replace_entry_call_with_spawn_override(
-    entry_ops: list[SimpleIROp],
-    *,
-    entry_init: str,
-    next_var: int,
-) -> int:
-    spawn_init = compiled_symbols.module_init_symbol(ENTRY_OVERRIDE_SPAWN)
-    entry_call_idx = _entry_call_index(entry_ops, entry_init)
-    spawn_eq_var = f"v{next_var}"
-    next_var += 1
-    spawn_out_var = f"v{next_var}"
-    next_var += 1
-    entry_out_var = f"v{next_var}"
-    next_var += 1
-    entry_ops[entry_call_idx : entry_call_idx + 1] = [
-        {
-            "kind": "call",
-            "s_value": "molt_startup_entry_is_spawn",
-            "args": [],
-            "out": spawn_eq_var,
-            "type_hint": "bool",
-        },
-        {"kind": "if", "args": [spawn_eq_var]},
-        {
-            "kind": "call",
-            "s_value": spawn_init,
-            "args": [],
-            "out": spawn_out_var,
-        },
-        {"kind": "else"},
-        {
-            "kind": "call",
-            "s_value": entry_init,
-            "args": [],
-            "out": entry_out_var,
-        },
-        {"kind": "end_if"},
-    ]
-    return next_var
-
-
 def _guard_initialization_ops(
     ops: Sequence[SimpleIROp],
     *,
     failure_label: int | None = None,
-    check_at_entry: bool = False,
 ) -> list[SimpleIROp]:
     """Preserve pending setup failure before any subsequent initialization work.
 
@@ -318,7 +168,7 @@ def _guard_initialization_ops(
         "exception_edge": ExceptionEdgeKind.ORIGIN,
         "value": failure_label,
     }
-    guarded: list[SimpleIROp] = [check.copy()] if check_at_entry else []
+    guarded: list[SimpleIROp] = []
     for op in ops:
         if op == check and guarded and guarded[-1] == check:
             continue
@@ -330,118 +180,6 @@ def _guard_initialization_ops(
         guarded.append({"kind": "label", "value": failure_label})
         guarded.append({"kind": "ret_void", "unwind": True})
     return guarded
-
-
-def _build_isolate_bootstrap_ops(
-    *,
-    code_slot_count: int,
-    version_ops: Sequence[SimpleIROp],
-) -> list[SimpleIROp]:
-    ops: list[SimpleIROp] = [
-        {"kind": "code_slots_init", "value": code_slot_count},
-        *version_ops,
-    ]
-    # Native runtime and WASM host imports share () -> owned Molt object.
-    # The generated function declares its value return ABI independently of
-    # these return payloads, including failure exits with no explicit payload.
-    result = f"v{_next_tir_var_index(ops)}"
-    ops.extend(
-        [
-            {"kind": "const_none", "out": result},
-            {"kind": "ret", "args": [result]},
-        ]
-    )
-    return _guard_initialization_ops(ops)
-
-
-def _build_isolate_import_ops(
-    *,
-    code_slot_count: int,
-    version_ops: Sequence[SimpleIROp],
-    module_init_symbols: Sequence[tuple[str, str]],
-) -> list[SimpleIROp]:
-    # Runtime-side module imports can reach this function before either
-    # `molt_main` or `molt_isolate_bootstrap` has initialized the global
-    # code-slot table or committed the compiler target. Establish both before
-    # accessing a module; each body owns its CODE_NEW/CODE_SLOT_SET sequence.
-    import_ops: list[SimpleIROp] = [
-        {"kind": "code_slots_init", "value": code_slot_count},
-        *version_ops,
-    ]
-    # Module-frame code metadata has one authority: each module init body emits
-    # its own CODE_NEW/CODE_SLOT_SET immediately before TRACE_ENTER_SLOT.  The
-    # import dispatcher must not replay a second synthetic code object for the
-    # same symbol, because that turns code slots into replaceable roots and makes
-    # frame/trace ownership harder to reason about.
-    import_var_idx = _next_tir_var_index(import_ops)
-
-    def import_var() -> str:
-        nonlocal import_var_idx
-        name = f"v{import_var_idx}"
-        import_var_idx += 1
-        return name
-
-    import_failed_label = 1
-    name_var = "p0"
-    module_var = import_var()
-    import_ops.append(
-        {"kind": "module_cache_get", "args": [name_var], "out": module_var}
-    )
-    none_var = import_var()
-    import_ops.append({"kind": "const_none", "out": none_var})
-    is_none_var = import_var()
-    import_ops.append(
-        {"kind": "is", "args": [module_var, none_var], "out": is_none_var}
-    )
-    import_ops.append({"kind": "if", "args": [is_none_var]})
-    if module_init_symbols:
-        for idx, (module_name, init_symbol) in enumerate(module_init_symbols):
-            match_name_var = import_var()
-            import_ops.append(
-                {"kind": "const_str", "s_value": module_name, "out": match_name_var}
-            )
-            match_var = import_var()
-            import_ops.append(
-                {
-                    "kind": "string_eq",
-                    "args": [name_var, match_name_var],
-                    "out": match_var,
-                }
-            )
-            import_ops.append({"kind": "if", "args": [match_var]})
-            # Never erase a failure from code-slot/cache/name setup before
-            # entering module initialization.
-            init_out = import_var()
-            import_ops.append(
-                {
-                    "kind": "call",
-                    "s_value": init_symbol,
-                    "args": [],
-                    "out": init_out,
-                }
-            )
-            import_ops.append(
-                {
-                    "kind": "check_exception",
-                    "exception_edge": ExceptionEdgeKind.ORIGIN,
-                    "value": import_failed_label,
-                }
-            )
-            if idx < len(module_init_symbols) - 1:
-                import_ops.append({"kind": "else"})
-        import_ops.extend({"kind": "end_if"} for _ in module_init_symbols)
-    import_ops.append({"kind": "end_if"})
-    loaded_var = import_var()
-    import_ops.append(
-        {"kind": "module_cache_get", "args": [name_var], "out": loaded_var}
-    )
-    import_ops.append({"kind": "ret", "args": [loaded_var]})
-    import_ops = _guard_initialization_ops(
-        import_ops, failure_label=import_failed_label
-    )
-    import_ops.append({"kind": "label", "value": import_failed_label})
-    import_ops.append({"kind": "ret_void", "unwind": True})
-    return import_ops
 
 
 _MODULE_ENSURE_SYMBOL = "molt_module_ensure"
@@ -705,6 +443,8 @@ def _has_import_lane_site(ops: list[Any], init_symbols: Collection[str]) -> bool
 def _rewrite_native_import_lanes(
     functions: list[dict[str, Any]],
     registry: ModuleRegistry,
+    *,
+    rewrite_map: Mapping[str, str] | None = None,
 ) -> str | None:
     """Bind internal initializer dispatch to symbolic catalog slots.
 
@@ -713,7 +453,8 @@ def _rewrite_native_import_lanes(
     direct initializer symbols fail closed. Changed function records retain
     copy-on-write custody.
     """
-    rewrite_map = _registry_init_symbol_rewrite_map(registry)
+    if rewrite_map is None:
+        rewrite_map = _registry_init_symbol_rewrite_map(registry)
     # A direct call that enters a module body: a registry row's initializer,
     # or the init body of a module the registry does not own.
     init_symbols = set(rewrite_map)
@@ -2404,6 +2145,7 @@ def _run_tir_materialization(
     from molt.cli.source_body_publication import (
         SourceBodyPublicationError,
         publish_module_initializers,
+        read_application_entries,
     )
     from molt.cli.syntax_facts import SyntaxFactsError, close_producer_host
 
@@ -2428,13 +2170,6 @@ def _run_tir_materialization(
             )
         except (SyntaxFactsError, SourceBodyPublicationError) as error:
             return fail(str(error), json_output, command="build")
-        finally:
-            if frontend.module_source_catalog.initializer_sources:
-                if frontend.syntax_facts is not None:
-                    ticket.frontend_parallel_details["syntax_facts"] = (
-                        frontend.syntax_facts.stats.payload()
-                    )
-                close_producer_host()
         stages["rust_module_initializers"] = round(
             (perf_counter() - lowering_start) * 1000.0, 6
         )
@@ -2484,34 +2219,55 @@ def _run_tir_materialization(
         stages["run_frontend_pipeline"] = round((selection_s + frontend_s) * 1000.0, 6)
         return issue
 
+    def publish_application_entries(
+        plan: ProgramApplicationEntries,
+    ) -> tuple[FunctionWireSeed, ...]:
+        table = frontend.syntax_facts
+        if table is None:
+            raise SyntaxFactsError(
+                "synthetic application entries require the admitted compiler"
+            )
+        platform = ticket.frontend_layer_execution_context.target_sys_platform
+        store, bodies = table.publish_application_entries(target_python, platform, plan)
+        return read_application_entries(store, plan, bodies)
+
     started = perf_counter()
     metadata = ticket.frontend_layer_execution_context.module_graph_metadata
-    prepared, issue = _prepare_backend_ir(
-        entry_module=entry_module,
-        module_graph=frontend.module_graph,
-        logical_source_path_by_module=metadata.logical_source_path_by_module,
-        namespace_portions_by_module=metadata.namespace_portions_by_module,
-        module_source_role_by_module=metadata.module_source_role_by_module,
-        known_modules=frontend.known_modules,
-        stdlib_allowlist=frontend.stdlib_allowlist,
-        integration_state=frontend.integration_state,
-        fail=fail,
-        json_output=json_output,
-        module_order=frontend.module_order,
-        runtime_import_dispatch_roots=frontend.runtime_import_dispatch_roots,
-        spawn_enabled=frontend.spawn_enabled,
-        pgo_profile_summary=pgo_profile_summary,
-        runtime_feedback_summary=runtime_feedback_summary,
-        emit_ir_path=frontend.output_layout.emit_ir_path,
-        validate_inputs=frontend.module_source_catalog.validate,
-        target_python=target_python,
-        stdlib_profile=stdlib_profile,
-        target=target,
-        facts_target=frontend.output_layout.facts_target,
-        native_artifact_plan=frontend.native_artifact_plan,
-        defer_link_policy=defer_link_policy,
-        lower_frontend=lower_frontend,
-    )
+    try:
+        prepared, issue = _prepare_backend_ir(
+            entry_module=entry_module,
+            module_graph=frontend.module_graph,
+            logical_source_path_by_module=metadata.logical_source_path_by_module,
+            namespace_portions_by_module=metadata.namespace_portions_by_module,
+            module_source_role_by_module=metadata.module_source_role_by_module,
+            known_modules=frontend.known_modules,
+            stdlib_allowlist=frontend.stdlib_allowlist,
+            integration_state=frontend.integration_state,
+            fail=fail,
+            json_output=json_output,
+            module_order=frontend.module_order,
+            runtime_import_dispatch_roots=frontend.runtime_import_dispatch_roots,
+            spawn_enabled=frontend.spawn_enabled,
+            pgo_profile_summary=pgo_profile_summary,
+            runtime_feedback_summary=runtime_feedback_summary,
+            emit_ir_path=frontend.output_layout.emit_ir_path,
+            validate_inputs=frontend.module_source_catalog.validate,
+            target_python=target_python,
+            stdlib_profile=stdlib_profile,
+            target=target,
+            facts_target=frontend.output_layout.facts_target,
+            native_artifact_plan=frontend.native_artifact_plan,
+            defer_link_policy=defer_link_policy,
+            lower_frontend=lower_frontend,
+            publish_application_entries=publish_application_entries,
+            hold_application_entries=hold_initializers,
+        )
+    finally:
+        if frontend.syntax_facts is not None:
+            ticket.frontend_parallel_details["syntax_facts"] = (
+                frontend.syntax_facts.stats.payload()
+            )
+        close_producer_host()
     stages["prepare_backend_ir"] = round(
         (perf_counter() - started - frontend_s) * 1000.0, 6
     )
@@ -2545,10 +2301,13 @@ def _prepare_backend_ir(
         _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
     ),
     defer_link_policy: bool = False,
+    publish_application_entries: Callable[
+        [ProgramApplicationEntries], tuple[FunctionWireSeed, ...]
+    ],
+    hold_application_entries: bool = False,
     lower_frontend: Callable[[ModuleRegistry | None], _CliFailure | None] | None = None,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
     catalog_lane = _module_registry_target_enabled(target)
-    module_table_lane = catalog_lane
     # Source membership, global layout and native specs have already been
     # admitted. Registry planning reads those facts before body lowering.
     native_module_init_specs = native_artifact_plan.native_module_init_specs()
@@ -2586,42 +2345,13 @@ def _prepare_backend_ir(
             command="build",
         )
 
-    if entry_module != "__main__":
-        if entry_module not in module_graph:
-            return None, fail(
-                f"Entry module not found: {entry_module}",
-                json_output,
-                command="build",
-            )
-        if not module_table_lane:
-            # Dedup: the entry module is already compiled with entry_module=
-            # entry_module (giving it __main__ semantics — dynamic __name__,
-            # MODULE_CACHE_SET for "__main__", etc.).  Emit a thin trampoline
-            # __main__ init body that delegates to the real init instead of
-            # re-compiling the entire module.  On the registry lane no
-            # trampoline exists: the __main__ registry row points at the entry
-            # module's init body directly (one init table entry, two rows).
-            _entry_real_init = compiled_symbols.module_init_symbol(entry_module)
-            _main_init = compiled_symbols.module_init_symbol("__main__")
-            integration_state.functions.append(
-                {
-                    "name": _main_init,
-                    "module": "__main__",
-                    "params": [],
-                    "return_abi": "void",
-                    "ops": [
-                        {
-                            "kind": "call",
-                            "s_value": _entry_real_init,
-                            "args": [],
-                            "out": "v0",
-                        },
-                        {"kind": "ret_void"},
-                    ],
-                }
-            )
+    if entry_module != "__main__" and entry_module not in module_graph:
+        return None, fail(
+            f"Entry module not found: {entry_module}", json_output, command="build"
+        )
 
     functions = integration_state.functions
+    source_end = len(functions)
     global_code_ids = integration_state.global_code_ids
     class_definition_issue = _validate_class_definition_references_with_state(
         integration_state
@@ -2653,7 +2383,7 @@ def _prepare_backend_ir(
             function_metadata=integration_state.function_metadata,
             specs=native_module_init_specs,
             register_global_code_id=register_global_code_id,
-            registry_lane=module_table_lane,
+            registry_lane=catalog_lane,
         )
         _append_static_native_callable_wrapper_functions(
             functions,
@@ -2666,71 +2396,72 @@ def _prepare_backend_ir(
             json_output,
             command="build",
         )
-    entry_init_name = "__main__" if entry_module != "__main__" else entry_module
-    entry_init = compiled_symbols.module_init_symbol(entry_init_name)
-    version_ops = _build_version_info_ops(
-        target_python=target_python,
-    )
-    entry_ops = _build_entry_main_ops(
-        entry_init=entry_init,
-        version_ops=version_ops,
-        code_slot_count=len(global_code_ids),
-    )
-    next_var = _next_tir_var_index(entry_ops)
-    # Determine whether to inject a sys init call into molt_main.
-    #
-    # With micro profile, sys initialisation is handled entirely by the
-    # frontend's _emit_module_load: the first module that does
-    # ``import sys`` will run the sys init body lazily.  Injecting it
-    # unconditionally in molt_main forces the dead-function-elimination
-    # pass to keep the entire sys + builtins + _intrinsics transitive
-    # closure (~260 functions), which inflates the binary by ~25 MB and
-    # adds ~300 ms of cold-cache startup on macOS.
-    #
-    # For the full profile, we keep the eager inject for backwards
-    # compatibility with code that expects sys to be available before
-    # the first explicit import.
-    _inject_sys_init = "sys" in module_graph and stdlib_profile == "full"
-    if _inject_sys_init:
-        next_var = _append_entry_sys_init_op(
-            entry_ops,
-            entry_init=entry_init,
-            next_var=next_var,
-            lazy=False,
+    if registry_failure is not None:
+        return None, fail(
+            f"module registry construction failed: {registry_failure}",
+            json_output,
+            command="build",
         )
-    # Both attached entries install the same application state. The program
-    # entry alone can replace its module invocation with a spawn override.
-    host_init_ops = _guard_initialization_ops(entry_ops, check_at_entry=True)
-    if spawn_enabled:
-        _replace_entry_call_with_spawn_override(
-            entry_ops,
-            entry_init=entry_init,
-            next_var=next_var,
+    imports = None
+    if not catalog_lane:
+        native_dispatch = {spec.module for spec in native_module_init_specs}
+        imports = tuple(
+            ProgramApplicationImport(
+                module=name, symbol=compiled_symbols.module_init_symbol(name)
+            )
+            for name in dict.fromkeys(
+                (*module_order, *(spec.module for spec in native_module_init_specs))
+            )
+            if name in runtime_import_dispatch_roots or name in native_dispatch
         )
-    entry_ops = _guard_initialization_ops(entry_ops, check_at_entry=True)
-    functions.append(
-        {
-            "name": "molt_host_init",
-            "params": [],
-            "return_abi": "void",
-            "ops": host_init_ops,
-        }
+    entry_symbol = compiled_symbols.module_init_symbol("__main__")
+    sys_initializer = (
+        compiled_symbols.module_init_symbol("sys")
+        if "sys" in module_graph and stdlib_profile == "full"
+        else None
     )
-    functions.append(
-        {"name": "molt_main", "params": [], "return_abi": "void", "ops": entry_ops}
+    spawn_initializer = (
+        compiled_symbols.module_init_symbol(ENTRY_OVERRIDE_SPAWN)
+        if spawn_enabled
+        else None
     )
-    isolate_bootstrap_ops = _build_isolate_bootstrap_ops(
-        code_slot_count=len(global_code_ids),
-        version_ops=version_ops,
+    rewrite_map = (
+        _registry_init_symbol_rewrite_map(module_registry)
+        if module_registry is not None
+        else {}
     )
-    functions.append(
-        {
-            "name": "molt_isolate_bootstrap",
-            "params": [],
-            "return_abi": "value",
-            "ops": isolate_bootstrap_ops,
-        }
+    plan = ProgramApplicationEntries(
+        store="",
+        hold_for_link=hold_application_entries,
+        version_micro=target_python.micro,
+        version_release=target_python.release,
+        version_serial=target_python.serial,
+        code_slots=len(global_code_ids),
+        entry_symbol=entry_symbol,
+        trampoline_target=compiled_symbols.module_init_symbol(entry_module)
+        if not catalog_lane and entry_module != "__main__"
+        else None,
+        sys_initializer=sys_initializer,
+        spawn_initializer=spawn_initializer,
+        registry_imports=tuple(
+            ProgramApplicationImport(module=rewrite_map[symbol], symbol=symbol)
+            for symbol in (entry_symbol, sys_initializer, spawn_initializer)
+            if symbol is not None and symbol in rewrite_map
+        ),
+        source_imports=imports,
     )
+    from molt.cli.source_body_publication import SourceBodyPublicationError
+    from molt.cli.syntax_facts import SyntaxFactsError
+
+    try:
+        entry_seeds = publish_application_entries(plan)
+    except (SyntaxFactsError, SourceBodyPublicationError) as error:
+        return None, fail(str(error), json_output, command="build")
+    entries = [seed.function for seed in entry_seeds]
+    if plan.trampoline_target is not None:
+        functions.insert(source_end, entries.pop(0))
+    dispatcher = entries.pop() if imports is not None else None
+    functions.extend(entries)
     # Closed-world bindings (call_anatomy.md 4.5): proven module attribute
     # calls become direct intrinsic calls; every frontend module guess is
     # consumed here, on every lane.
@@ -2756,12 +2487,6 @@ def _prepare_backend_ir(
         # molt_isolate_import string_eq dispatch chain.  Cold dispatch is the
         # MODULE_INIT_TABLE relocation column of the registry blob; literal
         # import sites retain symbolic module_slot owners until final emission.
-        if registry_failure is not None:
-            return None, fail(
-                f"module registry construction failed: {registry_failure}",
-                json_output,
-                command="build",
-            )
         assert module_registry is not None
         # Compiled global slot sites (call_anatomy.md 4.5): the registry row
         # carries each module's layout, so only registered modules are stamped.
@@ -2791,10 +2516,11 @@ def _prepare_backend_ir(
             function_cells.counts(),
         )
         apply_function_cells(functions, function_cells)
-        if module_table_lane:
-            rewrite_issue = _rewrite_native_import_lanes(functions, module_registry)
-            if rewrite_issue is not None:
-                return None, fail(rewrite_issue, json_output, command="build")
+        rewrite_issue = _rewrite_native_import_lanes(
+            functions, module_registry, rewrite_map=rewrite_map
+        )
+        if rewrite_issue is not None:
+            return None, fail(rewrite_issue, json_output, command="build")
         binding_diagnostics.extend(
             lower_import_names(
                 functions, module_registry, integration_state.import_redirects
@@ -2804,24 +2530,8 @@ def _prepare_backend_ir(
         binding_diagnostics.extend(
             lower_import_names(functions, None, integration_state.import_redirects)
         )
-        native_dispatch = {spec.module: None for spec in native_module_init_specs}
-        import_ops = _build_isolate_import_ops(
-            code_slot_count=len(global_code_ids),
-            version_ops=version_ops,
-            module_init_symbols=tuple(
-                (name, compiled_symbols.module_init_symbol(name))
-                for name in dict.fromkeys((*module_order, *native_dispatch))
-                if name in runtime_import_dispatch_roots or name in native_dispatch
-            ),
-        )
-        functions.append(
-            {
-                "name": "molt_isolate_import",
-                "params": ["p0"],
-                "return_abi": "value",
-                "ops": import_ops,
-            }
-        )
+        assert dispatcher is not None
+        functions.append(dispatcher)
     # Proven foreign globals (HF-845): `m.f` reads M's InitOnce cell when M
     # keeps one; every lane consumes the binder's foreign_global records here.
     binding_diagnostics.extend(
@@ -2964,6 +2674,9 @@ def _prepare_backend_ir(
             if survives and function.opaque:
                 publication["final_wire_bodies"] += 1
                 publication["final_wire_ops"] += function.facts.op_count
+    surviving_seeds.extend(
+        seed for seed in entry_seeds if id(seed.function) in final_function_ids
+    )
     return _PreparedBackendIR(
         ir=ir,
         declarations=FrontendDeclarationTable(

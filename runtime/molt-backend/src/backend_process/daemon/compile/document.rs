@@ -155,6 +155,7 @@ mod tests {
                 changed: Vec::new(),
                 withdrawn: Vec::new(),
                 entries: Vec::new(),
+                application_entries: None,
                 projections: None,
                 splices: None,
                 initializers: Some(wire::ProgramInitializers {

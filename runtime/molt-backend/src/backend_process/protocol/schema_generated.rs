@@ -593,6 +593,35 @@ pub(crate) struct ProgramSplice {
     pub(crate) release_sites: Vec<SourceKey>,
 }
 
+/// A named module initializer in the source-target import dispatcher.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramApplicationImport {
+    pub(crate) module: String,
+    pub(crate) symbol: String,
+}
+
+/// Runtime application initialization owned by the admitted compiler.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramApplicationEntries {
+    pub(crate) store: String,
+    /// Keep the complete addressed entry bodies in the pinned link owner.
+    pub(crate) hold_for_link: bool,
+    pub(crate) version_micro: u8,
+    pub(crate) version_release: String,
+    pub(crate) version_serial: u8,
+    pub(crate) code_slots: u64,
+    pub(crate) entry_symbol: String,
+    pub(crate) trampoline_target: Option<String>,
+    pub(crate) sys_initializer: Option<String>,
+    pub(crate) spawn_initializer: Option<String>,
+    /// Only the symbolic rows used by the entry, sys and spawn calls.
+    pub(crate) registry_imports: Vec<ProgramApplicationImport>,
+    /// Absent when the runtime dispatches using the relocated module registry.
+    pub(crate) source_imports: Option<Vec<ProgramApplicationImport>>,
+}
+
 /// One admitted source offered for whole initializer lowering against the program layout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -733,6 +762,7 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) projections: Option<ProgramProjections>,
     pub(crate) splices: Option<ProgramSpliceInputs>,
     pub(crate) initializers: Option<ProgramInitializers>,
+    pub(crate) application_entries: Option<ProgramApplicationEntries>,
 }
 
 /// The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program.
@@ -767,6 +797,7 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) layout_hits: Vec<ProgramLayoutHit>,
     pub(crate) splices: Vec<ProgramSplice>,
     pub(crate) initializers: Vec<ProgramInitializerResult>,
+    pub(crate) application_entries: Option<Vec<ProgramInitializerBody>>,
 }
 
 /// Admit the finalized program for pre-link policy and hold it for compilation.

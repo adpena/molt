@@ -276,6 +276,13 @@ materialization request. Concurrent callers receive the same result or diagnosti
 Materialization supplies the program bodies and the module, class and callable declarations.
 Definition-time values remain in their enclosing initializer.
 
+The compiler publishes the synthetic application entry functions after source and native
+callables reserve their final code slots. Host and standalone initialization share the
+same admitted runtime and registry inputs. The registry targets use symbolic module
+slots, while textual targets receive an ordered source dispatcher. The same addressed
+body receipt feeds early policy and final compilation. A pinned link owner can transfer
+the completed bodies directly, leaving the CLI with their headers and digests.
+
 The first demand selection applies to flat, undecorated synchronous definitions whose
 bodies contain only plain bindings and returns. These bodies have no deferred declarations
 or source calls that affect another function's entry or function-cell plan. Unresolved
