@@ -97,6 +97,8 @@ pub struct CallableStatementPlan<'a> {
     pub position: crate::Position,
     pub first_line: u32,
     pub code: CodeNameLayout<'a>,
+    /// This callable's own scope contains a statement import.
+    pub has_import_statement: bool,
 }
 
 /// Source admission distinguishes the parser and symbol table failures
@@ -339,9 +341,10 @@ impl ProgramSource {
         let scope = scopes.scope_of(owner)?;
         let enclosing = self.enclosing_definition_scope(scope)?;
         let position = self.tree.position(owner)?;
+        let named = self.code_metadata.functions.get(&owner)?;
         Some(CallableStatementPlan {
             owner,
-            definition: self.callable_declaration(owner)?,
+            definition: named.get(&self.tree, owner)?,
             scope,
             enclosing,
             binding,
@@ -356,6 +359,7 @@ impl ProgramSource {
             position,
             first_line: self.definition_first_line(position.line, decorator_list),
             code: self.code_name_layout(owner)?,
+            has_import_statement: named.has_import_statement,
         })
     }
 

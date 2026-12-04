@@ -272,24 +272,26 @@ impl SymbolTable {
                         .static_attributes
                         .insert(node, attrs.into_iter().collect());
                 }
-            } else {
-                functions.insert(
-                    node,
-                    NamedDeclaration::new(FunctionKind::from_flags(
-                        entry.coroutine,
-                        entry.generator,
-                    )),
-                );
             }
-            for name in entry.names() {
+            let mut has_import_statement = false;
+            for (name, flags) in &entry.symbols {
+                has_import_statement |= flags & DEF_IMPORT != 0;
                 let scope = entry.scope(name);
-                if scope == Some(Scope::Free) || (class && entry.flags(name) & DEF_FREE_CLASS != 0)
-                {
-                    free.push(Box::from(name));
+                if scope == Some(Scope::Free) || (class && flags & DEF_FREE_CLASS != 0) {
+                    free.push(name.clone());
                 }
                 if scope == Some(Scope::Cell) {
-                    cells.push(Box::from(name));
+                    cells.push(name.clone());
                 }
+            }
+            if !class {
+                functions.insert(
+                    node,
+                    NamedDeclaration::new(
+                        FunctionKind::from_flags(entry.coroutine, entry.generator),
+                        has_import_statement,
+                    ),
+                );
             }
             if !free.is_empty() {
                 free.sort_unstable();

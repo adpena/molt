@@ -47,6 +47,7 @@ pub enum BodyRefusal {
     NonParameterRead,
     CallBinding,
     ImportDecision,
+    CallableImportIntegration,
     LiteralRepresentation,
     AmbiguousOwner,
     ReservedNameWrite,

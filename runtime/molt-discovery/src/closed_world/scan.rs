@@ -326,13 +326,15 @@ pub struct Declaration {
 /// A named definition already classified by the source symbol-table pass.
 pub(crate) struct NamedDeclaration {
     pub kind: FunctionKind,
+    pub has_import_statement: bool,
     declaration: OnceLock<Option<Box<Declaration>>>,
 }
 
 impl NamedDeclaration {
-    pub(crate) fn new(kind: FunctionKind) -> Self {
+    pub(crate) fn new(kind: FunctionKind, has_import_statement: bool) -> Self {
         Self {
             kind,
+            has_import_statement,
             declaration: OnceLock::new(),
         }
     }

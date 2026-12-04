@@ -403,6 +403,12 @@ impl Emitter<'_> {
             declarations,
         ) {
             Ok(executable) => Some(executable),
+            Err(_) if declarations.request_callable_bodies && plan.has_import_statement => {
+                // The ordinary frontend resolves statement imports against the
+                // program registry before publishing executable IR. An issued
+                // body has to cross executable admission before that step.
+                return Err(BodyRefusal::CallableImportIntegration);
+            }
             Err(refusal)
                 if declarations.request_callable_bodies
                     && self.class_namespace.is_some()
