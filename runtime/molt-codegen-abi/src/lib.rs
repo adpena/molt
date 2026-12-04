@@ -29,6 +29,7 @@ pub mod boxed_word;
 pub mod builtin_field;
 pub mod c_width;
 pub mod closure_slot;
+pub mod code_location;
 pub mod exception_layout;
 pub mod field_slot;
 pub mod frame_record;

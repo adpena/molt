@@ -1026,6 +1026,7 @@ class SyntaxFactsTable:
         modules: tuple[ProgramInitializer, ...],
         *,
         hold_for_link: bool = False,
+        request_callables: bool | None = None,
         materialize: str | None = None,
     ) -> tuple[Path, tuple[ProgramInitializerResult, ...]] | None:
         if not modules:
@@ -1043,15 +1044,26 @@ class SyntaxFactsTable:
                 store=str(store),
                 modules=modules,
                 hold_for_link=hold_for_link,
+                request_callables=request_callables,
                 materialize=materialize,
             ),
         ).initializers
-        requested = {module.context.module: module.source.key for module in modules}
+        requested = {module.context.module: module for module in modules}
         seen: set[str] = set()
         for row in published:
             authority = row.publication
             module = authority.context.module
-            if requested.get(module) != authority.source_key or module in seen:
+            sample = requested.get(module)
+            if (
+                sample is None
+                or sample.source.key != authority.source_key
+                or sample.context != authority.context
+                or authority.target_minor != target.feature_version[1]
+                or authority.target_sys_platform != platform
+                or module in seen
+                or row.pending_callables is not None
+                and (not request_callables or row.bodies)
+            ):
                 raise SyntaxFactsError(
                     "the compiler published an unrelated initializer"
                 )

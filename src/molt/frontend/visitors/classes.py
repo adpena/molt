@@ -652,8 +652,8 @@ class ClassDefVisitorMixin(ClassMethodCompilationMixin):
         # ``f_locals``).  Forcing ``dynamic_build`` gives that body a heap-backed
         # namespace mapping which is the loop-carried-correct store for its
         # names; the straight-line static fast path is untouched.  (P0 #50.)
-        assert self._sema is not None, "module sema must be populated before lowering"
-        body_needs_block = id(node) in self._sema.class_facts.block_exec_class_nodes
+        assert self._block_exec_class_nodes is not None, "class body facts are missing"
+        body_needs_block = id(node) in self._block_exec_class_nodes
         # Only a body proved to run no callback and no namespace reflection
         # may keep its namespace in SSA. Missing facts never authorize elision.
         namespace_forbidden = (

@@ -10,7 +10,6 @@ pub(crate) use msgpack::read_captured_mixed_msgpack;
 mod ndjson;
 mod source;
 
-#[cfg(molt_backend_daemon)]
 pub(crate) use source::open_ir_file;
 
 #[cfg(test)]

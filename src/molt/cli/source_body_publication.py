@@ -15,6 +15,7 @@ import msgspec
 from molt.backend_protocol_generated import (
     ProgramInitializer,
     ProgramInitializerBody,
+    ProgramInitializerCallableSupply,
     ProgramInitializerContext,
     ProgramInitializerMode,
     ProgramInitializerResult,
@@ -173,7 +174,15 @@ def read_module_initializer(
     code_ids: dict[str, int] = {}
     function_names: set[str] = set()
     metadata: dict[str, FunctionAssemblyMetadata] = {}
-    operation_count = 0
+    rust_operations = 0
+    python_operations = 0
+    python_bodies = 0
+
+    def record_code_slots(facts: SourceAssemblyFacts) -> None:
+        for _, kind, _, symbol in facts.string_operands:
+            if kind == "code_slot_set":
+                code_ids.setdefault(symbol, len(code_ids))
+
     try:
         head, *declarations = record.bodies
         initializer, header = msgspec.msgpack.decode(
@@ -195,10 +204,8 @@ def read_module_initializer(
             raise ValueError("module initializer has no executable owner")
         seeds.append(seed)
         function_names.add(context.symbol)
-        for _, kind, _, symbol in initializer.string_operands:
-            if kind == "code_slot_set":
-                code_ids.setdefault(symbol, len(code_ids))
-        operation_count += initializer.op_count
+        record_code_slots(initializer)
+        rust_operations += initializer.op_count
         for body in declarations:
             facts, header = msgspec.msgpack.decode(
                 bytes.fromhex(body.assembly),
@@ -211,7 +218,6 @@ def read_module_initializer(
                 not isinstance(name, str)
                 or not name.startswith(context.function_prefix)
                 or name in function_names
-                or name not in code_ids
                 or function.get("module") != context.module
                 or function.get("source_file") != context.filename
             ):
@@ -223,25 +229,36 @@ def read_module_initializer(
             positional = signature["positional"]
             keyword_only = signature["keyword_only"]
             posonly = signature["positional_only"]
-            transport_params = [_MOLT_CLOSURE_PARAM] if declaration.class_cell else []
-            transport_params.extend(positional)
-            transport_params.extend(keyword_only)
+            transport = function.get("params")
+            if declaration.execution_kind == "sync":
+                transport_params = (
+                    [_MOLT_CLOSURE_PARAM] if declaration.class_cell else []
+                )
+                transport_params.extend(positional)
+                if declaration.vararg is not None:
+                    transport_params.append(declaration.vararg)
+                transport_params.extend(keyword_only)
+                if declaration.varkw is not None:
+                    transport_params.append(declaration.varkw)
+                valid_transport = transport == transport_params
+            else:
+                valid_transport = transport == ["self"]
             if (
-                not 0 <= posonly <= len(positional)
-                or signature["var_positional"]
-                or signature["var_keyword"]
-                or function.get("params") != transport_params
+                not valid_transport
+                or bool(declaration.vararg) != signature["var_positional"]
+                or bool(declaration.varkw) != signature["var_keyword"]
+                or not 0 <= posonly <= len(positional)
             ):
                 raise ValueError("module declaration lost its supported call shape")
             metadata[name] = {
                 "source_callable_body": True,
                 "callable_declaration": {
-                    "execution_kind": "sync",
+                    "execution_kind": declaration.execution_kind,
                     "positional_only": positional[:posonly],
                     "positional_or_keyword": positional[posonly:],
                     "keyword_only": keyword_only,
-                    "vararg": None,
-                    "varkw": None,
+                    "vararg": declaration.vararg,
+                    "varkw": declaration.varkw,
                     "positional_default_count": signature["positional_defaults"],
                     "keyword_defaults": signature["keyword_only_defaults"],
                     "freevars": ["__class__"] if declaration.class_cell else [],
@@ -250,9 +267,14 @@ def read_module_initializer(
             }
             function_names.add(name)
             seeds.append(seed)
-            operation_count += facts.op_count
+            record_code_slots(facts)
+            if declaration.python_body:
+                python_bodies += 1
+                python_operations += facts.op_count
+            else:
+                rust_operations += facts.op_count
         if (
-            context.symbol not in code_ids
+            not function_names.issubset(code_ids)
             or initializer.initializer.declarations.keys() != metadata.keys()
             or len({seed.digest for seed in seeds}) != len(seeds)
         ):
@@ -263,6 +285,15 @@ def read_module_initializer(
         # Entry ownership currently admits only literal source. Its host
         # export contract has one holder and no live callable to export.
         metadata[context.symbol] = {"app_callable_bindings": []}
+    counts = {
+        "rust_modules": 1,
+        "rust_module_initializers": 1,
+        "rust_bodies": len(seeds) - python_bodies,
+        "rust_ops": rust_operations,
+        "rust_initializer_source_reparses": int(record.source_parsed),
+    }
+    if python_bodies:
+        counts.update(python_bodies=python_bodies, python_ops=python_operations)
     return {
         "source_sha256": source.source_sha256,
         "functions": [seed.function for seed in seeds],
@@ -272,13 +303,7 @@ def read_module_initializer(
         # Admitted modules have no static native injection; the exact emitted
         # bodies already own the frame and exception operations.
         "function_metadata": metadata,
-        "source_lowering_counts": {
-            "rust_modules": 1,
-            "rust_module_initializers": 1,
-            "rust_bodies": len(seeds),
-            "rust_ops": operation_count,
-            "rust_initializer_source_reparses": int(record.source_parsed),
-        },
+        "source_lowering_counts": counts,
     }
 
 
@@ -291,6 +316,11 @@ def publish_module_initializers(
     hold_for_link: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Collect complete initializers before offering modules to Python workers."""
+    from msgspec.structs import replace
+    from molt.cli.backend_execution import _write_backend_ir_lease
+    from molt.cli.models import _FrontendModuleResultTimings
+    from molt.cli.frontend_worker import _lower_issued_class_bodies, _phase_timeout
+
     table = frontend.syntax_facts
     catalog = frontend.module_source_catalog
     if table is None or registry is None or not catalog.initializer_sources:
@@ -322,6 +352,7 @@ def publish_module_initializers(
             mode = "main"
         candidates[module] = ProgramInitializer(
             source=source,
+            callable_supply=None,
             context=ProgramInitializerContext(
                 module=module,
                 symbol=module_init_symbol(module),
@@ -341,10 +372,76 @@ def publish_module_initializers(
         execution.target_sys_platform,
         tuple(candidates.values()),
         hold_for_link=hold_for_link,
+        request_callables=True if execution.project_root is not None else None,
     )
     if published is None:
         return {}
     store, records = published
+    ready = {
+        record.publication.context.module: record
+        for record in records
+        if record.pending_callables is None
+    }
+    method_timings: dict[str, _FrontendModuleResultTimings] = {}
+    if any(record.pending_callables is not None for record in records):
+        assert execution.project_root is not None
+        with contextlib.ExitStack() as temporary_leases:
+            completions = []
+            source_parses = set()
+            for record in records:
+                pending = record.pending_callables
+                if pending is None:
+                    continue
+                module = record.publication.context.module
+                candidate = candidates[module]
+                if record.source_parsed:
+                    source_parses.add(module)
+                try:
+                    with _phase_timeout(
+                        execution.frontend_phase_timeout,
+                        phase_name=f"frontend method bodies ({module})",
+                    ):
+                        lowered = _lower_issued_class_bodies(
+                            candidate, pending, execution
+                        )
+                except TimeoutError as error:
+                    raise SourceBodyPublicationError(str(error)) from error
+                if lowered is None:
+                    completions.append(candidate)
+                    continue
+                program, locations, method_timings[module] = lowered
+                lease = _write_backend_ir_lease(execution.project_root, program)
+                temporary_leases.callback(lease.path.unlink, missing_ok=True)
+                completions.append(
+                    replace(
+                        candidate,
+                        callable_supply=ProgramInitializerCallableSupply(
+                            lease_path=str(lease.path),
+                            function_digests=program.digest_hex(),
+                            locations=locations,
+                        ),
+                    )
+                )
+            completed = table.publish_initializers(
+                target_python,
+                execution.target_sys_platform,
+                tuple(completions),
+                hold_for_link=hold_for_link,
+            )
+            if completed is None or completed[0] != store:
+                raise SourceBodyPublicationError(
+                    "callable body publication lost its compiler"
+                )
+            for record in completed[1]:
+                module = record.publication.context.module
+                ready[module] = (
+                    replace(record, source_parsed=True)
+                    if module in source_parses and not record.source_parsed
+                    else record
+                )
+    records = tuple(
+        ready[module] for module in frontend.module_order if module in ready
+    )
 
     def admit(record: ProgramInitializerResult) -> dict[str, Any]:
         module = record.publication.context.module
@@ -377,7 +474,7 @@ def publish_module_initializers(
             except (OSError, ValueError, OverflowError) as error:
                 raise SourceBodyPublicationError(str(error)) from error
 
-        return read_module_initializer(
+        result = read_module_initializer(
             store,
             candidate,
             record,
@@ -386,5 +483,9 @@ def publish_module_initializers(
             platform=execution.target_sys_platform,
             materialize=materialize if hold_for_link else None,
         )
+
+        if module in method_timings:
+            result["issued_method_timings"] = method_timings[module]
+        return result
 
     return {record.publication.context.module: admit(record) for record in records}

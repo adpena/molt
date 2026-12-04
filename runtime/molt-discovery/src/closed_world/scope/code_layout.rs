@@ -13,6 +13,7 @@ pub struct CodeNameLayout<'a> {
     pub variables: Vec<&'a str>,
     pub names: Vec<&'a str>,
     pub freevars: Vec<&'a str>,
+    pub cellvars: Vec<&'a str>,
     pub class_cells: ClassCells,
     pub setup_annotations: bool,
     pub shared_annotation_state: bool,
@@ -26,6 +27,7 @@ impl ScopeTree {
         target: TargetMinor,
         class_cells: ClassCells,
         freevars: &'a [Box<str>],
+        cellvars: &'a [Box<str>],
     ) -> Option<CodeNameLayout<'a>> {
         let scope = self.scope(owner);
         let (namespace, body, parameters) = match (scope.kind, tree.node(scope.node)) {
@@ -103,6 +105,7 @@ impl ScopeTree {
             names: layout.names.into_iter().collect(),
             class_cells,
             freevars: freevars.iter().map(Box::as_ref).collect(),
+            cellvars: cellvars.iter().map(Box::as_ref).collect(),
             setup_annotations: layout.setup_annotations,
             shared_annotation_state,
         })
@@ -131,12 +134,19 @@ impl<'a> Layout<'a> {
             .any(|locals| locals.iter().any(|local| local.as_ref() == name))
         {
             self.variables.insert(name);
-        } else if self
-            .freevars
-            .binary_search_by(|free| free.as_ref().cmp(name))
-            .is_err()
-        {
-            match self.scopes.storage(self.owner, name) {
+        } else {
+            let storage = self.scopes.storage(self.owner, name);
+            // The class frame can pass an outer cell to a method while the
+            // class body uses a same-name namespace or global binding.
+            let has_name_storage = matches!(storage, Storage::Global | Storage::ClassNamespace);
+            let is_free = self
+                .freevars
+                .binary_search_by(|free| free.as_ref().cmp(name))
+                .is_ok();
+            if is_free && !(self.namespace && has_name_storage) {
+                return;
+            }
+            match storage {
                 Storage::Fast => {
                     self.variables.insert(name);
                 }

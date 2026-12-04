@@ -15,10 +15,11 @@
 //! Proof: the CPython differential compares both facts with each minor's
 //! own `symtable` over its standard library, SQLGlot and Ruff's corpus.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::TargetMinor;
-use crate::closed_world::scan::FunctionKind;
+use crate::closed_world::scan::{FunctionKind, NamedDeclaration};
 use crate::tree::{Constant, Ctx, Node, NodeId, Tree};
 
 pub(crate) const DEF_GLOBAL: u32 = 1;
@@ -186,15 +187,22 @@ struct FunctionScope {
     module_level: bool,
 }
 
-pub(crate) struct CodeCells {
+/// Scope data consumed by code-object and class publication.
+#[derive(Default)]
+pub(crate) struct CodeMetadata {
     pub classes: HashMap<NodeId, ClassCells>,
-    pub function_freevars: HashMap<NodeId, Vec<Box<str>>>,
+    pub freevars: HashMap<NodeId, Vec<Box<str>>>,
+    pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
+    pub functions: Arc<HashMap<NodeId, NamedDeclaration>>,
+    pub module_imports: BTreeSet<Box<str>>,
+    pub static_attributes: HashMap<NodeId, Vec<Box<str>>>,
 }
 
 pub struct SymbolTable {
     entries: Vec<Entry>,
     classes: HashMap<NodeId, usize>,
     functions: Vec<FunctionScope>,
+    static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
 }
 
 impl SymbolTable {
@@ -221,33 +229,79 @@ impl SymbolTable {
             })
     }
 
-    pub(crate) fn into_code_cells(self) -> CodeCells {
-        let classes = self
+    pub(crate) fn into_code_metadata(mut self) -> CodeMetadata {
+        let mut metadata = CodeMetadata::default();
+        let module = self.entry(Self::TOP);
+        metadata.module_imports = module
+            .names()
+            .filter(|name| module.flags(name) & DEF_IMPORT != 0)
+            .map(Box::from)
+            .collect();
+        let mut functions = HashMap::new();
+        let owners = self
             .classes
             .into_iter()
-            .map(|(node, scope)| (node, self.entries[scope].class_cells))
-            .collect();
-        let function_freevars = self
-            .functions
-            .into_iter()
-            .filter_map(|function| {
-                let scope = &self.entries[function.entry];
-                let mut names: Vec<Box<str>> = scope
-                    .names()
-                    .filter(|name| scope.scope(name) == Some(Scope::Free))
-                    .map(Box::from)
-                    .collect();
-                if names.is_empty() {
-                    return None;
+            .map(|(node, scope)| (node, scope, true))
+            .chain(
+                self.functions
+                    .into_iter()
+                    .map(|function| (function.definition, function.entry, false)),
+            );
+        for (node, index, class) in owners {
+            let entry = &self.entries[index];
+            let mut free = Vec::new();
+            let mut cells = Vec::new();
+            if class {
+                let class_cells = entry.class_cells;
+                metadata.classes.insert(node, class_cells);
+                cells.extend(
+                    [
+                        (class_cells.class, "__class__"),
+                        (class_cells.namespace, "__classdict__"),
+                        (
+                            class_cells.conditional_annotations,
+                            "__conditional_annotations__",
+                        ),
+                    ]
+                    .into_iter()
+                    .filter(|(captured, _)| *captured)
+                    .map(|(_, name)| Box::from(name)),
+                );
+                if let Some(attrs) = self.static_attributes.remove(&index) {
+                    metadata
+                        .static_attributes
+                        .insert(node, attrs.into_iter().collect());
                 }
-                names.sort_unstable();
-                Some((function.definition, names))
-            })
-            .collect();
-        CodeCells {
-            classes,
-            function_freevars,
+            } else {
+                functions.insert(
+                    node,
+                    NamedDeclaration::new(FunctionKind::from_flags(
+                        entry.coroutine,
+                        entry.generator,
+                    )),
+                );
+            }
+            for name in entry.names() {
+                let scope = entry.scope(name);
+                if scope == Some(Scope::Free) || (class && entry.flags(name) & DEF_FREE_CLASS != 0)
+                {
+                    free.push(Box::from(name));
+                }
+                if scope == Some(Scope::Cell) {
+                    cells.push(Box::from(name));
+                }
+            }
+            if !free.is_empty() {
+                free.sort_unstable();
+                metadata.freevars.insert(node, free);
+            }
+            if !cells.is_empty() {
+                cells.sort_unstable();
+                metadata.cellvars.insert(node, cells);
+            }
         }
+        metadata.functions = Arc::new(functions);
+        metadata
     }
 
     /// `symbol.is_assigned()` of a module symbol.
@@ -266,6 +320,8 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         functions: Vec::new(),
         stack: Vec::new(),
         mangled: Vec::new(),
+        static_attributes: HashMap::new(),
+        record_static_attributes: target.minor() >= 13,
         private: None,
         future_annotations: tree.future_annotations(),
         future_end: None,
@@ -297,6 +353,7 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         entries,
         classes: builder.classes,
         functions: builder.functions,
+        static_attributes: builder.static_attributes,
     })
 }
 
@@ -308,6 +365,8 @@ struct Builder<'a> {
     functions: Vec<FunctionScope>,
     stack: Vec<usize>,
     mangled: Vec<HashSet<Box<str>>>,
+    static_attributes: HashMap<usize, BTreeSet<Box<str>>>,
+    record_static_attributes: bool,
     private: Option<Box<str>>,
     future_annotations: bool,
     /// The last leading `from __future__` import's end (`ff_location`).
@@ -370,6 +429,51 @@ impl<'a> Builder<'a> {
 
     fn cur(&self) -> usize {
         *self.stack.last().expect("a block is open")
+    }
+
+    fn with_static_attribute_stores<T>(
+        &mut self,
+        enabled: bool,
+        visit: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let previous = self.record_static_attributes;
+        self.record_static_attributes &= enabled;
+        let result = visit(self);
+        self.record_static_attributes = previous;
+        result
+    }
+
+    // The current code unit is excluded. An inlined comprehension does not
+    // contribute a code unit. The source attribute spelling precedes mangling.
+    fn record_static_attribute(&mut self, name: &str) {
+        let class = self
+            .stack
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let entry = &self.entries[id];
+                !entry.comprehension || entry.generator
+            })
+            .rev()
+            .skip(1)
+            .find(|&id| self.entries[id].block == Block::Class);
+        if let Some(class) = class {
+            self.static_attributes
+                .entry(class)
+                .or_default()
+                .insert(name.into());
+        }
+    }
+
+    // Augmented and annotation-only targets visit the attribute's receiver
+    // but do not run the ordinary attribute-store code path.
+    fn visit_target_without_attribute_store(&mut self, id: NodeId) -> Result<()> {
+        if let Node::Attribute { value, attr, ctx } = self.node(id) {
+            self.check_name(attr, *ctx, self.line(id))?;
+            self.expr(*value)
+        } else {
+            self.expr(id)
+        }
     }
 
     fn ste(&mut self) -> &mut Entry {
@@ -647,7 +751,9 @@ impl<'a> Builder<'a> {
                     entry: function,
                     module_level: module_scope,
                 });
-                self.annotations(id, *args, *returns, line)?;
+                self.with_static_attribute_stores(!self.future_annotations, |this| {
+                    this.annotations(id, *args, *returns, line)
+                })?;
                 self.enter_existing_block(function, true);
                 if *is_async {
                     self.ste().coroutine = true;
@@ -759,16 +865,26 @@ impl<'a> Builder<'a> {
                     } else if value.is_some() {
                         self.add_def(name, DEF_LOCAL, name_line)?;
                     }
-                } else {
+                } else if value.is_some() {
                     self.expr(*target)?;
+                } else {
+                    self.visit_target_without_attribute_store(*target)?;
                 }
-                self.annotation(*annotation)?;
+                let namespace =
+                    matches!(self.entries[self.cur()].block, Block::Module | Block::Class);
+                let emitted_annotation = namespace
+                    && !self.future_annotations
+                    && (self.minor < 14
+                        || (*simple && matches!(self.node(*target), Node::Name { .. })));
+                self.with_static_attribute_stores(emitted_annotation, |this| {
+                    this.annotation(*annotation)
+                })?;
                 if let Some(value) = value {
                     self.expr(*value)?;
                 }
             }
             Node::AugAssign { target, value, .. } => {
-                self.expr(*target)?;
+                self.visit_target_without_attribute_store(*target)?;
                 self.expr(*value)?;
             }
             Node::For {
@@ -1383,6 +1499,12 @@ impl<'a> Builder<'a> {
             Node::Constant { .. } => {}
             Node::Attribute { value, attr, ctx } => {
                 self.check_name(attr, *ctx, line)?;
+                if self.record_static_attributes
+                    && *ctx == Ctx::Store
+                    && matches!(self.node(*value), Node::Name { id, .. } if id.as_ref() == "self")
+                {
+                    self.record_static_attribute(attr);
+                }
                 self.expr(*value)?;
             }
             Node::Subscript { value, slice, .. } => {
@@ -1499,6 +1621,7 @@ impl<'a> Builder<'a> {
         };
         self.enter_block(Block::Function, name, line)?;
         self.ste().comprehension = true;
+        self.ste().generator = is_generator;
         if *is_async {
             self.ste().coroutine = true;
         }
@@ -1535,7 +1658,6 @@ impl<'a> Builder<'a> {
             self.expr(value)?;
         }
         self.expr(elt)?;
-        self.ste().generator = is_generator;
         let is_async = self.entries[self.cur()].coroutine && !is_generator;
         self.exit_block();
         if is_async {
@@ -1835,10 +1957,12 @@ fn analyze_block(
             }
         }
     } else if block == Block::Class {
+        let captures_conditional_annotations = newfree.remove("__conditional_annotations__");
         entries[ste].class_cells = ClassCells {
             class: newfree.remove("__class__"),
             namespace: newfree.remove("__classdict__"),
-            conditional_annotations: newfree.remove("__conditional_annotations__"),
+            conditional_annotations: entries[ste].has_conditional_annotations
+                || captures_conditional_annotations,
         };
     }
     // update_symbols

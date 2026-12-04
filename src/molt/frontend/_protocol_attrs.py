@@ -48,12 +48,12 @@ if TYPE_CHECKING:
     from molt.compiler_analysis.python_lexical_scope import PythonDependencyAuthority
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.compiler_analysis.python_source_keys import PythonSourceKey
-    from molt.frontend.sema import SemaResult
     from molt.source_callable_bodies import SourceCallableBody
 
 
 class _GeneratorProtocolAttrs(Protocol):
     _VECTOR_REDUCTION_OPS: dict[str, FrontendOpKind]
+    _block_exec_class_nodes: frozenset[int] | None
     _builtin_guard_arm: tuple[GuardArmKind, frozenset[PythonSourceKey]] | None
     _class_body_depth: int
     _class_exports: dict[tuple[str, str], ClassId]
@@ -69,10 +69,10 @@ class _GeneratorProtocolAttrs(Protocol):
     _lexical_dependency_index: PythonBindingIndex | None
     _list_int_containers: set[str]
     _module_attr_type_hints: dict[str, TypeHint]
+    _module_import_names: frozenset[str] | None
     _module_provenance_flow_stack: list[tuple[list[dict[str, frozenset[str]]], bool]]
     _next_exact_class_token: int
     _op_by_result: dict[str, MoltOp]
-    _sema: SemaResult | None
     _source_callable_nodes: dict[ast.AST, SourceCallableBody]
     _source_callable_temporary_names: set[str]
     _source_is_stdlib_module: Any
@@ -150,4 +150,3 @@ class _GeneratorProtocolAttrs(Protocol):
     global_elem_hints: dict[str, TypeHint]
     global_imported_attr_names: dict[str, str]
     global_imported_module_attr_mutations: set[tuple[str, str]]
-    global_imported_module_provenance: dict[str, frozenset[str]]

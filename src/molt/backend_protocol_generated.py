@@ -39,6 +39,9 @@ type ProgramInitializerMode = Literal[
     "script", "imported", "main", "main_unless_spawning"
 ]
 
+# Compiler-issued execution kind of the requested body.
+type ProgramInitializerCallableExecution = Literal["sync", "gen", "async", "asyncgen"]
+
 
 class SyntaxFactsSource(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
@@ -609,6 +612,7 @@ class ProgramInitializer(
 
     source: SyntaxFactsSource
     context: ProgramInitializerContext
+    callable_supply: ProgramInitializerCallableSupply | None
 
 
 class ProgramInitializerContext(
@@ -633,6 +637,8 @@ class ProgramInitializers(
     store: str
     modules: tuple[ProgramInitializer, ...]
     hold_for_link: bool
+    # Allow the live issuer to request unsupported physical method bodies.
+    request_callables: bool | None
     # Write only this exact body on an explicit edit or diagnostic read.
     materialize: str | None
 
@@ -645,6 +651,8 @@ class ProgramInitializerResult(
     publication: ProgramInitializerReceipt
     # The initializer first, followed by declared callable bodies in source order.
     bodies: tuple[ProgramInitializerBody, ...]
+    # When present, the issuer has not published any executable body for this module.
+    pending_callables: ProgramInitializerPendingCallables | None
     # The initializer request parsed a source revision that the connection had not retained.
     source_parsed: bool
 
@@ -659,6 +667,67 @@ class ProgramInitializerBody(
     assembly: str
     # Present when executable bytes were materialized.
     wire_size: int | None
+
+
+class ProgramInitializerPendingCallables(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Physical bodies requested by the retained initializer, in source occurrence order."""
+
+    module_import_names: tuple[str, ...]
+    slots: tuple[ProgramInitializerCallableSlot, ...]
+
+
+class ProgramInitializerCallableSlot(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Exact code-owner coordinates and frame inputs for the executable-only supplier."""
+
+    source: SourceKey
+    symbol: str
+    qualname: str
+    class_name: str
+    execution: ProgramInitializerCallableExecution
+    # Source parameters in callable ABI order, preceded by the closure operand for a direct closure.
+    parameters: tuple[str, ...]
+    locals: tuple[str, ...]
+    cells: tuple[str, ...]
+    free: tuple[str, ...]
+    first_line: int
+    exposed_frame_locals: bool
+    refusal: str
+
+
+class ProgramInitializerCallableSupply(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One complete existing addressed IR lease and positions for its requested code owners."""
+
+    lease_path: str
+    function_digests: str
+    locations: tuple[ProgramInitializerCallableLocations, ...]
+
+
+class ProgramInitializerCallableLocations(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Positions to install in the issuer's exact reserved code declaration."""
+
+    source: SourceKey
+    # Bytes in the shared co_linetable encoding.
+    table: tuple[int, ...]
+    # Physical public locals of an attached poll body, in payload order.
+    task_locals: tuple[ProgramInitializerTaskLocal, ...] | None
+
+
+class ProgramInitializerTaskLocal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One visible binding with a physical offset and optional cell ordinal."""
+
+    name: str
+    offset: int
+    cell: int | None
 
 
 class ProgramInitializerReceipt(

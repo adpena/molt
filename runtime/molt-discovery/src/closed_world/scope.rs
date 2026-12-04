@@ -167,6 +167,11 @@ impl ScopeTree {
         id.index()..self.scope(id).subtree_end
     }
 
+    /// Lexical descendants already indexed by the settled scope tree.
+    pub fn nested_scopes(&self, id: ScopeId) -> &[Scope] {
+        &self.scopes[id.index() + 1..self.scope(id).subtree_end]
+    }
+
     fn finish_scope(&mut self, id: ScopeId) {
         self.scopes[id.index()].subtree_end = self.scopes.len();
     }

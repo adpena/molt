@@ -7,11 +7,12 @@
 //! addressed by `NodeId`, with every name read resolved to an SSA value
 //! here. A separate row encoding would copy the tree.
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::TargetMinor;
 use crate::closed_world::cfg::{self, Cfg, Names};
-use crate::closed_world::scan::{self, Declaration};
+use crate::closed_world::scan::{self, Declaration, NamedDeclaration};
 use crate::closed_world::scope::{ScopeId, ScopeTree};
 use crate::closed_world::ssa::{self, Ssa};
 use crate::lexical;
@@ -42,6 +43,7 @@ pub struct ModuleTable {
     /// One entry per scope, indexed by `ScopeId`.
     pub graphs: Vec<ScopeTable>,
     pub names: Names,
+    functions: Option<Arc<HashMap<NodeId, NamedDeclaration>>>,
     /// Per node, indexed by `NodeId`: the scope whose code evaluates it.
     owners: Vec<ScopeId>,
     /// The `*` alias of every `from m import *` in the module, in key order
@@ -62,6 +64,13 @@ impl ModuleTable {
     /// The function kind and binding shape are independent of activation
     /// effects. Discovery and lowering read the same source-owned fact.
     pub fn callable_declaration(&self, tree: &Tree, definition: NodeId) -> Option<&Declaration> {
+        if let Some(declaration) = self
+            .functions
+            .as_ref()
+            .and_then(|rows| rows.get(&definition))
+        {
+            return declaration.get(tree, definition);
+        }
         let scope = self.scopes.scope_of(definition)?;
         self.graphs[scope.0 as usize]
             .declaration
@@ -115,14 +124,18 @@ fn owners(tree: &Tree, scopes: &ScopeTree) -> Vec<ScopeId> {
 /// [`ScopeTable`] per scope of the module, in `ScopeId` order; pure in
 /// (`tree`, `target`).
 pub fn module_table(tree: &Tree, target: TargetMinor) -> ModuleTable {
-    module_table_with_scopes(tree, Arc::new(source_scopes(tree, target)))
+    module_table_with_scopes(tree, Arc::new(source_scopes(tree, target)), None)
 }
 
 pub(super) fn source_scopes(tree: &Tree, target: TargetMinor) -> ScopeTree {
     ScopeTree::build(tree, lexical::module_annotation_execution(tree, target))
 }
 
-pub(super) fn module_table_with_scopes(tree: &Tree, scopes: Arc<ScopeTree>) -> ModuleTable {
+pub(super) fn module_table_with_scopes(
+    tree: &Tree,
+    scopes: Arc<ScopeTree>,
+    functions: Option<Arc<HashMap<NodeId, NamedDeclaration>>>,
+) -> ModuleTable {
     let mut names = Names::default();
     // The loader, export and namespace queries read implicit module slots even
     // when the tree never spells them. Their IDs must survive premise revisions.
@@ -157,6 +170,7 @@ pub(super) fn module_table_with_scopes(tree: &Tree, scopes: Arc<ScopeTree>) -> M
         scopes,
         graphs,
         names,
+        functions,
         owners,
         star_import_origins,
     }

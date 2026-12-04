@@ -1,22 +1,27 @@
 //! Ordered class statements using the live namespace and existing frame protocol.
 
 use super::{
-    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleInitializerInput, NO_FRAME_FAILURE,
-    Operand, SourceOp,
+    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration,
+    ModuleInitializerInput, NO_FRAME_FAILURE, Operand, RequestedCallableBody, SourceOp,
 };
 use crate::source_bodies::ClassNamespace;
-use molt_discovery::closed_world::program::ProgramSource;
-use molt_discovery::{Node, NodeId, Position};
+use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
+use molt_discovery::closed_world::scope::{ScopeId, Storage};
+use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{FunctionIR, OpIR, OpKind};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
-pub(super) struct ClassBody {
-    pub(super) methods: Vec<FunctionIR>,
-    pub(super) locations: ClassRegion,
+#[derive(Default)]
+pub(super) struct NamespaceDeclarations {
+    pub(super) functions: Vec<FunctionIR>,
+    pub(super) regions: Vec<ClassRegion>,
+    pub(super) published: BTreeMap<String, ModuleCallableDeclaration>,
+    pub(super) request_callable_bodies: bool,
+    pub(super) requested: BTreeMap<SourceKey, RequestedCallableBody>,
 }
 
 pub(super) struct ClassRegion {
@@ -28,27 +33,38 @@ pub(super) struct ClassRegion {
 impl<'t> Emitter<'t> {
     pub(super) fn emit_class_definition(
         &mut self,
-        source: &ProgramSource,
+        source: &'t ProgramSource,
         input: &ModuleInitializerInput<'_>,
         id: NodeId,
         frame_locals_exposed: bool,
-    ) -> Lowered<ClassBody> {
+        declarations: &mut NamespaceDeclarations,
+    ) -> Lowered<()> {
         let tree = self.tree;
-        let Node::ClassDef {
+        let plan = source
+            .class_statement(id)
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let ClassStatementPlan {
+            source: class_key,
+            owner,
+            scope,
+            enclosing,
             name,
+            qualname,
+            binding,
+            binding_storage,
             bases,
             keywords,
-            body,
-            decorator_list,
-            type_params,
-        } = tree.node(id)
-        else {
-            return Err(BodyRefusal::DeclarationLayout);
-        };
-        let layout = source
-            .code_name_layout(id)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
-        if !type_params.is_empty()
+            statements: body,
+            decorators: decorator_list,
+            parameters,
+            first_line,
+            code: layout,
+            static_attributes,
+            globals: global_names,
+        } = plan;
+        if !self.declaration_binding_valid(enclosing, binding_storage)
+            || !parameters.is_empty()
+            || !layout.freevars.is_empty()
             || !layout.variables.is_empty()
             || layout.class_cells.conditional_annotations
         {
@@ -56,20 +72,10 @@ impl<'t> Emitter<'t> {
         }
         let symbol = input
             .code_symbols
-            .get(&tree.source_key(id))
+            .get(&class_key)
             .filter(|symbol| !symbol.is_empty() && **symbol != input.symbol)
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let position = self.statement_line(id)?;
-        let first_line = decorator_list
-            .first()
-            .and_then(|&decorator| tree.position(decorator))
-            .map_or(position.line, |position| position.line);
-        let cells: &[&str] = match (layout.class_cells.class, layout.class_cells.namespace) {
-            (true, true) => &["__class__", "__classdict__"],
-            (true, false) => &["__class__"],
-            (false, true) => &["__classdict__"],
-            (false, false) => &[],
-        };
+        let position = self.statement_line(owner)?;
         let declaration = CompiledDeclaration {
             first_line,
             posonly: 0,
@@ -83,13 +89,13 @@ impl<'t> Emitter<'t> {
             method: false,
             has_docstring: false,
             name,
-            qualname: name,
+            qualname: &qualname,
             filename: input.filename,
             doc: None,
             varnames: &[],
             code_names: &layout.names,
             freevars: &[],
-            cellvars: cells,
+            cellvars: &layout.cellvars,
         }
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
@@ -157,21 +163,27 @@ impl<'t> Emitter<'t> {
             [namespace.clone()],
             Some(position),
         );
-        let module = self.module.clone().ok_or(BodyRefusal::DeclarationLayout)?;
+        // A callable supplies its current globals through its active frame.
+        // A module initializer can also use its explicit module operand.
+        let module = self
+            .module
+            .clone()
+            .unwrap_or_else(|| self.value(OpIR::new(OpKind::ConstNone), None).name);
+        let enclosing_module = self.module.replace(module.clone());
         let class_cell = layout.class_cells.class.then(|| {
             let missing = self.value(OpIR::new(OpKind::Missing), None).name;
             self.runtime_call(RuntimeFn::CellNew, [missing], Some(position))
         });
-        self.class_namespace = Some(ClassNamespace {
+        let enclosing_class = self.class_namespace.replace(ClassNamespace {
+            scope,
             mapping: namespace.clone(),
-            name,
             cell: class_cell.clone(),
-            static_attributes: BTreeSet::new(),
+            globals: global_names,
         });
         let module_name = self.load_class_name(module.clone(), "__name__", Some(position))?;
         self.store_source_name(&module, "__module__", module_name.name, Some(position));
-        let qualname = self.string(name);
-        self.store_source_name(&module, "__qualname__", qualname, Some(position));
+        let qualified_name = self.string(&qualname);
+        self.store_source_name(&module, "__qualname__", qualified_name, Some(position));
         let source_keys = source.target().minor() >= 13;
         if source_keys {
             let first_line = self.int(i64::from(first_line));
@@ -180,7 +192,7 @@ impl<'t> Emitter<'t> {
         if source.future_annotations() && layout.setup_annotations {
             self.setup_string_annotations(namespace.clone(), Some(position));
         }
-        let mut statements = body.as_slice();
+        let mut statements = body;
         if let Some((&first, rest)) = statements.split_first()
             && let Some(doc) = tree.statement_docstring(first)
         {
@@ -189,21 +201,20 @@ impl<'t> Emitter<'t> {
             self.store_source_name(&module, "__doc__", doc.name, Some(doc_position));
             statements = rest;
         }
-        let mut methods = Vec::new();
         for &statement in statements {
-            methods.extend(
-                self.emit_namespace_statement(source, input, statement, frame_locals_exposed)?
-                    .into_iter()
-                    .flatten(),
-            );
+            self.emit_namespace_statement(
+                source,
+                input,
+                statement,
+                frame_locals_exposed,
+                declarations,
+            )?;
         }
         if source_keys {
-            let class = self
-                .class_namespace
-                .as_mut()
-                .expect("active class namespace");
-            let attributes = std::mem::take(&mut class.static_attributes);
-            let names: Vec<_> = attributes.iter().map(|name| self.string(name)).collect();
+            let names: Vec<_> = static_attributes
+                .iter()
+                .map(|name| self.string(name))
+                .collect();
             let static_attributes = self.emit_value(OpKind::TupleNew, names, Some(position));
             self.store_source_name(
                 &module,
@@ -219,7 +230,8 @@ impl<'t> Emitter<'t> {
         if let Some(cell) = class_cell.as_ref() {
             self.store_source_name(&module, "__classcell__", cell.clone(), Some(position));
         }
-        self.class_namespace = None;
+        self.class_namespace = enclosing_class;
+        self.module = enclosing_module;
         let end = self.ops.len();
         self.current_line = Some(position.line);
         self.exception_label = outer_failure;
@@ -245,15 +257,32 @@ impl<'t> Emitter<'t> {
         for (decorator, position) in decorators.into_iter().rev() {
             class = self.emit_value(OpKind::CallFunc, [decorator, class], position);
         }
-        self.store_module_attribute(&module, name, class, Some(position));
-        Ok(ClassBody {
-            methods,
-            locations: ClassRegion {
-                body: start..end,
-                table_op,
-                first_line: i64::from(first_line),
-            },
-        })
+        self.store_declaration(binding, class, Some(position));
+        declarations.regions.push(ClassRegion {
+            body: start..end,
+            table_op,
+            first_line: i64::from(first_line),
+        });
+        Ok(())
+    }
+
+    pub(super) fn declaration_binding_valid(&self, enclosing: ScopeId, storage: Storage) -> bool {
+        if let Some(class) = &self.class_namespace {
+            return enclosing == class.scope
+                && matches!(storage, Storage::ClassNamespace | Storage::Global);
+        }
+        if let Some((_, scope)) = self.callable_scope {
+            return enclosing == scope && storage == Storage::Fast;
+        }
+        enclosing == ScopeId::MODULE && self.module.is_some() && storage == Storage::Global
+    }
+
+    pub(super) fn store_declaration(&mut self, name: &str, value: String, pos: Option<Position>) {
+        if let Some(module) = self.module.clone() {
+            self.store_source_name(&module, name, value, pos);
+        } else {
+            self.store_fast_name(name, value, pos);
+        }
     }
 
     fn exit_class_frame(&mut self, code: &str) {
@@ -292,12 +321,14 @@ impl<'t> Emitter<'t> {
         name: &str,
         pos: Option<Position>,
     ) -> Lowered<Operand> {
-        let namespace = self
+        let class = self
             .class_namespace
             .as_ref()
-            .ok_or(BodyRefusal::Statement)?
-            .mapping
-            .clone();
+            .ok_or(BodyRefusal::Statement)?;
+        if class.globals.contains(name) {
+            return self.load_module_global(module, name, pos);
+        }
+        let namespace = class.mapping.clone();
         let key = self.string(name);
         let missing = self.value(OpIR::new(OpKind::Missing), None).name;
         let value = self.runtime_call(
@@ -327,6 +358,12 @@ impl<'t> Emitter<'t> {
         pos: Option<Position>,
     ) {
         if let Some(namespace) = &self.class_namespace {
+            if namespace.globals.contains(name) {
+                let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
+                let key = self.string(name);
+                self.emit_effect(OpKind::DictSet, [globals, key, value], pos);
+                return;
+            }
             let mapping = namespace.mapping.clone();
             let key = self.string(name);
             self.emit_effect(OpKind::StoreIndex, [mapping, key, value], pos);
@@ -336,61 +373,136 @@ impl<'t> Emitter<'t> {
     }
 }
 
+/// Inline class sites partition one activation's operations into contiguous
+/// visible frame spans. A child frame contributes no positions to its parent.
+fn frame_spans(regions: &[ClassRegion], count: usize) -> Vec<(usize, Range<usize>)> {
+    let mut incoming = regions.iter().enumerate().peekable();
+    let mut active: Vec<(usize, &ClassRegion)> = Vec::new();
+    let mut spans = Vec::with_capacity(regions.len() * 2 + 1);
+    let mut start = 0;
+    while start < count {
+        while active
+            .last()
+            .is_some_and(|(_, frame)| start == frame.body.end)
+        {
+            active.pop();
+        }
+        while incoming
+            .peek()
+            .is_some_and(|(_, frame)| start == frame.body.start)
+        {
+            let (owner, frame) = incoming.next().expect("checked class region");
+            assert!(frame.body.end > start);
+            assert!(frame.body.end <= active.last().map_or(count, |(_, parent)| parent.body.end));
+            active.push((owner, frame));
+        }
+        let (owner, end) = active
+            .last()
+            .map_or((0, count), |(owner, frame)| (*owner + 1, frame.body.end));
+        let end = end.min(incoming.peek().map_or(count, |(_, next)| next.body.start));
+        spans.push((owner, start..end));
+        start = end;
+    }
+    debug_assert!(incoming.next().is_none());
+    spans
+}
+
 pub(super) fn publish_locations(
     mut rows: Vec<SourceOp>,
-    regions: Vec<ClassRegion>,
-    module_table: usize,
+    mut regions: Vec<ClassRegion>,
+    enclosing_table: Option<usize>,
     first_line: i64,
-) -> Vec<OpIR> {
+) -> (Vec<OpIR>, Vec<u8>) {
     if regions.is_empty() {
         let mut locations = FrameLocations::from_body(&rows);
-        rows[module_table].op.bytes = Some(locations.code_table(first_line));
-        return super::located_operations(rows, &mut locations);
+        let line_table = enclosing_locations(&mut rows, enclosing_table, &locations, first_line);
+        return (super::located_operations(rows, &mut locations), line_table);
     }
-    let mut tables: Vec<_> = regions
-        .iter()
-        .map(|class| FrameLocations::from_body(&rows[class.body.clone()]))
+    regions.sort_unstable_by_key(|class| (class.body.start, std::cmp::Reverse(class.body.end)));
+    let spans = frame_spans(&regions, rows.len());
+    let mut frame_rows = vec![Vec::new(); regions.len() + 1];
+    for (owner, span) in &spans {
+        frame_rows[*owner].push(span.clone());
+    }
+    let mut locations: Vec<_> = frame_rows
+        .into_iter()
+        .map(|spans| FrameLocations::from_rows(spans.into_iter().flat_map(|span| &rows[span])))
         .collect();
-    for (class, table) in regions.iter().zip(&tables) {
+    let line_table = enclosing_locations(&mut rows, enclosing_table, &locations[0], first_line);
+    for (class, table) in regions.iter().zip(&locations[1..]) {
         rows[class.table_op].op.bytes = Some(table.code_table(class.first_line));
     }
-    let mut outside = Vec::with_capacity(regions.len() + 1);
-    let mut start = 0;
-    for region in &regions {
-        outside.push(&rows[start..region.body.start]);
-        start = region.body.end;
-    }
-    outside.push(&rows[start..]);
-    let mut module_locations = FrameLocations::from_rows(outside.into_iter().flatten());
-    rows[module_table].op.bytes = Some(module_locations.code_table(first_line));
-    let mut classes = regions.into_iter().zip(&mut tables).peekable();
+    let mut rows = rows.into_iter().enumerate();
     let mut ops = Vec::with_capacity(rows.len());
-    for (index, row) in rows.into_iter().enumerate() {
-        if classes
-            .peek()
-            .is_some_and(|(class, _)| index == class.body.end)
-        {
-            classes.next();
-            module_locations.reset();
-        }
-        if let Some((class, locations)) = classes.peek_mut()
-            && class.body.contains(&index)
-        {
-            if let Some(marker) = locations.marker(&row) {
-                let value = format!("__molt_class_location_{index}");
-                let mut location = OpIR::new(OpKind::Const);
-                location.out = Some(value.clone());
-                location.value = marker.value;
-                let mut update = OpIR::new(OpKind::Call);
-                update.s_value = Some(RuntimeFn::ClassFrameSetLocation.symbol().to_owned());
-                update.args = Some(vec![value]);
-                update.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
-                ops.extend([location, update]);
+    for (owner, span) in spans {
+        let table = &mut locations[owner];
+        table.reset();
+        for (index, row) in rows.by_ref().take(span.len()) {
+            if let Some(marker) = table.marker(&row) {
+                if owner == 0 {
+                    ops.push(marker);
+                } else {
+                    let value = format!("__molt_class_location_{index}");
+                    let mut location = OpIR::new(OpKind::Const);
+                    location.out = Some(value.clone());
+                    location.value = marker.value;
+                    let mut update = OpIR::new(OpKind::Call);
+                    update.s_value = Some(RuntimeFn::ClassFrameSetLocation.symbol().to_owned());
+                    update.args = Some(vec![value]);
+                    update.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+                    ops.extend([location, update]);
+                }
             }
-        } else if let Some(marker) = module_locations.marker(&row) {
-            ops.push(marker);
+            ops.push(row.op);
         }
-        ops.push(row.op);
     }
-    ops
+    (ops, line_table)
+}
+
+fn enclosing_locations(
+    rows: &mut [SourceOp],
+    table_op: Option<usize>,
+    locations: &FrameLocations,
+    first_line: i64,
+) -> Vec<u8> {
+    let table = locations.code_table(first_line);
+    if let Some(op) = table_op {
+        rows[op].op.bytes = Some(table);
+        Vec::new()
+    } else {
+        table
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_regions_keep_each_class_code_table_local_to_its_own_body() {
+        let region = |body, table_op| ClassRegion {
+            body,
+            table_op,
+            first_line: i64::try_from(table_op).unwrap(),
+        };
+        let regions = vec![
+            region(2..9, 1),
+            region(4..5, 3),
+            region(6..9, 5),
+            region(10..11, 9),
+        ];
+        assert_eq!(
+            frame_spans(&regions, 12),
+            [
+                (0, 0..2),
+                (1, 2..4),
+                (2, 4..5),
+                (1, 5..6),
+                (3, 6..9),
+                (0, 9..10),
+                (4, 10..11),
+                (0, 11..12)
+            ]
+        );
+    }
 }

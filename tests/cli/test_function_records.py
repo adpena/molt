@@ -571,6 +571,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         propagate_init_once_values,
         prove_resolved_calls,
     )
+    from molt.compiler_analysis.python_signature import SignatureWire
     from molt.source_callable_bodies import (
         PublishedSourceFunction,
         SourceInitializerAssembly,
@@ -593,6 +594,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         global_layout=("value",),
     )
     request = ProgramInitializer(
+        callable_supply=None,
         source=SyntaxFactsSource(
             key=old_source_key,
             path=str(path),
@@ -645,6 +647,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     body_path = directory / f"{body_digest}.msgpack"
     body_path.write_bytes(body)
     result = ProgramInitializerResult(
+        pending_callables=None,
         publication=receipt,
         bodies=(
             ProgramInitializerBody(
@@ -737,7 +740,7 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         "params": ["arg", "opt"],
         "return_abi": "value",
     }
-    signature = {
+    signature: SignatureWire = {
         "positional": ["arg"],
         "positional_only": 1,
         "keyword_only": ["opt"],
@@ -809,30 +812,123 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
         "callable_declaration"
     ]
     assert declaration["positional_only"] == ["arg"]
-    closure_facts = msgspec.structs.replace(
+    nested_symbol = "py.fixture.read_make"
+    parent_facts = msgspec.structs.replace(
+        declaration_facts,
+        op_count=declaration_facts.op_count + 1,
+        string_operands=(
+            *declaration_facts.string_operands,
+            (3, "code_slot_set", None, nested_symbol),
+        ),
+    )
+    parent = msgspec.structs.replace(
+        sibling,
+        assembly=msgspec.msgpack.encode((parent_facts, declared_header)).hex(),
+    )
+    nested_header = {**declared_header, "name": nested_symbol}
+    nested_body = records.encode_function_body(
+        nested_header | {"ops": declared_operations}
+    )
+    nested = ProgramInitializerBody(
+        digest=records.function_body_digest(nested_body).hex(),
+        assembly=msgspec.msgpack.encode((declaration_facts, nested_header)).hex(),
+        wire_size=None,
+    )
+    all_declarations = msgspec.structs.replace(
         combined_facts,
         initializer=msgspec.structs.replace(
             combined_facts.initializer,
             declarations={
-                declared_symbol: SourceInitializerDeclaration(signature, True)
+                **combined_facts.initializer.declarations,
+                nested_symbol: SourceInitializerDeclaration(
+                    signature, False, python_body=True
+                ),
             },
+        ),
+    )
+    root = msgspec.structs.replace(
+        combined.bodies[0],
+        assembly=msgspec.msgpack.encode((all_declarations, header)).hex(),
+    )
+    before = len(reads)
+    # A body can arrive before the enclosing executable that publishes it.
+    nested_result = msgspec.structs.replace(combined, bodies=(root, nested, parent))
+    admitted_nested = read_module_initializer(
+        tmp_path,
+        request,
+        nested_result,
+        source,
+        target_minor=15,
+        platform="darwin",
+        materialize=materialize_declared,
+    )
+    assert admitted_nested["func_code_ids"] == {
+        "pyinit.fixture": 0,
+        declared_symbol: 1,
+        nested_symbol: 2,
+    }
+    counts = admitted_nested["source_lowering_counts"]
+    assert counts["rust_module_initializers"] == 1
+    assert counts["rust_bodies"] == 2
+    assert counts["rust_ops"] == all_declarations.op_count + parent_facts.op_count
+    assert counts["python_bodies"] == 1
+    assert counts["python_ops"] == declaration_facts.op_count
+    assert len(reads) == before
+    with pytest.raises(SourceBodyPublicationError, match="exact code ownership"):
+        read_module_initializer(
+            tmp_path,
+            request,
+            msgspec.structs.replace(nested_result, bodies=(root, nested, sibling)),
+            source,
+            target_minor=15,
+            platform="darwin",
+            materialize=materialize_declared,
+        )
+    variadic = SourceInitializerDeclaration(
+        {**signature, "var_positional": True, "var_keyword": True},
+        True,
+        vararg="items",
+        varkw="options",
+    )
+    closure_facts = msgspec.structs.replace(
+        combined_facts,
+        initializer=msgspec.structs.replace(
+            combined_facts.initializer, declarations={declared_symbol: variadic}
         ),
     )
     closure_initializer = msgspec.structs.replace(
         combined.bodies[0],
         assembly=msgspec.msgpack.encode((closure_facts, header)).hex(),
     )
-    with pytest.raises(SourceBodyPublicationError, match="supported call shape"):
-        read_module_initializer(
-            tmp_path,
-            request,
-            msgspec.structs.replace(combined, bodies=(closure_initializer, sibling)),
-            source,
-            target_minor=15,
-            platform="darwin",
-            materialize=materialize_declared,
+    missing_closure = ["arg", "items", "opt", "options"]
+    wrong_order = ["__molt_closure__", "arg", "opt", "items", "options"]
+    for params in (missing_closure, wrong_order):
+        bad_header = dict(declared_header, params=params)
+        bad_body = records.encode_function_body(
+            bad_header | {"ops": declared_operations}
         )
-    closure_header = dict(declared_header, params=["__molt_closure__", "arg", "opt"])
+        bad_sibling = msgspec.structs.replace(
+            sibling,
+            digest=records.function_body_digest(bad_body).hex(),
+            assembly=msgspec.msgpack.encode((declaration_facts, bad_header)).hex(),
+        )
+        with pytest.raises(SourceBodyPublicationError, match="supported call shape"):
+            read_module_initializer(
+                tmp_path,
+                request,
+                msgspec.structs.replace(
+                    combined, bodies=(closure_initializer, bad_sibling)
+                ),
+                source,
+                target_minor=15,
+                platform="darwin",
+                materialize=lambda _digest: pytest.fail(
+                    "read rejected closure operations"
+                ),
+            )
+    closure_header = dict(
+        declared_header, params=["__molt_closure__", *missing_closure]
+    )
     closure_body = records.encode_function_body(
         closure_header | {"ops": declared_operations}
     )
@@ -857,6 +953,10 @@ def test_rust_initializer_receipt_owns_exact_revision_and_execution(
     ]
     assert closure_declaration["positional_only"] == ["arg"]
     assert closure_declaration["freevars"] == ["__class__"]
+    assert (closure_declaration["vararg"], closure_declaration["varkw"]) == (
+        "items",
+        "options",
+    )
     assert declaration["keyword_defaults"] == ["opt"]
     assert admitted_module["source_lowering_counts"]["rust_bodies"] == 2
     initializer, declared_function = admitted_module["functions"]

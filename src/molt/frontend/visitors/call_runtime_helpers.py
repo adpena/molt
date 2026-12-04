@@ -103,12 +103,18 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
         self.emit(MoltOp(kind="CONST_NONE", args=[], result=res))
         return res
 
+    def _module_import_bindings(self) -> frozenset[str]:
+        imports = self._module_import_names
+        if imports is None:
+            raise AssertionError(
+                "module import bindings are missing before lowering calls"
+            )
+        return imports
+
     def _call_needs_bind(self, node: ast.Call) -> bool:
-        if self._sema is None:
-            raise AssertionError("module sema must be populated before lowering calls")
+        imports = self._module_import_bindings()
         return (
-            bool(node.keywords)
-            or call_form(node, module_imports=self._sema.import_names) == "expanded"
+            bool(node.keywords) or call_form(node, module_imports=imports) == "expanded"
         )
 
     def _is_keyword_stack_call(self, node: ast.Call) -> bool:
@@ -117,11 +123,9 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
         ``call_form`` owns the CALL / CALL_FUNCTION_EX split; a stack call
         with keywords crosses the wire as one ``call_keywords`` (HF-670).
         """
-        if self._sema is None:
-            raise AssertionError("module sema must be populated before lowering calls")
+        imports = self._module_import_bindings()
         return (
-            bool(node.keywords)
-            and call_form(node, module_imports=self._sema.import_names) == "stack"
+            bool(node.keywords) and call_form(node, module_imports=imports) == "stack"
         )
 
     def _emit_keyword_call(
@@ -234,12 +238,10 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
             len(evaluated) != len(plan.operands) or plan.has_expansion
         ):
             raise AssertionError("pre-evaluated call requires flat argument syntax")
-        if self._sema is None:
-            raise AssertionError("module sema must be populated before lowering calls")
         # The runtime cannot tell CALL from CALL_FUNCTION_EX by the values it
         # receives, and the two own their arguments differently while the
         # callee binds them. The builder carries the compiler's choice.
-        form = call_form(node, module_imports=self._sema.import_names)
+        form = call_form(node, module_imports=self._module_import_bindings())
 
         # The builder is CPython's value stack for this call and comes into
         # existence at its first push. Operands still pending then (a named
@@ -354,9 +356,9 @@ class CallRuntimeHelperMixin(GeneratorMixinBase):
         same stack builder, which can park in a Python frame without carrying
         the nullable word. CALL_FUNCTION_EX keeps a real bound attribute.
         """
-        if self._sema is None:
-            raise AssertionError("module sema must be populated before lowering calls")
-        method_form = call_form(node, module_imports=self._sema.import_names) == "stack"
+        method_form = (
+            call_form(node, module_imports=self._module_import_bindings()) == "stack"
+        )
         callee = self._emit_attribute_load(
             attr_node, receiver, obj_name, exact_class, method_load=method_form
         )

@@ -20,6 +20,7 @@ from molt.frontend.lowering.op_kinds_generated import (
     validate_serialized_kind,
 )
 
+from collections.abc import Mapping
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -698,6 +699,7 @@ class SerializationMixin(
         *,
         scope: Literal["program", "module"] = "program",
         publish_source_frames: bool = False,
+        external_code_declarations: Mapping[str, int] | None = None,
     ) -> dict[str, Any]:
         if scope not in {"program", "module"}:
             raise ValueError(f"unsupported IR serialization scope: {scope}")
@@ -716,6 +718,12 @@ class SerializationMixin(
         )
         # DETERMINISM: sort to ensure stable output regardless of dict insertion order
         for name, data in sorted(self.funcs_map.items()):
+            if external_code_declarations is not None and name == "molt_main":
+                if data["ops"]:
+                    raise ValueError(
+                        "body supplier emitted a Python module initializer"
+                    )
+                continue
             source_body = data.get("source_callable_body")
             frame = (
                 source_body.direct_frame()
@@ -888,10 +896,11 @@ class SerializationMixin(
             )
             is not None
         }
-        publish_frame_locations(
+        external_locations = publish_frame_locations(
             funcs_json,
             module_code_symbol=module_init_symbol or "molt_main",
             source_frames=source_frames,
+            external_declarations=external_code_declarations,
         )
         for function in funcs_json:
             if function["name"] in publication_anchors:
@@ -902,6 +911,15 @@ class SerializationMixin(
                     for index, op in enumerate(function["ops"])
                     if op is publication_anchors[function["name"]]
                 )
+        if external_code_declarations is not None:
+            if set(external_code_declarations) != {
+                function["name"] for function in funcs_json
+            }:
+                raise ValueError("body supplier emitted an unissued code owner")
+            return {
+                "functions": funcs_json,
+                "external_code_locations": external_locations,
+            }
         return {
             "functions": funcs_json,
             "function_metadata": function_metadata,

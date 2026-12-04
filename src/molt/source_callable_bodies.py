@@ -115,6 +115,10 @@ class SourceInitializerDeclaration(
 ):
     signature: SignatureWire
     class_cell: bool
+    python_body: bool = False
+    execution_kind: Literal["sync", "gen", "async", "asyncgen"] = "sync"
+    vararg: str | None = None
+    varkw: str | None = None
 
 
 class SourceInitializerAssembly(

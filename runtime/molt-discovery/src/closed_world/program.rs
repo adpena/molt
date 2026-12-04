@@ -4,12 +4,15 @@
 //! premise. The scan retains the requests and binding facts that later rules
 //! need to settle import resolution and callable activation.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
-use crate::closed_world::scan::{Declaration, ModuleContext, ScanUnit, UnitScan, scan_unit};
-use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeTree};
+use crate::closed_world::scan::{
+    Declaration, FunctionKind, ModuleContext, ScanUnit, UnitScan, scan_unit,
+};
+use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
 use crate::module_names::{InitializerShape, ModuleFunction, initializer_shape};
@@ -46,12 +49,54 @@ pub struct ModuleId(pub usize);
 pub struct ProgramSource {
     target: TargetMinor,
     tree: Tree,
-    cells: symtable::CodeCells,
+    code_metadata: symtable::CodeMetadata,
     initializer_shape: OnceLock<InitializerShape>,
     scopes: OnceLock<Arc<ScopeTree>>,
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
     call_sites: OnceLock<call_sites::CallSites>,
+}
+
+/// One class statement's source and the lexical activation that executes it.
+pub struct ClassStatementPlan<'a> {
+    pub source: SourceKey,
+    pub owner: NodeId,
+    pub scope: ScopeId,
+    pub enclosing: ScopeId,
+    pub binding: &'a str,
+    pub name: &'a str,
+    pub qualname: Cow<'a, str>,
+    pub binding_storage: Storage,
+    pub bases: &'a [NodeId],
+    pub keywords: &'a [NodeId],
+    pub decorators: &'a [NodeId],
+    pub parameters: &'a [NodeId],
+    pub statements: &'a [NodeId],
+    pub first_line: u32,
+    pub code: CodeNameLayout<'a>,
+    pub static_attributes: &'a [Box<str>],
+    pub globals: &'a BTreeSet<Box<str>>,
+}
+
+/// One function definition's publication inputs. The executable body may
+/// come from a different lowering tier but must belong to this exact owner.
+pub struct CallableStatementPlan<'a> {
+    pub owner: NodeId,
+    pub definition: &'a Declaration,
+    pub scope: ScopeId,
+    pub enclosing: ScopeId,
+    pub binding: &'a str,
+    pub binding_storage: Storage,
+    pub name: &'a str,
+    pub qualname: Cow<'a, str>,
+    pub arguments: NodeId,
+    pub decorators: &'a [NodeId],
+    pub parameters: &'a [NodeId],
+    pub statements: &'a [NodeId],
+    pub returns: Option<NodeId>,
+    pub position: crate::Position,
+    pub first_line: u32,
+    pub code: CodeNameLayout<'a>,
 }
 
 /// Source admission distinguishes the parser and symbol table failures
@@ -117,7 +162,7 @@ impl ProgramSyntax {
             Ok(symbols) => Ok(ProgramSource {
                 target: self.target,
                 tree: self.tree,
-                cells: symbols.into_code_cells(),
+                code_metadata: symbols.into_code_metadata(),
                 initializer_shape: self.initializer_shape,
                 scopes: OnceLock::new(),
                 table: OnceLock::new(),
@@ -161,21 +206,178 @@ impl ProgramSource {
         let scopes = self.scopes();
         let scope = scopes.scope_of(owner)?;
         let class_cells = if matches!(self.tree.node(owner), crate::Node::ClassDef { .. }) {
-            *self.cells.classes.get(&owner)?
+            *self.code_metadata.classes.get(&owner)?
         } else {
             symtable::ClassCells::default()
         };
         let freevars = self
-            .cells
-            .function_freevars
+            .code_metadata
+            .freevars
             .get(&owner)
             .map_or(&[][..], Vec::as_slice);
-        scopes.code_name_layout(&self.tree, scope, self.target, class_cells, freevars)
+        let cellvars = self
+            .code_metadata
+            .cellvars
+            .get(&owner)
+            .map_or(&[][..], Vec::as_slice);
+        scopes.code_name_layout(
+            &self.tree,
+            scope,
+            self.target,
+            class_cells,
+            freevars,
+            cellvars,
+        )
+    }
+
+    /// Follow settled lexical ownership to spell a source definition's code name.
+    pub fn definition_qualname(&self, owner: NodeId) -> Option<Cow<'_, str>> {
+        let scopes = self.scopes();
+        let mut current = scopes.scope_of(owner)?;
+        let mut parts = Vec::new();
+        loop {
+            let scope = scopes.scope(current);
+            let (Node::ClassDef { name: binding, .. } | Node::FunctionDef { name: binding, .. }) =
+                self.tree.node(scope.node)
+            else {
+                return None;
+            };
+            parts.push(self.tree.definition_name(scope.node)?);
+            let parent = self.enclosing_definition_scope(current)?;
+            let parent_scope = scopes.scope(parent);
+            if parent_scope.kind == ScopeKind::Module
+                || parent_scope.declarations.globals.contains(binding)
+            {
+                break;
+            }
+            if parent_scope.kind == ScopeKind::Function {
+                parts.push("<locals>");
+            }
+            current = parent;
+        }
+        if parts.len() == 1 {
+            return Some(Cow::Borrowed(parts[0]));
+        }
+        parts.reverse();
+        Some(Cow::Owned(parts.join(".")))
+    }
+
+    fn enclosing_definition_scope(&self, scope: ScopeId) -> Option<ScopeId> {
+        let scopes = self.scopes();
+        let mut parent = scopes.scope(scope).parent?;
+        while scopes.scope(parent).kind == ScopeKind::Annotation {
+            parent = scopes.scope(parent).parent?;
+        }
+        Some(parent)
+    }
+
+    fn definition_first_line(&self, position: u32, decorators: &[NodeId]) -> u32 {
+        decorators
+            .first()
+            .and_then(|&decorator| self.tree.position(decorator))
+            .map_or(position, |location| location.line)
+    }
+
+    /// Settle code layout and definition binding against the same source revision.
+    pub fn class_statement(&self, owner: NodeId) -> Option<ClassStatementPlan<'_>> {
+        let Node::ClassDef {
+            name: binding,
+            bases,
+            keywords,
+            body,
+            decorator_list,
+            type_params,
+        } = self.tree.node(owner)
+        else {
+            return None;
+        };
+        let scopes = self.scopes();
+        let scope = scopes.scope_of(owner)?;
+        let enclosing = self.enclosing_definition_scope(scope)?;
+        let source = self.tree.source_key(owner);
+        let first_line = self.definition_first_line(source.line, decorator_list);
+        Some(ClassStatementPlan {
+            source,
+            owner,
+            scope,
+            enclosing,
+            binding,
+            name: self.tree.definition_name(owner)?,
+            qualname: self.definition_qualname(owner)?,
+            binding_storage: scopes.storage(enclosing, binding),
+            bases,
+            keywords,
+            decorators: decorator_list,
+            parameters: type_params,
+            statements: body,
+            first_line,
+            code: self.code_name_layout(owner)?,
+            globals: &scopes.scope(scope).declarations.globals,
+            static_attributes: self
+                .code_metadata
+                .static_attributes
+                .get(&owner)
+                .map_or(&[], Vec::as_slice),
+        })
+    }
+
+    /// Read the binding, signature and code layout for this definition occurrence.
+    pub fn callable_statement(&self, owner: NodeId) -> Option<CallableStatementPlan<'_>> {
+        let Node::FunctionDef {
+            name: binding,
+            args,
+            body,
+            decorator_list,
+            type_params,
+            returns,
+            ..
+        } = self.tree.node(owner)
+        else {
+            return None;
+        };
+        let scopes = self.scopes();
+        let scope = scopes.scope_of(owner)?;
+        let enclosing = self.enclosing_definition_scope(scope)?;
+        let position = self.tree.position(owner)?;
+        Some(CallableStatementPlan {
+            owner,
+            definition: self.callable_declaration(owner)?,
+            scope,
+            enclosing,
+            binding,
+            binding_storage: scopes.storage(enclosing, binding),
+            name: self.tree.definition_name(owner)?,
+            qualname: self.definition_qualname(owner)?,
+            arguments: *args,
+            decorators: decorator_list,
+            parameters: type_params,
+            statements: body,
+            returns: *returns,
+            position,
+            first_line: self.definition_first_line(position.line, decorator_list),
+            code: self.code_name_layout(owner)?,
+        })
     }
 
     /// The source-owned kind and argument binding shape used by discovery.
     pub fn callable_declaration(&self, owner: NodeId) -> Option<&Declaration> {
+        if let Some(declaration) = self.code_metadata.functions.get(&owner) {
+            return declaration.get(&self.tree, owner);
+        }
         self.table().callable_declaration(&self.tree, owner)
+    }
+
+    pub fn named_callable_kind(&self, owner: NodeId) -> Option<FunctionKind> {
+        self.code_metadata.functions.get(&owner).map(|row| row.kind)
+    }
+
+    pub fn lexical_scopes(&self) -> &ScopeTree {
+        self.scopes()
+    }
+
+    /// Module DEF_IMPORT names used by CPython's stack-call selection.
+    pub fn module_import_names(&self) -> &BTreeSet<Box<str>> {
+        &self.code_metadata.module_imports
     }
 
     /// A support slice owns its pruned tree; a complete source stays resident.
@@ -184,8 +386,13 @@ impl ProgramSource {
     }
 
     pub fn table(&self) -> &ModuleTable {
-        self.table
-            .get_or_init(|| module_table_with_scopes(&self.tree, Arc::clone(self.scopes())))
+        self.table.get_or_init(|| {
+            module_table_with_scopes(
+                &self.tree,
+                Arc::clone(self.scopes()),
+                Some(Arc::clone(&self.code_metadata.functions)),
+            )
+        })
     }
 
     fn scopes(&self) -> &Arc<ScopeTree> {
@@ -640,6 +847,59 @@ mod tests {
 
     const ENTRY: ModuleId = ModuleId(0);
 
+    #[test]
+    fn named_declarations_share_syntax_authority_without_constructing_graphs() {
+        let source = ProgramSource::parse(
+            "class Owner:\n    async def read(self, value, /, *, option=1):\n        yield value\n",
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let tree = source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!();
+        };
+        let Node::ClassDef { body, .. } = tree.node(body[0]) else {
+            unreachable!();
+        };
+        let owner = body[0];
+        assert_eq!(
+            source.named_callable_kind(owner),
+            Some(FunctionKind::AsyncGenerator)
+        );
+        let declaration = source.callable_declaration(owner).unwrap();
+        assert_eq!(declaration.positional.len(), 2);
+        assert_eq!(declaration.keywords[0].0, "option");
+        assert_eq!(declaration.required.len(), 2);
+        assert!(source.scopes.get().is_none());
+        assert!(source.table.get().is_none());
+        assert!(std::ptr::eq(
+            declaration,
+            source.table().callable_declaration(tree, owner).unwrap(),
+        ));
+    }
+
+    #[test]
+    fn module_call_import_names_include_compound_module_suites_only() {
+        let source = ProgramSource::parse(
+            concat!(
+                "if flag:\n    import provider.submodule as global_alias\n",
+                "def build():\n    import provider as local_alias\n",
+                "class Owner:\n    from provider import result as class_alias\n",
+            ),
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        assert_eq!(
+            source
+                .module_import_names()
+                .iter()
+                .map(Box::as_ref)
+                .collect::<Vec<_>>(),
+            ["global_alias"],
+        );
+        assert!(source.table.get().is_none());
+    }
+
     fn closed_callback() -> CallbackWritable {
         CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
     }
@@ -719,6 +979,207 @@ mod tests {
         assert_eq!(method.variables, ["self", "z", "q"]);
         assert_eq!(method.names, ["derive", "mark"]);
         assert!(source.table.get().is_none());
+    }
+
+    #[test]
+    fn method_plans_keep_each_rebound_declaration_and_its_activation() {
+        use crate::closed_world::scan::FunctionKind::{Async, Generator};
+        let source = ProgramSource::parse(
+            concat!(
+                "def make():\n",
+                "    class Item[T]:\n",
+                "        @wrap\n",
+                "        def same(self, /, *, marker=1):\n",
+                "            yield __class__\n",
+                "        async def same(self, value):\n",
+                "            return value\n",
+            ),
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let Node::Module { body } = source.tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let maker = source.callable_statement(body[0]).unwrap();
+        let class = source.class_statement(maker.statements[0]).unwrap();
+        let [first, second] = class.statements else {
+            unreachable!()
+        };
+        let generator = source.callable_statement(*first).unwrap();
+        let asynchronous = source.callable_statement(*second).unwrap();
+        assert_eq!(class.enclosing, maker.scope);
+        assert_eq!(class.binding_storage, Storage::Fast);
+        assert_eq!(generator.binding_storage, Storage::ClassNamespace);
+        assert_eq!(generator.enclosing, asynchronous.enclosing);
+        assert_ne!(generator.scope, asynchronous.scope);
+        assert_ne!(generator.definition.owner, asynchronous.definition.owner);
+        assert_eq!(generator.definition.kind, Generator);
+        assert_eq!(asynchronous.definition.kind, Async);
+        assert_eq!(generator.first_line, 3);
+        assert_eq!(generator.qualname, "make.<locals>.Item.same");
+        assert_eq!(generator.qualname, asynchronous.qualname);
+        assert_eq!(generator.code.freevars, ["__class__"]);
+        assert!(asynchronous.code.freevars.is_empty());
+    }
+
+    #[test]
+    fn class_code_places_transitive_freevars_beside_live_namespace_bindings() {
+        let source = ProgramSource::parse(
+            concat!(
+                "def build(shared, captured, changed):\n",
+                "    class Inner:\n",
+                "        value = captured\n",
+                "        shared = 7\n",
+                "        local = shared\n",
+                "        nonlocal changed\n",
+                "        changed = 4\n",
+                "        def read(self): return shared\n",
+            ),
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let Node::Module { body } = source.tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let build = source.callable_statement(body[0]).unwrap();
+        let class = source.class_statement(build.statements[0]).unwrap();
+        assert_eq!(class.code.freevars, ["captured", "changed", "shared"]);
+        assert!(class.code.names.contains(&"shared"));
+        assert!(!class.code.names.contains(&"captured"));
+        assert!(!class.code.names.contains(&"changed"));
+    }
+
+    #[test]
+    fn class_statement_uses_the_enclosing_namespace_and_mangled_binding() {
+        let source = ProgramSource::parse(
+            concat!(
+                "def build():\n",
+                "    global Export\n",
+                "    @decorate\n",
+                "    class Export(Base):\n",
+                "        class __Nested: pass\n",
+                "    class Local: pass\n",
+            ),
+            TargetMinor::from_minor(15).unwrap(),
+        )
+        .unwrap();
+        let Node::Module { body } = source.tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let Node::FunctionDef { body: classes, .. } = source.tree.node(body[0]) else {
+            unreachable!()
+        };
+        let exported = source.class_statement(classes[1]).unwrap();
+        let local = source.class_statement(classes[2]).unwrap();
+        let nested = source.class_statement(exported.statements[0]).unwrap();
+        assert_eq!(exported.enclosing, local.enclosing);
+        assert_eq!(exported.binding_storage, Storage::Global);
+        assert_eq!(exported.first_line, 3);
+        assert_eq!(exported.qualname, "Export");
+        assert_eq!(local.qualname, "build.<locals>.Local");
+        assert_eq!(nested.qualname, "Export.__Nested");
+        assert_eq!(exported.source.line, 4);
+        assert_eq!(local.binding_storage, Storage::Fast);
+        assert_eq!(nested.binding_storage, Storage::ClassNamespace);
+        assert_eq!(nested.binding, "_Export__Nested");
+        assert_eq!(nested.name, "__Nested");
+    }
+
+    #[test]
+    fn class_static_attributes_follow_compiled_units_and_store_forms() {
+        for target in TargetMinor::ALL {
+            let source = ProgramSource::parse(
+                concat!(
+                    "class Marker:\n",
+                    "    self.suite = 1\n",
+                    "    inlined = [0 for self.inline in ()]\n",
+                    "    deferred = (0 for self.generator in ())\n",
+                    "    annotation: (0 for self.compiled_annotation in ())\n",
+                    "    (other): (0 for self.eager_annotation in ())\n",
+                    "    def method(self) -> (0 for self.signature in ()):\n",
+                    "        self.__private = 1\n",
+                    "        self.augmented += 1\n",
+                    "        self.annotation_only: int\n",
+                    "        del self.deleted\n",
+                    "        local: (0 for self.ignored_annotation in ())\n",
+                    "        if False: self.unreachable = 1\n",
+                    "        def nested(): self.nested = 1\n",
+                    "        class Inner:\n",
+                    "            self.inner_suite = 1\n",
+                    "            def method(self): self.inner_method = 1\n",
+                ),
+                target,
+            )
+            .unwrap();
+            let Node::Module { body } = source.tree().node(Tree::ROOT) else {
+                unreachable!()
+            };
+            let plan = source.class_statement(body[0]).unwrap();
+            let expected = match target.minor() {
+                12 => &[][..],
+                13 => &[
+                    "__private",
+                    "compiled_annotation",
+                    "eager_annotation",
+                    "generator",
+                    "inner_suite",
+                    "nested",
+                    "signature",
+                    "unreachable",
+                ],
+                _ => &[
+                    "__private",
+                    "compiled_annotation",
+                    "generator",
+                    "inner_suite",
+                    "nested",
+                    "signature",
+                    "unreachable",
+                ],
+            };
+            assert!(
+                plan.static_attributes
+                    .iter()
+                    .map(Box::as_ref)
+                    .eq(expected.iter().copied())
+            );
+        }
+    }
+
+    #[test]
+    fn class_and_method_code_layout_use_the_same_symbol_table_cells() {
+        for target in TargetMinor::ALL {
+            let source = ProgramSource::parse(
+                concat!(
+                    "class Owner:\n",
+                    "    if True:\n",
+                    "        marker: int = 1\n",
+                    "    def method(self, arg):\n",
+                    "        capture = 2\n",
+                    "        other = 3\n",
+                    "        def callback(): return (arg, capture, __class__)\n",
+                    "        return callback\n",
+                ),
+                target,
+            )
+            .unwrap();
+            let Node::Module { body } = source.tree().node(Tree::ROOT) else {
+                unreachable!();
+            };
+            let class = source.class_statement(body[0]).unwrap();
+            let method = source.callable_statement(class.statements[1]).unwrap();
+            if target.minor() >= 14 {
+                assert_eq!(
+                    class.code.cellvars,
+                    ["__class__", "__classdict__", "__conditional_annotations__"],
+                );
+            } else {
+                assert_eq!(class.code.cellvars, ["__class__"]);
+            }
+            assert_eq!(method.code.variables, ["self", "arg", "other", "callback"]);
+            assert_eq!(method.code.cellvars, ["arg", "capture"]);
+            assert_eq!(method.code.freevars, ["__class__"]);
+        }
     }
 
     #[test]

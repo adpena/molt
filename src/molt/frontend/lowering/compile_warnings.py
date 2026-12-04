@@ -104,7 +104,9 @@ class CompileWarningMixin(GeneratorMixinBase):
 
             stack.extend(reversed(list(ast.iter_child_nodes(node))))
 
-    def _emit_finally_transfer_warnings(self, module_node: ast.Module) -> None:
+    def _emit_finally_transfer_warnings(
+        self, root: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None:
         """Emit CPython 3.14 PEP765 diagnostics once, before source pruning."""
         if self.target_python < (3, 14):
             return
@@ -112,7 +114,7 @@ class CompileWarningMixin(GeneratorMixinBase):
         # finally context. Loop else retains its enclosing context. A function's
         # own finally replaces its function context; classes introduce none.
         stack: list[tuple[ast.AST, tuple[bool, bool, bool]]] = [
-            (module_node, (False, False, False))
+            (root, (False, False, False))
         ]
         while stack:
             node, context = stack.pop()

@@ -121,6 +121,9 @@ impl Emitter<'_> {
                     let Node::Alias { name, .. } = tree.node(alias) else {
                         return Err(BodyRefusal::Statement);
                     };
+                    if name.as_ref() == "*" && self.class_namespace.is_some() {
+                        return Err(BodyRefusal::ImportDecision);
+                    }
                     fromlist.push(name.as_ref());
                 }
                 let value = self.import_value(

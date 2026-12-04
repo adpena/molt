@@ -593,6 +593,38 @@ impl AddressedProgram {
     /// program; nothing is cloned.
     pub fn assemble(
         self,
+        resident: impl FnMut(usize, &FunctionDigest) -> Option<FunctionIR>,
+    ) -> Result<BackendIrDocument, ProgramAssemblyError> {
+        let mut document = self.unresolved_document(resident)?;
+        // Resident bodies stay symbolic (shared across programs); ids are
+        // resolved on this program's own copies (HF-847 slice 1, D2).
+        crate::function_table::resolve_function_references(&mut document.ir.functions)
+            .map_err(ProgramAssemblyError::Invalid)?;
+        validate_program_transport_contract(&document.ir).map_err(|error| {
+            ProgramAssemblyError::Invalid(format!("invalid SimpleIR contract: {error}"))
+        })?;
+        document
+            .code_slots
+            .validate_functions(&document.ir.functions)
+            .map_err(|error| ProgramAssemblyError::Invalid(error.to_string()))?;
+        validate_module_slots(document.module_registry.as_ref(), &document.ir.functions)
+            .map_err(|error| ProgramAssemblyError::Invalid(error.to_string()))?;
+        Ok(document)
+    }
+
+    /// Consume a complete body fragment before it has a program's slots or
+    /// local function IDs. The final program still validates those bindings.
+    pub fn into_symbolic_bodies(self) -> Result<Vec<FunctionIR>, String> {
+        if self.profile.is_some() || self.module_registry.is_some() || !self.code_slots.is_empty() {
+            return Err("an addressed fragment carries program-wide metadata".into());
+        }
+        self.unresolved_document(|_, _| None)
+            .map(|document| document.ir.functions)
+            .map_err(|error| error.to_string())
+    }
+
+    fn unresolved_document(
+        self,
         mut resident: impl FnMut(usize, &FunctionDigest) -> Option<FunctionIR>,
     ) -> Result<BackendIrDocument, ProgramAssemblyError> {
         let Self {
@@ -618,21 +650,8 @@ impl AddressedProgram {
         if !missing.is_empty() {
             return Err(ProgramAssemblyError::MissingFunctions(missing));
         }
-        // Resident bodies stay symbolic (shared across programs); ids are
-        // resolved on this program's own copies (HF-847 slice 1, D2).
-        crate::function_table::resolve_function_references(&mut functions)
-            .map_err(ProgramAssemblyError::Invalid)?;
-        let ir = SimpleIR { functions, profile };
-        validate_program_transport_contract(&ir).map_err(|error| {
-            ProgramAssemblyError::Invalid(format!("invalid SimpleIR contract: {error}"))
-        })?;
-        code_slots
-            .validate_functions(&ir.functions)
-            .map_err(|error| ProgramAssemblyError::Invalid(error.to_string()))?;
-        validate_module_slots(module_registry.as_ref(), &ir.functions)
-            .map_err(|error| ProgramAssemblyError::Invalid(error.to_string()))?;
         Ok(BackendIrDocument {
-            ir,
+            ir: SimpleIR { functions, profile },
             module_registry,
             code_slots,
         })

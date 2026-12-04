@@ -118,6 +118,7 @@ if TYPE_CHECKING:
 
 
 class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
+    global_imported_module_provenance: dict[str, frozenset[str]]
     global_imported_modules: dict[str, str]
     global_imported_names: dict[str, str]
     globals: dict[str, MoltValue]
@@ -244,6 +245,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         target_sys_platform: str | None = ...,
         module_chunking: bool = ...,
         module_chunk_max_ops: int = ...,
+        initialize_module: bool = ...,
     ) -> None: ...
 
     def _active_class_ns_scope(self, name: str) -> "_ClassNsScope | None": ...
@@ -632,20 +634,6 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _collect_target_names(self, target: ast.AST) -> list[str]: ...
 
-    def _compile_class_async_method(
-        self,
-        class_node: ast.ClassDef,
-        item: ast.AsyncFunctionDef,
-        defaults: FunctionDefaults,
-    ) -> MethodInfo: ...
-
-    def _compile_class_generator_method(
-        self,
-        class_node: ast.ClassDef,
-        item: ast.FunctionDef,
-        defaults: FunctionDefaults,
-    ) -> MethodInfo: ...
-
     def _compile_class_method(
         self,
         class_node: ast.ClassDef,
@@ -654,6 +642,13 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         *,
         bind_receiver: bool = ...,
         nested_callable: GeneratedCallableReservation | None = ...,
+    ) -> MethodInfo: ...
+
+    def _compile_class_stateful_method(
+        self,
+        class_node: ast.ClassDef,
+        item: ast.FunctionDef | ast.AsyncFunctionDef,
+        defaults: FunctionDefaults,
     ) -> MethodInfo: ...
 
     def _comprehension_binds_homes(self) -> bool: ...
@@ -1014,7 +1009,9 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _emit_finalbody(self, scope: TryScope) -> None: ...
 
-    def _emit_finally_transfer_warnings(self, module_node: ast.Module) -> None: ...
+    def _emit_finally_transfer_warnings(
+        self, root: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> None: ...
 
     def _emit_for_loop(
         self,
@@ -2087,6 +2084,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
 
     def _module_has_future_annotations(self, node: ast.Module) -> bool: ...
 
+    def _module_import_bindings(self) -> frozenset[str]: ...
+
     def _module_import_contexts(
         self, node: ast.AST
     ) -> tuple[ModuleImportContext, ...]: ...
@@ -2313,6 +2312,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _require_coroutine_body(self, node: ast.AST, construct: str) -> None: ...
 
     def _reserve_source_callables(self, tree: ast.Module) -> None: ...
+
+    def _reserve_source_identifiers(self, root: ast.AST) -> None: ...
 
     def _reset_async_scope_state(self) -> None: ...
 
@@ -2762,6 +2763,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         *,
         scope: Literal["program", "module"] = ...,
         publish_source_frames: bool = ...,
+        external_code_declarations: Mapping[str, int] | None = ...,
     ) -> dict[str, Any]: ...
 
     def visit(self, node: ast.AST) -> Any: ...

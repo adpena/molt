@@ -267,3 +267,12 @@ def resolve_python_private_names(tree: ast.Module) -> ast.Module:
         raise TypeError("private-name resolution requires a complete module scope")
     _PrivateNames().visit(tree)
     return tree
+
+
+def resolve_python_private_method(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, class_name: str
+) -> None:
+    """Resolve one admitted method under the class already identified by Rust."""
+    resolver = _PrivateNames()
+    resolver.private = class_name
+    resolver.visit(node)

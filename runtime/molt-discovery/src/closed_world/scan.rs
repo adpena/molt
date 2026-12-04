@@ -16,6 +16,7 @@
 //! definer's unit.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use crate::catalog_generated::{
     IMPORT_CALLABLE_IDENTITIES, IdentityMask, ImportArgumentRole, ImportBehavior, ImportCallable,
@@ -320,6 +321,37 @@ pub struct Declaration {
     pub kwarg: Option<SourceKey>,
     /// The parameters without a default, in key order.
     pub required: Vec<SourceKey>,
+}
+
+/// A named definition already classified by the source symbol-table pass.
+pub(crate) struct NamedDeclaration {
+    pub kind: FunctionKind,
+    declaration: OnceLock<Option<Box<Declaration>>>,
+}
+
+impl NamedDeclaration {
+    pub(crate) fn new(kind: FunctionKind) -> Self {
+        Self {
+            kind,
+            declaration: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn get(&self, tree: &Tree, owner: NodeId) -> Option<&Declaration> {
+        self.declaration
+            .get_or_init(|| {
+                let Node::FunctionDef { args, .. } = tree.node(owner) else {
+                    return None;
+                };
+                Some(Box::new(declaration_shape(
+                    tree,
+                    tree.source_key(owner),
+                    self.kind,
+                    Some(*args),
+                )))
+            })
+            .as_deref()
+    }
 }
 
 /// What one activation returns and yields (`PythonFunctionResult`): the
@@ -1706,19 +1738,11 @@ pub(super) fn declaration(
         })
     };
     let yields = || own(|node| matches!(node, Node::Yield { .. } | Node::YieldFrom { .. }));
-    let key = tree.source_key(definition);
-    let shape = |kind| Declaration {
-        owner: key,
-        kind,
-        positional: Vec::new(),
-        vararg: None,
-        keywords: Vec::new(),
-        kwarg: None,
-        required: Vec::new(),
-    };
-    let (is_async, args) = match tree.node(definition) {
-        Node::FunctionDef { is_async, args, .. } => (*is_async, *args),
-        Node::Lambda { args, .. } => (false, *args),
+    let (kind, arguments) = match tree.node(definition) {
+        Node::FunctionDef { is_async, args, .. } => {
+            (FunctionKind::from_flags(*is_async, yields()), Some(*args))
+        }
+        Node::Lambda { args, .. } => (FunctionKind::from_flags(false, yields()), Some(*args)),
         Node::GeneratorExp { generators, .. } => {
             let asynchronous = generators.iter().any(|&generator| {
                 matches!(
@@ -1726,16 +1750,30 @@ pub(super) fn declaration(
                     Node::Comprehension { is_async: true, .. }
                 )
             }) || own(|node| matches!(node, Node::Await { .. }));
-            return Some(shape(if asynchronous {
+            let kind = if asynchronous {
                 FunctionKind::AsyncGenerator
             } else {
                 FunctionKind::Generator
-            }));
+            };
+            (kind, None)
         }
         _ => return None,
     };
-    let kind = FunctionKind::from_flags(is_async, yields());
-    let Node::Arguments {
+    Some(declaration_shape(
+        tree,
+        tree.source_key(definition),
+        kind,
+        arguments,
+    ))
+}
+
+fn declaration_shape(
+    tree: &Tree,
+    owner: SourceKey,
+    kind: FunctionKind,
+    arguments: Option<NodeId>,
+) -> Declaration {
+    let Some(Node::Arguments {
         posonlyargs,
         args: positional_or_keyword,
         vararg,
@@ -1743,9 +1781,17 @@ pub(super) fn declaration(
         kw_defaults,
         kwarg,
         defaults,
-    } = tree.node(args)
+    }) = arguments.map(|args| tree.node(args))
     else {
-        return Some(shape(kind));
+        return Declaration {
+            owner,
+            kind,
+            positional: Vec::new(),
+            vararg: None,
+            keywords: Vec::new(),
+            kwarg: None,
+            required: Vec::new(),
+        };
     };
     let name = |arg: NodeId| match tree.node(arg) {
         Node::Arg { arg, .. } => arg.to_string(),
@@ -1769,8 +1815,8 @@ pub(super) fn declaration(
         .map(|&arg| tree.source_key(arg))
         .collect();
     required.sort();
-    Some(Declaration {
-        owner: key,
+    Declaration {
+        owner,
         kind,
         positional: positional.iter().map(|&arg| tree.source_key(arg)).collect(),
         vararg: vararg.map(|arg| tree.source_key(arg)),
@@ -1781,7 +1827,7 @@ pub(super) fn declaration(
             .collect(),
         kwarg: kwarg.map(|arg| tree.source_key(arg)),
         required,
-    })
+    }
 }
 
 /// One walk of a unit's statements in source order.

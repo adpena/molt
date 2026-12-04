@@ -9,7 +9,10 @@ async, module, and control-flow visitors.
 from __future__ import annotations
 
 from molt.compiler_analysis.python_binding_flow import frame_locals_exposed
+from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.compiler_analysis.python_call_arguments import STACK_USE_GUIDELINE
+from molt.compiler_analysis.python_binding_facts import reachable_statement_prefix
+from molt.python_private_names import python_definition_name
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
@@ -26,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generator
 
 from molt.frontend._mixin_base import GeneratorMixinBase
 from molt.frontend._types import (
+    _MOLT_CLOSURE_PARAM,
     GEN_CONTROL_SIZE,
     GEN_RESUME_RETURNED,
     FRAME_ENTRY_STATEFUL,
@@ -34,13 +38,18 @@ from molt.frontend._types import (
     MoltOp,
     MoltValue,
     SourceCallableDecision,
+    TypeHint,
 )
 from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
 from molt.frontend.diagnostics import FrontendRejection
 
 
 if TYPE_CHECKING:
-    from molt.frontend.sema.funcmeta import StatefulFunctionFramePlan
+    from molt.compiler_analysis.python_lexical_scope import PythonCellStoragePlan
+    from molt.frontend.sema.funcmeta import (
+        StatefulFunctionFramePlan,
+        StatefulLocalsLayout,
+    )
 
 
 @dataclass(frozen=True)
@@ -58,6 +67,154 @@ class FrameRestoreScope:
     done_label: int
     outer_handler: int | None
     restore: Callable[[], object]
+
+
+@contextmanager
+def direct_callable_scope(
+    frontend: GeneratorMixinBase,
+    node: ast.FunctionDef,
+    *,
+    symbol: str,
+    type_facts_name: str,
+    parameters: list[str],
+    code_slots: CodeSlotDeclaration,
+    free_var_hints: dict[str, TypeHint],
+    inherit_free_var_imports: bool,
+) -> Generator[None]:
+    """Open an executable frame using the caller's issued code declaration."""
+    with frontend._function_state_scope() as previous:
+        transport, bindings = frontend._function_transport_params(
+            parameters, has_closure=bool(code_slots.freevars)
+        )
+        frontend.current_method_first_param = parameters[0] if parameters else None
+        frontend.start_function(
+            symbol,
+            python_first_arg=frontend._python_first_positional_arg(node.args),
+            params=transport,
+            type_facts_name=type_facts_name,
+            has_exception_handlers=frontend._body_has_exception_handlers(node.body),
+            code_slots=code_slots,
+            source_node=node,
+        )
+        if inherit_free_var_imports:
+            frontend._inherit_free_var_import_resolution(
+                list(code_slots.freevars), previous
+            )
+        frontend.parameter_bindings = bindings
+        if code_slots.freevars:
+            frontend.free_vars = {
+                name: index for index, name in enumerate(code_slots.freevars)
+            }
+            frontend.free_var_hints = free_var_hints
+            frontend.compiler_bindings[_MOLT_CLOSURE_PARAM] = MoltValue(
+                _MOLT_CLOSURE_PARAM, type_hint="tuple"
+            )
+        frontend.global_decls = frontend._collect_global_decls(node.body)
+        frontend.nonlocal_decls = frontend._collect_nonlocal_decls(node.body)
+        frontend.scope_assigned = (
+            frontend._collect_assigned_names(node.body)
+            - frontend.nonlocal_decls
+            - frontend.global_decls
+        )
+        frontend.del_targets = frontend._collect_deleted_names(node.body)
+        frontend.unbound_check_names = set(frontend.scope_assigned)
+        yield
+
+
+def emit_direct_method_body(
+    frontend: GeneratorMixinBase,
+    node: ast.FunctionDef,
+    parameters: list[str],
+    qualname: str,
+) -> None:
+    """Lower the executable statements of an already declared method."""
+    frontend._emit_frame_home_prologue(parameters)
+    frontend._publish_python_frame_context()
+    frontend._push_qualname(python_definition_name(node), True, qualname=qualname)
+    try:
+        for statement in reachable_statement_prefix(
+            node.body, frontend.python_binding_index
+        ):
+            frontend.visit(statement)
+    finally:
+        frontend._pop_qualname()
+    frontend._emit_implicit_return(node.body[-1])
+
+
+def emit_stateful_callable_body(
+    frontend: GeneratorMixinBase,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    frame: StatefulFunctionFramePlan,
+    *,
+    qualname: str,
+    arguments: list[ast.arg],
+    cell_plan: PythonCellStoragePlan,
+    free_vars: list[str],
+    free_var_hints: dict[str, TypeHint],
+    inherit_free_var_imports: bool,
+    receiver_hint: Callable[[int], TypeHint | None] | None = None,
+    type_facts_name: str | None = None,
+) -> tuple[int, StatefulLocalsLayout]:
+    """Lower a suspended body and report the completed payload to its publisher."""
+    generator = frame.kind != FunctionKind.ASYNC
+    parameters = [argument.arg for argument in arguments]
+    with frontend._function_state_scope() as previous:
+        if receiver_hint is not None:
+            frontend.current_method_first_param = parameters[0] if parameters else None
+        frontend.start_function(
+            frame.poll_symbol,
+            stateful_frame_plan=frame,
+            python_first_arg=frontend._python_first_positional_arg(node.args),
+            params=["self"],
+            compiler_params={"self"},
+            type_facts_name=type_facts_name or qualname,
+        )
+        if inherit_free_var_imports:
+            frontend._inherit_free_var_import_resolution(free_vars, previous)
+        if isinstance(node, ast.AsyncFunctionDef):
+            frontend.current_method_first_param = parameters[0] if parameters else None
+        frontend.global_decls = frontend._collect_global_decls(node.body)
+        frontend.nonlocal_decls = frontend._collect_nonlocal_decls(node.body)
+        frontend.del_targets = frontend._collect_deleted_names(node.body)
+        frontend.scope_assigned = (
+            frontend._collect_assigned_names(node.body)
+            - frontend.nonlocal_decls
+            - frontend.global_decls
+        )
+        frontend.unbound_check_names = set(frontend.scope_assigned)
+        frontend.in_generator = generator
+        frontend.async_locals_base = frame.async_locals_base
+        if frame.has_closure:
+            frontend.async_closure_offset = frame.async_closure_offset
+            frontend.free_vars = {name: index for index, name in enumerate(free_vars)}
+            frontend.free_var_hints = free_var_hints
+        for index, argument in enumerate(arguments):
+            frontend._async_local_offset(argument.arg)
+            hint = receiver_hint(index) if receiver_hint is not None else None
+            if frontend._hints_enabled():
+                explicit = frontend._bind_parameter_hint(argument, node.args)
+                if explicit is not None:
+                    hint = explicit
+            if hint is not None:
+                frontend.async_public_hints[argument.arg] = hint
+        frontend.emit(MoltOp(kind="STATE_SWITCH", args=[], result=MoltValue("none")))
+        frontend._init_scope_async_locals(arguments)
+        frontend._prebox_scope_cell_vars(
+            cell_plan.captured, private_cells=cell_plan.private
+        )
+        frontend._publish_python_frame_context()
+        frontend._push_qualname(python_definition_name(node), True, qualname=qualname)
+        try:
+            for statement in node.body:
+                frontend.visit(statement)
+                if generator and isinstance(statement, (ast.Return, ast.Raise)):
+                    break
+        finally:
+            frontend._pop_qualname()
+        frontend._emit_implicit_return(node.body[-1])
+        size = frontend._seal_stateful_frame(frame)
+        layout = frontend._stateful_locals_layout(frame, parameters, free_vars)
+    return size, layout
 
 
 class FunctionLifecycleMixin(GeneratorMixinBase):

@@ -258,9 +258,9 @@ def test_populate_sema_state_fills_god_object_dicts_from_result() -> None:
     assert not hasattr(sema, "class_graph")
     assert not hasattr(gen, "module_class_bases")
     assert not hasattr(gen, "module_subclassed_names")
-    assert gen._sema.class_facts.block_exec_class_nodes == frozenset()
+    assert gen._block_exec_class_nodes is sema.class_facts.block_exec_class_nodes
     assert gen.source_module_functions["f"].parameter_count == 2
-    assert gen._sema is sema
+    assert gen._module_import_names is sema.import_names
 
 
 def test_populate_sema_state_reads_the_issued_rows_without_an_ast_walk(

@@ -5,9 +5,11 @@ mod module_initializer;
 mod publication;
 use module_initializer::ImportDependency;
 pub use module_initializer::{
-    FixedImportRow, ImportHook, ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput,
+    CallableFrameContract, FixedImportRow, ImportHook, ModuleCallableDeclaration,
+    ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput, ModuleInitializerPlan,
     ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal, NamedEntry,
-    lower_module_initializer,
+    RequestedCallableBody, SourceCallableExecutables, TaskLocal, lower_module_initializer,
+    plan_module_initializer,
 };
 pub use publication::{SourceFrameBody, SourceOperationFacts};
 
@@ -65,7 +67,7 @@ pub struct CallableBody {
     pub max_call_stack: usize,
     pub ops: Vec<SourceOp>,
     used_global_slots: BTreeMap<String, Option<u32>>,
-    static_attributes: BTreeSet<String>,
+    used_module_imports: Vec<ImportDependency>,
 }
 
 /// A lexical operand may need an owned value across callbacks. The module's
@@ -125,9 +127,16 @@ pub fn lower_callable_bodies(source: &ProgramSource) -> CallableBodies {
         refused: BTreeMap::new(),
     };
     for (owner, node) in source.callable_owners() {
-        let body = node
-            .ok_or(BodyRefusal::AmbiguousOwner)
-            .and_then(|node| Emitter::lower(source.tree(), node, source.target(), false, None));
+        let body = node.ok_or(BodyRefusal::AmbiguousOwner).and_then(|node| {
+            Emitter::lower(
+                source.tree(),
+                node,
+                source.target(),
+                false,
+                None,
+                Emitter::statement,
+            )
+        });
         match body {
             Ok(body) => result.admitted.push(body),
             Err(reason) => *result.refused.entry(reason).or_default() += 1,
@@ -143,13 +152,15 @@ struct ModuleCallableContext<'a> {
     module: &'a str,
     global_layout: &'a [String],
     class_free: bool,
+    imports: ModuleImportPolicy<'a>,
+    reserved_code_symbols: &'a BTreeSet<&'a str>,
 }
 
 struct ClassNamespace<'a> {
+    scope: ScopeId,
     mapping: String,
-    name: &'a str,
     cell: Option<String>,
-    static_attributes: BTreeSet<String>,
+    globals: &'a BTreeSet<Box<str>>,
 }
 
 struct Operand {
@@ -185,9 +196,8 @@ struct Emitter<'t> {
     class_free_cell: Option<String>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     module_layout: Option<(&'t str, &'t [String])>,
-    reserved_code_symbols: BTreeSet<&'t str>,
+    reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
-    static_attributes: BTreeSet<String>,
     module_imports: Option<ModuleImportPolicy<'t>>,
     constant_tuples: module_initializer::ConstantTuples,
     used_module_imports: Vec<ImportDependency>,
@@ -241,9 +251,8 @@ impl<'t> Emitter<'t> {
             class_free_cell: None,
             callable_scope: None,
             module_layout: None,
-            reserved_code_symbols: BTreeSet::new(),
+            reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
-            static_attributes: BTreeSet::new(),
             module_imports: None,
             constant_tuples: module_initializer::ConstantTuples::default(),
             used_module_imports: Vec::new(),
@@ -256,6 +265,7 @@ impl<'t> Emitter<'t> {
         target: TargetMinor,
         load_live_parameters: bool,
         context: Option<ModuleCallableContext<'t>>,
+        mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
     ) -> Lowered<CallableBody> {
         let arguments = match tree.node(owner) {
             Node::FunctionDef {
@@ -287,6 +297,8 @@ impl<'t> Emitter<'t> {
         if let Some(context) = context {
             emitter.callable_scope = Some((context.scopes, context.scope));
             emitter.module_layout = Some((context.module, context.global_layout));
+            emitter.module_imports = Some(context.imports);
+            emitter.reserved_code_symbols = Some(context.reserved_code_symbols);
         }
         if load_live_parameters {
             emitter.assigned.extend(0..parameters.len());
@@ -329,7 +341,7 @@ impl<'t> Emitter<'t> {
                     if exit != StatementExit::Normal {
                         return Err(BodyRefusal::Statement);
                     }
-                    exit = emitter.statement(stmt)?;
+                    exit = statement(&mut emitter, stmt)?;
                 }
                 if exit != StatementExit::Return {
                     let value = emitter.literal(&Constant::None, None)?;
@@ -359,7 +371,7 @@ impl<'t> Emitter<'t> {
             captures: capture_uses(emitter.captures, &emitter.ops),
             ops: emitter.ops,
             used_global_slots: emitter.used_global_slots,
-            static_attributes: emitter.static_attributes,
+            used_module_imports: emitter.used_module_imports,
         })
     }
 
@@ -462,6 +474,7 @@ impl<'t> Emitter<'t> {
                 Ok(StatementExit::Normal)
             }
             Node::Pass => Ok(StatementExit::Normal),
+            Node::Global { .. } if self.module.is_some() => Ok(StatementExit::Normal),
             Node::Assign { targets, value, .. } => {
                 // The initializer's entire statement either belongs to this
                 // emitter or is refused. Evaluate the value exactly once.
@@ -485,10 +498,6 @@ impl<'t> Emitter<'t> {
                 {
                     let operand = self.captured_expression(*value)?;
                     let object = self.captured_expression(*receiver)?;
-                    if matches!(self.tree.node(*receiver), Node::Name { id, .. } if &**id == "self")
-                    {
-                        self.static_attributes.insert(attr.to_string());
-                    }
                     let mut store = OpIR::new(OpKind::SetAttrGenericObj);
                     store.s_value = Some(attr.to_string());
                     store.args = Some(vec![object.name, operand.name]);
@@ -500,26 +509,13 @@ impl<'t> Emitter<'t> {
                 // Evaluate the RHS before replacing the frame home. A failing
                 // callback must see the previous binding at the assignment.
                 let operand = self.expression(*value)?;
-                let slot = match self.slots.get(name) {
-                    Some(&slot) => slot,
-                    None => {
-                        let slot = self.slots.len();
-                        self.slots.insert(name.to_string(), slot);
-                        self.locals.push(name.to_string());
-                        slot
-                    }
-                };
-                self.assigned.insert(slot);
-                let mut store = OpIR::new(OpKind::FrameHomeStore);
-                store.value = Some(slot as i64);
-                store.args = Some(vec![operand.name]);
-                let view = self.value(store, Some(pos));
-                // The frame owns the binding. SSA uses the named transport of
-                // its view to preserve local lifetimes across control flow.
-                let mut transport = OpIR::new(OpKind::StoreVar);
-                transport.var = Some(name.to_string());
-                transport.args = Some(vec![view.name]);
-                self.effect(transport, Some(pos));
+                if self
+                    .callable_scope
+                    .is_some_and(|(scopes, scope)| scopes.storage(scope, name) != Storage::Fast)
+                {
+                    return Err(BodyRefusal::DeclarationLayout);
+                }
+                self.store_fast_name(name, operand.name, Some(pos));
                 Ok(StatementExit::Normal)
             }
             Node::AnnAssign {
@@ -533,25 +529,7 @@ impl<'t> Emitter<'t> {
                 Ok(StatementExit::Normal)
             }
             Node::If { test, body, orelse } => {
-                let truth = self.condition(*test)?;
-                let mut branch = OpIR::new(OpKind::If);
-                branch.args = Some(vec![truth.name]);
-                branch.type_hint = Some("bool".into());
-                self.push(branch, Some(pos));
-                let then_exit = self.branch(body, pos)?;
-                let mut else_exit = StatementExit::Normal;
-                if !orelse.is_empty() {
-                    self.push(OpIR::new(OpKind::Else), Some(pos));
-                    else_exit = self.branch(orelse, pos)?;
-                }
-                self.push(OpIR::new(OpKind::EndIf), Some(pos));
-                Ok(
-                    if then_exit != StatementExit::Normal && else_exit != StatementExit::Normal {
-                        StatementExit::ReturningBranches
-                    } else {
-                        StatementExit::Normal
-                    },
-                )
+                self.if_statement(*test, body, orelse, pos, Self::statement)
             }
             Node::Return { value } => {
                 if self.module.is_some() {
@@ -564,14 +542,34 @@ impl<'t> Emitter<'t> {
                 self.exit(result, Some(pos));
                 Ok(StatementExit::Return)
             }
-            Node::Import { .. } | Node::ImportFrom { .. }
-                if self.module.is_some() && self.class_namespace.is_none() =>
-            {
+            Node::Import { .. } | Node::ImportFrom { .. } if self.module.is_some() => {
                 self.module_import(id)?;
                 Ok(StatementExit::Normal)
             }
             _ => Err(BodyRefusal::Statement),
         }
+    }
+
+    fn store_fast_name(&mut self, name: &str, value: String, pos: Option<Position>) {
+        let slot = match self.slots.get(name) {
+            Some(&slot) => slot,
+            None => {
+                let slot = self.slots.len();
+                self.slots.insert(name.to_owned(), slot);
+                self.locals.push(name.to_owned());
+                slot
+            }
+        };
+        self.assigned.insert(slot);
+        let mut store = OpIR::new(OpKind::FrameHomeStore);
+        store.value = Some(slot as i64);
+        store.args = Some(vec![value]);
+        let view = self.value(store, pos);
+        // The frame owns the binding and SSA carries its view across branches.
+        let mut transport = OpIR::new(OpKind::StoreVar);
+        transport.var = Some(name.to_owned());
+        transport.args = Some(vec![view.name]);
+        self.effect(transport, pos);
     }
 
     fn assignment_name(&self, target: NodeId) -> Lowered<&'t str> {
@@ -588,14 +586,48 @@ impl<'t> Emitter<'t> {
         Ok(name)
     }
 
-    fn branch(&mut self, statements: &[NodeId], pos: Position) -> Lowered<StatementExit> {
+    fn if_statement(
+        &mut self,
+        test: NodeId,
+        body: &[NodeId],
+        orelse: &[NodeId],
+        pos: Position,
+        mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
+    ) -> Lowered<StatementExit> {
+        let truth = self.condition(test)?;
+        let mut branch = OpIR::new(OpKind::If);
+        branch.args = Some(vec![truth.name]);
+        branch.type_hint = Some("bool".into());
+        self.push(branch, Some(pos));
+        let then_exit = self.branch(body, pos, &mut statement)?;
+        let mut else_exit = StatementExit::Normal;
+        if !orelse.is_empty() {
+            self.push(OpIR::new(OpKind::Else), Some(pos));
+            else_exit = self.branch(orelse, pos, &mut statement)?;
+        }
+        self.push(OpIR::new(OpKind::EndIf), Some(pos));
+        Ok(
+            if then_exit != StatementExit::Normal && else_exit != StatementExit::Normal {
+                StatementExit::ReturningBranches
+            } else {
+                StatementExit::Normal
+            },
+        )
+    }
+
+    fn branch(
+        &mut self,
+        statements: &[NodeId],
+        pos: Position,
+        statement: &mut impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
+    ) -> Lowered<StatementExit> {
         let mut exit = StatementExit::Normal;
         for &stmt in statements {
             if exit != StatementExit::Normal {
                 // A dead suffix can contribute declarations and locations.
                 return Err(BodyRefusal::Statement);
             }
-            exit = self.statement(stmt)?;
+            exit = statement(self, stmt)?;
             if exit == StatementExit::Return {
                 continue;
             }

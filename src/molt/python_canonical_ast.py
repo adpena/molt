@@ -26,7 +26,10 @@ from __future__ import annotations
 
 import ast
 
-from molt.python_private_names import resolve_python_private_names
+from molt.python_private_names import (
+    resolve_python_private_method,
+    resolve_python_private_names,
+)
 
 # The annotation an assignment carried in its source spelling.
 ANNOTATION = "_molt_source_annotation"
@@ -94,6 +97,14 @@ def canonical_python_module(tree: ast.Module) -> ast.Module:
     resolve_python_private_names(tree)
     _FunctionAnnotatedAssignments().visit(tree)
     return tree
+
+
+def canonical_python_method(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, class_name: str
+) -> None:
+    """Apply the ordinary canonical rewrites only to an issued body's AST."""
+    resolve_python_private_method(node, class_name)
+    _FunctionAnnotatedAssignments().visit(node)
 
 
 def canonical_module_digest(tree: ast.AST) -> str:

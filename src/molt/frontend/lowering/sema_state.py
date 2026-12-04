@@ -19,7 +19,8 @@ from molt.frontend.sema import (
 class SemaStateMixin(GeneratorMixinBase):
     def _populate_sema_state(self, node: ast.Module) -> SemaResult:
         sema = analyze_module(node, self.module_functions.get(self.module_name))
-        self._sema = sema
+        self._module_import_names = sema.import_names
+        self._block_exec_class_nodes = sema.class_facts.block_exec_class_nodes
         self.module_const_dicts = sema.const_dicts
         self.module_declared_classes = sema.function_meta.declared_classes
         self.source_module_functions = sema.function_meta.functions

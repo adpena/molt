@@ -17,7 +17,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Collection, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, Collection, Mapping, Sequence, cast
 
 from molt.source_callable_bodies import PublishedSourceFunction, SourceCallableBodies
 from molt.cli.source_body_publication import (
@@ -65,6 +65,16 @@ from molt.target_python import (
     _parse_source_for_target,
     _parse_target_python_version,
 )
+
+if TYPE_CHECKING:
+    from molt.backend_protocol_generated import (
+        ProgramInitializer,
+        ProgramInitializerCallableLocations,
+        ProgramInitializerPendingCallables,
+    )
+    from molt.cli.backend_ir_transport import BackendIrProgram
+    from molt.cli.frontend_execution import _FrontendLayerExecutionContext
+    from molt.cli.module_cache import _ModuleLoweringExecutionView
 
 
 class _ModuleLowerError(RuntimeError):
@@ -355,6 +365,7 @@ def _module_frontend_generator(
     binding_namespace_view: PythonNamespacePremise | None = None,
     namespace_own_writes: PythonOwnNamespaceWrites | None = None,
     source_callable_bodies: SourceCallableBodies | None = None,
+    initialize_module: bool = True,
 ) -> SimpleTIRGenerator:
     return SimpleTIRGenerator(
         source_callable_bodies=source_callable_bodies,
@@ -380,6 +391,259 @@ def _module_frontend_generator(
         target_sys_platform=target_sys_platform,
         module_chunking=module_chunking,
         module_chunk_max_ops=module_chunk_max_ops,
+        initialize_module=initialize_module,
+    )
+
+
+def _frontend_lowering_view(
+    execution: _SerialFrontendLoweringContext | _FrontendLayerExecutionContext,
+    module_name: str,
+) -> _ModuleLoweringExecutionView:
+    return _module_lowering_execution_view(
+        module_name,
+        module_graph_metadata=execution.module_graph_metadata,
+        module_deps=execution.module_deps,
+        known_modules=execution.known_modules,
+        direct_call_modules=execution.direct_call_modules,
+        module_functions=execution.module_functions,
+        native_callable_exports=execution.native_callable_exports,
+        native_python_exports=execution.native_python_exports,
+        type_facts=execution.type_facts,
+        known_classes_snapshot=execution.known_classes,
+        module_dep_closures=execution.module_dep_closures,
+        scoped_lowering_inputs=execution.scoped_lowering_inputs,
+        known_modules_sorted=execution.known_modules_sorted,
+        source_modules=execution.source_modules,
+    )
+
+
+def _lower_issued_class_bodies(
+    request: ProgramInitializer,
+    pending: ProgramInitializerPendingCallables,
+    execution: _FrontendLayerExecutionContext,
+) -> (
+    tuple[
+        BackendIrProgram,
+        tuple[ProgramInitializerCallableLocations, ...],
+        _FrontendModuleResultTimings,
+    ]
+    | None
+):
+    """Supply executable operations for exact code owners already issued by Rust."""
+    from molt.backend_protocol_generated import (
+        ProgramInitializerCallableLocations,
+        ProgramInitializerTaskLocal,
+    )
+    from molt.cli.backend_ir_transport import BackendIrProgram
+    from molt.cli.cache_keys import FunctionDigests
+    from molt.cli.function_records import (
+        FunctionWireSeed,
+        encode_function_body,
+        function_body_digest,
+    )
+    from molt.cli.syntax_facts import text_key
+    from molt.compiler_analysis.python_function_kind import FunctionKind
+    from molt.compiler_analysis.python_lexical_scope import PythonCellStoragePlan
+    from molt.compiler_analysis.python_source_keys import python_node_source_key
+    from molt.frontend._types import (
+        GEN_CONTROL_SIZE,
+        CodeSlotDeclaration,
+        _MOLT_CLOSURE_PARAM,
+    )
+    from molt.frontend.lowering.function_lifecycle import (
+        direct_callable_scope,
+        emit_direct_method_body,
+        emit_stateful_callable_body,
+    )
+    from molt.frontend.sema import stateful_function_frame_plan
+    from molt.python_canonical_ast import canonical_python_method
+
+    started = time.perf_counter()
+    context = request.context
+    module = context.module
+    source = execution.module_source_catalog.leases[module]
+    try:
+        text = source.read()
+    except PythonSourceChangedError as error:
+        raise SourceBodyPublicationError(str(error)) from error
+    if text_key(text) != request.source.key:
+        raise SourceBodyPublicationError("callable body source lost its exact revision")
+    try:
+        tree = _parse_source_for_target(
+            text, filename=context.filename, target_python=execution.target_python
+        )
+    except SyntaxError:
+        return None
+    slots = {
+        (
+            slot.source.line,
+            slot.source.col,
+            slot.source.end_line,
+            slot.source.end_col,
+            slot.source.kind,
+        ): slot
+        for slot in pending.slots
+    }
+    if not slots or len(slots) != len(pending.slots):
+        raise SourceBodyPublicationError("ambiguous pending callable source owners")
+    methods = {
+        key: node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and (key := python_node_source_key(node)) in slots
+    }
+    if methods.keys() != slots.keys():
+        raise SourceBodyPublicationError(
+            "callable body source lost a Rust-issued method"
+        )
+    view = _frontend_lowering_view(execution, module)
+    gen = _module_frontend_generator(
+        module_name=module,
+        logical_source_path=context.filename,
+        module_execution_kind=view.metadata.module_execution_kind,
+        module_source_role=view.metadata.module_source_role,
+        namespace_premise=None,
+        type_hint_policy=execution.type_hint_policy,
+        enable_phi=execution.enable_phi,
+        stdlib_allowlist=execution.stdlib_allowlist,
+        module_chunking=False,
+        module_chunk_max_ops=0,
+        target_python=execution.target_python,
+        target_sys_platform=execution.target_sys_platform,
+        scoped_inputs=view.scoped_inputs,
+        scoped_known_classes=view.scoped_known_classes,
+        initialize_module=False,
+    )
+    gen._module_import_names = frozenset(pending.module_import_names)
+    declarations = {}
+    tasks: dict[str, tuple[ProgramInitializerTaskLocal, ...]] = {}
+    visit_started = time.perf_counter()
+    try:
+        for key, slot in slots.items():
+            node = methods[key]
+            canonical_python_method(node, slot.class_name)
+            gen._emit_finally_transfer_warnings(node)
+            gen._reserve_source_identifiers(node)
+            if slot.cells:
+                return None
+            parameters = list(slot.parameters)
+            has_closure = bool(slot.free)
+            if has_closure and slot.execution == "sync":
+                if not parameters or parameters.pop(0) != _MOLT_CLOSURE_PARAM:
+                    raise SourceBodyPublicationError(
+                        "issued closure operand has invalid custody"
+                    )
+            elif _MOLT_CLOSURE_PARAM in parameters:
+                raise SourceBodyPublicationError("issued without a closure cell")
+            code_slots = CodeSlotDeclaration(
+                parameters=slot.locals[: len(parameters)],
+                varnames=slot.locals,
+                cellvars=slot.cells,
+                freevars=slot.free,
+            )
+            argument_nodes = {
+                arg.arg: arg
+                for arg in ast.iter_child_nodes(node.args)
+                if isinstance(arg, ast.arg)
+            }
+            if argument_nodes.keys() != set(parameters):
+                raise SourceBodyPublicationError(
+                    "issued parameters disagree with the body syntax"
+                )
+            execution_kind = FunctionKind(slot.execution)
+            if execution_kind != FunctionKind.SYNC:
+                frame = stateful_function_frame_plan(
+                    kind=execution_kind,
+                    poll_symbol=slot.symbol,
+                    param_count=len(parameters),
+                    has_closure=has_closure,
+                    gen_control_size=GEN_CONTROL_SIZE,
+                )
+                private_cells = gen._collect_comp_walrus_cell_names(
+                    node.body,
+                    global_decls=gen._collect_global_decls(node.body),
+                    nonlocal_decls=gen._collect_nonlocal_decls(node.body),
+                )
+                _, layout = emit_stateful_callable_body(
+                    gen,
+                    node,
+                    frame,
+                    qualname=slot.qualname,
+                    arguments=[argument_nodes[name] for name in parameters],
+                    cell_plan=PythonCellStoragePlan(
+                        (), tuple(sorted(private_cells)), ()
+                    ),
+                    free_vars=list(slot.free),
+                    free_var_hints={},
+                    inherit_free_var_imports=False,
+                )
+                tasks[slot.symbol] = tuple(
+                    ProgramInitializerTaskLocal(
+                        name=local.name,
+                        offset=local.offset,
+                        cell=local.cell if local.cell >= 0 else None,
+                    )
+                    for local in layout.slots
+                )
+                declarations[slot.symbol] = slot.first_line
+                continue
+            if not isinstance(node, ast.FunctionDef):
+                raise SourceBodyPublicationError(
+                    "synchronous slot names an async method"
+                )
+            with direct_callable_scope(
+                gen,
+                node,
+                symbol=slot.symbol,
+                type_facts_name=slot.qualname,
+                parameters=parameters,
+                code_slots=code_slots,
+                free_var_hints={},
+                inherit_free_var_imports=False,
+            ):
+                for name in parameters:
+                    argument = argument_nodes[name]
+                    hint = (
+                        gen._bind_parameter_hint(argument, node.args)
+                        if gen._hints_enabled()
+                        else None
+                    )
+                    value = gen._parameter_value(name, type_hint=hint or "Unknown")
+                    if hint is not None:
+                        gen._apply_hint_to_value(name, value, hint)
+                    gen.locals[name] = value
+                emit_direct_method_body(gen, node, parameters, slot.qualname)
+            declarations[slot.symbol] = slot.first_line
+    except CompatibilityError:
+        return None
+    lower_started = time.perf_counter()
+    ir = gen.to_json(scope="module", external_code_declarations=declarations)
+    tables = ir.pop("external_code_locations")
+    seeds = []
+    for function in ir["functions"]:
+        encoded = encode_function_body(function)
+        seeds.append(
+            FunctionWireSeed(
+                function=function, digest=function_body_digest(encoded), encoded=encoded
+            )
+        )
+    program = BackendIrProgram(ir, FunctionDigests(seeds))
+    finished = time.perf_counter()
+    return (
+        program,
+        tuple(
+            ProgramInitializerCallableLocations(
+                source=slot.source,
+                table=tuple(tables[slot.symbol]),
+                task_locals=tasks.get(slot.symbol),
+            )
+            for slot in pending.slots
+        ),
+        _FrontendModuleResultTimings(
+            visit_s=lower_started - visit_started,
+            lower_s=finished - lower_started,
+            total_s=finished - started,
+        ),
     )
 
 
@@ -433,22 +697,7 @@ def _lower_module_serial_with_context(
     source_lease = lowering_context.module_source_catalog.lease_for(
         module_name, module_path
     )
-    execution_view = _module_lowering_execution_view(
-        module_name,
-        module_graph_metadata=lowering_context.module_graph_metadata,
-        module_deps=lowering_context.module_deps,
-        known_modules=lowering_context.known_modules,
-        direct_call_modules=lowering_context.direct_call_modules,
-        module_functions=lowering_context.module_functions,
-        native_callable_exports=lowering_context.native_callable_exports,
-        native_python_exports=lowering_context.native_python_exports,
-        type_facts=lowering_context.type_facts,
-        known_classes_snapshot=lowering_context.known_classes,
-        module_dep_closures=lowering_context.module_dep_closures,
-        scoped_lowering_inputs=lowering_context.scoped_lowering_inputs,
-        known_modules_sorted=lowering_context.known_modules_sorted,
-        source_modules=lowering_context.source_modules,
-    )
+    execution_view = _frontend_lowering_view(lowering_context, module_name)
     metadata_view = execution_view.metadata
     scoped_inputs = execution_view.scoped_inputs
     logical_source_path = metadata_view.logical_source_path

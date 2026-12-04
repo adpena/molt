@@ -20,7 +20,6 @@ from molt.compiler_analysis.python_lexical_scope import (
 
 import ast
 from dataclasses import replace
-from molt.python_private_names import python_definition_name
 from collections.abc import Sequence
 from typing import (
     Any,
@@ -53,6 +52,8 @@ from molt.frontend.sema import (
 )
 from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.frontend._mixin_base import GeneratorMixinBase
+from molt.frontend.lowering.function_metadata import emit_stateful_function_object
+from molt.frontend.lowering.function_lifecycle import emit_stateful_callable_body
 
 
 class AsyncGenVisitorMixin(GeneratorMixinBase):
@@ -73,173 +74,18 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
             self.module_global_mutations.update(new_globals)
             for gname in new_globals:
                 self.locals.pop(gname, None)
+        kind = FunctionKind.ASYNC
         if function_contains_yield(node):
             if async_generator_contains_yield_from(node):
                 raise SyntaxError("'yield from' inside async function")
             if async_generator_contains_return_value(node):
                 raise SyntaxError("'return' with value in async generator")
-            func_name = node.name
-            qualname = self._definition_qualname(node)
-            func_symbol = self._source_definition_symbol(
-                node, kind=FunctionKind.ASYNC_GENERATOR
-            )
-            poll_func_name = f"{func_symbol}_poll"
-            self._record_func_default_specs(poll_func_name, node.args)
-            posonly, pos_or_kw, kwonly, vararg, varkw = self._split_function_args(
-                node.args
-            )
-            posonly_names = [arg.arg for arg in posonly]
-            pos_or_kw_names = [arg.arg for arg in pos_or_kw]
-            kwonly_names = [arg.arg for arg in kwonly]
-            arg_nodes = physical_parameter_nodes(node.args)
-            params = [arg.arg for arg in arg_nodes]
-
-            free_vars, free_var_hints, closure_val, has_closure = (
-                self._capture_lexical_closure(self._cached_free_vars_raw(node))
-            )
-            cell_plan = self._callable_cell_plan(node)
-            cell_vars = cell_plan.cellvars
-
-            frame_plan = stateful_function_frame_plan(
-                kind=FunctionKind.ASYNC_GENERATOR,
-                poll_symbol=poll_func_name,
-                param_count=len(params),
-                has_closure=has_closure,
-                gen_control_size=GEN_CONTROL_SIZE,
-            )
-            closure_size = self._task_closure_size(
-                frame_plan.payload_slots,
-                include_gen_control=frame_plan.include_gen_control,
-            )
-            # Only a module-namespace definition may publish a global binding
-            # hint; a nested or method definition writing here leaked its name
-            # to every later function in the module (HF-496).
-            if self._binding_targets_module_namespace(func_name):
-                self.globals[func_name] = MoltValue(
-                    func_name,
-                    type_hint=frame_plan.function_type_hint(closure_size),
-                )
-
-            with self._function_state_scope() as prev_state:
-                self.start_function(
-                    poll_func_name,
-                    stateful_frame_plan=frame_plan,
-                    python_first_arg=self._python_first_positional_arg(node.args),
-                    params=["self"],
-                    compiler_params={"self"},
-                    type_facts_name=qualname,
-                )
-                self._inherit_free_var_import_resolution(free_vars, prev_state)
-                self.current_method_first_param = params[0] if params else None
-                self.global_decls = self._collect_global_decls(node.body)
-                self.nonlocal_decls = self._collect_nonlocal_decls(node.body)
-                assigned = self._collect_assigned_names(node.body)
-                self.del_targets = self._collect_deleted_names(node.body)
-                self.scope_assigned = assigned - self.nonlocal_decls - self.global_decls
-                self.unbound_check_names = set(self.scope_assigned)
-                self.in_generator = True
-                self.async_locals_base = frame_plan.async_locals_base
-                if has_closure:
-                    self.async_closure_offset = frame_plan.async_closure_offset
-                    self.free_vars = {name: idx for idx, name in enumerate(free_vars)}
-                    self.free_var_hints = free_var_hints
-                for i, arg in enumerate(arg_nodes):
-                    self._async_local_offset(arg.arg)
-                    if self._hints_enabled():
-                        hint = self._bind_parameter_hint(arg, node.args)
-                        if hint is not None:
-                            self.async_public_hints[arg.arg] = hint
-                self.emit(
-                    MoltOp(kind="STATE_SWITCH", args=[], result=MoltValue("none"))
-                )
-                self._init_scope_async_locals(arg_nodes)
-                self._prebox_scope_cell_vars(
-                    cell_plan.captured, private_cells=cell_plan.private
-                )
-                self._publish_python_frame_context()
-                self._push_qualname(
-                    python_definition_name(node), True, qualname=qualname
-                )
-                try:
-                    for item in node.body:
-                        self.visit(item)
-                        if isinstance(item, (ast.Return, ast.Raise)):
-                            break
-                finally:
-                    self._pop_qualname()
-                self._emit_implicit_return(node.body[-1])
-                closure_size = self._seal_stateful_frame(frame_plan)
-                locals_layout = self._stateful_locals_layout(
-                    frame_plan, params, free_vars
-                )
-
-            func_hint = frame_plan.function_type_hint(closure_size)
-            func_val = MoltValue(self.next_var(), type_hint=func_hint)
-            function_def = MoltOp(
-                kind=(
-                    "FUNC_NEW_CLOSURE"
-                    if has_closure and closure_val is not None
-                    else "FUNC_NEW"
-                ),
-                args=(
-                    [poll_func_name, len(params), closure_val]
-                    if has_closure and closure_val is not None
-                    else [poll_func_name, len(params)]
-                ),
-                result=func_val,
-                metadata=frame_plan.callable_task_metadata(closure_size, node.args),
-            )
-            self.emit(function_def)
-            name_layout = self._collect_callable_name_layout(
-                posonly_params=posonly_names,
-                pos_or_kw_params=pos_or_kw_names,
-                kwonly_params=kwonly_names,
-                vararg=vararg,
-                varkw=varkw,
-                body=node.body,
-                free_vars=free_vars,
-                cell_vars=cell_vars,
-            )
-            self._emit_function_metadata(
-                func_val,
-                code_symbol=poll_func_name,
-                name=python_definition_name(node),
-                qualname=qualname,
-                trace_lineno=node.lineno,
-                posonly_params=posonly_names,
-                pos_or_kw_params=pos_or_kw_names,
-                kwonly_params=kwonly_names,
-                vararg=vararg,
-                varkw=varkw,
-                defaults=definition.defaults,
-                docstring=ast.get_docstring(node, clean=False),
-                execution_kind=FunctionKind.ASYNC_GENERATOR,
-                varnames=list(name_layout.varnames),
-                code_names=list(name_layout.names),
-                freevars=free_vars,
-                cellvars=cell_vars,
-            )
-            self._emit_stateful_locals_register(locals_layout, poll_func_name)
-            self._emit_function_annotate(func_val, node, definition.type_params)
-            func_val = self._apply_function_decorators(func_val, definition)
-            self._publish_definition_binding(func_name, func_val)
-            self._record_source_app_callable(
-                func_name,
-                kind=FunctionKind.ASYNC_GENERATOR,
-                symbol=poll_func_name,
-                decorated=bool(node.decorator_list),
-                has_closure=has_closure,
-            )
-            return None
+            kind = FunctionKind.ASYNC_GENERATOR
         func_name = node.name
         qualname = self._definition_qualname(node)
-        func_symbol = self._source_definition_symbol(node, kind=FunctionKind.ASYNC)
+        func_symbol = self._source_definition_symbol(node, kind=kind)
         poll_func_name = f"{func_symbol}_poll"
         self._record_func_default_specs(poll_func_name, node.args)
-        posonly, pos_or_kw, kwonly, vararg, varkw = self._split_function_args(node.args)
-        posonly_names = [arg.arg for arg in posonly]
-        pos_or_kw_names = [arg.arg for arg in pos_or_kw]
-        kwonly_names = [arg.arg for arg in kwonly]
         arg_nodes = physical_parameter_nodes(node.args)
         params = [arg.arg for arg in arg_nodes]
 
@@ -250,7 +96,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
         cell_vars = cell_plan.cellvars
 
         frame_plan = stateful_function_frame_plan(
-            kind=FunctionKind.ASYNC,
+            kind=kind,
             poll_symbol=poll_func_name,
             param_count=len(params),
             has_closure=has_closure,
@@ -270,94 +116,28 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
                 type_hint=frame_plan.function_type_hint(closure_size),
             )
 
-        with self._function_state_scope() as prev_state:
-            self.start_function(
-                poll_func_name,
-                stateful_frame_plan=frame_plan,
-                python_first_arg=self._python_first_positional_arg(node.args),
-                params=["self"],
-                compiler_params={"self"},
-                type_facts_name=qualname,
-            )
-            self._inherit_free_var_import_resolution(free_vars, prev_state)
-            self.current_method_first_param = params[0] if params else None
-            self.global_decls = self._collect_global_decls(node.body)
-            self.nonlocal_decls = self._collect_nonlocal_decls(node.body)
-            assigned = self._collect_assigned_names(node.body)
-            self.del_targets = self._collect_deleted_names(node.body)
-            self.scope_assigned = assigned - self.nonlocal_decls - self.global_decls
-            self.unbound_check_names = set(self.scope_assigned)
-            self.async_locals_base = frame_plan.async_locals_base
-            if has_closure:
-                self.async_closure_offset = frame_plan.async_closure_offset
-                self.free_vars = {name: idx for idx, name in enumerate(free_vars)}
-                self.free_var_hints = free_var_hints
-            for i, arg in enumerate(arg_nodes):
-                self._async_local_offset(arg.arg)
-                if self._hints_enabled():
-                    hint = self._bind_parameter_hint(arg, node.args)
-                    if hint is not None:
-                        self.async_public_hints[arg.arg] = hint
-            self.emit(MoltOp(kind="STATE_SWITCH", args=[], result=MoltValue("none")))
-            self._init_scope_async_locals(arg_nodes)
-            self._prebox_scope_cell_vars(
-                cell_plan.captured, private_cells=cell_plan.private
-            )
-            self._publish_python_frame_context()
-            self._push_qualname(python_definition_name(node), True, qualname=qualname)
-            try:
-                for item in node.body:
-                    self.visit(item)
-            finally:
-                self._pop_qualname()
-            self._emit_implicit_return(node.body[-1])
-            closure_size = self._seal_stateful_frame(frame_plan)
-            locals_layout = self._stateful_locals_layout(frame_plan, params, free_vars)
-        func_hint = frame_plan.function_type_hint(closure_size)
-        func_val = MoltValue(self.next_var(), type_hint=func_hint)
-        function_def = MoltOp(
-            kind=(
-                "FUNC_NEW_CLOSURE"
-                if has_closure and closure_val is not None
-                else "FUNC_NEW"
-            ),
-            args=(
-                [poll_func_name, len(params), closure_val]
-                if has_closure and closure_val is not None
-                else [poll_func_name, len(params)]
-            ),
-            result=func_val,
-            metadata=frame_plan.callable_task_metadata(closure_size, node.args),
+        closure_size, locals_layout = emit_stateful_callable_body(
+            self,
+            node,
+            frame_plan,
+            qualname=qualname,
+            arguments=arg_nodes,
+            cell_plan=cell_plan,
+            free_vars=free_vars,
+            free_var_hints=free_var_hints,
+            inherit_free_var_imports=True,
         )
-        self.emit(function_def)
-        name_layout = self._collect_callable_name_layout(
-            posonly_params=posonly_names,
-            pos_or_kw_params=pos_or_kw_names,
-            kwonly_params=kwonly_names,
-            vararg=vararg,
-            varkw=varkw,
-            body=node.body,
+        func_val, _ = emit_stateful_function_object(
+            self,
+            node,
+            frame_plan,
+            qualname=qualname,
+            defaults=definition.defaults,
+            closure=closure_val,
             free_vars=free_vars,
             cell_vars=cell_vars,
-        )
-        self._emit_function_metadata(
-            func_val,
-            code_symbol=poll_func_name,
-            name=python_definition_name(node),
-            qualname=qualname,
-            trace_lineno=node.lineno,
-            posonly_params=posonly_names,
-            pos_or_kw_params=pos_or_kw_names,
-            kwonly_params=kwonly_names,
-            vararg=vararg,
-            varkw=varkw,
-            defaults=definition.defaults,
-            docstring=ast.get_docstring(node, clean=False),
-            execution_kind=FunctionKind.ASYNC,
-            varnames=list(name_layout.varnames),
-            code_names=list(name_layout.names),
-            freevars=free_vars,
-            cellvars=cell_vars,
+            size=closure_size,
+            complete=True,
         )
         self._emit_stateful_locals_register(locals_layout, poll_func_name)
         self._emit_function_annotate(func_val, node, definition.type_params)
@@ -365,7 +145,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
         self._publish_definition_binding(func_name, func_val)
         self._record_source_app_callable(
             func_name,
-            kind=FunctionKind.ASYNC,
+            kind=kind,
             symbol=poll_func_name,
             decorated=bool(node.decorator_list),
             has_closure=has_closure,

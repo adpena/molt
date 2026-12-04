@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 18
+version = 19
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -570,6 +570,7 @@ doc = "One admitted source offered for whole initializer lowering against the pr
 fields = [
   { name = "source", type = "SyntaxFactsSource" },
   { name = "context", type = "ProgramInitializerContext" },
+  { name = "callable_supply", type = "ProgramInitializerCallableSupply?" },
 ]
 
 [[struct]]
@@ -597,6 +598,7 @@ fields = [
   { name = "store", type = "str" },
   { name = "modules", type = "[ProgramInitializer]" },
   { name = "hold_for_link", type = "bool" },
+  { name = "request_callables", type = "bool?", doc = "Allow the live issuer to request unsupported physical method bodies." },
   { name = "materialize", type = "str?", doc = "Write only this exact body on an explicit edit or diagnostic read." },
 ]
 
@@ -606,6 +608,7 @@ doc = "One live issuer's verified source address and assembly observations."
 fields = [
   { name = "publication", type = "ProgramInitializerReceipt" },
   { name = "bodies", type = "[ProgramInitializerBody]", doc = "The initializer first, followed by declared callable bodies in source order." },
+  { name = "pending_callables", type = "ProgramInitializerPendingCallables?", doc = "When present, the issuer has not published any executable body for this module." },
   { name = "source_parsed", type = "bool", doc = "The initializer request parsed a source revision that the connection had not retained." },
 ]
 
@@ -616,6 +619,64 @@ fields = [
   { name = "digest", type = "str" },
   { name = "assembly", type = "str", doc = "Hex of the compact MessagePack assembly facts and optional held function header." },
   { name = "wire_size", type = "u64?", doc = "Present when executable bytes were materialized." },
+]
+
+[[struct]]
+name = "ProgramInitializerPendingCallables"
+doc = "Physical bodies requested by the retained initializer, in source occurrence order."
+fields = [
+  { name = "module_import_names", type = "[str]" },
+  { name = "slots", type = "[ProgramInitializerCallableSlot]" },
+]
+
+[[enum]]
+name = "ProgramInitializerCallableExecution"
+doc = "Compiler-issued execution kind of the requested body."
+variants = ["sync", "gen", "async", "asyncgen"]
+
+[[struct]]
+name = "ProgramInitializerCallableSlot"
+doc = "Exact code-owner coordinates and frame inputs for the executable-only supplier."
+fields = [
+  { name = "source", type = "SourceKey" },
+  { name = "symbol", type = "str" },
+  { name = "qualname", type = "str" },
+  { name = "class_name", type = "str" },
+  { name = "execution", type = "ProgramInitializerCallableExecution" },
+  { name = "parameters", type = "[str]", doc = "Source parameters in callable ABI order, preceded by the closure operand for a direct closure." },
+  { name = "locals", type = "[str]" },
+  { name = "cells", type = "[str]" },
+  { name = "free", type = "[str]" },
+  { name = "first_line", type = "u32" },
+  { name = "exposed_frame_locals", type = "bool" },
+  { name = "refusal", type = "str" },
+]
+
+[[struct]]
+name = "ProgramInitializerCallableSupply"
+doc = "One complete existing addressed IR lease and positions for its requested code owners."
+fields = [
+  { name = "lease_path", type = "str" },
+  { name = "function_digests", type = "str" },
+  { name = "locations", type = "[ProgramInitializerCallableLocations]" },
+]
+
+[[struct]]
+name = "ProgramInitializerCallableLocations"
+doc = "Positions to install in the issuer's exact reserved code declaration."
+fields = [
+  { name = "source", type = "SourceKey" },
+  { name = "table", type = "[u8]", doc = "Bytes in the shared co_linetable encoding." },
+  { name = "task_locals", type = "[ProgramInitializerTaskLocal]?", doc = "Physical public locals of an attached poll body, in payload order." },
+]
+
+[[struct]]
+name = "ProgramInitializerTaskLocal"
+doc = "One visible binding with a physical offset and optional cell ordinal."
+fields = [
+  { name = "name", type = "str" },
+  { name = "offset", type = "u64" },
+  { name = "cell", type = "u32?" },
 ]
 
 [[struct]]

@@ -8,6 +8,7 @@ call, function, class, and module visitors.
 
 from __future__ import annotations
 
+from molt.compiler_analysis.python_call_arguments import call_form
 from molt.frontend.lowering.op_kinds_generated import (
     FrontendKinds,
     FrontendOpKind,
@@ -17,7 +18,6 @@ from molt.frontend.lowering.op_kinds_generated import (
 from molt import compiled_symbols
 from molt.builtin_callables import BUILTIN_FUNC_SPECS
 from molt.compiler_analysis.python_imports import normalize_stdlib_module_name
-from molt.compiler_analysis.python_call_arguments import call_form
 
 from molt._compiled_declaration_generated import (
     encode as encode_compiled_declaration,
@@ -40,7 +40,8 @@ from molt.frontend._types import (
     MoltValue,
     _builtin_func_abi_arity,
 )
-from molt.frontend.sema import stateful_function_frame_plan
+from molt.frontend.sema import StatefulFunctionFramePlan, stateful_function_frame_plan
+from molt.python_private_names import python_definition_name
 from molt.frontend.diagnostics import (
     FrontendDiagnostic as Diagnostic,
     FrontendRejection,
@@ -68,6 +69,68 @@ _MARK_SOURCE_CALL_KINDS_2: frozenset[FrontendOpKind] = frozenset(
         "CALL_BIND",
     }
 )
+
+
+def emit_stateful_function_object(
+    frontend: GeneratorMixinBase,
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    frame: StatefulFunctionFramePlan,
+    *,
+    qualname: str,
+    defaults: FunctionDefaults,
+    closure: MoltValue | None,
+    free_vars: list[str],
+    cell_vars: tuple[str, ...],
+    size: int,
+    complete: bool,
+) -> tuple[MoltValue, MoltOp]:
+    """Publish one compatibility function object for a suspended code slot."""
+    posonly, pos_or_kw, kwonly, vararg, varkw = frontend._split_function_args(node.args)
+    posonly_names = [argument.arg for argument in posonly]
+    pos_or_kw_names = [argument.arg for argument in pos_or_kw]
+    kwonly_names = [argument.arg for argument in kwonly]
+    function = MoltValue(frontend.next_var(), type_hint=frame.function_type_hint(size))
+    constructor = MoltOp(
+        kind="FUNC_NEW_CLOSURE"
+        if frame.has_closure and closure is not None
+        else "FUNC_NEW",
+        args=[frame.poll_symbol, frame.param_count, closure]
+        if frame.has_closure and closure is not None
+        else [frame.poll_symbol, frame.param_count],
+        result=function,
+        metadata=frame.callable_task_metadata(size, node.args) if complete else None,
+    )
+    frontend.emit(constructor)
+    names = frontend._collect_callable_name_layout(
+        posonly_params=posonly_names,
+        pos_or_kw_params=pos_or_kw_names,
+        kwonly_params=kwonly_names,
+        vararg=vararg,
+        varkw=varkw,
+        body=node.body,
+        free_vars=free_vars,
+        cell_vars=cell_vars,
+    )
+    frontend._emit_function_metadata(
+        function,
+        code_symbol=frame.poll_symbol,
+        name=python_definition_name(node),
+        qualname=qualname,
+        trace_lineno=node.lineno,
+        posonly_params=posonly_names,
+        pos_or_kw_params=pos_or_kw_names,
+        kwonly_params=kwonly_names,
+        vararg=vararg,
+        varkw=varkw,
+        defaults=defaults,
+        docstring=ast.get_docstring(node, clean=False),
+        execution_kind=frame.kind,
+        varnames=list(names.varnames),
+        code_names=list(names.names),
+        freevars=free_vars,
+        cellvars=cell_vars,
+    )
+    return function, constructor
 
 
 _MetadataValue = TypeVar("_MetadataValue")
@@ -620,13 +683,12 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         )
         custody = ["transferred"] * operand_count
         if producer.kind in _MARK_SOURCE_CALL_KINDS_1:
-            if self._sema is None:
-                raise AssertionError(
-                    "module sema must be populated before lowering calls"
-                )
             # Source syntax owns this fact, even when suspension reloads the
             # builder from a scratch cell. A value's producer cannot recover it.
-            if call_form(node, module_imports=self._sema.import_names) == "expanded":
+            if (
+                call_form(node, module_imports=self._module_import_bindings())
+                == "expanded"
+            ):
                 custody[0] = "borrowed"
         if producer.metadata is None:
             producer.metadata = {}

@@ -177,6 +177,7 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "compiler_analysis": _P,
         # Drivers that compute, scan, encode and validate frontend records.
         "backend_protocol_generated.py": _P,
+        "cli/backend_ir_transport.py": _P,
         "cli/chain_control.py": _P,
         "cli/closed_world_bindings.py": _P,
         "cli/frontend_execution.py": _P,

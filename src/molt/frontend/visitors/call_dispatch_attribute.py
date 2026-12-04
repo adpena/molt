@@ -73,9 +73,7 @@ class CallAttributeDispatchMixin(GeneratorMixinBase):
         func = node.func
         if not isinstance(func, ast.Attribute) or func.attr == "__class__":
             return None
-        if self._sema is None:
-            raise AssertionError("module sema must be populated before lowering calls")
-        if call_form(node, module_imports=self._sema.import_names) != "stack":
+        if call_form(node, module_imports=self._module_import_bindings()) != "stack":
             return None
         receiver = func.value
         if not (

@@ -265,8 +265,7 @@ def test_moved_methods_resolve_on_class() -> None:
     assert hasattr(SimpleTIRGenerator, "_resolve_member")
     # class method compilation
     assert hasattr(SimpleTIRGenerator, "_compile_class_method")
-    assert hasattr(SimpleTIRGenerator, "_compile_class_generator_method")
-    assert hasattr(SimpleTIRGenerator, "_compile_class_async_method")
+    assert hasattr(SimpleTIRGenerator, "_compile_class_stateful_method")
     assert hasattr(SimpleTIRGenerator, "_emit_inline_expression")
     assert hasattr(SimpleTIRGenerator, "_extract_inline_init_assigns")
     for deleted_classgraph_bridge in (

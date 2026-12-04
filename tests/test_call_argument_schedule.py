@@ -17,7 +17,6 @@ from molt.compiler_analysis.python_call_arguments import (
     collect_module_import_names,
 )
 from molt.frontend import MoltOp, MoltValue
-from molt.frontend.sema import analyze_module
 from molt.frontend.visitors.call_runtime_helpers import CallRuntimeHelperMixin
 
 
@@ -25,8 +24,7 @@ class _ArgumentEmitter(CallRuntimeHelperMixin):
     def __init__(self) -> None:
         self.ops: list[MoltOp] = []
         self.serial = 0
-        # Call lowering reads module facts from sema; these sources import nothing.
-        self._sema = analyze_module(ast.Module(body=[], type_ignores=[]))
+        self._module_import_names = frozenset()
 
     def next_var(self) -> str:
         self.serial += 1

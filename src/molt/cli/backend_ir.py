@@ -2521,7 +2521,10 @@ def _run_tir_materialization(
                 if (initializer := initializers.get(module)) is not None:
                     return (
                         initializer,
-                        _FrontendModuleResultTimings(0.0, 0.0, 0.0),
+                        initializer.pop(
+                            "issued_method_timings",
+                            _FrontendModuleResultTimings(0.0, 0.0, 0.0),
+                        ),
                         None,
                     )
                 return hooks.run_serial_frontend_lower(module, path)

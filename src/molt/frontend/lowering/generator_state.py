@@ -45,7 +45,6 @@ from molt.frontend._types import (
 )
 from molt.frontend.lowering.class_resolution import ClassDefinitionIndex
 from molt.logical_source_paths import is_stdlib_logical_path
-from molt.frontend.sema import SemaResult
 from molt.frontend.module_publication import CallableDeclaration
 from molt.compiler_analysis.python_signature import PythonSignature
 from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
@@ -338,6 +337,7 @@ class GeneratorStateMixin(GeneratorMixinBase):
         target_sys_platform: str | None = None,
         module_chunking: bool = False,
         module_chunk_max_ops: int = 0,
+        initialize_module: bool = True,
     ) -> None:
         from molt.host_python import require_frontend_python
         from molt.target_python import (
@@ -575,10 +575,9 @@ class GeneratorStateMixin(GeneratorMixinBase):
         # Populated during visit_Module to support compile-time **kwargs resolution
         # (e.g. @dataclass(**SLOTS) where SLOTS = {"slots": True}).
         self.module_const_dicts: dict[str, dict[str, Any]] = {}
-        # The immutable SemaResult for the module currently being lowered (doc 44
-        # §F2b). Computed once, pre-walk, by _populate_sema_state in visit_Module;
-        # None until then (and for direct non-module lowering entry points).
-        self._sema: SemaResult | None = None
-        self._register_code_symbol("molt_main")
-        self._emit_initial_module_object()
+        self._module_import_names: frozenset[str] | None = None
+        self._block_exec_class_nodes: frozenset[int] | None = None
+        if initialize_module:
+            self._register_code_symbol("molt_main")
+            self._emit_initial_module_object()
         self._apply_type_facts(None)

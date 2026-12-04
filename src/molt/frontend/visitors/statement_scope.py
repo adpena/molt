@@ -189,6 +189,44 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
             )
         return pruned
 
+    def _reserve_source_identifiers(self, root: ast.AST) -> None:
+        # Generated SSA values and source bindings share a serialized string
+        # field, so reserve every source-level identifier before emitting the
+        # first value. This keeps their origins disjoint for legal names such as
+        # ``v0`` and ``v123``.
+        identifiers: set[str] = set()
+        self._source_callable_nodes.clear()
+        receipts = self.source_callable_bodies
+        for item in ast.walk(root):
+            if isinstance(item, ast.Name):
+                identifiers.add(item.id)
+            elif isinstance(item, ast.arg):
+                identifiers.add(item.arg)
+            elif isinstance(
+                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            ):
+                if not isinstance(item, ast.Lambda):
+                    identifiers.add(item.name)
+                # Only callable nodes from the selected source tree may use
+                # these receipts. Later, generated nodes have distinct identity.
+                if receipts is not None and isinstance(
+                    item, (ast.FunctionDef, ast.Lambda)
+                ):
+                    receipt = receipts.get(python_node_source_key(item))
+                    if receipt is not None:
+                        self._source_callable_nodes[item] = receipt
+            elif isinstance(item, ast.alias):
+                identifiers.add(python_import_binding(item))
+            elif isinstance(item, ast.ExceptHandler) and item.name is not None:
+                identifiers.add(item.name)
+            elif (
+                isinstance(item, (ast.MatchAs, ast.MatchStar)) and item.name is not None
+            ):
+                identifiers.add(item.name)
+            elif isinstance(item, ast.MatchMapping) and item.rest is not None:
+                identifiers.add(item.rest)
+        self.reserved_python_identifiers.update(identifiers)
+
     def visit_Module(self, node: ast.Module) -> None:
         # Compiler diagnostics cover source before reachability pruning and
         # execute during compilation, including for uncalled function bodies.
@@ -225,42 +263,7 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
                 selected, self._gpu_body_origin_candidates
             )
         node = selected
-        # Generated SSA values and source bindings share a serialized string
-        # field, so reserve every source-level identifier before emitting the
-        # first value. This keeps their origins disjoint for legal names such as
-        # ``v0`` and ``v123``.
-        identifiers: set[str] = set()
-        self._source_callable_nodes.clear()
-        receipts = self.source_callable_bodies
-        for item in ast.walk(node):
-            if isinstance(item, ast.Name):
-                identifiers.add(item.id)
-            elif isinstance(item, ast.arg):
-                identifiers.add(item.arg)
-            elif isinstance(
-                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-            ):
-                if not isinstance(item, ast.Lambda):
-                    identifiers.add(item.name)
-                # Only callable nodes from the selected source tree may use
-                # these receipts. Later, generated nodes have distinct identity.
-                if receipts is not None and isinstance(
-                    item, (ast.FunctionDef, ast.Lambda)
-                ):
-                    receipt = receipts.get(python_node_source_key(item))
-                    if receipt is not None:
-                        self._source_callable_nodes[item] = receipt
-            elif isinstance(item, ast.alias):
-                identifiers.add(python_import_binding(item))
-            elif isinstance(item, ast.ExceptHandler) and item.name is not None:
-                identifiers.add(item.name)
-            elif (
-                isinstance(item, (ast.MatchAs, ast.MatchStar)) and item.name is not None
-            ):
-                identifiers.add(item.name)
-            elif isinstance(item, ast.MatchMapping) and item.rest is not None:
-                identifiers.add(item.rest)
-        self.reserved_python_identifiers.update(identifiers)
+        self._reserve_source_identifiers(node)
         if self._source_callable_nodes:
             self._source_callable_temporary_names = {
                 name

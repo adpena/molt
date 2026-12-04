@@ -167,6 +167,7 @@ mod tests {
                             package: None,
                             support_roots: Vec::new(),
                         },
+                        callable_supply: None,
                         context: wire::ProgramInitializerContext {
                             module: "provider".to_owned(),
                             symbol: "pyinit.provider".to_owned(),
@@ -178,6 +179,7 @@ mod tests {
                         },
                     }],
                     hold_for_link: true,
+                    request_callables: None,
                     materialize: None,
                 }),
             })

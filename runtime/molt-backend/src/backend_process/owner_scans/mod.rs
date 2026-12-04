@@ -206,6 +206,7 @@ pub(super) struct OwnerSession {
     evaluation: OwnerEvaluationCache,
     revisions: SourceRevisions,
     held_initializers: BTreeMap<String, initializers::HeldInitializer>,
+    pending_initializers: BTreeMap<String, initializers::PendingInitializer>,
     initializer_owners: HashMap<FunctionDigest, String>,
 }
 
@@ -294,6 +295,7 @@ impl OwnerSession {
         if self.operation != Some(operation) {
             self.revisions.slots.clear();
             self.held_initializers.clear();
+            self.pending_initializers.clear();
             self.initializer_owners.clear();
             self.program = program::ProgramState::default();
             self.evaluation = OwnerEvaluationCache::default();

@@ -61,6 +61,16 @@ pub(crate) enum ProgramInitializerMode {
     MainUnlessSpawning,
 }
 
+/// Compiler-issued execution kind of the requested body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramInitializerCallableExecution {
+    Sync,
+    Gen,
+    Async,
+    Asyncgen,
+}
+
 /// One source to describe, identified by its content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -589,6 +599,7 @@ pub(crate) struct ProgramSplice {
 pub(crate) struct ProgramInitializer {
     pub(crate) source: SyntaxFactsSource,
     pub(crate) context: ProgramInitializerContext,
+    pub(crate) callable_supply: Option<ProgramInitializerCallableSupply>,
 }
 
 /// The logical owner and execution inputs of one initializer.
@@ -611,6 +622,8 @@ pub(crate) struct ProgramInitializers {
     pub(crate) store: String,
     pub(crate) modules: Vec<ProgramInitializer>,
     pub(crate) hold_for_link: bool,
+    /// Allow the live issuer to request unsupported physical method bodies.
+    pub(crate) request_callables: Option<bool>,
     /// Write only this exact body on an explicit edit or diagnostic read.
     pub(crate) materialize: Option<String>,
 }
@@ -622,6 +635,8 @@ pub(crate) struct ProgramInitializerResult {
     pub(crate) publication: ProgramInitializerReceipt,
     /// The initializer first, followed by declared callable bodies in source order.
     pub(crate) bodies: Vec<ProgramInitializerBody>,
+    /// When present, the issuer has not published any executable body for this module.
+    pub(crate) pending_callables: Option<ProgramInitializerPendingCallables>,
     /// The initializer request parsed a source revision that the connection had not retained.
     pub(crate) source_parsed: bool,
 }
@@ -635,6 +650,62 @@ pub(crate) struct ProgramInitializerBody {
     pub(crate) assembly: String,
     /// Present when executable bytes were materialized.
     pub(crate) wire_size: Option<u64>,
+}
+
+/// Physical bodies requested by the retained initializer, in source occurrence order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerPendingCallables {
+    pub(crate) module_import_names: Vec<String>,
+    pub(crate) slots: Vec<ProgramInitializerCallableSlot>,
+}
+
+/// Exact code-owner coordinates and frame inputs for the executable-only supplier.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerCallableSlot {
+    pub(crate) source: SourceKey,
+    pub(crate) symbol: String,
+    pub(crate) qualname: String,
+    pub(crate) class_name: String,
+    pub(crate) execution: ProgramInitializerCallableExecution,
+    /// Source parameters in callable ABI order, preceded by the closure operand for a direct closure.
+    pub(crate) parameters: Vec<String>,
+    pub(crate) locals: Vec<String>,
+    pub(crate) cells: Vec<String>,
+    pub(crate) free: Vec<String>,
+    pub(crate) first_line: u32,
+    pub(crate) exposed_frame_locals: bool,
+    pub(crate) refusal: String,
+}
+
+/// One complete existing addressed IR lease and positions for its requested code owners.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerCallableSupply {
+    pub(crate) lease_path: String,
+    pub(crate) function_digests: String,
+    pub(crate) locations: Vec<ProgramInitializerCallableLocations>,
+}
+
+/// Positions to install in the issuer's exact reserved code declaration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerCallableLocations {
+    pub(crate) source: SourceKey,
+    /// Bytes in the shared co_linetable encoding.
+    pub(crate) table: Vec<u8>,
+    /// Physical public locals of an attached poll body, in payload order.
+    pub(crate) task_locals: Option<Vec<ProgramInitializerTaskLocal>>,
+}
+
+/// One visible binding with a physical offset and optional cell ordinal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramInitializerTaskLocal {
+    pub(crate) name: String,
+    pub(crate) offset: u64,
+    pub(crate) cell: Option<u32>,
 }
 
 /// Exact revision and execution context for the module body set.

@@ -22,19 +22,19 @@ impl ConstantValue {
 
 #[derive(Default)]
 pub(in crate::source_bodies) struct ConstantTuples {
-    // Each distinct module or inline class activation owns its code constants.
-    defaults: BTreeMap<String, Vec<Vec<ConstantValue>>>,
-    fromlists: BTreeSet<(String, Vec<String>)>,
+    // A callable owns its defaults check without a module object operand.
+    // Inline class frames in any activation own distinct code constants.
+    defaults: BTreeMap<Option<String>, Vec<Vec<ConstantValue>>>,
+    fromlists: BTreeSet<(Option<String>, Vec<String>)>,
 }
 
 impl Emitter<'_> {
-    fn constant_scope(&self) -> String {
+    fn constant_scope(&self) -> Option<String> {
         self.class_namespace
             .as_ref()
             .map(|namespace| &namespace.mapping)
             .or(self.module.as_ref())
-            .expect("a namespace emits the definition")
-            .clone()
+            .cloned()
     }
 
     pub(super) fn check_fromlist_identity(&mut self, members: &[&str]) -> Lowered<()> {

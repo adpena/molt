@@ -29,11 +29,16 @@ from molt.frontend._types import (
 from molt.frontend.lowering.gpu_kernel_descriptor import (
     DESCRIPTOR_PUBLICATION_SYMBOL,
 )
+from molt.frontend.lowering.function_lifecycle import (
+    direct_callable_scope,
+    emit_stateful_callable_body,
+)
 from molt.frontend.sema import stateful_function_frame_plan
 from molt.compiler_analysis.python_function_kind import FunctionKind
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
 from molt.frontend._mixin_base import GeneratorMixinBase
+from molt.frontend.lowering.function_metadata import emit_stateful_function_object
 
 
 class FunctionVisitorMixin(GeneratorMixinBase):
@@ -118,12 +123,6 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             )
             self._record_func_default_specs(func_symbol, node.args)
             poll_func_name = f"{func_symbol}_poll"
-            posonly, pos_or_kw, kwonly, vararg, varkw = self._split_function_args(
-                node.args
-            )
-            posonly_names = [arg.arg for arg in posonly]
-            pos_or_kw_names = [arg.arg for arg in pos_or_kw]
-            kwonly_names = [arg.arg for arg in kwonly]
             arg_nodes = physical_parameter_nodes(node.args)
             params = [arg.arg for arg in arg_nodes]
 
@@ -144,106 +143,31 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 frame_plan.payload_slots,
                 include_gen_control=frame_plan.include_gen_control,
             )
-            func_val = MoltValue(
-                self.next_var(),
-                type_hint=frame_plan.function_type_hint(closure_size),
-            )
-            function_def = MoltOp(
-                kind=(
-                    "FUNC_NEW_CLOSURE"
-                    if has_closure and closure_val is not None
-                    else "FUNC_NEW"
-                ),
-                args=(
-                    [poll_func_name, len(params), closure_val]
-                    if has_closure and closure_val is not None
-                    else [poll_func_name, len(params)]
-                ),
-                result=func_val,
-            )
-            self.emit(function_def)
-            name_layout = self._collect_callable_name_layout(
-                posonly_params=posonly_names,
-                pos_or_kw_params=pos_or_kw_names,
-                kwonly_params=kwonly_names,
-                vararg=vararg,
-                varkw=varkw,
-                body=node.body,
+            func_val, function_def = emit_stateful_function_object(
+                self,
+                node,
+                frame_plan,
+                qualname=qualname,
+                defaults=definition.defaults,
+                closure=closure_val,
                 free_vars=free_vars,
                 cell_vars=cell_vars,
-            )
-            self._emit_function_metadata(
-                func_val,
-                code_symbol=poll_func_name,
-                name=python_definition_name(node),
-                qualname=qualname,
-                trace_lineno=node.lineno,
-                posonly_params=posonly_names,
-                pos_or_kw_params=pos_or_kw_names,
-                kwonly_params=kwonly_names,
-                vararg=vararg,
-                varkw=varkw,
-                defaults=definition.defaults,
-                docstring=ast.get_docstring(node, clean=False),
-                execution_kind=FunctionKind.GENERATOR,
-                varnames=list(name_layout.varnames),
-                code_names=list(name_layout.names),
-                freevars=free_vars,
-                cellvars=cell_vars,
+                size=closure_size,
+                complete=False,
             )
             self._emit_function_annotate(func_val, node, definition.type_params)
 
-            with self._function_state_scope() as prev_state:
-                self.start_function(
-                    poll_func_name,
-                    stateful_frame_plan=frame_plan,
-                    python_first_arg=self._python_first_positional_arg(node.args),
-                    params=["self"],
-                    compiler_params={"self"},
-                    type_facts_name=qualname,
-                )
-                self._inherit_free_var_import_resolution(free_vars, prev_state)
-                self.global_decls = self._collect_global_decls(node.body)
-                self.nonlocal_decls = self._collect_nonlocal_decls(node.body)
-                assigned = self._collect_assigned_names(node.body)
-                self.del_targets = self._collect_deleted_names(node.body)
-                self.scope_assigned = assigned - self.nonlocal_decls - self.global_decls
-                self.unbound_check_names = set(self.scope_assigned)
-                self.in_generator = True
-                self.async_locals_base = frame_plan.async_locals_base
-                if has_closure:
-                    self.async_closure_offset = frame_plan.async_closure_offset
-                    self.free_vars = {name: idx for idx, name in enumerate(free_vars)}
-                    self.free_var_hints = free_var_hints
-                for i, arg in enumerate(arg_nodes):
-                    self._async_local_offset(arg.arg)
-                    if self._hints_enabled():
-                        hint = self._bind_parameter_hint(arg, node.args)
-                        if hint is not None:
-                            self.async_public_hints[arg.arg] = hint
-                self.emit(
-                    MoltOp(kind="STATE_SWITCH", args=[], result=MoltValue("none"))
-                )
-                self._init_scope_async_locals(arg_nodes)
-                self._prebox_scope_cell_vars(
-                    cell_plan.captured, private_cells=cell_plan.private
-                )
-                self._publish_python_frame_context()
-                self._push_qualname(
-                    python_definition_name(node), True, qualname=qualname
-                )
-                try:
-                    for item in node.body:
-                        self.visit(item)
-                        if isinstance(item, (ast.Return, ast.Raise)):
-                            break
-                finally:
-                    self._pop_qualname()
-                self._emit_implicit_return(node.body[-1])
-                closure_size = self._seal_stateful_frame(frame_plan)
-                locals_layout = self._stateful_locals_layout(
-                    frame_plan, params, free_vars
-                )
+            closure_size, locals_layout = emit_stateful_callable_body(
+                self,
+                node,
+                frame_plan,
+                qualname=qualname,
+                arguments=arg_nodes,
+                cell_plan=cell_plan,
+                free_vars=free_vars,
+                free_var_hints=free_var_hints,
+                inherit_free_var_imports=True,
+            )
             # Publish the final spilled-frame extent on the defining op.
             function_def.metadata = {
                 **(function_def.metadata or {}),
@@ -364,35 +288,16 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             )
             return
 
-        with self._function_state_scope() as prev_state:
-            func_params, parameter_bindings = self._function_transport_params(
-                params,
-                has_closure=has_closure,
-            )
-            self.start_function(
-                func_symbol,
-                python_first_arg=self._python_first_positional_arg(node.args),
-                params=func_params,
-                type_facts_name=qualname,
-                has_exception_handlers=self._body_has_exception_handlers(node.body),
-                code_slots=code_slots,
-                source_node=node,
-            )
-            self._inherit_free_var_import_resolution(free_vars, prev_state)
-            self.parameter_bindings = parameter_bindings
-            self.current_method_first_param = params[0] if params else None
-            if has_closure:
-                self.free_vars = {name: idx for idx, name in enumerate(free_vars)}
-                self.free_var_hints = free_var_hints
-                self.compiler_bindings[_MOLT_CLOSURE_PARAM] = MoltValue(
-                    _MOLT_CLOSURE_PARAM, type_hint="tuple"
-                )
-            self.global_decls = self._collect_global_decls(node.body)
-            self.nonlocal_decls = self._collect_nonlocal_decls(node.body)
-            assigned = self._collect_assigned_names(node.body)
-            self.del_targets = self._collect_deleted_names(node.body)
-            self.scope_assigned = assigned - self.nonlocal_decls - self.global_decls
-            self.unbound_check_names = set(self.scope_assigned)
+        with direct_callable_scope(
+            self,
+            node,
+            symbol=func_symbol,
+            type_facts_name=qualname,
+            parameters=params,
+            code_slots=code_slots,
+            free_var_hints=free_var_hints,
+            inherit_free_var_imports=True,
+        ):
             wire_hints = self.funcs_map[func_symbol]["param_types"]
             use_hints = self._hints_enabled()
             if has_closure and use_hints:
