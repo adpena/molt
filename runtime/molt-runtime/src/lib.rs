@@ -243,6 +243,10 @@ mod tk_bridge;
 #[cfg(feature = "stdlib_tk")]
 pub use molt_runtime_tk;
 pub mod cpython_abi_hooks;
+pub(crate) use molt_codegen_abi::{
+    GEN_EDGE_OFFSETS, GEN_NAME_OFFSET, GEN_QUALNAME_OFFSET, GEN_SEND_OFFSET, GEN_STATE_OFFSET,
+    GEN_THROW_OFFSET, GEN_YIELD_FROM_OFFSET,
+};
 pub use molt_runtime_audit as audit;
 pub(crate) use molt_runtime_constants::*;
 pub use {

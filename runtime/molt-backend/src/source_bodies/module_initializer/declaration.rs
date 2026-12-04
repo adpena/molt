@@ -1,6 +1,6 @@
 //! Publish source declarations with executable bodies bound to their slots.
 
-use super::task::TaskLocal;
+use super::task::{TaskLayout, TaskLocal};
 use super::{
     BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration,
     ModuleInitializerInput, Operand, located_operations,
@@ -219,11 +219,6 @@ impl Emitter<'_> {
             FunctionKind::Async => CodeExecutionKind::Coroutine,
             FunctionKind::AsyncGenerator => CodeExecutionKind::AsyncGenerator,
         };
-        if (!declarations.request_callable_bodies || self.class_namespace.is_none())
-            && execution != CodeExecutionKind::Direct
-        {
-            return Err(BodyRefusal::DeclarationLayout);
-        }
         if !plan.parameters.is_empty()
             || !self.declaration_binding_valid(plan.enclosing, plan.binding_storage)
         {
@@ -293,6 +288,7 @@ impl Emitter<'_> {
                     .and_then(|class| class.cell.clone())
                     .ok_or(BodyRefusal::DeclarationLayout)?,
             ),
+            _ if execution != CodeExecutionKind::Direct => return Err(BodyRefusal::StatefulCells),
             _ => return Err(BodyRefusal::DeclarationLayout),
         };
         let doc = plan
@@ -463,9 +459,40 @@ impl Emitter<'_> {
 
         // A pending plan is incapable of publication. The attachment step
         // fills this single reserved operand before a document can exist.
-        let (body, line_table) = match executable {
-            Some(executable) => (Some(executable.body), executable.line_table),
-            None => (None, Vec::new()),
+        let (body, line_table, task) = match executable {
+            Some(executable) => {
+                let task = if let Some(slots) = executable.task_locals {
+                    let contract = CallableFrameContract::new(
+                        &plan,
+                        &publication,
+                        source.target(),
+                        frame_locals_exposed,
+                    )?;
+                    let variables = layout
+                        .variables
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect::<Vec<_>>();
+                    let free = layout
+                        .freevars
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect::<Vec<_>>();
+                    Some(TaskLayout::admit(
+                        execution,
+                        &contract.parameters,
+                        &publication.signature,
+                        &variables,
+                        &free,
+                        slots,
+                        &executable.body.ops,
+                    )?)
+                } else {
+                    None
+                };
+                (Some(executable.body), executable.line_table, task)
+            }
+            None => (None, Vec::new(), None),
         };
 
         let mut decorators = Vec::with_capacity(plan.decorators.len());
@@ -503,6 +530,7 @@ impl Emitter<'_> {
             line_table,
             [defaults, keyword_defaults],
             class_cell,
+            task,
             declarations,
         )?;
         let annotations = self.publish_function_annotations(
@@ -534,9 +562,24 @@ impl Emitter<'_> {
         declarations: &mut super::class::NamespaceDeclarations,
     ) -> Lowered<CallableExecutable> {
         if publication.execution != CodeExecutionKind::Direct {
-            // The shared compatibility body emitter owns physical suspension
-            // and spill layout until Rust can lower this executable.
-            return Err(BodyRefusal::Statement);
+            let frame = CallableFrameContract::new(
+                plan,
+                publication,
+                source.target(),
+                frame_locals_exposed,
+            )?;
+            let context = ModuleCallableContext {
+                scopes: source.lexical_scopes(),
+                scope: plan.scope,
+                module: input.module,
+                global_layout: input.global_layout,
+                class_free: !plan.code.freevars.is_empty(),
+                imports: input.imports,
+                reserved_code_symbols: self
+                    .reserved_code_symbols
+                    .ok_or(BodyRefusal::DeclarationLayout)?,
+            };
+            return Emitter::lower_stateful_callable(source, plan, &frame, context, input.filename);
         }
         // The executable body fills an existing declaration's code slot. It
         // cannot derive a different Python signature or change lexical homes.
@@ -627,6 +670,7 @@ impl Emitter<'_> {
         locations: Vec<u8>,
         defaults: [String; 2],
         class_cell: Option<String>,
+        task: Option<TaskLayout>,
         declarations: &mut super::class::NamespaceDeclarations,
     ) -> Lowered<String> {
         let CallablePublication {
@@ -658,6 +702,9 @@ impl Emitter<'_> {
         );
         if execution == CodeExecutionKind::Direct {
             make.cold_mut().python_signature = Some(signature.clone());
+        }
+        if let Some(task) = task.as_ref() {
+            task.stamp_constructor(&mut make);
         }
         if declarations
             .published
@@ -709,12 +756,21 @@ impl Emitter<'_> {
         if execution != CodeExecutionKind::Direct {
             // Only a fully admitted poll body can replace these operands
             // with its checked, ordinary runtime layout tuple.
-            let names = self.value(OpIR::new(OpKind::ConstNone), None).name;
-            let layout = self.value(OpIR::new(OpKind::ConstNone), None).name;
             let mut register = OpIR::new(OpKind::StatefulLocalsRegister);
             register.s_value = Some(symbol.to_owned());
-            register.args = Some(vec![names, layout]);
-            self.effect(register, position);
+            if let Some(task) = task {
+                register.args = Some(vec![self.temp(), self.temp()]);
+                let mut registration = Vec::new();
+                task.emit_registration(register, self.exception_label, &mut registration)?;
+                for operation in registration {
+                    self.push(operation, position);
+                }
+            } else {
+                let names = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                let layout = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                register.args = Some(vec![names, layout]);
+                self.effect(register, position);
+            }
             self.check(self.exception_label);
         }
         Ok(function)
@@ -859,6 +915,7 @@ impl Emitter<'_> {
             },
             table,
             [none.clone(), none],
+            None,
             None,
             declarations,
         )?;
