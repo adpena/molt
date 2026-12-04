@@ -2518,3 +2518,12 @@ References: CPython
 [3.13.18](https://github.com/python/cpython/blob/v3.13.18/Lib/copy.py),
 [3.14.10](https://github.com/python/cpython/blob/v3.14.10/Lib/copy.py), and
 [3.15.2](https://github.com/python/cpython/blob/v3.15.2/Lib/copy.py).
+
+Even with an exact supplied dictionary, the membership and retrieval steps
+can call a preseeded key's equality separately. For a non-atomic value the
+second comparison can lose the hit or raise. The checker observes the
+key identity in the resulting `KeyError` and the original callback error
+in root and nested list/dict cases. It checks at least two comparisons
+when a hit is lost, without constraining later repeats during hash-table
+probing. It also avoids counting unrelated dictionary insertion probes. This does not assert that the optimized Molt traversal
+implements the same boundary.

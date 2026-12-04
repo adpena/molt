@@ -1585,7 +1585,7 @@ next = "Verify only the five named fixture outputs on native and Wasm. Exponents
 
 [[fixtures]]
 path = "tests/differential/stdlib/copy_deepcopy_entry.py"
-sha256 = "db390312b5c35d47640516b2e7a7c1f458d4a08bbb881c08d0ed3e76e99f6774"
+sha256 = "2c73a79b28f8d69d2c4aa9aa02a72e84654d252bdb5c26e81dcbfe9c1505a3e5"
 
 [[fixtures.observations]]
 id = "stdlib.deepcopy-versioned-entry"
@@ -1594,3 +1594,11 @@ model = "formal/lean/MoltPython/Spec/DeepcopyEntry.lean"
 checker = "formal/tests/check_python_deepcopy_entry.py"
 reference_operation = "stdlib.deepcopy_entry"
 next = "Verify the actual guest on both native backends and Wasm. Recursive exact-dict memo custody, reducers, and object resurrection have separate obligations."
+
+[[fixtures.observations]]
+id = "stdlib.deepcopy-exact-memo-hit-custody"
+description = "Preserve effects between exact-dict membership and indexed retrieval, including lost membership and error identity for nested supported values."
+model = "formal/lean/MoltPython/Spec/DeepcopyEntry.lean"
+checker = "formal/tests/check_python_deepcopy_entry.py"
+reference_operation = "stdlib.deepcopy_entry"
+next = "Verify nested copies use the correct versioned behavior in actual Molt guests; exact dict alone does not prove its entries cannot call Python."

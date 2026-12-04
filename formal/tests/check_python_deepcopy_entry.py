@@ -32,6 +32,8 @@ def main():
         invalid_rows = [
             dict(rows[0], value="invalid"), dict(rows[0], memo="invalid"),
             dict(rows[0], minor=16), dict(rows[0], minor=15, memo="sentinel"),
+            {"minor": 15, "value": "exact-list", "memo": "exact-dict-hit", "placement": "unknown"},
+            {"minor": 15, "value": "builtin-type", "memo": "exact-dict-hit", "placement": "root"},
         ]
         for invalid in invalid_rows:
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,

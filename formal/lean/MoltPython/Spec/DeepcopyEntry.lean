@@ -84,6 +84,43 @@ private def eventName : Event → String
   | .item => "item"
   | .hook => "hook"
 
+inductive ExactHit where
+  | keepsMatch | losesMatch | callbackError
+  deriving DecidableEq, Repr
+
+/-- Exact dict identity does not forbid a preseeded key from observing
+    equality separately during membership and subscription. -/
+def exactMemoHit (version : Version) (atomic : Bool) (hit : ExactHit) :
+    String × List String :=
+  if hasAtomicAdmission version && atomic then
+    ("same", [])
+  else if (memoHitTail version).isEmpty then
+    ("override", ["equal"])
+  else
+    let status := match hit with
+      | .keepsMatch => "override"
+      | .losesMatch => "key-error-id"
+      | .callbackError => "same-error"
+    (status, ["equal", "equal"])
+
+theorem py315_exact_dict_can_lose_hit :
+    exactMemoHit .py315 false .losesMatch = ("key-error-id", ["equal", "equal"]) := rfl
+
+theorem py315_atomic_bypasses_exact_dict (hit : ExactHit) :
+    exactMemoHit .py315 true hit = ("same", []) := rfl
+
+private def collisionScenario (row : Lean.Json) (version : Version)
+    (kind : String) (hit : ExactHit) : Except String Lean.Json := do
+  let placement ← row.getObjValAs? String "placement"
+  if !["root", "list-child", "dict-child"].contains placement then
+    throw "unsupported deepcopy placement"
+  let atomic ← match kind with
+    | "exact-integer" => pure true
+    | "exact-list" | "hook" => pure false
+    | _ => throw "unsupported collision value"
+  let (result, trace) := exactMemoHit version atomic hit
+  return .arr #[Lean.toJson result, Lean.toJson trace]
+
 private def scenario (row : Lean.Json) : Except String Lean.Json := do
   let ver ← row.getObjValAs? Nat "minor"
   let version ← match ver with
@@ -93,12 +130,15 @@ private def scenario (row : Lean.Json) : Except String Lean.Json := do
     | 15 => pure .py315
     | _ => throw "unsupported deepcopy target version"
   let kind ← row.getObjValAs? String "value"
+  let mode ← row.getObjValAs? String "memo"
+  if mode == "exact-dict-hit" then return ← collisionScenario row version kind .keepsMatch
+  if mode == "exact-dict-lost-hit" then return ← collisionScenario row version kind .losesMatch
+  if mode == "exact-dict-second-error" then return ← collisionScenario row version kind .callbackError
   let value ← match kind with
     | "builtin-type" => pure ValueKind.builtinAtomic
     | "subclass-instance" => pure .tracedSubclass
     | "custom-class" => pure .classWithCustomMetaclass
     | _ => throw "unsupported deepcopy value"
-  let mode ← row.getObjValAs? String "memo"
   let memo ← match mode with
     | "miss" => pure Memo.absent
     | "hit" => pure .override
