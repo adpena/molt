@@ -56,6 +56,7 @@ import MoltPython.Spec.SequenceMatch
 import MoltPython.Spec.BytesPercent
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
+import MoltPython.Spec.ImportAdmission
 import MoltPython.Spec.FrameHomeReceipt
 import MoltPython.Spec.DictKeyIdentity
 import MoltPython.Spec.BufferCustody
@@ -211,6 +212,7 @@ private def response (args : Json) : Except String Json := do
     | "import.from_metadata" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.outputs
     | "import.statement_hook" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.StatementHook.outputs
     | "import.registry_selection" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.registryOutputs
+    | "import.dotted_child_admission" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.outputs
     | "import.registry_get" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.registryGetOutputs
     | "expression.bytes_percent_payload" => args.getObjValAs? (List (List String)) "inputs" >>= BytesPercent.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs

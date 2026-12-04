@@ -145,6 +145,7 @@ def main() -> None:
                          "check_python_import_body_rollback.py",
                          "check_python_import_registry_selection.py",
                          "check_python_import_registry_get.py",
+                         "check_python_import_admission.py",
                          "check_python_with_special_lookup.py",
                          "check_frame_home_receipt.py",
                          "check_python_dict_key_identity.py",

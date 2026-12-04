@@ -104,6 +104,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.WeakrefObservation,
              `MoltPython.Spec.BytesPercent,
              `MoltPython.Spec.ImportFromMetadata,
+             `MoltPython.Spec.ImportAdmission,
              `MoltPython.Spec.FrameHomeReceipt,
              `MoltPython.Spec.DictKeyIdentity,
              `MoltPython.Spec.BufferCustody,

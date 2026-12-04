@@ -2539,6 +2539,17 @@ Reference authorities: CPython `Python/import.c` (default import path and
 interpreter registry) and `Lib/importlib/_bootstrap.py`
 (`_gcd_import`/`_find_and_load`).
 
+`import.dotted_child_admission` models the public admission path for a missing
+qualified child. It distinguishes cold parent success, parent failure, a parent
+that publishes the child, and an already ready parent. The checker observes
+CPython module lock **requests**, finder/loader events and returned identity,
+plus class and message for a finder-raised parent error. It uses
+`importlib.import_module` and builtin `__import__` with a nonempty fromlist. Python 3.15
+resolves cold parents before requesting the child lock; earlier targets reverse the
+order in the tested cold cases. This reference-only probe excludes concurrent
+ownership, already-initializing children, parent disappearance and reimport,
+general registry callbacks, and compiled Molt correspondence.
+
 `import.registry_get` extends that same boundary to a public mapping's
 `get` callback. In these probes an initialized module returned by the
 callback is still accepted in 3.12 when that callback replaces or deletes

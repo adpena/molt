@@ -1,0 +1,99 @@
+import Lean.Data.Json
+
+open Lean
+
+/- Bounded reference for a missing public dotted child.
+   Intentionally excludes an already-initializing child, general registry callbacks,
+   audit, relative name conversion, and concurrent ownership. Lock events record requests, not ownership. -/
+namespace MoltImportAdmission
+
+inductive Epoch where
+  | before315 | since315
+  deriving DecidableEq, Repr
+
+inductive Parent where
+  | ready | loads | publishesChild | refuses
+  deriving DecidableEq, Repr
+
+inductive Event where
+  | requestParentLock | findParent | execParent | requestChildLock | findChild | execChild
+  deriving DecidableEq, Repr
+
+inductive Outcome where
+  | loaded | published | parentFailure
+  deriving DecidableEq, Repr
+
+def parentEffects : Parent → List Event
+  | .ready => []
+  | .refuses => [.requestParentLock, .findParent]
+  | _ => [.requestParentLock, .findParent, .execParent]
+
+def childEffects : Parent → List Event
+  | .ready | .loads => [.findChild, .execChild]
+  | _ => []
+
+def outcome : Parent → Outcome
+  | .ready | .loads => .loaded
+  | .publishesChild => .published
+  | .refuses => .parentFailure
+
+def admission (epoch : Epoch) (p : Parent) : List Event :=
+  match epoch with
+  | .before315 => .requestChildLock :: (parentEffects p ++ childEffects p)
+  | .since315 => parentEffects p ++
+      (if p = .refuses then [] else .requestChildLock :: childEffects p)
+
+theorem parent_failure_no_child_finder (epoch : Epoch) :
+    Event.findChild ∉ admission epoch .refuses := by
+  cases epoch <;> decide
+
+theorem no_child_lock_request_on_modern_parent_failure :
+    Event.requestChildLock ∉ admission .since315 .refuses := by decide
+
+theorem published_child_never_executes (epoch : Epoch) :
+    Event.execChild ∉ admission epoch .publishesChild := by
+  cases epoch <;> decide
+
+theorem child_finder_requires_prior_child_lock_request (epoch : Epoch) (p : Parent) :
+    Event.findChild ∈ admission epoch p →
+      ∃ before between after, admission epoch p =
+        before ++ Event.requestChildLock :: between ++ Event.findChild :: after := by
+  cases epoch <;> cases p <;> simp [admission, parentEffects, childEffects] <;>
+    first
+      | exact ⟨[], [], [.execChild], rfl⟩
+      | exact ⟨[], [.requestParentLock, .findParent, .execParent], [.execChild], rfl⟩
+      | exact ⟨[.requestParentLock, .findParent, .execParent], [], [.execChild], rfl⟩
+
+def renderEvent : Event → String
+  | .requestParentLock => "lock:parent"
+  | .findParent => "find:parent"
+  | .execParent => "exec:parent"
+  | .requestChildLock => "lock:child"
+  | .findChild => "find:child"
+  | .execChild => "exec:child"
+
+def renderOutcome : Outcome → String
+  | .loaded => "registered"
+  | .published => "supplied"
+  | .parentFailure => "parent refused"
+
+def outputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let minor ← row.getObjValAs? Nat "minor"
+    let scenario ← row.getObjValAs? String "scenario"
+    if ![12, 13, 14, 15].contains minor then
+      throw "unsupported dotted import version"
+    let p ← match scenario with
+      | "warm_parent" => pure Parent.ready
+      | "ordinary" => pure Parent.loads
+      | "publish_child" => pure Parent.publishesChild
+      | "parent_error" => pure Parent.refuses
+      | _ => throw "unsupported dotted import parent scenario"
+    let epoch := if minor == 15 then Epoch.since315 else Epoch.before315
+    let result := match outcome p with
+      | .parentFailure => toJson (["RuntimeError", renderOutcome (outcome p)] : List String)
+      | other => toJson (renderOutcome other)
+    pure (Json.mkObj [("events", toJson ((admission epoch p).map renderEvent)),
+      ("result", result)])
+
+end MoltImportAdmission
