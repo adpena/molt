@@ -34861,7 +34861,9 @@ def _real_frontend_fake_backend(
             result = prepare(**kwargs)
             # Observe the real final CLI IR and actual cache authority, including
             # on a warm backend hit. No test-side IR sorting or fake frontend.
-            record = _executable_ir_record(kwargs["ir"])
+            record = _executable_ir_record(
+                kwargs["ir"], function_digests=kwargs["function_digests"]
+            )
             record["actual_cache_key"] = result.cache_key
             record["actual_function_cache_key"] = result.function_cache_key
             assert record["actual_cache_key"]

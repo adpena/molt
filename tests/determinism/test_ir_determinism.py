@@ -18,10 +18,14 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests.native_process_guard import run_native_test_process
+
+if TYPE_CHECKING:
+    from molt.cli.cache_keys import FunctionDigests
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -45,8 +49,10 @@ def _production_ir_record(ir: dict) -> dict:
     }
 
 
-def _executable_ir_record(ir: dict) -> dict:
-    """Observe the already lowered backend input without projecting it again."""
+def _executable_ir_record(
+    ir: dict, *, function_digests: FunctionDigests | None = None
+) -> dict:
+    """Observe emitted IR with the producer's exact body identity when available."""
     from molt.cli import cache_keys
     from molt.cli.backend_ir_transport import BackendIrProgram
 
@@ -61,13 +67,19 @@ def _executable_ir_record(ir: dict) -> dict:
     streamed_bytes = streamed.getvalue().encode("utf-8")
     assert streamed_bytes == json_bytes
     binary = io.BytesIO()
-    BackendIrProgram(ir, cache_keys.FunctionDigests()).write(binary)
+    owner = (
+        function_digests
+        if function_digests is not None
+        else cache_keys.FunctionDigests()
+    )
+    BackendIrProgram(ir, owner).write(binary)
     msgpack_bytes = binary.getvalue()
     payload = cache_keys._cache_backend_payload_ir(ir)
     payload_bytes = cache_keys._cache_json_payload_bytes(payload)
-    digest = cache_keys._cache_payload_digest(payload)
-    # The digest is a function of the payload's value, never of its objects.
-    assert cache_keys._cache_payload_digest(copy.deepcopy(payload)) == digest
+    digest = cache_keys._cache_payload_digest(payload, owner)
+    if function_digests is None:
+        # Standalone frontend values need no producer-owned wire to keep their digest.
+        assert cache_keys._cache_payload_digest(copy.deepcopy(payload)) == digest
     return {
         "kind": "ir",
         "json": base64.b64encode(json_bytes).decode("ascii"),
@@ -84,6 +96,7 @@ def _executable_ir_record(ir: dict) -> dict:
             fingerprints=cache_keys.ObjectCacheFingerprints(
                 "same-admitted-compiler", "same-tooling"
             ),
+            payload_digest=digest,
         ),
     }
 
