@@ -1988,3 +1988,12 @@ model = "formal/lean/MoltPython/Spec/StringTranslate.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 reference_operation = "str.translate_custody"
 next = "Verify compiled guests. The exact fixture projection checks output only, not table construction, callback order, allocation, or dict subclass dispatch."
+
+[[fixtures.observations]]
+id = "str.partition-selected-value-projection"
+reference_projection = true
+description = "Four printed triplets compare first and last separator searches and the direction-specific result on a miss."
+model = "formal/lean/MoltPython/Spec/StringPartition.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+reference_operation = "str.partition_custody"
+next = "Run compiled guests. This named projection covers values only, not aliases, allocation, Unicode encoding correspondence, or other fixture sections."

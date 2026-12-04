@@ -1,5 +1,6 @@
 """Bind named, projected observations from real differential fixtures to Lean."""
 import ast
+from functools import cache
 import json
 from pathlib import Path
 import subprocess
@@ -16,6 +17,7 @@ INDEX = HERE.parents[1] / "python_spec_observations.toml"
 SPECS = HERE.parents[1] / "lean/MoltPython/Spec"
 BOOL = "expression.bool_flow"
 TRANSLATE = "str.translate_custody"
+PARTITION = "str.partition_custody"
 
 
 def fixture_output(index, path, operation, observation_id):
@@ -30,11 +32,17 @@ def fixture_output(index, path, operation, observation_id):
     captured = CapturedWitness.read(ROOT / path)
     if captured.digest != entries[0]["sha256"]:
         raise RuntimeError(f"fixture bytes changed, requalify the projection: {path}")
+    return captured, execute_fixture(captured)
+
+
+@cache
+def execute_fixture(captured):
+    # Multiple independently named projections can use one exact source run.
     run = subprocess.run([sys.executable, "-I", "-"], input=captured.source,
                          capture_output=True, timeout=20, check=True)
     if run.stderr:
-        raise RuntimeError(f"unexpected CPython fixture stderr: {path}")
-    return captured, run.stdout.decode().splitlines()
+        raise RuntimeError(f"unexpected CPython fixture stderr: {captured.path}")
+    return tuple(run.stdout.decode().splitlines())
 
 
 def unique_suffix(lines, prefix):
@@ -102,7 +110,7 @@ def translation_projection(index):
     fixture, lines = fixture_output(index, "tests/differential/basic/parity_strings.py", TRANSLATE, key)
     # This section contains the result of the translate call, not the maketrans table.
     starts = [i for i, line in enumerate(lines) if line == "=== Maketrans / translate ==="]
-    if len(starts) != 1 or lines[starts[0] + 2:starts[0] + 3] != ["=== Multiplication edge cases ==="]:
+    if len(starts) != 1 or lines[starts[0] + 2:starts[0] + 3] != ("=== Multiplication edge cases ===",):
         raise RuntimeError("unexpected translate fixture output shape")
     result = lines[starts[0] + 1]
     inputs = [dict(text=list(map(ord, "hello world")), scripts=[
@@ -114,12 +122,34 @@ def translation_projection(index):
     ], lambda row, _: row["result"]
 
 
+def partition_projection(index):
+    key = "str.partition-selected-value-projection"
+    fixture, lines = fixture_output(index, "tests/differential/basic/parity_strings.py", PARTITION, key)
+    markers = [i for i, line in enumerate(lines) if line == "=== Partition ==="]
+    if len(markers) != 1 or lines[markers[0] + 5:markers[0] + 6] != ("=== Maketrans / translate ===",):
+        raise RuntimeError("unexpected partition fixture output shape")
+    names, inputs, expected = [], [], []
+    for index, (source, op) in enumerate(
+        (source, op) for source in ("hello-world-foo", "hello") for op in ("partition", "rpartition")
+    ):
+        names.append(("found" if index < 2 else "missing") + "-" + op)
+        inputs.append(dict(source=list(map(ord, source)), separator_kind="str", separator=[ord("-")],
+                           op=op, receiver_subclass=False, separator_subclass=False))
+        value = ast.literal_eval(lines[markers[0] + 1 + index])
+        if type(value) is not tuple or len(value) != 3 or any(type(piece) is not str for piece in value):
+            raise RuntimeError("expected a printed partition triplet")
+        expected.append({"values": [list(map(ord, part)) for part in value]})
+    return fixture, PARTITION, key, "StringPartition.lean", names, inputs, expected, lambda row, _: {
+        "values": row["values"]
+    }
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
     index = CapturedWitness.read(INDEX)
-    groups = [boolean_projection(index), *translation_projection(index)]
+    groups = [boolean_projection(index), *translation_projection(index), partition_projection(index)]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:
@@ -146,7 +176,8 @@ def main():
         except RuntimeError:
             continue
         raise AssertionError("accepted invalid observation cardinality")
-    print(f"9 projected differential observations matched CPython {sys.version.split()[0]}")
+    count = sum(len(group[4]) for group in groups)
+    print(f"{count} projected differential observations matched CPython {sys.version.split()[0]}")
 
 
 if __name__ == "__main__":

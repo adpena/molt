@@ -2726,3 +2726,15 @@ splits recombine and that its result slots retain the designated operand.
 It is not a proof of the Rust byte-search refinement or allocation custody.
 The model does not compare incidental aliases involving slices or singleton
 strings, or validate the descriptor's wrong-receiver and keyword behavior.
+
+The partition search also proves a directional nearest-match contract.
+A returned offset contains the separator and excludes every earlier offset
+in that direction; a miss excludes every offset for a nonempty separator.
+Any independently established nearest offset therefore agrees with the
+model. A reverse offset is measured against reversed code points. This can
+validate a separate search implementation once its byte offsets have been
+related to the model's code point offsets. The proof itself does not establish
+that byte-level relation. A separate bounded surrogate-preserving byte search
+check compares CPython string values on 44,800 directional input pairs per
+pinned release; it does not execute Molt. Four named existing partition fixture results also
+bind to the model; that projection checks values, not operand identity.
