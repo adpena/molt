@@ -1155,7 +1155,7 @@ fn len_impl(val: u64, builtin_only: bool) -> u64 {
                         || type_id == TYPE_ID_LIST_INT
                         || type_id == TYPE_ID_LIST_BOOL
                     {
-                        return MoltObject::from_int(list_len(ptr) as i64).bits();
+                        return int_bits_from_i64(_py, list_len(ptr) as i64);
                     }
                     if type_id == TYPE_ID_TUPLE {
                         return MoltObject::from_int(tuple_len(ptr) as i64).bits();
@@ -1249,7 +1249,7 @@ pub(crate) fn molt_len_list_attached_body(_py: &crate::PyToken<'_>, bits: u64) -
                 if matches!(tid, TYPE_ID_LIST | TYPE_ID_LIST_INT | TYPE_ID_LIST_BOOL)
                     && crate::object::iterable::builtin_receiver(_py, ptr)
                 {
-                    return MoltObject::from_int(list_len(ptr) as i64).bits();
+                    return int_bits_from_i64(_py, list_len(ptr) as i64);
                 }
             }
         }

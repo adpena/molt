@@ -193,6 +193,23 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         if abi.function == RuntimeFn::ListAppend && self.list_append(b, op, abi.result) {
             return;
         }
+        if abi.function == RuntimeFn::LenList {
+            let admission = b.constant(0);
+            let args = [
+                RuntimeArg::Operand(op.operands[0]),
+                RuntimeArg::Word(b.word_value(admission)),
+            ];
+            self.runtime_call(
+                b,
+                op,
+                CallTarget::Site(SiteBody::ListLength),
+                &args,
+                ResultCustody::Boxed(abi.result),
+                "list_length",
+                symbol,
+            );
+            return;
+        }
         if abi.function == RuntimeFn::ClosureCell {
             self.item_get(
                 b,

@@ -60,8 +60,8 @@
 //!    the protocol.
 
 use crate::boxed_word::{
-    BoxTag, generate_box_inline_int, generate_has_tag, generate_lacks_tag,
-    generate_unbox_inline_int,
+    BoxTag, generate_box_inline_int, generate_has_tag, generate_inline_int_fits,
+    generate_lacks_tag, generate_unbox_inline_int,
 };
 use crate::frame_record::FrameBuilder;
 use crate::word::WordComparison;
@@ -186,6 +186,56 @@ fn list_storage<B: FrameBuilder>(b: &mut B, pointer: B::Word) -> (B::Word, B::Wo
     (len, data)
 }
 
+fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
+    let pointer = b.and(sequence, POINTER_MASK);
+    let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
+    require_clear(b, header, HEADER_ADMISSION_MASK);
+    let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
+    require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+    (pointer, header)
+}
+
+/// Read and box the current length of an exact list without exposing its
+/// storage across calls. The miss retains Python's receiver protocol and
+/// represents lengths outside the inline integer range.
+pub fn generate_list_length<B: FrameBuilder>(
+    b: &mut B,
+    list: B::Word,
+    locking: ListLocking,
+    cold: impl FnOnce(&mut B) -> B::Word,
+) -> B::Word {
+    if locking == ListLocking::FreeThreaded {
+        return cold(b);
+    }
+    let result = b.local();
+    b.attempt(
+        |b| {
+            let is_ptr = generate_has_tag(b, list, BoxTag::Ptr);
+            b.require(is_ptr);
+            let (pointer, _) = exact_sequence_header(b, list);
+            let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
+            let not_boxed =
+                compare_immediate(b, WordComparison::NotEqual, kind, u64::from(TYPE_ID_LIST));
+            b.if_then(not_boxed, |b| {
+                let is_compact =
+                    compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST_INT));
+                b.require(is_compact);
+            });
+            let storage = b.load_word(pointer, 0);
+            let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
+            let inline = generate_inline_int_fits(b, len);
+            b.require(inline);
+            let len = generate_box_inline_int(b, len);
+            b.set(result, len);
+        },
+        |b| {
+            let len = cold(b);
+            b.set(result, len);
+        },
+    );
+    b.get(result)
+}
+
 /// Every test of the fast path, inside an `attempt`; a failed test has
 /// branched to its cold path.
 fn generate_element<B: FrameBuilder>(
@@ -199,11 +249,7 @@ fn generate_element<B: FrameBuilder>(
     let is_int = generate_has_tag(b, index, BoxTag::Int);
     b.require(is_int);
     let raw = generate_unbox_inline_int(b, index);
-    let pointer = b.and(sequence, POINTER_MASK);
-    let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
-    require_clear(b, header, HEADER_ADMISSION_MASK);
-    let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
-    require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+    let (pointer, _) = exact_sequence_header(b, sequence);
     let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
     let kind_is = |b: &mut B, type_id: u32| {
         compare_immediate(b, WordComparison::Equal, kind, u64::from(type_id))
@@ -428,11 +474,7 @@ pub fn generate_list_append<B: FrameBuilder>(
         |b| {
             let is_ptr = generate_has_tag(b, list, BoxTag::Ptr);
             b.require(is_ptr);
-            let pointer = b.and(list, POINTER_MASK);
-            let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
-            require_clear(b, header, HEADER_ADMISSION_MASK);
-            let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
-            require_clear(b, class_word, HEADER_CLASS_WORD_BITS_MASK);
+            let (pointer, header) = exact_sequence_header(b, list);
             let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
             let is_list =
                 compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST));

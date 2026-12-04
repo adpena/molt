@@ -154,6 +154,46 @@ fn a_compact_int_list_boxes_its_inline_ints_without_a_retain() {
     assert_eq!(m.set(int(0), boolean(false)), COLD);
 }
 
+#[test]
+fn list_length_reads_current_word_storage_and_preserves_the_runtime_boundary() {
+    for kind in [TYPE_ID_LIST, TYPE_ID_LIST_INT] {
+        let mut m = Machine::list(kind, &[]);
+        for len in [0, 3, (1 << 46) - 1] {
+            m.write_word(STORAGE, LIST_STORAGE_LEN_OFFSET, len);
+            m.bytes.remove(&(STORAGE + LIST_STORAGE_DATA_OFFSET as u64));
+            let result = generate_list_length(&mut m, boxed(LIST), ListLocking::Gil, |_| COLD);
+            assert_eq!(result, int(len as i64));
+            assert!(m.events.is_empty());
+        }
+        m.write_word(STORAGE, LIST_STORAGE_LEN_OFFSET, 1 << 46);
+        assert_eq!(
+            generate_list_length(&mut m, boxed(LIST), ListLocking::Gil, |_| COLD),
+            COLD,
+        );
+    }
+
+    let mut occupied = Machine::list(TYPE_ID_LIST, &OBJECTS);
+    occupied.write_u32(LIST, HEADER_FLAGS_OFFSET, HEADER_FLAG_HAS_ABI_VIEW);
+    let mut subclass = Machine::list(TYPE_ID_LIST, &OBJECTS);
+    subclass.write_word(LIST, HEADER_AUX_OFFSET, 0x7ffc_0000_00e0_0000 & !7);
+    for mut m in [occupied, subclass, Machine::list(TYPE_ID_LIST_BOOL, &[1])] {
+        m.bytes.remove(&LIST);
+        assert_eq!(
+            generate_list_length(&mut m, boxed(LIST), ListLocking::Gil, |_| COLD),
+            COLD,
+        );
+    }
+    let mut empty = Machine::default();
+    assert_eq!(
+        generate_list_length(&mut empty, boxed(LIST), ListLocking::FreeThreaded, |_| COLD),
+        COLD,
+    );
+    assert_eq!(
+        generate_list_length(&mut empty, int(4), ListLocking::Gil, |_| COLD),
+        COLD,
+    );
+}
+
 /// Each named change sends the read to the runtime, which owns subclass
 /// protocols, C views, other containers and every non-int index.
 #[test]

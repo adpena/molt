@@ -6,7 +6,7 @@ use super::*;
 use molt_codegen_abi::iter_step::generate_iter_step;
 use molt_codegen_abi::list_item::{
     ItemContainers, ListLocking, generate_list_append, generate_list_item_get,
-    generate_list_item_set,
+    generate_list_item_set, generate_list_length,
 };
 use molt_codegen_abi::tee_step::generate_tee_next;
 
@@ -21,6 +21,18 @@ fn list_item_builder<'a, 'b>(
 
         tasks: None,
     }
+}
+
+pub(crate) fn emit_list_length(
+    builder: &mut FunctionBuilder<'_>,
+    sites: NativeFrameSites,
+    list: Value,
+    cold: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+) -> Value {
+    let mut b = list_item_builder(builder, sites);
+    generate_list_length(&mut b, list, ListLocking::BUILD, |b| {
+        cold(&mut *b.words.builder)
+    })
 }
 
 /// `sequence[index]` as an owned word: the shared read of the `containers`

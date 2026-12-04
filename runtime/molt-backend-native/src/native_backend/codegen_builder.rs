@@ -848,6 +848,13 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     builder.inst_results(call)[0]
                 })
             }
+            (SiteBody::ListLength, &[list, _]) => {
+                let cold = self.runtime_callee(RuntimeFn::LenList);
+                emit_list_length(self.words.builder, sites, list, |builder| {
+                    let call = builder.ins().call(cold, &[list]);
+                    builder.inst_results(call)[0]
+                })
+            }
             (SiteBody::IterStep, &[iterator, out, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::IterNextUnboxed);
                 emit_iter_step(self.words.builder, sites, iterator, out, |builder| {

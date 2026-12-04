@@ -139,6 +139,8 @@ pub(crate) enum SiteBody {
     /// `list.append(value)` (`generate_list_append`); words `[list, value]`;
     /// the miss is `molt_list_append`.
     ListAppend,
+    /// The current length of an exact list. The miss calls `molt_len_list`.
+    ListLength,
     /// One step of an unproven sequence iterator
     /// (`molt_codegen_abi::iter_step::generate_iter_step`), answering the done
     /// word and writing one owned item to `out`; words `[iterator, out]`; the

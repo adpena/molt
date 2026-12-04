@@ -802,16 +802,19 @@ mod tests {
 
     #[test]
     fn a_preserved_len_calls_the_entry_its_container_type_selects() {
+        // A real tagged immediate misses the list layout guard. The model
+        // and executable probes can both exercise the runtime selection.
+        let value = inline(7);
         for (ty, entry) in [
             (TirType::List(Box::new(TirType::DynBox)), RuntimeFn::LenList),
             (TirType::DynBox, RuntimeFn::Len),
         ] {
-            let run = preserved(OpKind::Len, &[OBJECT], 1, ty, None, false);
+            let run = preserved(OpKind::Len, &[value], 1, ty, None, false);
             assert!(run.fact);
             assert_eq!(run.runtime_calls, [entry]);
             assert_eq!(
                 run.results,
-                [Value::Word(literal_word(entry, &key(&[OBJECT])))]
+                [Value::Word(literal_word(entry, &key(&[value])))]
             );
         }
         // Not one container operand: refused before any code.

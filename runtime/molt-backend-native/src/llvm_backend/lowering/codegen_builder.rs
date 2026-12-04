@@ -978,6 +978,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             }
             SiteBody::ListItemSet => self.backend.list_item_set_helper(),
             SiteBody::ListAppend => self.backend.list_append_helper(),
+            SiteBody::ListLength => self.backend.list_length_helper(),
             SiteBody::IterStep => self.backend.iter_step_helper(),
             SiteBody::TeeNext => self.backend.tee_next_helper(),
             SiteBody::ObjectAlloc { root, plan } => self.backend.object_alloc_helper(root, plan),
