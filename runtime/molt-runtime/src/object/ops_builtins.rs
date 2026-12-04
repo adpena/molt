@@ -1163,7 +1163,7 @@ mod direct_call_tests {
     use super::*;
     use crate::call::bind::admits_runtime_candidate;
     use crate::object::layout::{
-        CodeExecutionKind, code_publish_execution_kind, function_set_closure_bits,
+        CodeExecutionKind, code_publish_policy, function_set_closure_bits,
     };
 
     static ADOPTING_ENTRY_REFS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1379,7 +1379,7 @@ mod direct_call_tests {
                     );
                     assert!(!code.is_null());
                     let code_bits = MoltObject::from_ptr(code).bits();
-                    assert_eq!(code_publish_execution_kind(code, kind), Ok(()));
+                    assert_eq!(code_publish_policy(code, kind, 0), Ok(()));
                     assert!(function_set_code_bits(py, function, code_bits));
                     assert_eq!(
                         molt_function_direct_call_eligible_attached_body(py, bits, 1, 0),
@@ -1496,7 +1496,7 @@ mod direct_call_tests {
                 assert!(!code.is_null());
                 let code_bits = MoltObject::from_ptr(code).bits();
                 assert_eq!(
-                    code_publish_execution_kind(code, CodeExecutionKind::Direct),
+                    code_publish_policy(code, CodeExecutionKind::Direct, 0),
                     Ok(())
                 );
                 assert!(function_set_code_bits(py, function, code_bits));

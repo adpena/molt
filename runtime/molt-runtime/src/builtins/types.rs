@@ -1106,11 +1106,10 @@ mod tests {
                     code_callable_identity, code_callable_trampoline_ptr, code_execution_kind,
                     code_filename_bits, code_firstlineno, code_flags, code_frame_slot_id,
                     code_kwonly_names_bits, code_kwonlyargcount, code_linetable_bits,
-                    code_name_bits, code_names_bits, code_posonlyargcount,
-                    code_publish_execution_kind, code_set_frame_slot_id, code_set_signature_bits,
-                    code_signature_posonly_bits, code_vararg_bits, code_varkw_bits,
-                    code_varnames_bits, function_code_bits, function_set_code_bits,
-                    function_set_trampoline_ptr,
+                    code_name_bits, code_names_bits, code_posonlyargcount, code_publish_policy,
+                    code_set_frame_slot_id, code_set_signature_bits, code_signature_posonly_bits,
+                    code_vararg_bits, code_varkw_bits, code_varnames_bits, function_code_bits,
+                    function_set_code_bits, function_set_trampoline_ptr,
                 };
 
                 let filename = alloc_string(_py, b"coroutine_clone.py");
@@ -1172,7 +1171,7 @@ mod tests {
                 assert!(function_set_code_bits(_py, first, original_bits));
                 code_set_frame_slot_id(original, 23);
                 assert_eq!(
-                    code_publish_execution_kind(original, CodeExecutionKind::Generator),
+                    code_publish_policy(original, CodeExecutionKind::Generator, 0),
                     Ok(())
                 );
 
@@ -1295,7 +1294,7 @@ mod tests {
         crate::with_gil_entry_nopanic!(_py, {
             unsafe {
                 use crate::object::layout::{
-                    CodeExecutionKind, code_publish_execution_kind, function_set_code_bits,
+                    CodeExecutionKind, code_publish_policy, function_set_code_bits,
                 };
 
                 let name = alloc_string(_py, b"native_coroutine");
@@ -1321,7 +1320,7 @@ mod tests {
                 let function_bits = MoltObject::from_ptr(function).bits();
                 assert!(function_set_code_bits(_py, function, code_bits));
                 assert_eq!(
-                    code_publish_execution_kind(code, CodeExecutionKind::Coroutine),
+                    code_publish_policy(code, CodeExecutionKind::Coroutine, 0),
                     Ok(())
                 );
 

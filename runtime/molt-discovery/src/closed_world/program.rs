@@ -12,7 +12,7 @@ use crate::closed_world::scan::{Declaration, ModuleContext, ScanUnit, UnitScan, 
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeTree};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
-use crate::module_names::{InitializerShape, initializer_shape};
+use crate::module_names::{InitializerShape, ModuleFunction, initializer_shape};
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 use crate::{ParseRefusal, TargetMinor, canonical, lower, parse_module, symtable};
 
@@ -71,6 +71,8 @@ pub struct ProgramSyntax {
     initializer_shape: OnceLock<InitializerShape>,
 }
 
+type SupportSlice = (Tree, Option<Vec<ModuleFunction>>);
+
 impl ProgramSyntax {
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
         let parsed = parse_module(text, target)?;
@@ -96,10 +98,7 @@ impl ProgramSyntax {
     /// The canonical support slice and declarations issued by its retained
     /// definitions. The already settled scopes own each definition's kind;
     /// only the symbol-issuer competition changes after selection.
-    pub fn into_support_slice(
-        mut self,
-        roots: &[Box<str>],
-    ) -> Result<(Tree, Option<Vec<crate::module_names::ModuleFunction>>), Vec<Box<str>>> {
+    pub fn into_support_slice(mut self, roots: &[Box<str>]) -> Result<SupportSlice, Vec<Box<str>>> {
         canonical::canonicalize(&mut self.tree);
         crate::support_slice::prune_support_slice(&mut self.tree, roots)?;
         let Node::Module { body } = self.tree.node(Tree::ROOT) else {

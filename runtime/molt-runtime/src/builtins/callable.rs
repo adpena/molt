@@ -182,7 +182,7 @@ mod execution_kind_tests {
         molt_inspect_isgeneratorfunction_attached_body,
         molt_inspect_isnativeawaitable_attached_body,
     };
-    use crate::object::layout::{code_publish_execution_kind, function_set_code_bits};
+    use crate::object::layout::{code_publish_policy, function_set_code_bits};
 
     #[test]
     fn private_markers_cannot_override_shared_code_kind_or_inspection() {
@@ -214,7 +214,7 @@ mod execution_kind_tests {
                 assert!(!code.is_null());
                 let code_bits = MoltObject::from_ptr(code).bits();
                 unsafe {
-                    assert_eq!(code_publish_execution_kind(code, kind), Ok(()));
+                    assert_eq!(code_publish_policy(code, kind, 0), Ok(()));
                 }
                 for marker_value in [true, false] {
                     let function = crate::object::builders::alloc_test_function_obj(py, 1, 0);

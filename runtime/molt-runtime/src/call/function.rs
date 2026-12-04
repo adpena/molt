@@ -2030,18 +2030,20 @@ mod tests {
                 assert!(crate::function_set_code_bits(_py, first_func, code_bits));
                 assert!(crate::function_set_code_bits(_py, second_func, code_bits));
                 assert_eq!(
-                    crate::object::layout::code_publish_execution_kind(
+                    crate::object::layout::code_publish_policy(
                         code_ptr,
                         crate::object::layout::CodeExecutionKind::Generator,
+                        0,
                     ),
                     Ok(())
                 );
                 assert_eq!(
-                    crate::object::layout::code_publish_execution_kind(
+                    crate::object::layout::code_publish_policy(
                         code_ptr,
                         crate::object::layout::CodeExecutionKind::Coroutine,
+                        0,
                     ),
-                    Err(crate::object::layout::CodeExecutionKind::Generator)
+                    Err(crate::object::layout::CodeExecutionKind::Generator as u64)
                 );
 
                 let marker = b"__molt_is_generator__";

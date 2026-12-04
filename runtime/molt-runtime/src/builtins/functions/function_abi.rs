@@ -2947,9 +2947,10 @@ mod function_type_execution_kind_tests {
                 function_set_trampoline_ptr(_py, source, 73);
                 assert!(function_set_code_bits(_py, source, code_bits));
                 assert_eq!(
-                    crate::object::layout::code_publish_execution_kind(
+                    crate::object::layout::code_publish_policy(
                         code_ptr,
                         crate::object::layout::CodeExecutionKind::Generator,
+                        0,
                     ),
                     Ok(())
                 );

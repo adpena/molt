@@ -1903,29 +1903,6 @@ pub(crate) unsafe fn code_execution_kind(ptr: *mut u8) -> CodeExecutionKind {
     unsafe { code_published_execution_kind(ptr).unwrap_or(CodeExecutionKind::Direct) }
 }
 
-/// Publish the compiled execution kind once. Replaying the same publication is
-/// harmless; attempting to change an already-published kind is rejected.
-pub(crate) unsafe fn code_publish_execution_kind(
-    ptr: *mut u8,
-    kind: CodeExecutionKind,
-) -> Result<(), CodeExecutionKind> {
-    unsafe {
-        let slot = ptr.add(18 * std::mem::size_of::<u64>()) as *mut u64;
-        let raw = *slot;
-        if raw == CODE_EXECUTION_KIND_UNPUBLISHED {
-            *slot = kind as u64;
-            Ok(())
-        } else {
-            let published = published_code_policy(raw).0;
-            if published == kind {
-                Ok(())
-            } else {
-                Err(published)
-            }
-        }
-    }
-}
-
 pub(crate) unsafe fn code_protocol_flags(ptr: *mut u8) -> u64 {
     unsafe {
         let raw = *(ptr.add(18 * std::mem::size_of::<u64>()) as *const u64);
@@ -1937,8 +1914,8 @@ pub(crate) unsafe fn code_protocol_flags(ptr: *mut u8) -> u64 {
     }
 }
 
-/// Publish the complete immutable execution policy of a newly cloned code
-/// object. Unlike execution-kind replay, protocol flags must match exactly.
+/// Publish the complete immutable execution policy of a code object. Replaying
+/// the same kind and protocol flags is allowed.
 pub(crate) unsafe fn code_publish_policy(
     ptr: *mut u8,
     kind: CodeExecutionKind,
