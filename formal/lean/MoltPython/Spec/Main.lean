@@ -48,6 +48,7 @@ import MoltPython.Spec.ClassBases
 import MoltPython.Spec.ClassCell
 import MoltPython.Spec.NumericDispatch
 import MoltPython.Spec.ClassAnnotations
+import MoltPython.Spec.DeepcopyEntry
 import MoltPython.Spec.BisectProtocol
 import MoltPython.Spec.MappingMatch
 import MoltPython.Spec.SequenceMatch
@@ -209,6 +210,7 @@ private def response (args : Json) : Except String Json := do
     | "expression.bytes_percent_payload" => args.getObjValAs? (List (List String)) "inputs" >>= BytesPercent.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
     | "stdlib.weakref_observation" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.outputs
+    | "stdlib.deepcopy_entry" => args.getObjValAs? (List Json) "inputs" >>= DeepcopyEntry.outputs
     | "stdlib.bisect_protocol" => args.getObjValAs? (List Json) "inputs" >>= bisectProtocolOutputs
     | "pattern.mapping_keys" => args.getObjValAs? (List Json) "inputs" >>= mappingMatchOutputs
     | "pattern.collection_marker" => args.getObjValAs? (List Json) "inputs" >>= collectionMarkerOutputs

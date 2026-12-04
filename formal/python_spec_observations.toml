@@ -1582,3 +1582,15 @@ description = "Ternary exact integer pow rejects zero modulus even for negative 
 model = "formal/lean/MoltPython/Spec/ModularPower.lean"
 checker = "formal/tests/check_python_modular_power.py"
 next = "Verify only the five named fixture outputs on native and Wasm. Exponents beyond machine width and signed wide modulus need separate product evidence."
+
+[[fixtures]]
+path = "tests/differential/stdlib/copy_deepcopy_entry.py"
+sha256 = "db390312b5c35d47640516b2e7a7c1f458d4a08bbb881c08d0ed3e76e99f6774"
+
+[[fixtures.observations]]
+id = "stdlib.deepcopy-versioned-entry"
+description = "Distinguish exact builtins, custom classes, metaclass hash effects, supplied memo operations and memo errors across Python versions."
+model = "formal/lean/MoltPython/Spec/DeepcopyEntry.lean"
+checker = "formal/tests/check_python_deepcopy_entry.py"
+reference_operation = "stdlib.deepcopy_entry"
+next = "Verify the actual guest on both native backends and Wasm. Recursive exact-dict memo custody, reducers, and object resurrection have separate obligations."

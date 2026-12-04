@@ -2499,3 +2499,22 @@ failure, subclass slot dispatch and concurrent mutation. The oracle calls
 The existing ordinary replacement and partial-extension cases in
 `container_methods.py` do not check this entire callback protocol. No Molt
 product parity is implied.
+
+### Deepcopy memo entry
+
+`stdlib.deepcopy_entry` checks a bounded supplied-memo family using an exact
+builtin type, a class with a custom metaclass, and an instance of an integer
+subclass that observes its class hash. In the pinned 3.12 and 3.13 references,
+the memo is read before dispatch. In 3.14 and 3.15 exact atomic types bypass
+it; the membership test for other types can invoke user code before memo
+lookup. A non-atomic memo hit uses `get` through 3.14 and containment followed
+by indexing in 3.15. A legacy sentinel hit is a miss only in versions with
+that parameter. The checker compares callback order and original error
+identity. It does not prove arbitrary recursive copies, reduction, memo
+mutation, or native/Wasm execution.
+
+References: CPython
+[`copy.py` (3.12.16)](https://github.com/python/cpython/blob/v3.12.16/Lib/copy.py),
+[3.13.18](https://github.com/python/cpython/blob/v3.13.18/Lib/copy.py),
+[3.14.10](https://github.com/python/cpython/blob/v3.14.10/Lib/copy.py), and
+[3.15.2](https://github.com/python/cpython/blob/v3.15.2/Lib/copy.py).
