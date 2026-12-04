@@ -34,7 +34,6 @@ from typing import TYPE_CHECKING
 
 import msgspec
 
-from molt.backend_daemon_custody import BackendDaemonIdentity
 from molt.cli.owner_scans import ResidentOwnerScans
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
@@ -82,6 +81,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
     from typing import BinaryIO
 
+    from molt.backend_daemon_custody import BackendDaemonIdentity
     from molt.backend_executable_names import CodegenBackend
     from molt.cli.rust_cpu_policy import RustCpuPolicy
     from molt.compiler_analysis.python_source_keys import (

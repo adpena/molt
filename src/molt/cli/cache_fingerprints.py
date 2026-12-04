@@ -270,6 +270,9 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "browser_asset_closure.py": _BUILD,
         "capability_policy.py": _BUILD,
         "cli/backend_compile.py": _BUILD,
+        # Supplies the admitted compiler's resident transport. Syntax facts
+        # key the exact compiler and own the response codec.
+        "cli/backend_execution.py": _BUILD,
         "cli/build_inputs.py": _BUILD,
         "cli/build_output_layout.py": _BUILD,
         "cli/build_request.py": _BUILD,
@@ -306,6 +309,7 @@ _IMPORT_SCAN_PRODUCER_SOURCES = (
     "__init__.py",
     "_python_release_generated.py",
     "_version.py",
+    "backend_protocol_generated.py",
     "compiler_analysis/__init__.py",
     "compiler_analysis/builtin_binding_guards_generated.py",
     "compiler_analysis/literal_identity.py",
@@ -344,7 +348,6 @@ _IMPORT_SCAN_RECORD_SOURCES = (
     "cli/module_source.py",
     "cli/owner_scans.py",
     "cli/syntax_facts.py",
-    "backend_protocol_generated.py",
 )
 
 
