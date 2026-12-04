@@ -1869,3 +1869,15 @@ description = "After successful nested fixed unpack the child subject finalizes 
 model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
 checker = "formal/tests/check_python_sequence_match.py"
 next = "Carry the consumed child subject through shared lowering without breaking mismatch, nested callback or exception cleanup; run native and Wasm witnesses."
+
+[[fixtures]]
+path = "tests/differential/basic/match_collection_marker_declaration.py"
+sha256 = "be17118a04446f5061cba8f921ed6c32c7caa27e60365075643121ef515bc024"
+
+[[fixtures.observations]]
+id = "pattern.collection-marker-class-namespace"
+reference_operation = "pattern.collection_marker"
+description = "ABC initialization consumes the exact namespace attribute; a single explicit marker can coexist with an opposite inherited marker even though an explicit pair is rejected."
+model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
+checker = "formal/tests/check_python_collection_marker.py"
+next = "Verify Molt class initialization and both pattern admissions against this witness, preserving native flag projection and registration mask replacement."

@@ -131,8 +131,42 @@ private def probeMarkers (r : Lean.Json) : Except String Lean.Json := do
   let fresh : CollectionNode := ⟨(final.getLast?.map (·.marker)).getD .neither, []⟩
   return Lean.toJson (trace ++ [readNodes (final ++ [fresh])])
 
+/-! A class namespace declaration ORs one explicit bit into the inherited
+state. The registration path above replaces the mask instead. Even though a
+declaration with both bits is rejected, inherited and explicit bits may differ. -/
+private def declarationBits (inherited explicit : Marker) : Bool × Bool :=
+  (inherited == .sequence || explicit == .sequence,
+    inherited == .mapping || explicit == .mapping)
+
+private theorem opposite_declaration_can_coexist :
+    declarationBits .sequence .mapping = (true, true) := rfl
+
+private def probeCollectionDeclaration (r : Lean.Json) : Except String Lean.Json := do
+  let inherited ← match (← r.getObjValAs? String "inherited") with
+    | "none" => pure Marker.neither
+    | "seq" => pure Marker.sequence
+    | "map" => pure Marker.mapping
+    | _ => throw "invalid inherited marker"
+  let declaration ← r.getObjValAs? String "declaration"
+  if declaration == "both" then
+    return Lean.toJson ["error", "TypeError",
+      "__abc_tpflags__ cannot be both Py_TPFLAGS_SEQUENCE and Py_TPFLAGS_MAPPING"]
+  if declaration == "overflow" then
+    return Lean.toJson ["error", "OverflowError", "Python int too large to convert to C long"]
+  let explicit ← match declaration with
+    | "seq" => pure Marker.sequence
+    | "map" => pure Marker.mapping
+    | "absent" | "zero" | "int-subclass" | "bool" | "text" => pure Marker.neither
+    | _ => throw "invalid collection declaration"
+  let (sequence, mapping) := declarationBits inherited explicit
+  return .arr #[Lean.toJson "ok", Lean.toJson sequence, Lean.toJson mapping, Lean.toJson false]
+
 def collectionMarkerOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
-  inputs.mapM probeMarkers
+  inputs.mapM fun row => do
+    match row.getObjVal? "form" with
+    | .error _ => probeMarkers row
+    | .ok (.str "declaration") => probeCollectionDeclaration row
+    | .ok _ => throw "invalid collection marker form"
 
 /-! Rest capture executes after subpattern success. Its copy and deletion
 are separate from the earlier get operation and can observe its mutations. -/

@@ -1392,6 +1392,14 @@ multiple inheritance or concurrent mutation.
 See [CPython ABC registration](https://github.com/python/cpython/blob/v3.15.2/Modules/_abc.c#L552-L608)
 and [recursive flag publication](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L6532-L6572).
 
+The [class namespace declaration witness](../tests/differential/basic/match_collection_marker_declaration.py)
+is part of the same operation. ABC initialization pops the exact namespace
+entry, ignores non-exact integers, rejects an explicit declaration with both
+bits, and propagates conversion overflow. An opposite single declared bit can
+coexist with an already inherited bit, making both empty patterns match.
+Virtual registration, which replaces the mask, is distinct. These bounded
+observations do not establish Molt runtime or generated pattern behavior.
+
 Molt's [current ABC registration](https://github.com/adpena/molt/blob/4af9132eb904544b641d4ecc52d4375293a3b5ae/runtime/molt-runtime/src/builtins/abc.rs#L1072-L1105)
 records the virtual relationship but does not publish these pattern flags.
 Its current frontend also uses separate builtin type checks for mapping
