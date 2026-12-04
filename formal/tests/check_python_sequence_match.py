@@ -29,6 +29,11 @@ def main():
     comparison_witness = comparison_snapshot.namespace()
     comparison_rows = list(comparison_witness["cases"]())
     comparison_expected = json.loads(json.dumps([comparison_witness["observe"](row) for row in comparison_rows]))
+    nested = fixture.with_name("match_nested_fixed_subject_custody.py")
+    nested_snapshot = CapturedWitness.read(nested)
+    nested_witness = nested_snapshot.namespace()
+    nested_rows = list(nested_witness["cases"]())
+    nested_expected = json.loads(json.dumps([nested_witness["observe"](row) for row in nested_rows]))
     with tempfile.TemporaryDirectory(prefix="molt-sequence-match-") as d:
         request = Path(d) / "request.json"
 
@@ -44,6 +49,8 @@ def main():
         compare_rows(checker, op, custody_rows, custody_expected, custody_reply)
         comparison_reply = read_reply(checker, op, run(comparison_rows), len(comparison_rows))
         compare_rows(checker, op, comparison_rows, comparison_expected, comparison_reply)
+        nested_reply = read_reply(checker, op, run(nested_rows), len(nested_rows))
+        compare_rows(checker, op, nested_rows, nested_expected, nested_reply)
         live = next(row for row in rows if row["pattern"] == "two-live-suffixes")
         invalid_rows = [
             dict(rows[0], pattern="invalid"), dict(rows[0], length=0),
@@ -51,6 +58,7 @@ def main():
             dict(live, second=-1), dict(live, fault="unknown"),
             dict(custody_rows[0], position=2), dict(custody_rows[0], behavior="unknown"),
             dict(comparison_rows[0], position=2), dict(comparison_rows[0], behavior="unknown"),
+            dict(nested_rows[0], behavior="unknown"), {"pattern": "nested-fixed-subject-custody"},
         ]
         for invalid in invalid_rows:
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
@@ -69,8 +77,13 @@ def main():
         script, comparison, script.with_name("conformance_evidence.py"),
         spec_sources / "Main.lean", spec_sources / "SequenceMatch.lean",
     ], executed_fixture=comparison, executed_fixture_sha256=comparison_snapshot.digest)
+    record_reference_pass(checker, op, nested_rows, nested_expected, nested_reply, [
+        script, nested, script.with_name("conformance_evidence.py"),
+        spec_sources / "Main.lean", spec_sources / "SequenceMatch.lean",
+    ], executed_fixture=nested, executed_fixture_sha256=nested_snapshot.digest)
     print(f"{len(rows)} extraction, {len(custody_rows)} fixed output, and "
-          f"{len(comparison_rows)} fixed comparison custody sequence pattern traces matched CPython {sys.version.split()[0]}; "
+          f"{len(comparison_rows)} fixed comparison, and {len(nested_rows)} nested subject custody "
+          f"sequence pattern traces matched CPython {sys.version.split()[0]}; "
           f"{len(invalid_rows)} invalid requests rejected")
 
 

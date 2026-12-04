@@ -1857,3 +1857,15 @@ description = "After successful fixed unpack, the fixture's throwing Python comp
 model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
 checker = "formal/tests/check_python_sequence_match.py"
 next = "Verify compiled normal, reject and exceptional ownership edges with separate Python and native comparator cases; do not infer VM ownership from Python traceback retention."
+
+[[fixtures]]
+path = "tests/differential/basic/match_nested_fixed_subject_custody.py"
+sha256 = "e48e8f4598f5618ab7eb28d2b7e7809fe58927460d4ae263d88c9bb4bb4d6166"
+
+[[fixtures.observations]]
+id = "pattern.nested-child-subject-custody"
+reference_operation = "pattern.sequence_unpack"
+description = "After successful nested fixed unpack the child subject finalizes before its descendants' comparison. Length mismatch drops the child without iterating. A Python comparison traceback can retain the separately owned compared item."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_sequence_match.py"
+next = "Carry the consumed child subject through shared lowering without breaking mismatch, nested callback or exception cleanup; run native and Wasm witnesses."

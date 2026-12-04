@@ -1440,6 +1440,14 @@ is not evidence that the VM releases the compared value last. The bounded oracle
 uses literal comparison at the first or middle position; it does not cover C
 comparisons or nested captures.
 
+The [nested child subject witness](../tests/differential/basic/match_nested_fixed_subject_custody.py)
+uses a separately finalizable child sequence and fresh item values. A child
+length rejection drops the child without calling its iterator. After successful
+child extraction, the child subject finalizes before the inner comparison on
+all three outcomes. Python comparison can still retain the compared item in a
+traceback. This is a distinct ownership transfer, not evidence of general
+nested capture semantics or a verified Molt release path.
+
 `sequence.starred_unpack` checks prefix and remainder custody shared by
 assignment and captured-star patterns. The subject supplies an iterator,
 which is advanced for the fixed prefix before list materialization.

@@ -134,8 +134,41 @@ private def observeFixedComparisonCustody (position : Nat) (behavior : String) :
     fixedCustodyOutput (Lean.toJson accepted)
       (before ++ [dropEvent position] ++ suffix ++ if accepted then [Lean.toJson "body"] else [])
 
+/-! After admitting and unpacking a child sequence, the owned child subject
+is no longer live for its descendants' comparisons. The fixture's Python
+comparison can retain its receiver in a traceback; the child subject is not
+that receiver. Keep the two ownership boundaries separate. -/
+private def nestedChildEntry (lengthMatches : Bool) : List Lean.Json :=
+  ["outer-len", "outer-iter", "inner-len"].map Lean.toJson ++
+    (if lengthMatches then [Lean.toJson "inner-iter"] else []) ++
+    [Lean.toJson "inner-drop"]
+
+private def nestedComparisonEntry : List Lean.Json :=
+  nestedChildEntry true ++ [fixedCompareEvent 10]
+
+private theorem nested_child_drops_before_comparison :
+    nestedComparisonEntry.drop 4 = [Lean.toJson "inner-drop", fixedCompareEvent 10] := rfl
+
+private def observeNestedSubject (behavior : String) : Lean.Json :=
+  let dropEvent := fixedCustodyEvent "drop"
+  if behavior == "length-mismatch" then
+    fixedCustodyOutput (Lean.toJson false) (nestedChildEntry false ++ [dropEvent 20])
+  else if behavior == "error" then
+    fixedCustodyOutput (Lean.toJson ["LookupError", "nested comparison"])
+      (nestedComparisonEntry ++ [dropEvent 11, dropEvent 20, dropEvent 10])
+  else
+    let accepted := behavior == "accept"
+    fixedCustodyOutput (Lean.toJson accepted)
+      (nestedComparisonEntry ++ [dropEvent 10, dropEvent 11, dropEvent 20] ++
+        if accepted then [Lean.toJson "body"] else [])
+
 private def sequenceProbe (row : Lean.Json) : Except String Lean.Json := do
   let mode ← row.getObjValAs? String "pattern"
+  if mode == "nested-fixed-subject-custody" then
+    let behavior ← row.getObjValAs? String "behavior"
+    if !["accept", "reject", "error", "length-mismatch"].contains behavior then
+      throw "outside modeled nested sequence subject custody"
+    return observeNestedSubject behavior
   if mode == "fixed-comparison-custody" then
     let position ← row.getObjValAs? Nat "position"
     let behavior ← row.getObjValAs? String "behavior"
