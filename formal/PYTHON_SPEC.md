@@ -2711,3 +2711,18 @@ calls from seven cases, including the Python 3.14 nested value change, and
 two returned strings from the existing translation programs. They do not
 claim the unobserved leaf-evaluation trace, direct object identity, mapping
 effects, table construction, or equivalence of any complete program.
+
+### String partition choice and operand identity
+
+`str.partition_custody` compares `partition` and `rpartition` over Python
+code points, including lone surrogates and overlapping separators. On a hit,
+the middle slot holds the original separator, including a string subclass.
+On a miss, the direction-appropriate outer slot holds the original receiver
+with its concrete type. Other slots have base string type. The script checks
+these results, concrete types, and non-string or empty separator errors against four
+pinned CPython releases using subclasses whose conversion, equality, and
+length methods would raise if invoked. The model proves that successful
+splits recombine and that its result slots retain the designated operand.
+It is not a proof of the Rust byte-search refinement or allocation custody.
+The model does not compare incidental aliases involving slices or singleton
+strings, or validate the descriptor's wrong-receiver and keyword behavior.
