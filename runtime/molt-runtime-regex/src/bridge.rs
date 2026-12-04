@@ -151,6 +151,12 @@ unsafe extern "C" {
     #[link_name = molt_runtime_core::attached_symbol!("__molt_regex_scanner_handle_clone")]
     fn __molt_regex_scanner_handle_clone(__molt_context: u64, bits: u64)
     -> *const std::ffi::c_void;
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_regex_match_result_new")]
+    fn __molt_regex_match_result_new(__molt_context: u64, pointer: *const std::ffi::c_void) -> u64;
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_regex_match_result_clone")]
+    fn __molt_regex_match_result_clone(__molt_context: u64, bits: u64) -> *const std::ffi::c_void;
+    #[link_name = molt_runtime_core::attached_symbol!("__molt_regex_group_index")]
+    fn __molt_regex_group_index(__molt_context: u64, bits: u64, names: u64, out: *mut i64) -> i32;
 }
 
 pub fn pattern_handle_new(_py: &PyToken, pattern: Arc<crate::PatternHandle>) -> Option<u64> {
@@ -181,6 +187,31 @@ pub fn scanner_handle_arc(_py: &PyToken, bits: u64) -> Option<Arc<Mutex<crate::S
     } else {
         Some(unsafe { Arc::from_raw(pointer.cast()) })
     }
+}
+
+pub(crate) fn match_result_new(py: &PyToken, result: crate::MatchResult) -> Option<u64> {
+    let pointer = Arc::into_raw(Arc::new(result)).cast();
+    let bits = unsafe { __molt_regex_match_result_new(py.attached_context(), pointer) };
+    (bits != MoltObject::none().bits()).then_some(bits)
+}
+
+pub(crate) fn match_result_arc(py: &PyToken, bits: u64) -> Option<Arc<crate::MatchResult>> {
+    let pointer = unsafe { __molt_regex_match_result_clone(py.attached_context(), bits) };
+    if pointer.is_null() {
+        None
+    } else {
+        Some(unsafe { Arc::from_raw(pointer.cast()) })
+    }
+}
+
+pub(crate) fn group_index(py: &PyToken, bits: u64, names: u64) -> Option<i64> {
+    let object = obj_from_bits(bits);
+    if let Some(index) = object.as_int() {
+        return Some(index);
+    }
+    let mut index = 0;
+    let ok = unsafe { __molt_regex_group_index(py.attached_context(), bits, names, &mut index) };
+    (ok != 0).then_some(index)
 }
 
 /// # Safety

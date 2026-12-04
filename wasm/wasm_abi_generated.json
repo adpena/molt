@@ -2840,6 +2840,18 @@
       "context": "Attached",
       "physical_symbol": "__molt_regex_dict_snapshot__molt_context_66fa900595616b00"
     },
+    "__molt_regex_group_index": {
+      "context": "Attached",
+      "physical_symbol": "__molt_regex_group_index__molt_context_66fa900595616b00"
+    },
+    "__molt_regex_match_result_clone": {
+      "context": "Attached",
+      "physical_symbol": "__molt_regex_match_result_clone__molt_context_66fa900595616b00"
+    },
+    "__molt_regex_match_result_new": {
+      "context": "Attached",
+      "physical_symbol": "__molt_regex_match_result_new__molt_context_66fa900595616b00"
+    },
     "__molt_regex_object_type_id": {
       "context": "Boundary",
       "physical_symbol": "__molt_regex_object_type_id"
@@ -13468,6 +13480,14 @@
       "context": "Attached",
       "physical_symbol": "molt_re_group_values__molt_context_66fa900595616b00"
     },
+    "molt_re_match_group": {
+      "context": "Attached",
+      "physical_symbol": "molt_re_match_group__molt_context_66fa900595616b00"
+    },
+    "molt_re_match_span": {
+      "context": "Attached",
+      "physical_symbol": "molt_re_match_span__molt_context_66fa900595616b00"
+    },
     "molt_re_pattern_info": {
       "context": "Attached",
       "physical_symbol": "molt_re_pattern_info__molt_context_66fa900595616b00"
@@ -18416,6 +18436,9 @@
     "__molt_regex_bytes_view": "__molt_regex_bytes_view",
     "__molt_regex_dec_ref_bits__molt_context_66fa900595616b00": "__molt_regex_dec_ref_bits__molt_context_66fa900595616b00",
     "__molt_regex_dict_snapshot__molt_context_66fa900595616b00": "__molt_regex_dict_snapshot__molt_context_66fa900595616b00",
+    "__molt_regex_group_index__molt_context_66fa900595616b00": "__molt_regex_group_index__molt_context_66fa900595616b00",
+    "__molt_regex_match_result_clone__molt_context_66fa900595616b00": "__molt_regex_match_result_clone__molt_context_66fa900595616b00",
+    "__molt_regex_match_result_new__molt_context_66fa900595616b00": "__molt_regex_match_result_new__molt_context_66fa900595616b00",
     "__molt_regex_object_type_id": "__molt_regex_object_type_id",
     "__molt_regex_pattern_handle_clone__molt_context_66fa900595616b00": "__molt_regex_pattern_handle_clone__molt_context_66fa900595616b00",
     "__molt_regex_pattern_handle_new__molt_context_66fa900595616b00": "__molt_regex_pattern_handle_new__molt_context_66fa900595616b00",
@@ -23670,6 +23693,8 @@
     "molt_re_expand_replacement__molt_context_66fa900595616b00": "molt_re_expand_replacement__molt_context_66fa900595616b00",
     "molt_re_finditer_next__molt_context_66fa900595616b00": "molt_re_finditer_next__molt_context_66fa900595616b00",
     "molt_re_group_values__molt_context_66fa900595616b00": "molt_re_group_values__molt_context_66fa900595616b00",
+    "molt_re_match_group__molt_context_66fa900595616b00": "molt_re_match_group__molt_context_66fa900595616b00",
+    "molt_re_match_span__molt_context_66fa900595616b00": "molt_re_match_span__molt_context_66fa900595616b00",
     "molt_re_pattern_info__molt_context_66fa900595616b00": "molt_re_pattern_info__molt_context_66fa900595616b00",
     "molt_re_scanner_new__molt_context_66fa900595616b00": "molt_re_scanner_new__molt_context_66fa900595616b00",
     "molt_re_split__molt_context_66fa900595616b00": "molt_re_split__molt_context_66fa900595616b00",
@@ -25021,6 +25046,8 @@
     "re_expand_replacement": "molt_re_expand_replacement__molt_context_66fa900595616b00",
     "re_finditer_next": "molt_re_finditer_next__molt_context_66fa900595616b00",
     "re_group_values": "molt_re_group_values__molt_context_66fa900595616b00",
+    "re_match_group": "molt_re_match_group__molt_context_66fa900595616b00",
+    "re_match_span": "molt_re_match_span__molt_context_66fa900595616b00",
     "re_pattern_info": "molt_re_pattern_info__molt_context_66fa900595616b00",
     "re_scanner_new": "molt_re_scanner_new__molt_context_66fa900595616b00",
     "re_split": "molt_re_split__molt_context_66fa900595616b00",

@@ -15,9 +15,9 @@ use molt_runtime_core::prelude::*;
 
 use crate::bridge::{
     alloc_bytes, alloc_dict_with_pairs, alloc_list, alloc_string, alloc_tuple,
-    bytes_obj_to_borrowed, dec_ref_bits, dict_snapshot, object_type_id, pattern_handle_arc,
-    pattern_handle_new, raise_exception, scanner_handle_arc, scanner_handle_new, seq_snapshot,
-    subject_slice_to_object, to_i64,
+    bytes_obj_to_borrowed, dec_ref_bits, dict_snapshot, group_index, match_result_arc,
+    match_result_new, object_type_id, pattern_handle_arc, pattern_handle_new, raise_exception,
+    scanner_handle_arc, scanner_handle_new, seq_snapshot, subject_slice_to_object, to_i64,
 };
 
 #[path = "regex/common.rs"]
@@ -49,6 +49,7 @@ mod substitution;
 #[path = "regex/tests.rs"]
 mod tests;
 
+pub use execute::MatchResult;
 pub use registry::{PatternHandle, ScannerHandle};
 
 #[allow(unused_imports)]
@@ -83,7 +84,8 @@ pub use execute_api::{
 };
 pub use functions_re::{
     molt_re_expand_replacement, molt_re_expand_replacement_attached_body, molt_re_group_values,
-    molt_re_group_values_attached_body,
+    molt_re_group_values_attached_body, molt_re_match_group, molt_re_match_group_attached_body,
+    molt_re_match_span, molt_re_match_span_attached_body,
 };
 
 pub use substitution::{

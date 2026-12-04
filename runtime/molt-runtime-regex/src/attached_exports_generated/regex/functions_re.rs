@@ -3,13 +3,43 @@
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_re_group_values(
     __context: u64,
-    text_bits: u64,
-    groups_bits: u64,
+    subject: u64,
+    capture: u64,
+    indices: u64,
+    names: u64,
+    default: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_re_group_values);
     let _py: &molt_runtime_core::PyToken =
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_re_group_values_attached_body(_py, text_bits, groups_bits)
+    molt_re_group_values_attached_body(_py, subject, capture, indices, names, default)
+}
+#[unsafe(export_name = "molt_re_match_group__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_re_match_group(
+    __context: u64,
+    subject: u64,
+    capture: u64,
+    index: u64,
+    names: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_re_match_group);
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_re_match_group_attached_body(_py, subject, capture, index, names)
+}
+#[unsafe(export_name = "molt_re_match_span__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_re_match_span(
+    __context: u64,
+    capture: u64,
+    index: u64,
+    names: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_re_match_span);
+    let _py: &molt_runtime_core::PyToken =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_re_match_span_attached_body(_py, capture, index, names)
 }
 #[unsafe(export_name = "molt_re_expand_replacement__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]

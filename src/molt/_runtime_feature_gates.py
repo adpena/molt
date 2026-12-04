@@ -712,6 +712,8 @@ RUNTIME_SYMBOL_FEATURES: dict[str, str] = {
     "molt_re_expand_replacement": "stdlib_regex",
     "molt_re_finditer_next": "stdlib_regex",
     "molt_re_group_values": "stdlib_regex",
+    "molt_re_match_group": "stdlib_regex",
+    "molt_re_match_span": "stdlib_regex",
     "molt_re_pattern_info": "stdlib_regex",
     "molt_re_scanner_new": "stdlib_regex",
     "molt_re_split": "stdlib_regex",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys as _sys
 from _intrinsics import require_intrinsic as _require_intrinsic
 from typing import Any, Iterator, Mapping
 from types import MappingProxyType as _MappingProxyType
@@ -75,6 +76,13 @@ class error(Exception):
         super().__init__(msg)
 
 
+if _sys.version_info >= (3, 13):
+    PatternError = error
+    PatternError.__name__ = "PatternError"
+    PatternError.__qualname__ = "PatternError"
+    __all__.append("PatternError")
+
+
 # Pattern cache
 _cache: dict[tuple[str | bytes, int], "Pattern"] = {}
 _MAXCACHE = 512
@@ -86,10 +94,9 @@ def purge() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Match — thin wrapper around intrinsic result tuple
+# Match — Python owners around a Rust capture record
 # ---------------------------------------------------------------------------
-# Intrinsic result: (match_start, match_end, group_spans, last_closed_group)
-# group_spans is 1-indexed; group 0 = overall match from start/end.
+# Intrinsic result: (match_start, match_end, capture, last_closed_group).
 
 
 class Match:
@@ -100,7 +107,7 @@ class Match:
         "_endpos",
         "_start",
         "_end",
-        "_group_spans",
+        "_capture",
         "_lastindex",
     )
 
@@ -112,7 +119,7 @@ class Match:
         endpos: int,
         start: int,
         end: int,
-        group_spans: tuple[tuple[int, int] | None, ...],
+        capture: Any,
         lastindex: int | None,
     ) -> None:
         self._pattern = pattern
@@ -121,32 +128,26 @@ class Match:
         self._endpos = endpos
         self._start = start
         self._end = end
-        self._group_spans = group_spans
+        self._capture = capture
         self._lastindex = lastindex
 
     def group(self, *indices: int | str) -> Any:
-        if not indices:
-            indices = (0,)
-        spans = tuple(self._group_span(index) for index in indices)
-        values = _captured_values(self._string, spans)
-        return values[0] if len(values) == 1 else values
+        names = self._pattern._groupindex_data
+        if len(indices) > 1:
+            select = _require_intrinsic("molt_re_group_values")
+            return select(self._string, self._capture, indices, names, None)
+        select_one = _require_intrinsic("molt_re_match_group")
+        return select_one(self._string, self._capture, indices[0] if indices else 0, names)
 
     def groups(self, default: Any = None) -> tuple[Any, ...]:
-        values = _captured_values(
-            self._string,
-            tuple(self._group_span(index) for index in range(1, len(self._group_spans) + 1)),
-        )
-        return tuple(default if value is None else value for value in values)
+        select = _require_intrinsic("molt_re_group_values")
+        return select(self._string, self._capture, None, self._pattern._groupindex_data, default)
 
     def groupdict(self, default: Any = None) -> dict[str, Any]:
-        names = self._pattern.groupindex
-        values = _captured_values(
-            self._string, tuple(self._group_span(index) for index in names.values())
-        )
-        return {
-            name: default if value is None else value
-            for name, value in zip(names, values, strict=True)
-        }
+        names = self._pattern._groupindex_data
+        select = _require_intrinsic("molt_re_group_values")
+        values = select(self._string, self._capture, tuple(names.values()), names, default)
+        return dict(zip(names, values, strict=True))
 
     def start(self, group: int | str = 0) -> int:
         return self._group_span(group)[0]
@@ -166,7 +167,8 @@ class Match:
         return _expand_replacement(template, self)
 
     def __getitem__(self, g: int | str) -> Any:
-        return self.group(g)
+        select = _require_intrinsic("molt_re_match_group")
+        return select(self._string, self._capture, g, self._pattern._groupindex_data)
 
     def __bool__(self) -> bool:
         return True
@@ -205,17 +207,8 @@ class Match:
         return None
 
     def _group_span(self, index: int | str) -> tuple[int, int]:
-        if isinstance(index, str):
-            gi = self._pattern.groupindex
-            if index not in gi:
-                raise IndexError("no such group")
-            index = gi[index]
-        if index == 0:
-            return (self._start, self._end)
-        if index < 0 or index > len(self._group_spans):
-            raise IndexError("no such group")
-        span = self._group_spans[index - 1]
-        return (-1, -1) if span is None else span
+        span = _require_intrinsic("molt_re_match_span")
+        return span(self._capture, index, self._pattern._groupindex_data)
 
 # ---------------------------------------------------------------------------
 # Pattern — thin wrapper around a compiled intrinsic handle
@@ -464,29 +457,21 @@ def _subject_slice(
     return bytes.__getitem__(subject, slice(start, end))
 
 
-def _captured_values(
-    subject: Any, spans: tuple[tuple[int, int], ...]
-) -> tuple[object, ...]:
-    _molt_re_group_values = _require_intrinsic("molt_re_group_values")
-    normalized = tuple(None if start < 0 else (start, end) for start, end in spans)
-    return _molt_re_group_values(subject, normalized)
-
-
-def _match_group_values(match_obj: Match) -> tuple[object, ...]:
-    group0 = (match_obj._start, match_obj._end)
-    spans = (group0,) + tuple(
-        (-1, -1) if span is None else span for span in match_obj._group_spans
-    )
-    return _captured_values(match_obj._string, spans)
-
-
 def _expand_replacement(repl: str | bytes, match_obj: Match) -> str | bytes:
     expected = bytes if isinstance(match_obj._pattern.pattern, bytes) else str
     if not isinstance(repl, expected):
         raise TypeError("replacement template must match the pattern type")
+    select = _require_intrinsic("molt_re_group_values")
+    values = select(
+        match_obj._string,
+        match_obj._capture,
+        tuple(range(match_obj._pattern.groups + 1)),
+        match_obj._pattern._groupindex_data,
+        None,
+    )
     _molt_re_expand_replacement = _require_intrinsic("molt_re_expand_replacement")
     result = _molt_re_expand_replacement(
-        repl, _match_group_values(match_obj), match_obj._pattern._groupindex_data
+        repl, values, match_obj._pattern._groupindex_data
     )
     if _is_regex_syntax_error(result):
         _raise_regex_syntax_error(result)

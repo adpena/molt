@@ -54,6 +54,10 @@ unsafe impl NativeHandleNoMoltEdges for molt_runtime_regex::regex::PatternHandle
 impl sealed::Sealed for std::sync::Mutex<molt_runtime_regex::regex::ScannerHandle> {}
 #[cfg(feature = "stdlib_regex")]
 unsafe impl NativeHandleNoMoltEdges for std::sync::Mutex<molt_runtime_regex::regex::ScannerHandle> {}
+#[cfg(feature = "stdlib_regex")]
+impl sealed::Sealed for molt_runtime_regex::regex::MatchResult {}
+#[cfg(feature = "stdlib_regex")]
+unsafe impl NativeHandleNoMoltEdges for molt_runtime_regex::regex::MatchResult {}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl sealed::Sealed for crate::concurrency::isolates::MoltThreadHandle {}

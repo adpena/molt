@@ -994,6 +994,10 @@ mod declared_absent {
     #[cfg(not(feature = "stdlib_regex"))]
     pub(super) const molt_re_group_values: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_regex"))]
+    pub(super) const molt_re_match_group: DeclaredAbsent = DeclaredAbsent;
+    #[cfg(not(feature = "stdlib_regex"))]
+    pub(super) const molt_re_match_span: DeclaredAbsent = DeclaredAbsent;
+    #[cfg(not(feature = "stdlib_regex"))]
     pub(super) const molt_re_pattern_info: DeclaredAbsent = DeclaredAbsent;
     #[cfg(not(feature = "stdlib_regex"))]
     pub(super) const molt_re_scanner_new: DeclaredAbsent = DeclaredAbsent;

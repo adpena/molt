@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re as cpython_re
 import weakref
+from collections.abc import Iterable, Mapping
 
 import pytest
 
@@ -27,11 +28,7 @@ def source_re():
     def result(match):
         if match is None:
             return None
-        spans = tuple(
-            match.span(i) if match.start(i) >= 0 else None
-            for i in range(1, match.re.groups + 1)
-        )
-        return match.start(), match.end(), spans, match.lastindex
+        return match.start(), match.end(), match, match.lastindex
 
     def execute(handle, subject, pos, end, mode):
         pattern = handle
@@ -56,11 +53,29 @@ def source_re():
         except cpython_re.error as exc:
             return None, None, str(exc)
 
-    def group_values(subject, spans):
-        return tuple(
-            None if span is None else _physical_slice(subject, span[0], span[1])
-            for span in spans
+    def group_values(
+        subject: object,
+        capture: cpython_re.Match[str] | cpython_re.Match[bytes],
+        indices: tuple[int | str, ...] | None,
+        _names: Mapping[str, int],
+        default: object,
+    ) -> tuple[object, ...]:
+        selectors: Iterable[int | str] = (
+            range(1, capture.re.groups + 1) if indices is None else indices
         )
+        return tuple(
+            default if start < 0 else _physical_slice(subject, start, end)
+            for start, end in map(capture.span, selectors)
+        )
+
+    def match_group(
+        subject: object,
+        capture: cpython_re.Match[str] | cpython_re.Match[bytes],
+        index: int | str,
+        _names: Mapping[str, int],
+    ) -> str | bytes | None:
+        start, end = capture.span(index)
+        return None if start < 0 else _physical_slice(subject, start, end)
 
     def expand_replacement(repl, values, names):
         for pattern in compiled:
@@ -117,6 +132,8 @@ def source_re():
         "molt_re_split": split,
         "molt_re_sub": sub,
         "molt_re_group_values": group_values,
+        "molt_re_match_group": match_group,
+        "molt_re_match_span": lambda capture, index, _names: capture.span(index),
         "molt_re_expand_replacement": expand_replacement,
         "molt_re_subject_snapshot": subject_snapshot,
         "molt_re_subject_view": subject_view,

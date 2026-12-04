@@ -24,12 +24,22 @@ impl TryFrom<&str> for MatchMode {
 
 /// Successful execution, including group closing order (not highest group id).
 #[derive(Debug)]
-pub(super) struct MatchResult {
+pub struct MatchResult {
     pub(super) start: usize,
     pub(super) end: usize,
     /// Slot zero is unused; group zero is the overall start/end pair.
     pub(super) groups: Vec<Option<(usize, usize)>>,
     pub(super) lastindex: Option<u32>,
+}
+
+impl MatchResult {
+    pub(super) fn group(&self, index: usize) -> Option<Option<(usize, usize)>> {
+        if index == 0 {
+            Some(Some((self.start, self.end)))
+        } else {
+            self.groups.get(index).copied()
+        }
+    }
 }
 
 /// Prepare Python code points once from admitted runtime string storage.

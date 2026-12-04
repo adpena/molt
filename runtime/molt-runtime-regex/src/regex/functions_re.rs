@@ -293,112 +293,127 @@ fn append_group(
     Ok(())
 }
 
-pub(super) fn re_group_spans_from_sequence(
-    _py: &CoreGilToken,
-    groups_bits: u64,
-) -> Result<Vec<Option<(i64, i64)>>, u64> {
-    let groups_obj = obj_from_bits(groups_bits);
-    let Some(groups_ptr) = groups_obj.as_ptr() else {
-        return Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            "groups must be a sequence",
-        ));
-    };
-    let groups_ty = unsafe { object_type_id(groups_ptr) };
-    if groups_ty != TYPE_ID_LIST && groups_ty != TYPE_ID_TUPLE {
-        return Err(raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            "groups must be a sequence",
-        ));
-    }
-    let mut out: Vec<Option<(i64, i64)>> = Vec::new();
-    let elems = unsafe { seq_snapshot(_py, groups_ptr) };
-    for &elem_bits in elems.iter() {
-        let elem_obj = obj_from_bits(elem_bits);
-        if elem_obj.is_none() {
-            out.push(None);
-            continue;
-        }
-        let Some(elem_ptr) = elem_obj.as_ptr() else {
-            return Err(raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "group span must be tuple[int, int] or None",
-            ));
-        };
-        let elem_ty = unsafe { object_type_id(elem_ptr) };
-        if elem_ty != TYPE_ID_LIST && elem_ty != TYPE_ID_TUPLE {
-            return Err(raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "group span must be tuple[int, int] or None",
-            ));
-        }
-        let span = unsafe { seq_snapshot(_py, elem_ptr) };
-        if span.len() < 2 {
-            return Err(raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "group span must contain start/end",
-            ));
-        }
-        let Some(start) = to_i64(obj_from_bits(span[0])) else {
-            return Err(raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "group span start must be int",
-            ));
-        };
-        let Some(end) = to_i64(obj_from_bits(span[1])) else {
-            return Err(raise_exception::<u64>(
-                _py,
-                BuiltinExc::TypeError,
-                "group span end must be int",
-            ));
-        };
-        out.push(Some((start, end)));
-    }
-    Ok(out)
+fn capture_group_span(
+    py: &CoreGilToken,
+    capture: &MatchResult,
+    index: u64,
+    names: u64,
+) -> Result<Option<(usize, usize)>, u64> {
+    let index = group_index(py, index, names).ok_or_else(|| MoltObject::none().bits())?;
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| capture.group(index))
+        .ok_or_else(|| raise_exception(py, BuiltinExc::IndexError, "no such group"))
 }
 
-// Runtime regex ABI entrypoints.
+fn capture_value<'py>(
+    py: &'py CoreGilToken,
+    subject: u64,
+    span: Option<(usize, usize)>,
+    default: u64,
+) -> Result<molt_runtime_core::OwnedRuntimeValue<'py>, u64> {
+    let Some((start, end)) = span else {
+        return Ok(molt_runtime_core::OwnedRuntimeValue::retain(py, default));
+    };
+    let value = subject_slice_to_object(py, subject, start, end);
+    if obj_from_bits(value).is_none() {
+        return Err(value);
+    }
+    Ok(unsafe { molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py, value) })
+}
 
+/// Select an explicit tuple of indices or all numbered subgroups.
+/// Slice each group before resolving the next selector, which can mutate the subject.
 pub fn molt_re_group_values_attached_body(
-    _py: &molt_runtime_core::PyToken,
-    text_bits: u64,
-    groups_bits: u64,
+    py: &molt_runtime_core::PyToken,
+    subject: u64,
+    capture: u64,
+    indices: u64,
+    names: u64,
+    default: u64,
 ) -> u64 {
-    molt_runtime_core::with_attached_entry!(_py, _py, {
-        let spans = match re_group_spans_from_sequence(_py, groups_bits) {
-            Ok(value) => value,
-            Err(err_bits) => return err_bits,
+    molt_runtime_core::with_attached_entry!(py, py, {
+        let Some(capture) = match_result_arc(py, capture) else {
+            return raise_exception(py, BuiltinExc::SystemError, "invalid regex capture result");
         };
-        let mut values = molt_runtime_core::RuntimeValueCollection::with_capacity(_py, spans.len());
-        for span in spans {
-            let value_bits = if let Some((start, end)) = span {
-                if start < 0 || end < start {
-                    return raise_exception::<_>(_py, BuiltinExc::IndexError, "invalid group span");
+        let selectors = obj_from_bits(indices);
+        let mut values;
+        if selectors.is_none() {
+            let spans = capture.groups.get(1..).unwrap_or_default();
+            values = molt_runtime_core::RuntimeValueCollection::with_capacity(py, spans.len());
+            for &span in spans {
+                match capture_value(py, subject, span, default) {
+                    Ok(value) => values.push(value),
+                    Err(bits) => return bits,
                 }
-                let bits = subject_slice_to_object(_py, text_bits, start as usize, end as usize);
-                if obj_from_bits(bits).is_none() {
-                    // The root bridge owns the admission/error authority.
-                    // Preserve exporter and allocation failures unchanged.
-                    return bits;
+            }
+        } else if let Some(ptr) = selectors.as_ptr()
+            && unsafe { object_type_id(ptr) } == TYPE_ID_TUPLE
+        {
+            let selectors = unsafe { seq_snapshot(py, ptr) };
+            values = molt_runtime_core::RuntimeValueCollection::with_capacity(py, selectors.len());
+            for &selector in selectors.iter() {
+                match capture_group_span(py, &capture, selector, names)
+                    .and_then(|span| capture_value(py, subject, span, default))
+                {
+                    Ok(value) => values.push(value),
+                    Err(bits) => return bits,
                 }
-                unsafe { molt_runtime_core::OwnedRuntimeValue::from_owned_bits(_py, bits) }
-            } else {
-                unsafe {
-                    molt_runtime_core::OwnedRuntimeValue::from_owned_bits(
-                        _py,
-                        MoltObject::none().bits(),
-                    )
-                }
-            };
-            values.push(value_bits);
+            }
+        } else {
+            return raise_exception(py, BuiltinExc::SystemError, "invalid regex group selection");
         }
-        let ptr = alloc_tuple(_py, values.as_bits_slice());
+        let ptr = alloc_tuple(py, values.as_bits_slice());
+        if ptr.is_null() {
+            MoltObject::none().bits()
+        } else {
+            MoltObject::from_ptr(ptr).bits()
+        }
+    })
+}
+
+pub fn molt_re_match_group_attached_body(
+    py: &molt_runtime_core::PyToken,
+    subject: u64,
+    capture: u64,
+    index: u64,
+    names: u64,
+) -> u64 {
+    molt_runtime_core::with_attached_entry!(py, py, {
+        let Some(capture) = match_result_arc(py, capture) else {
+            return raise_exception(py, BuiltinExc::SystemError, "invalid regex capture result");
+        };
+        match capture_group_span(py, &capture, index, names)
+            .and_then(|span| capture_value(py, subject, span, MoltObject::none().bits()))
+        {
+            Ok(value) => value.into_bits(),
+            Err(bits) => bits,
+        }
+    })
+}
+
+pub fn molt_re_match_span_attached_body(
+    py: &molt_runtime_core::PyToken,
+    capture: u64,
+    index: u64,
+    names: u64,
+) -> u64 {
+    molt_runtime_core::with_attached_entry!(py, py, {
+        let Some(capture) = match_result_arc(py, capture) else {
+            return raise_exception(py, BuiltinExc::SystemError, "invalid regex capture result");
+        };
+        let (start, end) = match capture_group_span(py, &capture, index, names) {
+            Ok(Some((start, end))) => (start as i64, end as i64),
+            Ok(None) => (-1, -1),
+            Err(bits) => return bits,
+        };
+        let ptr = alloc_tuple(
+            py,
+            &[
+                MoltObject::from_int(start).bits(),
+                MoltObject::from_int(end).bits(),
+            ],
+        );
         if ptr.is_null() {
             MoltObject::none().bits()
         } else {
