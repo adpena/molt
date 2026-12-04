@@ -1796,3 +1796,262 @@ fn native_list_abi_self_alias_follows_target_python() {
         }
     });
 }
+
+#[derive(Clone, Copy)]
+struct FastSlotTrace {
+    first: *mut PyObject,
+    drain: *mut PyObject,
+    n: usize,
+    phases: [u8; 8],
+    old_pulls: usize,
+    new_pulls: usize,
+    mutate: bool,
+    fail: bool,
+}
+
+impl FastSlotTrace {
+    const EMPTY: Self = Self {
+        first: ptr::null_mut(),
+        drain: ptr::null_mut(),
+        n: 0,
+        phases: [0; 8],
+        old_pulls: 0,
+        new_pulls: 0,
+        mutate: false,
+        fail: false,
+    };
+
+    fn add(&mut self, phase: u8) {
+        if let Some(entry) = self.phases.get_mut(self.n) {
+            *entry = phase;
+        }
+        self.n += 1;
+    }
+}
+
+thread_local! {
+    static FAST_SLOT_TRACE: std::cell::Cell<FastSlotTrace> =
+        const { std::cell::Cell::new(FastSlotTrace::EMPTY) };
+}
+
+unsafe extern "C" fn fast_slot_outer_iter(_self: *mut PyObject) -> *mut PyObject {
+    let mut state = FAST_SLOT_TRACE.get();
+    state.add(1);
+    FAST_SLOT_TRACE.set(state);
+    unsafe { object::Py_NewRef(state.first) }
+}
+
+unsafe extern "C" fn fast_slot_first_iter(_self: *mut PyObject) -> *mut PyObject {
+    let mut state = FAST_SLOT_TRACE.get();
+    state.add(2);
+    FAST_SLOT_TRACE.set(state);
+    unsafe { object::Py_NewRef(state.drain) }
+}
+
+unsafe extern "C" fn fast_slot_invalid_first_pull(_self: *mut PyObject) -> *mut PyObject {
+    let mut state = FAST_SLOT_TRACE.get();
+    state.add(9);
+    FAST_SLOT_TRACE.set(state);
+    ptr::null_mut()
+}
+
+unsafe extern "C" fn fast_slot_first_hint(_self: *mut PyObject) -> isize {
+    let mut state = FAST_SLOT_TRACE.get();
+    state.add(3);
+    FAST_SLOT_TRACE.set(state);
+    if state.mutate {
+        unsafe { (*(*state.drain).ob_type).tp_iternext = Some(fast_slot_new_pull) };
+    }
+    0
+}
+
+unsafe extern "C" fn fast_slot_old_pull(_self: *mut PyObject) -> *mut PyObject {
+    let mut state = FAST_SLOT_TRACE.get();
+    state.add(4);
+    let old = state.old_pulls;
+    state.old_pulls += 1;
+    FAST_SLOT_TRACE.set(state);
+    if old == 0 {
+        unsafe { numbers::PyLong_FromLong(41) }
+    } else {
+        let error = if state.fail {
+            (&raw mut PyExc_ValueError).cast()
+        } else {
+            (&raw mut PyExc_StopIteration).cast()
+        };
+        unsafe { errors::PyErr_SetNone(error) };
+        ptr::null_mut()
+    }
+}
+
+unsafe extern "C" fn fast_slot_new_pull(_self: *mut PyObject) -> *mut PyObject {
+    let mut state = FAST_SLOT_TRACE.get();
+    state.add(5);
+    let old = state.new_pulls;
+    state.new_pulls += 1;
+    FAST_SLOT_TRACE.set(state);
+    if old == 0 {
+        unsafe { numbers::PyLong_FromLong(99) }
+    } else {
+        ptr::null_mut()
+    }
+}
+
+#[test]
+fn native_sequence_fast_pins_next_before_length_hint() {
+    use molt_cpython_abi::api::{abstract_sequence, sequences};
+    use molt_cpython_abi::type_slots::{Py_sq_length, Py_tp_iter, Py_tp_iternext};
+
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    with_gil(|py| unsafe {
+        let build_type = |name: &std::ffi::CStr, slots: &mut [PyType_Slot]| {
+            let mut spec = PyType_Spec {
+                name: name.as_ptr(),
+                basicsize: std::mem::size_of::<PyObject>() as i32,
+                itemsize: 0,
+                flags: PyType_Spec::flags_from_tp_flags(Py_TPFLAGS_DEFAULT),
+                slots: slots.as_mut_ptr(),
+            };
+            let typ = refcount::OwnedPyObject::from_owned(typeobj::PyType_FromSpec(&raw mut spec));
+            assert!(!typ.as_ptr().is_null());
+            typ
+        };
+        let slot = |slot, function: *const ()| PyType_Slot {
+            slot,
+            pfunc: function as *mut c_void,
+        };
+        let outer_class = build_type(
+            c"lifecycle.FastOuter",
+            &mut [
+                slot(Py_tp_iter, fast_slot_outer_iter as *const ()),
+                slot(0, ptr::null()),
+            ],
+        );
+        let first_class = build_type(
+            c"lifecycle.FastFirst",
+            &mut [
+                slot(Py_tp_iter, fast_slot_first_iter as *const ()),
+                slot(Py_tp_iternext, fast_slot_invalid_first_pull as *const ()),
+                slot(Py_sq_length, fast_slot_first_hint as *const ()),
+                slot(0, ptr::null()),
+            ],
+        );
+        let drain_class = build_type(
+            c"lifecycle.FastDrain",
+            &mut [
+                slot(Py_tp_iternext, fast_slot_old_pull as *const ()),
+                slot(0, ptr::null()),
+            ],
+        );
+        let make = |class: &refcount::OwnedPyObject| {
+            let item = refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
+                class.as_ptr().cast(),
+                0,
+            ));
+            assert!(!item.as_ptr().is_null());
+            item
+        };
+        let drain_type = drain_class.as_ptr().cast::<PyTypeObject>();
+        let original = (*drain_type).tp_iternext;
+        let _restore = std::mem::DropGuard::new((drain_type, original), |(ty, original)| {
+            (*ty).tp_iternext = original;
+            FAST_SLOT_TRACE.set(FastSlotTrace::EMPTY);
+        });
+        for (mutate, fail) in [(false, false), (true, false), (true, true)] {
+            (*drain_type).tp_iternext = original;
+            let outer = make(&outer_class);
+            let first = make(&first_class);
+            let drain = make(&drain_class);
+            FAST_SLOT_TRACE.set(FastSlotTrace {
+                first: first.as_ptr(),
+                drain: drain.as_ptr(),
+                mutate,
+                fail,
+                ..FastSlotTrace::EMPTY
+            });
+            let list = refcount::OwnedPyObject::from_owned(abstract_sequence::PySequence_Fast(
+                outer.as_ptr(),
+                c"expected iterable".as_ptr(),
+            ));
+            let item = if fail {
+                assert!(list.as_ptr().is_null());
+                assert_ne!(
+                    errors::PyErr_ExceptionMatches((&raw mut PyExc_ValueError).cast()),
+                    0
+                );
+                errors::PyErr_Clear();
+                None
+            } else {
+                assert!(!list.as_ptr().is_null());
+                assert!(errors::PyErr_Occurred().is_null());
+                assert_eq!(sequences::PyList_Size(list.as_ptr()), 1);
+                Some(numbers::PyLong_AsLong(sequences::PyList_GetItem(
+                    list.as_ptr(),
+                    0,
+                )))
+            };
+            let state = FAST_SLOT_TRACE.get();
+            let slot_after = typeobj::PyType_GetSlot(drain_type, Py_tp_iternext);
+            let expected_slot: unsafe extern "C" fn(*mut PyObject) -> *mut PyObject = if mutate {
+                fast_slot_new_pull
+            } else {
+                fast_slot_old_pull
+            };
+            assert_eq!(slot_after, expected_slot as *const () as *mut c_void);
+            // Direct public next must still observe the replacement after Fast
+            // has completed; this rejects a fixture where no native slot changed.
+            FAST_SLOT_TRACE.set(FastSlotTrace {
+                old_pulls: 0,
+                new_pulls: 0,
+                ..state
+            });
+            let control = refcount::OwnedPyObject::from_owned(object::PyIter_Next(drain.as_ptr()));
+            assert!(!control.as_ptr().is_null());
+            assert_eq!(
+                numbers::PyLong_AsLong(control.as_ptr()),
+                if mutate { 99 } else { 41 }
+            );
+            assert_eq!(
+                state.phases.get(..state.n),
+                Some(&[1, 2, 3, 4, 4][..]),
+                "mutate={mutate} fail={fail}"
+            );
+            assert_eq!(item, (!fail).then_some(41), "mutate={mutate} fail={fail}");
+        }
+
+        // A physical native bridge can also hand Fast a runtime-owned
+        // iterator. It must retain the managed advance route.
+        use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, molt_capi_handle_to_pyobj};
+        let items = crate::alloc_list(py, &[crate::MoltObject::from_int(71).bits()]);
+        assert!(!items.is_null());
+        let source = refcount::OwnedPyObject::from_owned(molt_capi_handle_to_pyobj(
+            crate::MoltObject::from_ptr(items).bits(),
+        ));
+        assert!(!source.as_ptr().is_null());
+        let managed =
+            refcount::OwnedPyObject::from_owned(object::PyObject_GetIter(source.as_ptr()));
+        assert!(!managed.as_ptr().is_null());
+        assert!(
+            GLOBAL_BRIDGE
+                .molt_handle_for_pyobj(managed.as_ptr())
+                .is_some()
+        );
+        let outer = make(&outer_class);
+        let first = make(&first_class);
+        FAST_SLOT_TRACE.set(FastSlotTrace {
+            first: first.as_ptr(),
+            drain: managed.as_ptr(),
+            ..FastSlotTrace::EMPTY
+        });
+        let materialized = refcount::OwnedPyObject::from_owned(abstract_sequence::PySequence_Fast(
+            outer.as_ptr(),
+            c"expected iterable".as_ptr(),
+        ));
+        assert!(!materialized.as_ptr().is_null() && errors::PyErr_Occurred().is_null());
+        assert_eq!(sequences::PyList_Size(materialized.as_ptr()), 1);
+        assert_eq!(
+            numbers::PyLong_AsLong(sequences::PyList_GetItem(materialized.as_ptr(), 0)),
+            71
+        );
+    });
+}

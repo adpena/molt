@@ -2252,23 +2252,41 @@ pub unsafe extern "C" fn PyIter_Next(iter: *mut PyObject) -> *mut PyObject {
     if !tp.is_null()
         && let Some(iternext) = unsafe { (*tp).tp_iternext }
     {
-        let result = unsafe { iternext(iter) };
-        if result.is_null()
-            && unsafe {
-                crate::api::errors::PyErr_ExceptionMatches(
-                    (&raw mut crate::abi_types::PyExc_StopIteration)
-                        .cast::<crate::abi_types::PyObject>(),
-                )
-            } != 0
-        {
-            // CPython `Objects/abstract.c PyIter_Next` clears a normal
-            // end-of-iteration StopIteration so a NULL result carries no
-            // exception; the prior code left it pending for the caller.
-            unsafe { crate::api::errors::PyErr_Clear() };
-        }
-        return result;
+        return unsafe { native_iter_next_with_slot(iter, iternext) };
     }
     ptr::null_mut()
+}
+
+pub(crate) type NativeIterNext = unsafe extern "C" fn(*mut PyObject) -> *mut PyObject;
+
+/// CPython sequence consumers can retain this physical slot while an owned
+/// iterator survives ordinary hint/next callbacks. Managed iterators still
+/// route through their existing runtime advancement boundary.
+pub(crate) unsafe fn capture_native_iter_next(iter: *mut PyObject) -> Option<NativeIterNext> {
+    if iter.is_null() || GLOBAL_BRIDGE.molt_handle_for_pyobj(iter).is_some() {
+        return None;
+    }
+    let ty = unsafe { (*iter).ob_type.as_ref() }?;
+    ty.tp_iternext
+}
+
+pub(crate) unsafe fn native_iter_next_with_slot(
+    iter: *mut PyObject,
+    iternext: NativeIterNext,
+) -> *mut PyObject {
+    let result = unsafe { iternext(iter) };
+    if result.is_null()
+        && unsafe {
+            crate::api::errors::PyErr_ExceptionMatches(
+                (&raw mut crate::abi_types::PyExc_StopIteration)
+                    .cast::<crate::abi_types::PyObject>(),
+            )
+        } != 0
+    {
+        // Next consumes normal exhaustion, but leaves every other error pending.
+        unsafe { crate::api::errors::PyErr_Clear() };
+    }
+    result
 }
 
 const PYGEN_RETURN: c_int = 0;
