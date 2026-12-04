@@ -13,6 +13,7 @@ use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::frame_entry::FrameShape;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,
 };
@@ -457,8 +458,18 @@ impl Emitter<'_> {
         error.args = Some(Vec::new());
         let error = evaluator.value(error, pos).name;
         evaluator.runtime_call(RuntimeFn::ExceptionTracePrepend, [error.clone()], pos);
-        evaluator.emit_effect(OpKind::Raise, [error], pos);
-        evaluator.check(evaluator.exception_label);
+        let mut raise = OpIR::new(OpKind::Raise);
+        raise.args = Some(vec![error]);
+        evaluator.push(raise, pos);
+        // RAISE already carries an exception with its recorded source frame.
+        // Carry that pending exception through the function's cleanup edge.
+        let mut check = OpIR::new(OpKind::CheckException);
+        check.value = Some(evaluator.exception_label);
+        check.exception_edge = Some(ExceptionEdgeKind::Unwind);
+        evaluator.push(check, pos);
+        let mut leave = OpIR::new(OpKind::Jump);
+        leave.value = Some(evaluator.exception_label);
+        evaluator.push(leave, pos);
         evaluator.push(OpIR::new(OpKind::EndIf), pos);
         let result = evaluator.annotation_mapping(items, pos);
         evaluator.exit(result, pos);
