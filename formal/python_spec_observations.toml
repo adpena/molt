@@ -1937,3 +1937,15 @@ description = "Shared right-first optional class lookup, inequality preference, 
 model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
 checker = "formal/tests/check_python_reflected_class_priority.py"
 next = "Exercise attached runtime and both native and Wasm guests, including exception identity and native-slot guards. A model receipt alone does not qualify the runtime."
+
+[[fixtures]]
+path = "tests/differential/basic/reflected_arithmetic_after_forward.py"
+sha256 = "6e77a8c9bc3e533163d30e4715b04314e25768f6119f2567a02156c8c895f2d6"
+
+[[fixtures.observations]]
+id = "number.reflected-arithmetic-post-forward"
+reference_operation = "object.reflected_after_forward"
+description = "Python numeric wrappers capture reflection admission on entry, recheck type equality after forward decline, avoid retrying a preferred reflected call and do not admit reflection retroactively. Legacy true ternary power uses its existing version gate."
+model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
+checker = "formal/tests/check_python_reflected_after_forward.py"
+next = "Verify exact baseline and patched runtime with callback-induced type changes, managed/native slot boundaries and both guest backends. Model projection only."

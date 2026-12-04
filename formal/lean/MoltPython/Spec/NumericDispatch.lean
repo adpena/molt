@@ -275,6 +275,45 @@ def powerProbe (row : Json) : Except String Json := do
   let reflected ← row.getObjValAs? String "reflected" >>= parseAction
   return invokePower ternary direct reflected (powerSchedule minor ternary relation) []
 
+/-- Continuation of a Python numeric slot wrapper after a forward attempt.
+    Reflection eligibility is captured on entry by the wrapper. Even when
+    initially eligible, forward decline can make the operand types equal.
+    A preferred reflected attempt that already declined is not replayed. -/
+def postForwardReflection (rightAdmitted reflectedTried nowSame : Bool)
+    (forward : Action) : Bool :=
+  forward == .declines && rightAdmitted && !reflectedTried && !nowSame
+
+theorem postForwardReflection_same_type (admitted tried : Bool) (forward : Action) :
+    postForwardReflection admitted tried true forward = false := by
+  simp [postForwardReflection]
+
+theorem postForwardReflection_no_second_attempt (admitted nowSame : Bool) (forward : Action) :
+    postForwardReflection admitted true nowSame forward = false := by
+  simp [postForwardReflection]
+
+theorem postForwardReflection_no_late_admission (tried nowSame : Bool) (forward : Action) :
+    postForwardReflection false tried nowSame forward = false := by
+  simp [postForwardReflection]
+
+theorem postForwardReflection_live_peer :
+    postForwardReflection true false false .declines = true := rfl
+
+/-- Bounded witness request. Admission is supplied as the wrapper's predicate,
+    then filtered by the already shared power-version gate. -/
+def postForwardProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unknown reflected continuation target minor"
+  let form ← row.getObjValAs? String "form"
+  if !["add", "pow2", "pow3"].contains form then throw "unknown reflected continuation form"
+  let admitted ← row.getObjValAs? Bool "right_admitted"
+  let tried ← row.getObjValAs? Bool "reflected_tried"
+  let same ← row.getObjValAs? Bool "same_after_forward"
+  let forward ← row.getObjValAs? String "forward" >>= parseAction
+  if tried && (!admitted || !powerSupportsReflection minor (form == "pow3")) then
+    throw "ineligible reflected attempt"
+  return toJson (postForwardReflection
+    (admitted && powerSupportsReflection minor (form == "pow3")) tried same forward)
+
 end ReflectedDispatch
 
 def powerDispatchOutputs (inputs : List Json) : Except String (List Json) :=
@@ -289,6 +328,9 @@ def inplaceDispatchOutputs (inputs : List Json) : Except String (List Json) :=
     if !["omit", "return", "self", "raise", "none", "decline"].contains action then
       throw "unknown in-place arithmetic action"
     ReflectedDispatch.probe row action
+def postForwardDispatchOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ReflectedDispatch.postForwardProbe
+
 def reflectedClassPriorityOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM ReflectedDispatch.classPriorityProbe
 
