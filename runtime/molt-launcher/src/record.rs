@@ -46,10 +46,16 @@ pub enum Verdict {
 }
 
 fn miss(kind: MissKind, path: Option<&Path>) -> Verdict {
-    Verdict::Miss(Miss {
-        kind,
-        path: path.map(Path::to_path_buf),
-    })
+    Verdict::Miss(Miss::at(kind, path))
+}
+
+impl Miss {
+    fn at(kind: MissKind, path: Option<&Path>) -> Self {
+        Self {
+            kind,
+            path: path.map(Path::to_path_buf),
+        }
+    }
 }
 
 /// The token of `path`, following links (`molt.input_report.stat_token`).
@@ -330,25 +336,66 @@ pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
     check_before_close(record_path, key, cwd, || {})
 }
 
-fn check_before_close(
+/// The input observations of a build record admitted under the exact request
+/// key. A compiler can validate those observations even if the executable
+/// has been removed or replaced.
+pub struct BuildInputCertificate {
+    record: BuildRecord,
+    paths: Vec<PathBuf>,
+}
+
+impl BuildInputCertificate {
+    /// Read the exact record already issued for this compiler operation.
+    pub fn read_published(
+        record_path: &Path,
+        key: &[u8; 32],
+        publication_sha256: &[u8; 32],
+    ) -> Result<Self, Miss> {
+        open_record(record_path, key, Some(publication_sha256))
+            .map(|(certificate, _, _)| certificate)
+    }
+
+    pub fn validate(&self, cwd: &Path) -> Result<(), Miss> {
+        let record = &self.record;
+        let rows: Vec<Row<'_>> = record
+            .files
+            .iter()
+            .map(Row::File)
+            .chain(record.directories.iter().map(Row::Directory))
+            .chain(record.probes.iter().map(Row::Probe))
+            .chain(record.listings.iter().map(Row::Listing))
+            .collect();
+        if let Some((index, kind)) = first_changed_row(&rows, &self.paths, cwd) {
+            return Err(Miss::at(
+                kind,
+                self.paths
+                    .get(rows[index].path() as usize)
+                    .map(PathBuf::as_path),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn open_record(
     record_path: &Path,
     key: &[u8; 32],
-    cwd: &Path,
-    before_close: impl FnOnce(),
-) -> Verdict {
+    publication_sha256: Option<&[u8; 32]>,
+) -> Result<(BuildInputCertificate, File, Metadata), Miss> {
+    let unreadable = || Miss::at(MissKind::Unreadable, Some(record_path));
     let record_file = match open_regular(record_path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return miss(MissKind::NoRecord, None);
+            return Err(Miss::at(MissKind::NoRecord, None));
         }
-        _ => return miss(MissKind::Unreadable, Some(record_path)),
+        _ => return Err(unreadable()),
     };
     let limit = u64::from(MAX_BUILD_RECORD_BYTES);
     let Ok(metadata) = record_file.metadata() else {
-        return miss(MissKind::Unreadable, Some(record_path));
+        return Err(unreadable());
     };
     if metadata.len() > limit {
-        return miss(MissKind::Unreadable, Some(record_path));
+        return Err(unreadable());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     if (&record_file)
@@ -357,7 +404,7 @@ fn check_before_close(
         .is_err()
         || bytes.len() as u64 > limit
     {
-        return miss(MissKind::Unreadable, Some(record_path));
+        return Err(unreadable());
     }
     let unchanged = |current: Metadata| {
         current.dev() == metadata.dev() && metadata_token(&current) == metadata_token(&metadata)
@@ -365,22 +412,43 @@ fn check_before_close(
     if !record_file.metadata().is_ok_and(&unchanged)
         || !fs::metadata(record_path).is_ok_and(unchanged)
     {
-        return miss(MissKind::Unreadable, Some(record_path));
+        return Err(unreadable());
+    }
+    if publication_sha256.is_some_and(|expected| &Sha256::digest(&bytes)[..] != expected) {
+        return Err(unreadable());
     }
     let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&bytes));
     let record = match BuildRecord::deserialize(&mut decoder) {
         Ok(record) if decoder.position() == bytes.len() as u64 => record,
-        _ => return miss(MissKind::Unreadable, Some(record_path)),
+        _ => return Err(unreadable()),
     };
     if *record.schema_digest != SCHEMA_DIGEST {
-        return miss(MissKind::SchemaMismatch, None);
+        return Err(Miss::at(MissKind::SchemaMismatch, None));
     }
     if &*record.key != key {
-        return miss(MissKind::KeyMismatch, None);
+        return Err(Miss::at(MissKind::KeyMismatch, None));
     }
     let Some(paths) = decoded_paths(&record) else {
-        return miss(MissKind::Unreadable, Some(record_path));
+        return Err(unreadable());
     };
+    Ok((
+        BuildInputCertificate { record, paths },
+        record_file,
+        metadata,
+    ))
+}
+
+fn check_before_close(
+    record_path: &Path,
+    key: &[u8; 32],
+    cwd: &Path,
+    before_close: impl FnOnce(),
+) -> Verdict {
+    let (certificate, record_file, metadata) = match open_record(record_path, key, None) {
+        Ok(opened) => opened,
+        Err(reason) => return Verdict::Miss(reason),
+    };
+    let BuildInputCertificate { record, paths } = &certificate;
     let path = |index: u32| paths.get(index as usize).filter(|path| path.is_absolute());
     let (Some(output), Some(consumer)) = (path(record.output), path(record.consumer)) else {
         return miss(MissKind::Unreadable, Some(record_path));
@@ -417,19 +485,8 @@ fn check_before_close(
             Err(_) => return miss(MissKind::Unreadable, Some(parent)),
         }
     }
-    let rows: Vec<Row<'_>> = record
-        .files
-        .iter()
-        .map(Row::File)
-        .chain(record.directories.iter().map(Row::Directory))
-        .chain(record.probes.iter().map(Row::Probe))
-        .chain(record.listings.iter().map(Row::Listing))
-        .collect();
-    if let Some((index, kind)) = first_changed_row(&rows, &paths, cwd) {
-        return miss(
-            kind,
-            paths.get(rows[index].path() as usize).map(PathBuf::as_path),
-        );
+    if let Err(reason) = certificate.validate(cwd) {
+        return Verdict::Miss(reason);
     }
     let now = now_ns();
     if !(0..=MAINTENANCE_INTERVAL_NS).contains(&now.saturating_sub(record.maintained_at_ns)) {
@@ -547,6 +604,73 @@ mod tests {
             use_stamp: None,
             maintained_at_ns: now_ns(),
         }
+    }
+
+    #[test]
+    fn input_certificate_proves_sources_and_negative_lookups_after_an_output_miss() {
+        let scratch = Scratch::new("input-certificate");
+        let imports = scratch.0.join("imports");
+        let source = imports.join("app.py");
+        let absent = imports.join("absent.py");
+        let output = scratch.0.join("app");
+        let record_path = scratch.0.join("build.record");
+        let key = [3; 32];
+        fs::create_dir(&imports).expect("imports");
+        fs::write(&source, b"value = 17\n").expect("source");
+        fs::write(&output, b"binary").expect("output");
+        let mut record = record_for(&imports, &output, &source, key);
+        // Model an exact absent path probe without a directory listing.
+        record.directories.clear();
+        let bytes = rmp_serde::to_vec(&record).unwrap();
+        let digest = Sha256::digest(&bytes).into();
+        fs::write(&record_path, &bytes).expect("record");
+        assert!(matches!(
+            BuildInputCertificate::read_published(&record_path, &[4; 32], &digest),
+            Err(Miss {
+                kind: MissKind::KeyMismatch,
+                ..
+            })
+        ));
+
+        fs::remove_file(&output).expect("remove output");
+        assert!(matches!(
+            check(&record_path, &key, &scratch.0),
+            Verdict::Miss(Miss {
+                kind: MissKind::OutputChanged,
+                ..
+            })
+        ));
+        let certificate = BuildInputCertificate::read_published(&record_path, &key, &digest)
+            .expect("same record and request");
+        assert_eq!(certificate.validate(&scratch.0), Ok(()));
+
+        record.quiet = !record.quiet;
+        let replacement = scratch.0.join("replacement.record");
+        fs::write(&replacement, rmp_serde::to_vec(&record).unwrap()).expect("replacement");
+        fs::rename(&replacement, &record_path).expect("publish replacement");
+        assert!(matches!(
+            BuildInputCertificate::read_published(&record_path, &key, &digest),
+            Err(Miss {
+                kind: MissKind::Unreadable,
+                ..
+            })
+        ));
+
+        fs::write(&absent, b"value = 42\n").expect("provider added");
+        assert_eq!(
+            certificate.validate(&scratch.0),
+            Err(Miss::at(MissKind::LookupChanged, Some(&absent)))
+        );
+        fs::remove_file(&absent).expect("provider withdrawn");
+        assert_eq!(certificate.validate(&scratch.0), Ok(()));
+
+        fs::write(&source, b"value = 42\n").expect("same-size new source");
+        assert_eq!(
+            certificate.validate(&scratch.0),
+            Err(Miss::at(MissKind::FileChanged, Some(&source)))
+        );
+        fs::write(&source, b"value = 17\n").expect("restore original source");
+        assert_eq!(certificate.validate(&scratch.0), Ok(()));
     }
 
     #[test]
