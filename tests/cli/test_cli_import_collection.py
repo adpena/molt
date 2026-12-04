@@ -17345,6 +17345,11 @@ def test_frontend_lowering_cache_summary_attests_hits_and_relowered_work() -> No
                     "mode": "parallel",
                     "exec_ms": 500.0,
                 },
+                {
+                    "module": "rust_owned",
+                    "mode": "rust_module_initializer",
+                    "exec_ms": 1000.0,
+                },
             ]
         }
     )
@@ -34931,6 +34936,22 @@ def test_programs_share_the_lowered_form_of_every_imported_module(
     cold, warm = first["frontend_lowering_cache"], second["frontend_lowering_cache"]
     assert cold["hits"] == 0 and cold["observed"] == warm["observed"] > 2
     assert warm["hits"] == warm["observed"] - 1
+    first_frontend = first["frontend_parallel"]
+    second_frontend = second["frontend_parallel"]
+    digests = first_frontend["rust_module_initializer_digests"]
+    assert set(digests) == {"shared"}
+    assert digests == second_frontend["rust_module_initializer_digests"]
+    assert (
+        second_frontend["rust_module_initializer_source_lowering"]["shared"][
+            "rust_module_initializers"
+        ]
+        == 1
+    )
+    assert [
+        row["module"]
+        for row in second_frontend["worker_timings"]
+        if row["mode"] not in {"serial_cache_hit", "rust_module_initializer"}
+    ] == ["second"]
 
 
 @pytest.mark.slow
@@ -34948,13 +34969,34 @@ def test_warm_module_products_reuse_serialized_ir(
     )
     records: list[dict[str, object]] = []
     with _real_frontend_fake_backend(project, tmp_path / "cache", workers, records):
-        _cli_build_diagnostics(project, "main.py", "program.o")
+        cold = _cli_build_diagnostics(project, "main.py", "program.o")
 
         warm = _cli_build_diagnostics(project, "main.py", "program.o")
     assert len(records) == 2 and records[0] == records[1]
     cache = warm["frontend_lowering_cache"]
     assert cache["observed"] > 2 and cache["hits"] == cache["observed"]
-    modes = {row["mode"] for row in warm["frontend_parallel"]["worker_timings"]}
+    cold_frontend = cold["frontend_parallel"]
+    warm_frontend = warm["frontend_parallel"]
+    digests = cold_frontend["rust_module_initializer_digests"]
+    assert set(digests) == {"operator"}
+    assert digests == warm_frontend["rust_module_initializer_digests"]
+    assert (
+        warm_frontend["rust_module_initializer_source_lowering"]["operator"][
+            "rust_module_initializers"
+        ]
+        == 1
+    )
+    rust_rows = [
+        row["module"]
+        for row in warm_frontend["worker_timings"]
+        if row["mode"] == "rust_module_initializer"
+    ]
+    assert rust_rows == ["operator"]
+    modes = {
+        row["mode"]
+        for row in warm_frontend["worker_timings"]
+        if row["mode"] != "rust_module_initializer"
+    }
     assert modes <= {"serial_cache_hit", "parallel_cache_hit"}
     assert ("parallel_cache_hit" if workers else "serial_cache_hit") in modes
 

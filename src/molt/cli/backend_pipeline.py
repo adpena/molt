@@ -158,6 +158,9 @@ def _run_backend_pipeline(
         prepared_frontend_run_ticket.frontend_parallel_details[
             "source_body_publication"
         ] = prepared_backend_ir.source_publication_counts
+        lowering_inputs = (
+            prepared_frontend_pipeline_bundle.integration_state.module_lowering_inputs
+        )
         prepared_frontend_run_ticket.frontend_parallel_details[
             "module_lowering_inputs"
         ] = {
@@ -170,7 +173,7 @@ def _run_backend_pipeline(
                     else None
                 ),
             }
-            for module, inputs in prepared_backend_ir.module_lowering_inputs.items()
+            for module, inputs in lowering_inputs.items()
         }
     ir = prepared_backend_ir.ir
     function_digests = prepared_backend_ir.take_function_digests()
