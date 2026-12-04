@@ -78,10 +78,13 @@ def main():
                 raise RuntimeError(f"accepted malformed import request: {bad}")
 
     spec = here.parents[1] / "lean/MoltPython/Spec"
+    # This CPython-internal witness is a bound formal source, not a guest
+    # differential fixture eligible for product inventory credit.
+    if sha256(fixture.read_bytes()).hexdigest() != captured.digest:
+        raise RuntimeError("formal import witness changed after capture")
     record_reference_pass(executable, OP, cases, expected, observed,
                           [here, fixture, here.with_name("conformance_evidence.py"),
-                           spec / "ImportAdmission.lean", spec / "Main.lean"],
-                          executed_fixture=fixture, executed_fixture_sha256=captured.digest)
+                           spec / "ImportAdmission.lean", spec / "Main.lean"])
     digest = sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
     print(f"8 CPython import admissions matched {sys.version.split()[0]}; "
           f"8 observer controls passed; "
