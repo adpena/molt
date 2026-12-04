@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-from mapping_rest_reference import cases, observe
+from mapping_rest_reference import cases, copy_recheck_witness, observe
 from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 
@@ -15,6 +15,8 @@ def main():
     checker = Path(sys.argv[1]).resolve(strict=True)
     op = "pattern.mapping_rest"
     rows = list(cases())
+    source = copy_recheck_witness()
+    newer = source.namespace()["observe_copy_recheck"]
     with tempfile.TemporaryDirectory(prefix="molt-mapping-rest-") as d:
         request = Path(d) / "request.json"
 
@@ -24,10 +26,14 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
         reply = read_reply(checker, op, run(rows), len(rows))
-        expected = [observe(row) for row in rows]
+        expected = [observe(row, newer) for row in rows]
         compare_rows(checker, op, rows, expected, reply)
         for key, value in (("mode", "invalid"), ("getter", 0), ("copier", "unknown")):
             invalid = dict(rows[0], **{key: value})
+            require_equal(checker, op, invalid, 2, run([invalid]).returncode,
+                          kind="protocol_error")
+        for key, value in (("copy_attribute", "copy"), ("minor", 16), ("retry", "missing")):
+            invalid = dict(rows[-1], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
     script = Path(__file__).resolve()
@@ -35,10 +41,10 @@ def main():
     record_reference_pass(checker, op, rows, expected, reply, [
         script, script.with_name("mapping_rest_reference.py"),
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
-        spec_sources / "MappingMatch.lean",
-    ])
+        spec_sources / "MappingMatch.lean", source.path,
+    ], executed_fixture=source.path, executed_fixture_sha256=source.digest)
     print(f"{len(rows)} mapping rest traces matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          "6 invalid requests rejected")
 
 
 if __name__ == "__main__":

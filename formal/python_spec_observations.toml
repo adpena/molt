@@ -1328,6 +1328,18 @@ checker = "formal/tests/check_python_mapping_rest.py"
 next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; sorted output does not test insertion order or custom copy/delete behavior."
 
 [[fixtures]]
+path = "tests/differential/basic/match_mapping_rest_copy_attribute.py"
+sha256 = "4a12a3197fa3354ed70ef99295e2a16cbf023830014c9fd5eb4e9dad3a3d8f15"
+
+[[fixtures.observations]]
+id = "pattern.mapping-rest-versioned-copy-attribute"
+reference_operation = "pattern.mapping_rest"
+description = "Dictionary display and mapping rest use the versioned keys recheck after AttributeError; unmatched patterns do not copy."
+model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
+checker = "formal/tests/check_python_mapping_rest.py"
+next = "Run actual native, LLVM and Wasm guests separately for each target minor after connecting rest copy to the shared language opcode."
+
+[[fixtures]]
 path = "tests/differential/stdlib/asyncio_task_cancel_message.py"
 sha256 = "adbbad9fbfd5aecd74d686add5719416cd9f70844f2d96267b59481162bacb44"
 

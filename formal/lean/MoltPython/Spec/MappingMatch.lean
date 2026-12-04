@@ -314,7 +314,45 @@ private def restProbe (r : Lean.Json) : Except String Lean.Json := do
   if !["normal", "keys-fail", "item-fail"].contains copier then throw "invalid rest copier"
   return restProjection (decideRest mode getter) copier
 
+private inductive CopyAttributeRetry where
+  | present | absent | raised
+
+private def copyAttributeError (minor : Nat) (retry : CopyAttributeRetry) :
+    List String × (String × Bool × Bool × Bool) :=
+  let first := ["bind:1", "call"]
+  let converted := ("TypeError", false, false, false)
+  if minor < 15 then (first, converted)
+  else
+    let both := first ++ ["bind:2"]
+    match retry with
+    | .present => (both, ("AttributeError", true, false, false))
+    | .absent => (both, converted)
+    | .raised => (both, ("RuntimeError", false, true, true))
+
+private theorem legacy_copy_does_not_observe_second_binding (minor : Nat) (retry : CopyAttributeRetry)
+    (legacy : minor < 15) :
+    copyAttributeError minor retry = (["bind:1", "call"], ("TypeError", false, false, false)) := by
+  simp [copyAttributeError, legacy]
+
+private def copyAttributeProbe (row : Lean.Json) : Except String Lean.Json := do
+  let form ← row.getObjValAs? String "copy_attribute"
+  let minor ← row.getObjValAs? Nat "minor"
+  if !(12 ≤ minor && minor ≤ 15) then throw "invalid copy target minor"
+  if !["display", "rest", "unmatched"].contains form then throw "invalid copy route"
+  let retry ← match ← row.getObjValAs? String "retry" with
+    | "present" => pure CopyAttributeRetry.present
+    | "absent" => pure CopyAttributeRetry.absent
+    | "raise" => pure CopyAttributeRetry.raised
+    | _ => throw "invalid copy attribute retry"
+  if form == "unmatched" then return .arr #[Lean.toJson ([] : List String), Lean.toJson "miss"]
+  let (events, (kind, first, second, context)) := copyAttributeError minor retry
+  return .arr #[Lean.toJson events,
+    .arr #[Lean.toJson kind, Lean.toJson first, Lean.toJson second, Lean.toJson context]]
+
 def mappingRestOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
-  inputs.mapM restProbe
+  inputs.mapM fun row =>
+    match row.getObjVal? "copy_attribute" with
+    | .ok _ => copyAttributeProbe row
+    | .error _ => restProbe row
 
 end MoltPython.Spec

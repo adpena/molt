@@ -1,16 +1,29 @@
 from collections.abc import Mapping
 from itertools import product
+import sys
+from pathlib import Path
+from conformance_evidence import CapturedWitness
 
 
 def cases():
-    return (dict(mode=mode, getter=getter, copier=copier)
+    return [dict(mode=mode, getter=getter, copier=copier)
             for mode, getter, copier in product(
                 ("whole", "capture", "literal-miss"),
                 ("present", "missing", "deletes", "raises"),
-                ("normal", "keys-fail", "item-fail")))
+                ("normal", "keys-fail", "item-fail"))] + [
+        dict(copy_attribute=route, retry=retry, minor=sys.version_info.minor)
+        for route, retry in product(("display", "rest", "unmatched"), ("present", "absent", "raise"))
+    ]
 
 
-def observe(row):
+def copy_recheck_witness():
+    return CapturedWitness.read(Path(__file__).resolve().parents[2] /
+        "tests/differential/basic/match_mapping_rest_copy_attribute.py")
+
+
+def observe(row, newer_observer):
+    if "copy_attribute" in row:
+        return newer_observer(row)
     data = {"a": 1, "b": 2}
     trace = []
     failure = RuntimeError("callback")
@@ -72,4 +85,5 @@ def observe(row):
 
 if __name__ == "__main__":
     import json
-    print(json.dumps([[r, observe(r)] for r in cases()], separators=(",", ":")))
+    newer = copy_recheck_witness().namespace()["observe_copy_recheck"]
+    print(json.dumps([[r, observe(r, newer)] for r in cases()], separators=(",", ":")))

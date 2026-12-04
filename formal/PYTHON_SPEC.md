@@ -1436,6 +1436,16 @@ See [CPython's rest lowering](https://github.com/python/cpython/blob/v3.15.2/Pyt
 The current Molt lowering's default-bearing pop is a source-level
 discrepancy with the strict delete; this does not report a guest run.
 
+The pinned [3.15 dictionary update opcode](https://github.com/python/cpython/blob/v3.15.2/Python/bytecodes.c#L2608-L2635)
+uses the same versioned copy boundary for dictionary display and pattern
+rest. The 3.12–3.14 paths convert a copying AttributeError to TypeError
+without resolving keys again. In 3.15 the second keys lookup restores the
+original error on presence, converts it on absence, or raises the new
+error with the original as its context. It does not call a second getter.
+The paired [copy fixture](../tests/differential/basic/match_mapping_rest_copy_attribute.py)
+also checks that unmatched patterns skip copying. This is the pinned
+reference outcome, not a guest parity claim.
+
 `pattern.sequence_unpack` checks the extraction phase after pattern
 admission. On the pinned CPython versions, a fixed pattern and a pattern
 that captures the starred portion unpack via iteration. A length report
