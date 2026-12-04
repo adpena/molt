@@ -417,8 +417,13 @@ mod tests {
     }
 
     fn decode_hex(hex: &str) -> Vec<u8> {
-        hex.as_bytes()
-            .chunks_exact(2)
+        let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+        assert!(
+            remainder.is_empty(),
+            "registry golden hex has an odd length"
+        );
+        pairs
+            .iter()
             .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
     }
