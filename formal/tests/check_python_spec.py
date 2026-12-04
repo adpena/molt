@@ -113,6 +113,7 @@ def main() -> None:
                          "check_python_range_index.py",
                          "check_field_receipt.py",
                          "check_python_deepcopy_entry.py",
+                         "check_python_deepcopy_completion.py",
                          "check_python_bisect_protocol.py",
                          "check_python_mapping_match.py",
                          "check_python_collection_marker.py",

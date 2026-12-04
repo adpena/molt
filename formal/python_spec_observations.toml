@@ -1602,3 +1602,27 @@ model = "formal/lean/MoltPython/Spec/DeepcopyEntry.lean"
 checker = "formal/tests/check_python_deepcopy_entry.py"
 reference_operation = "stdlib.deepcopy_entry"
 next = "Verify nested copies use the correct versioned behavior in actual Molt guests; exact dict alone does not prove its entries cannot call Python."
+
+[[fixtures]]
+path = "tests/differential/stdlib/copy_memo_error_scopes.py"
+sha256 = "6f9ee3a567c433764436cc94bf17a89b8adc18113b52cfd29d984af4e1888f8a"
+
+[[fixtures.observations]]
+id = "stdlib.deepcopy-post-dispatch-keyerror-scope"
+description = "Suppress KeyError, including subclasses, only at the tuple post-child indexed memo read and the keepalive indexed read or append; preserve unrelated exception identity."
+model = "formal/lean/MoltPython/Spec/DeepcopyCompletion.lean"
+checker = "formal/tests/check_python_deepcopy_completion.py"
+reference_operation = "stdlib.deepcopy_completion"
+next = "Verify against the Molt runtime and compiled guests without broadening the catch to the entry probe or replacement assignment."
+
+[[fixtures]]
+path = "tests/differential/stdlib/copy_keepalive_write_context.py"
+sha256 = "520240dd426744958ad245040c21edb822a4990b5180441b4c5c3278a6023246"
+
+[[fixtures.observations]]
+id = "stdlib.deepcopy-keepalive-write-context"
+description = "A reentrant replacement memo write sees the original caught error and can propagate a new error chained to that same object."
+model = "formal/lean/MoltPython/Spec/DeepcopyCompletion.lean"
+checker = "formal/tests/check_python_deepcopy_completion.py"
+reference_operation = "stdlib.deepcopy_completion"
+next = "Verify handled-state custody and exception chaining with production Rust and native and Wasm regressions."

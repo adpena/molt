@@ -2527,3 +2527,19 @@ in root and nested list/dict cases. It checks at least two comparisons
 when a hit is lost, without constraining later repeats during hash-table
 probing. It also avoids counting unrelated dictionary insertion probes. This does not assert that the optimized Molt traversal
 implements the same boundary.
+
+### Deepcopy memo completion
+
+`stdlib.deepcopy_completion` covers two later boundaries in the same copy
+protocol. After recursively copying a tuple's children, its indexed memo read
+suppresses `KeyError` and its subclasses. This is not the entry lookup: a
+lost hit during Python 3.15 entry still propagates the indexed error.
+
+The keepalive helper also catches `KeyError` while reading its memo entry or
+calling its appender. Its replacement assignment runs inside that handler.
+An equality callback during the assignment can see the identical caught error
+through `sys.exception()`. If the callback raises another error, that error
+propagates by identity with the caught error as its context. These observations
+use the same four pinned CPython sources as the entry check above. The model
+does not establish general deepcopy graph semantics, exact dictionary probing
+sequences, or Molt compiled runtime parity.

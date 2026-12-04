@@ -97,6 +97,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.NumericDispatch, `MoltPython.Spec.MathRemainder, `MoltPython.Spec.ModularPower,
              `MoltPython.Spec.ClassAnnotations,
              `MoltPython.Spec.DeepcopyEntry,
+             `MoltPython.Spec.DeepcopyCompletion,
              `MoltPython.Spec.BisectProtocol,
              `MoltPython.Spec.MappingMatch,
              `MoltPython.Spec.SequenceMatch,
