@@ -78,8 +78,46 @@ private def observeLiveSuffixPair (initial first second : Nat) (fault : String) 
     results := results.push (Lean.toJson (100 + index))
   return output trace (.arr results)
 
+/-! Ownership of fresh iterator values after fixed unpack. Overflow
+releases the rejected extra value first, then unwinds the held outputs in
+reverse acquisition order. Successful matching consumes positions left to right. -/
+private def unpackRollbackOrder (held : Nat) : List Nat := (List.range held).reverse
+
+private theorem unpack_rollback_order_length (held : Nat) :
+    (unpackRollbackOrder held).length = held := by
+  simp [unpackRollbackOrder]
+
+private def observeFixedCustody (position : Nat) (behavior : String) : Lean.Json := Id.run do
+  let output (answer : Lean.Json) (events : List Lean.Json) :=
+    Lean.Json.arr #[answer, .arr events.toArray]
+  let event (label : String) (n : Nat) := Lean.Json.arr #[Lean.toJson label, Lean.toJson n]
+  let compareEvent (n : Nat) := Lean.Json.arr #[Lean.toJson "eq", Lean.toJson n, Lean.toJson (42 : Nat)]
+  let dropEvent := event "drop"
+  let trace := [Lean.toJson "len"]
+  if behavior == "length-mismatch" then return output (Lean.toJson false) trace
+  let acquired := trace ++ [Lean.toJson "iter", event "next" 0, event "next" 1]
+  if behavior == "short" then
+    return output (Lean.toJson ["ValueError", "not enough values to unpack (expected 2, got 1)"])
+      (acquired ++ (unpackRollbackOrder 1).map dropEvent)
+  if behavior == "raise" then
+    return output (Lean.toJson ["RuntimeError", "iterator witness"])
+      (acquired ++ (unpackRollbackOrder 1).map dropEvent)
+  let checked := acquired ++ [event "next" 2]
+  if behavior == "long" then
+    return output (Lean.toJson ["ValueError", "too many values to unpack (expected 2)"])
+      (checked ++ [dropEvent 2] ++ (unpackRollbackOrder 2).map dropEvent)
+  let consumed := (List.range 2).flatMap fun i =>
+    (if i == position then [compareEvent i] else []) ++ [dropEvent i]
+  return output (Lean.toJson true) (checked ++ consumed ++ [Lean.toJson "body"])
+
 private def sequenceProbe (row : Lean.Json) : Except String Lean.Json := do
   let mode ← row.getObjValAs? String "pattern"
+  if mode == "fixed-custody" then
+    let position ← row.getObjValAs? Nat "position"
+    let behavior ← row.getObjValAs? String "behavior"
+    if position > 1 || !["success", "length-mismatch", "short", "long", "raise"].contains behavior then
+      throw "outside modeled fixed output custody"
+    return observeFixedCustody position behavior
   if mode == "two-live-suffixes" then
     let initial ← row.getObjValAs? Nat "initial"
     let first ← row.getObjValAs? Nat "first"

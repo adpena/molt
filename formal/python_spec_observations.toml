@@ -1831,3 +1831,16 @@ description = "The seven shipped guest observations cover exact integers at and 
 model = "formal/lean/MoltPython/Spec/ModularPower.lean"
 checker = "formal/tests/check_python_modular_power.py"
 next = "Run the exact current-main fixture on native and Wasm. Main has an attached-runtime regression and uses arbitrary-precision modular power; this reference receipt does not certify either guest."
+
+
+[[fixtures]]
+path = "tests/differential/basic/match_fixed_sequence_output_custody.py"
+sha256 = "3fbfe921d9520ff91bc0b60cee0f71426dbe53fbca8d40e0e2b9cdf699f35468"
+
+[[fixtures.observations]]
+id = "pattern.fixed-sequence-output-custody"
+reference_operation = "pattern.sequence_unpack"
+description = "Fixed two-position sequence patterns with a value comparison and a discard consume the iterator first; overfull rollback releases freshly obtained values in reverse acquisition order, while successful comparison and finalization follow pattern position."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_sequence_match.py"
+next = "Run the exact guest under native and Wasm after fixing both ordered output consumption and shared unpack rollback. Type admission, iterator-owned finalizers and captures have separate obligations."

@@ -1423,6 +1423,14 @@ See [CPython's sequence-pattern lowering](https://github.com/python/cpython/blob
 Current Molt frontend IR instead indexes fixed matches and extracts ignored
 items in the all-wildcard case; these are IR observations, not guest runs.
 
+The [fixed output custody witness](../tests/differential/basic/match_fixed_sequence_output_custody.py)
+adds ownership events to that same operation. With a fresh iterator value at
+each position, successful unpack completes before comparisons and each position's
+value is released at its own pattern step. Too many values release the rejected
+extra item, then the already acquired outputs in reverse order. Length mismatch
+does not acquire the iterator. This bounded evidence does not certify guest
+lifetime behavior or the general effect of iterator-owned finalizers.
+
 `sequence.starred_unpack` checks prefix and remainder custody shared by
 assignment and captured-star patterns. The subject supplies an iterator,
 which is advanced for the fixed prefix before list materialization.
