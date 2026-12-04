@@ -2682,3 +2682,17 @@ existing repeated-context rule. Two independently parked CPython tasks are
 the reference for this link: the resumed task's raised exception must get
 its own active exception as context, not the stale or another task's one.
 The chosen task schedule is a witness, not an executable scheduler model.
+
+### String translation mapping callbacks
+
+`str.translate_custody` replays bounded, scripted mapping effects. ASCII
+translation remembers single ASCII replacements, omitted keys and deletions.
+When an ASCII optimization cannot represent a replacement, the wide path
+consults that same input position again; it does not reuse the old cache.
+The wide deletion scan looks ahead and consults its first nondeleted position
+again. The witness checks output codepoints (including lone surrogates), lookup
+order and exception identity against each pinned CPython minor. Lean proves
+the executable model cannot exhaust its chosen `2 * length + 2` fuel, for
+any scripts and input, using a measure that accounts for same-position
+retries. This is not a termination claim about arbitrary Python callbacks.
+Concrete dict subclass dispatch and Molt guest conformance remain separate.

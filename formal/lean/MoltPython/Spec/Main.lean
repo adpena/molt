@@ -20,6 +20,7 @@ import MoltPython.Spec.RoundDispatch
 import MoltPython.Spec.HashDispatch
 import MoltPython.Spec.TupleHashCustody
 import MoltPython.Spec.StringJoin
+import MoltPython.Spec.StringTranslate
 import MoltPython.Spec.ListSearchCustody
 import MoltPython.Spec.DictFromKeys
 import MoltPython.Spec.DictUpdate
@@ -108,6 +109,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.round_dispatch" => args.getObjValAs? (List Json) "inputs" >>= RoundDispatch.outputs
     | "builtin.hash_dispatch" => args.getObjValAs? (List Json) "inputs" >>= HashDispatch.outputs
     | "builtin.tuple_hash_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleHashCustody.outputs
+    | "str.translate_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringTranslate.outputs
     | "builtin.str_join_custody" => args.getObjValAs? (List Json) "inputs" >>= StringJoin.outputs
     | "list.search_custody" => args.getObjValAs? (List Json) "inputs" >>= ListSearchCustody.outputs
     | "dict.update_admission" => args.getObjValAs? (List Json) "inputs" >>= DictUpdate.outputs
