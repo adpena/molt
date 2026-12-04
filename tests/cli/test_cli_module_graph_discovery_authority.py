@@ -4048,6 +4048,7 @@ def test_archive_feature_switch_separates_persisted_scan_results(
     [
         "ordinary",
         "import_alias",
+        "class_private_names",
         "effectful_body",
         "provider_rebind",
         "consumer_rebind",
@@ -4075,7 +4076,16 @@ def test_qualified_argument_exposure_follows_publication(
     entry = "import lib as api\ndef run(): return api.inspect_box(api.make())\nrun()\n"
     if case == "ordinary":
         entry = entry.replace("lib as api", "lib").replace("api.", "lib.")
-    if case == "effectful_body":
+    if case == "class_private_names":
+        provider = provider.replace("def inspect_box", "def _Scope__inspect_box")
+        entry = (
+            "import lib as _Scope__api\n"
+            "class Scope:\n"
+            "    @staticmethod\n"
+            "    def run(): return __api.__inspect_box(__api.make())\n"
+            "Scope.run()\n"
+        )
+    elif case == "effectful_body":
         provider = provider.replace("return obj.value()", "return obj.__dict__")
     elif case == "provider_rebind":
         provider += "inspect_box = print\n"
@@ -4144,8 +4154,10 @@ def test_qualified_argument_exposure_follows_publication(
         assert premise is not None and premise.opaque_activation_sources is not None
         return key in premise.opaque_activation_sources
 
-    assert opaque(first) == (case not in {"ordinary", "import_alias", "late_writer"})
-    if case in {"ordinary", "import_alias"}:
+    assert opaque(first) == (
+        case not in {"ordinary", "import_alias", "class_private_names", "late_writer"}
+    )
+    if case in {"ordinary", "import_alias", "class_private_names"}:
         assert "used_leaf" in first.graph
     if case in {"ordinary", "reflected_write"}:
         from molt.frontend import SimpleTIRGenerator

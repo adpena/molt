@@ -118,6 +118,9 @@ pub struct ProgramSyntax {
     initializer_shape: OnceLock<InitializerShape>,
 }
 
+/// A source after canonical rewriting, before support selection or lowering.
+pub struct CanonicalProgramSyntax(ProgramSyntax);
+
 type SupportSlice = (Tree, Option<Vec<ModuleFunction>>);
 
 impl ProgramSyntax {
@@ -142,36 +145,55 @@ impl ProgramSyntax {
         })
     }
 
+    pub fn into_canonical(mut self) -> CanonicalProgramSyntax {
+        canonical::canonicalize(&mut self.tree);
+        CanonicalProgramSyntax(self)
+    }
+}
+
+impl CanonicalProgramSyntax {
+    pub fn tree(&self) -> &Tree {
+        &self.0.tree
+    }
+
     /// The canonical support slice and declarations issued by its retained
     /// definitions. The already settled scopes own each definition's kind;
     /// only the symbol-issuer competition changes after selection.
-    pub fn into_support_slice(mut self, roots: &[Box<str>]) -> Result<SupportSlice, Vec<Box<str>>> {
-        canonical::canonicalize(&mut self.tree);
-        crate::support_slice::prune_support_slice(&mut self.tree, roots)?;
-        let Node::Module { body } = self.tree.node(Tree::ROOT) else {
+    pub fn into_support_slice(self, roots: &[Box<str>]) -> Result<SupportSlice, Vec<Box<str>>> {
+        let ProgramSyntax {
+            mut tree, symbols, ..
+        } = self.0;
+        crate::support_slice::prune_support_slice(&mut tree, roots)?;
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
             unreachable!("support slice retains the module root")
         };
         let selected = body.iter().copied().collect();
-        let functions = self.symbols.as_ref().ok().map(|symbols| {
-            crate::module_names::module_functions(&self.tree, symbols, Some(&selected))
-        });
-        Ok((self.tree, functions))
+        let functions = symbols
+            .as_ref()
+            .ok()
+            .map(|symbols| crate::module_names::module_functions(&tree, symbols, Some(&selected)));
+        Ok((tree, functions))
     }
 
-    pub fn into_program(mut self) -> Result<ProgramSource, Box<(Tree, symtable::SymtableError)>> {
-        canonical::canonicalize(&mut self.tree);
-        match self.symbols {
+    pub fn into_program(self) -> Result<ProgramSource, Box<(Tree, symtable::SymtableError)>> {
+        let ProgramSyntax {
+            target,
+            tree,
+            symbols,
+            initializer_shape,
+        } = self.0;
+        match symbols {
             Ok(symbols) => Ok(ProgramSource {
-                target: self.target,
-                tree: self.tree,
+                target,
+                tree,
                 code_metadata: symbols.into_code_metadata(),
-                initializer_shape: self.initializer_shape,
+                initializer_shape,
                 scopes: OnceLock::new(),
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
                 call_sites: OnceLock::new(),
             }),
-            Err(error) => Err(Box::new((self.tree, error))),
+            Err(error) => Err(Box::new((tree, error))),
         }
     }
 }
@@ -180,6 +202,7 @@ impl ProgramSource {
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
         ProgramSyntax::parse(text, target)
             .map_err(ProgramSourceRefusal::Parse)?
+            .into_canonical()
             .into_program()
             .map_err(|refusal| ProgramSourceRefusal::SymbolTable(refusal.1))
     }

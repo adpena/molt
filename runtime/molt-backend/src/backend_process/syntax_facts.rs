@@ -20,7 +20,7 @@ use super::owner_scans::{
     source_bodies::{store_body_record, usable_receipt},
 };
 use molt_discovery::closed_world::program::ProgramSyntax;
-use molt_discovery::module_names::{InitializerShape, ModuleFunction};
+use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePublications};
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
 };
@@ -30,10 +30,11 @@ use sha2::{Digest, Sha256};
 
 use super::protocol::schema_generated::{
     BorrowRequirement, CallableCandidate, InitializerShape as WireInitializerShape,
-    ModuleFunctionFacts, ModuleNamesFacts, ModuleSyntaxFacts, NamespaceSummaryFacts,
-    NamespaceWriteConstruct, NamespaceWriteRow, SourceKey, StoredSourceBody, StringBound,
-    SyntaxFactsOutcome, SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult,
-    SyntaxFactsSource, SyntaxFactsStoreRead,
+    ModuleFunctionFacts, ModuleNamesFacts, ModulePublicationsFacts, ModuleSyntaxFacts,
+    NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceImportAlias,
+    SourceKey, SourceQualifiedCall, StoredSourceBody, StringBound, SyntaxFactsOutcome,
+    SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource,
+    SyntaxFactsStoreRead,
 };
 
 /// The records one wave computed. The carrier sends the response first and
@@ -363,6 +364,11 @@ fn compute(
         || names
             .as_ref()
             .is_some_and(|names| names.initializer != InitializerShape::Unsupported);
+    let syntax = syntax.into_canonical();
+    let names = names.map(|names| {
+        let publications = ModulePublications::collect(syntax.tree(), names.has_star_import);
+        names_facts(names, publications)
+    });
     if !source.support_roots.is_empty() {
         let roots: Vec<Box<str>> = source
             .support_roots
@@ -380,10 +386,7 @@ fn compute(
             ),
             Err(_) => (None, None),
         };
-        return (
-            record(outcome, names.map(names_facts), functions, summary, refusal),
-            None,
-        );
+        return (record(outcome, names, functions, summary, refusal), None);
     }
     let tree = match syntax.into_program() {
         Ok(program) if retain => {
@@ -392,7 +395,7 @@ fn compute(
             return (
                 record(
                     outcome,
-                    names.map(names_facts),
+                    names,
                     None,
                     Some(namespace_facts(summary)),
                     refusal,
@@ -404,16 +407,7 @@ fn compute(
         Err(refusal) => refusal.0,
     };
     let summary = namespace_facts(namespace_summary(&tree, source.package.as_deref(), target));
-    (
-        record(
-            outcome,
-            names.map(names_facts),
-            None,
-            Some(summary),
-            refusal,
-        ),
-        None,
-    )
+    (record(outcome, names, None, Some(summary), refusal), None)
 }
 
 pub(super) fn source_key(key: molt_discovery::SourceKey) -> SourceKey {
@@ -498,7 +492,7 @@ fn function_facts(functions: Vec<ModuleFunction>) -> Vec<ModuleFunctionFacts> {
         .collect()
 }
 
-fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
+fn names_facts(names: ModuleNames, publications: ModulePublications) -> ModuleNamesFacts {
     ModuleNamesFacts {
         functions: function_facts(names.functions),
         transfer_owners: names.transfer_owners.into_iter().map(source_key).collect(),
@@ -523,6 +517,38 @@ fn names_facts(names: ModuleNames) -> ModuleNamesFacts {
                 name: String::from(name),
             })
             .collect(),
+        publications: publications_facts(publications),
+    }
+}
+
+fn publications_facts(facts: ModulePublications) -> ModulePublicationsFacts {
+    ModulePublicationsFacts {
+        leading_imports: facts
+            .leading_imports
+            .into_iter()
+            .map(|(binding, module)| SourceImportAlias {
+                binding: binding.into(),
+                module: module.into(),
+            })
+            .collect(),
+        functions: facts
+            .functions
+            .into_iter()
+            .map(|(name, key)| CallableCandidate {
+                key: source_key(key),
+                name: name.into(),
+            })
+            .collect(),
+        qualified_calls: facts
+            .qualified_calls
+            .into_iter()
+            .map(|(site, (binding, member))| SourceQualifiedCall {
+                site: source_key(site),
+                binding: binding.into(),
+                member: member.into(),
+            })
+            .collect(),
+        module_getattr: facts.module_getattr,
     }
 }
 

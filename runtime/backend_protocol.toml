@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 21
+version = 22
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -110,7 +110,7 @@ fields = [
 
 [[struct]]
 name = "CallableCandidate"
-doc = "An undecorated top-level def whose body only binds plainly."
+doc = "A source declaration candidate identified by its name and definition site."
 fields = [
   { name = "key", type = "SourceKey" },
   { name = "name", type = "str" },
@@ -131,6 +131,33 @@ fields = [
 ]
 
 [[struct]]
+name = "SourceImportAlias"
+doc = "A leading import and its stable source binding candidate."
+fields = [
+  { name = "binding", type = "str" },
+  { name = "module", type = "str" },
+]
+
+[[struct]]
+name = "SourceQualifiedCall"
+doc = "A call through a candidate leading import alias."
+fields = [
+  { name = "site", type = "SourceKey" },
+  { name = "binding", type = "str" },
+  { name = "member", type = "str" },
+]
+
+[[struct]]
+name = "ModulePublicationsFacts"
+doc = "Local source observations that require closed-world qualification before specializing calls."
+fields = [
+  { name = "leading_imports", type = "[SourceImportAlias]" },
+  { name = "functions", type = "[CallableCandidate]", doc = "Undecorated synchronous top-level definitions with no competing source binding." },
+  { name = "qualified_calls", type = "[SourceQualifiedCall]" },
+  { name = "module_getattr", type = "bool" },
+]
+
+[[struct]]
 name = "ModuleNamesFacts"
 doc = "A module's namespace declarations (`SourceModuleNames`)."
 fields = [
@@ -140,8 +167,9 @@ fields = [
   { name = "has_star_import", type = "bool", doc = "An import can write names absent from the initializer's lexical symbols." },
   { name = "initializer", type = "InitializerShape" },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
-  { name = "callable_candidates", type = "[CallableCandidate]", doc = "Sorted by source key, then name." },
+  { name = "callable_candidates", type = "[CallableCandidate]", doc = "Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name." },
   { name = "transfer_owners", type = "[SourceKey]", doc = "Deferred source keys that may admit a complete deferred owner transfer." },
+  { name = "publications", type = "ModulePublicationsFacts" },
 ]
 
 [[enum]]

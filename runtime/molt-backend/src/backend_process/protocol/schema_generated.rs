@@ -111,7 +111,7 @@ pub(crate) struct SourceKey {
     pub(crate) kind: String,
 }
 
-/// An undecorated top-level def whose body only binds plainly.
+/// A source declaration candidate identified by its name and definition site.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CallableCandidate {
@@ -133,6 +133,34 @@ pub(crate) struct ModuleFunctionFacts {
     pub(crate) unambiguous_symbol: bool,
 }
 
+/// A leading import and its stable source binding candidate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceImportAlias {
+    pub(crate) binding: String,
+    pub(crate) module: String,
+}
+
+/// A call through a candidate leading import alias.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceQualifiedCall {
+    pub(crate) site: SourceKey,
+    pub(crate) binding: String,
+    pub(crate) member: String,
+}
+
+/// Local source observations that require closed-world qualification before specializing calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModulePublicationsFacts {
+    pub(crate) leading_imports: Vec<SourceImportAlias>,
+    /// Undecorated synchronous top-level definitions with no competing source binding.
+    pub(crate) functions: Vec<CallableCandidate>,
+    pub(crate) qualified_calls: Vec<SourceQualifiedCall>,
+    pub(crate) module_getattr: bool,
+}
+
 /// A module's namespace declarations (`SourceModuleNames`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,10 +175,11 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) initializer: InitializerShape,
     /// The first line whose string literal names the isolate spawn intrinsic.
     pub(crate) isolate_spawn_line: Option<u32>,
-    /// Sorted by source key, then name.
+    /// Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name.
     pub(crate) callable_candidates: Vec<CallableCandidate>,
     /// Deferred source keys that may admit a complete deferred owner transfer.
     pub(crate) transfer_owners: Vec<SourceKey>,
+    pub(crate) publications: ModulePublicationsFacts,
 }
 
 /// A computed string's mandatory prefix, suffix and minimum length in code points (`PythonStringBound`).

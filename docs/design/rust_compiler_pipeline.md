@@ -8,9 +8,9 @@ the Rust CLI driver (HF-982) remain open. This document owns the decision, bound
 
 ## Why
 
-The compiler's build path runs about 222,000 lines of Python (`src/molt/frontend` 48,036,
-`src/molt/compiler_analysis` 38,588, `src/molt/cli` 135,221; 2026-11-28). The emitted programs
-never need Python; the compiler still does, and Python sets its cost floor.
+The compiler still starts host Python and performs discovery, binding, lowering
+and build orchestration there. Those responsibilities determine the startup
+and rebuild costs. The emitted programs run independently of host Python.
 
 | Evidence (macOS arm64, 2026-11-28) | Python today | Rust reference |
 |---|---|---|
@@ -24,18 +24,17 @@ design reaches it; the discovery lane measured the floor above.
 
 ## Decision
 
-1. **Rust, query by query, in dependency order.** The unit of porting is a query: one typed,
-   content-addressed answer in the compiler's dependency graph (a module's parse, its symbol
-   table, its guarded binding table, one solve, one function's lowering). A query moves whole: its
-   Rust implementation lands with the deletion of its Python producer, in the same change. There
-   is never a second implementation of a query, a fallback to the old one, or a flag that selects
-   between them. A query moves only after every query it reads has moved, so a Rust answer never
-   waits on Python. Phases end when their last query moves; no phase has a big switch. Queries
-   that read each other (a strongly connected component of the dependency graph) move as one
-   query, in one switch that wires the Rust answers and deletes the Python. Its Rust parts do not
-   wait for the switch: each lands on main as soon as it reproduces its recorded vectors in a
-   crate-local differential test, with no product consumer, so the lane never holds unlanded work
-   and each part reports its own measured factor. On 2026-11-29 at `608fa893dc`, cold discovery of SQLGlot's 181-module
+1. **Choose the product cut from the work it eliminates.** A typed query owns
+   a content-addressed answer such as an import selection, a binding,
+   an effect summary or one definition's lowering. Move groups of queries
+   and their consumers together when they jointly determine a product
+   decision. Resolve cycles in one authoritative component. Design each
+   cut around a normal build route that can rely on the new answer and
+   remove its obsolete Python producer, transport and cache.
+   Bind prerequisite work to that consumer before dispatch. Crate-local
+   tests can show representation and semantic parity. The throughput
+   milestone needs a product receipt showing which work stops and what
+   remains on the critical path. On 2026-11-29 at `608fa893dc`, cold discovery of SQLGlot's 181-module
    graph took 552.937 s under cProfile. Binding took 261.999 s and demand solving took 185.461 s.
    Scan writes, alias publication and key construction together took 40.795 s. Of the 19.950 s
    building keys, 18.046 s was already charged inside writes and alias publication. These three
@@ -523,6 +522,104 @@ in full, including their original process IDs. Measured
 separately, cold SQLGlot guest execution took 2.18 s on public and 2.10 s
 on the experiment. The matched evidence is
 `source-frontend-20261202/native-product/matched-results.json`.
+
+## Throughput milestones
+
+The throughput target is 1,000× for named, reproducible product workloads.
+Keep cold application builds, unchanged builds, ready source edits and guest
+execution on separate clocks. The retained native SQLGlot comparison put a
+same-result source edit at 36.167 s before retained planner optimization and
+34.961 s after it. That baseline gives a 36.167 ms edit target. The earlier
+matched cold application baseline above sets a separate 645 ms target.
+Both exclude host compiler and runtime provisioning.
+Use the actual supported launcher, matching producer and runtime generation,
+and interleaved samples on the same quiet host for acceptance. Use orders ETL
+as a held-out edit workload and a provider signature or effect change as an
+invalidation control. Measure native and linked Wasm separately.
+
+An edit should update a resident Rust program from the admitted source and
+resolver changes. Compute the least affected import, binding, effect and
+layout answers, including withdrawals and cyclic dependencies. Those same
+answers qualify specialization and artifact reuse. Split settled declarations
+and dependency facts from executable bodies. Hold an ordered manifest of
+admitted code and linkage fragments, fenced by producer, target and policy.
+Reuse a fragment from its current dependency answers before loading its body.
+Decode and compile only misses, then publish the new manifest and products
+atomically. Decide which link work remains from the exact changed fragments
+and exported linkage, including native and Wasm target obligations.
+
+Use the warm native stdlib partition as the first product cut. Today
+`read_daemon_job_document` pins resident wire bodies and decodes them before
+`PreparedLinkSession` can compute link requirements. The stdlib partition
+then inspects those bodies even if its archive is already current. Publish
+symbolic declarations, reference and intrinsic contributions, and transport
+validation facts from the admitted body. Use the same producer for compiler
+fragments and shipped bodies. Re-resolve those contributions against current
+symbols, code slots, registry, and root sets. Keep link-projection roots and
+native partition roots distinct. If the existing stdlib archive manifest
+and exact linkage and release obligations validate, keep its accepted body
+handles unopened. A missing or withdrawn provider must invalidate the
+affected partition. Fresh and retained builds must agree on exported
+symbols, selected runtime requirements, and the linked program.
+
+Carry the mechanism into application groups from the same revision. Current
+group keys are produced after terminal work and depend on finalized body
+digests, checked providers, imported ABI, literal ownership and release
+observers. Retain the answers that established those keys and the typed
+dependencies each group used. Validate those answers before opening the
+group's bodies. A group whose provider changes must recheck from the
+affected dependency, and an unchanged group's verified object must stay
+pinned through publication. Moving the existing cache lookup earlier
+without those dependencies cannot establish a hit.
+
+Budget archive construction, linking and publication independently. Use the
+current ordered archive and final executable to check behavior while testing
+whether the development product can link and publish changed pieces against
+stable admitted images. Compare fresh and retained output under the same
+artifact policy. Admit a target-specific mechanism only when its relocation
+and signing contract preserves deterministic output. In the retained SQLGlot
+provider edit, only three of 377 ordered object outputs changed. The resulting
+Mach-O changed 3,808 of 3,923 file pages at 16 KiB. Of 12,322 matching unique
+text symbols, 5,984 moved by the same 412 bytes. Using the current link layout
+for page-level publication would carry that amplification into the new path.
+Five replays of the production link plan over the retained same-result
+archive and shared images took 1.76–3.10 s in the driver, with a median of
+2.67 s. The replayed executable matched the 58,114-byte reference stdout.
+This is an attribution sample on a loaded host. Test stable placement or
+independently linked images and count the bytes actually rewritten,
+including relocation and signing metadata.
+
+The native layout experiment held the edited text in its own section.
+All 12,161 comparable text symbols retained their addresses, while 3,806
+of 3,923 file pages still changed. One new runtime import moved 166 of
+241 existing linker stubs. It changed 413,287 branch encodings that
+continued to call the same symbol. Holding that import present in both
+experimental links kept the stub addresses fixed and reduced changed pages
+to 2,145. Both guest variants retained their expected output or exception.
+Stable placement needs a contract for code, import stubs, data and
+relocations together. Derive stable import identities from the existing
+runtime ABI. Carry data and signing work in the same byte budget. The
+controls replayed complete links over retained objects.
+
+The Stratego compiler study demonstrates the split between separately retained
+definitions and dependency-driven summaries. LLVM JITLink supplies a
+relocation graph for in-memory development experiments. Wild's current
+linker offers a full-link comparison and identifies incremental linking as
+future work. Evaluate these against the existing dev runtime and stdlib
+images before creating another image owner.
+[Stratego compiler study](https://eelcovisser.org/publications/2020/SmitsKV20.pdf)
+· [LLVM JITLink](https://llvm.org/docs/JITLink.html)
+· [Wild linker](https://github.com/wild-linker/wild)
+
+The product proof must fail if a hit starts Python, opens accepted unchanged
+bodies, or runs whole-program TIR or archive planning. A write, a changed
+call ABI, a replaced producer, a deleted provider and a missing object must
+invalidate the affected answers. Compare each edit to a fresh build, with
+CPython guest output and exact artifact equivalence under the deterministic
+build contract. Report product wall time, source and body work, bytes decoded
+and written, artifact jobs and linker work. A phase can land as a prerequisite
+with its named consumer and proof. Milestone credit requires the normal
+build path to demonstrate the end-to-end budget and eliminated work.
 
 ## Order
 

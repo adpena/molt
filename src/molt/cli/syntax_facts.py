@@ -43,6 +43,7 @@ from molt.backend_protocol_generated import (
     OwnerScanPremise,
     ModuleFunctionFacts,
     ModuleNamesFacts,
+    ModulePublicationsFacts,
     ModuleSyntaxFacts,
     NamespaceSummaryFacts,
     ProgramProjectionGroup,
@@ -68,7 +69,10 @@ from molt.backend_protocol_generated import (
     SyntaxFactsSource,
     SyntaxFactsStoreRead,
 )
-from molt.compiler_analysis.python_namespace_graph import SourceModuleNames
+from molt.compiler_analysis.python_namespace_graph import (
+    SourceModuleNames,
+    SourceModulePublications,
+)
 from molt.compiler_analysis.python_namespace_writes import (
     PythonNamespaceSummary,
     decode_python_namespace_write,
@@ -563,6 +567,20 @@ def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
     )
 
 
+def _decode_publications(facts: ModulePublicationsFacts) -> SourceModulePublications:
+    def key(site: SourceKey) -> PythonSourceKey:
+        return (site.line, site.col, site.end_line, site.end_col, site.kind)
+
+    return SourceModulePublications(
+        leading_imports={row.binding: row.module for row in facts.leading_imports},
+        functions={row.name: key(row.key) for row in facts.functions},
+        qualified_calls={
+            key(row.site): (row.binding, row.member) for row in facts.qualified_calls
+        },
+        module_getattr=facts.module_getattr,
+    )
+
+
 def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
     return SourceModuleNames(
         frozenset(names.universe),
@@ -583,6 +601,7 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
         ),
         names.has_star_import,
         names.initializer,
+        _decode_publications(names.publications),
         names.functions,
     )
 
@@ -743,6 +762,19 @@ class SyntaxFactsTable:
         decoded = None if wire is None else _decode_names(wire)
         self._names[slot] = decoded
         return decoded
+
+    def expect_names(
+        self,
+        text: str,
+        target_python: TargetPythonVersion,
+        path: Path,
+        *,
+        utf8_file: bool,
+    ) -> None:
+        """Queue names when no package or support view has supplied them."""
+        slot = (target_python.feature_version[1], self._key(text))
+        if slot not in self._names and slot not in self._wire_names:
+            self.expect(text, target_python, path, utf8_file=utf8_file)
 
     def selected_functions(
         self,

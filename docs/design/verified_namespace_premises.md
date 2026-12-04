@@ -139,6 +139,13 @@ receiver behavior.
    consumes the full scan's summary directly. Frontend lowering receives the own names on the
    source catalog (`PythonOwnNamespaceWrites`).
 
+   The same syntax wave publishes candidate leading imports, synchronous
+   undecorated definitions and calls through those import bindings from the
+   complete canonical source. Source declarations alone grant no call
+   specialization. The graph must still qualify namespace stability, import
+   identity and the actual-to-formal transfer. Retained graph replay reads
+   the same candidates and compares their relocated source identities.
+
    Unresolved module escapes through positional call operands retain the source call and
    operand position. Graph refinement drops the row only when every use of the value,
    through local aliases included, borrows the module under the current call proof.

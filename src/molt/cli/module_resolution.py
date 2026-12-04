@@ -44,7 +44,7 @@ from molt.compiler_analysis.python_import_scan import (
     replay_scan_premise_reads,
 )
 from molt.compiler_analysis.python_namespace_graph import (
-    PythonModulePublications,
+    SourceModulePublications,
     PythonNamespacePremise,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
@@ -637,7 +637,7 @@ class _ModuleResolutionCache:
     )
     # Complete publication inputs and the union of named namespace writes
     # seen before narrowing scan premises to the source's lexical names.
-    import_publications: dict[tuple[Path, str], PythonModulePublications] = field(
+    import_publications: dict[tuple[Path, str], SourceModulePublications] = field(
         default_factory=dict, init=False, repr=False
     )
     import_foreign_writes: dict[str, set[str]] = field(
@@ -669,6 +669,16 @@ class _ModuleResolutionCache:
                 text, target_python, snapshot.path, utf8_file=snapshot.utf8_file
             )
         return self.syntax_facts.universe(text, target_python)
+
+    def source_publications(
+        self,
+        snapshot: _module_source.PythonSourceSnapshot,
+        target_python: TargetPythonVersion,
+    ) -> SourceModulePublications | None:
+        names = self.syntax_facts.names(
+            snapshot.text, target_python, snapshot.path, utf8_file=snapshot.utf8_file
+        )
+        return None if names is None else names.publications
 
     def observe_import_foreign_writes(
         self, module: str, premise: PythonNamespacePremise

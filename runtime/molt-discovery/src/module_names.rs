@@ -13,6 +13,9 @@ use crate::closed_world::scan::FunctionKind;
 use crate::symtable::{self, DEF_IMPORT, DEF_LOCAL, Scope, SymbolTable};
 use crate::tree::{Constant, Node, NodeId, SourceKey, Tree};
 
+mod publications;
+pub use publications::ModulePublications;
+
 /// Module names the binding analysis and export check consult without a
 /// spelling in the source: loader metadata, builtins and export controls.
 pub const IMPLICIT_MODULE_NAMES: [&str; 18] = [
@@ -382,6 +385,55 @@ mod tests {
     use crate::closed_world::program::ProgramSyntax;
 
     #[test]
+    fn callable_publications_exclude_shadowed_imports_and_definitions() {
+        let source = concat!(
+            "import library as café, alternate, overwritten, library.child\n",
+            "def good(name): return café.load(name)\n",
+            "def replaced(name): return alternate.load(name)\n",
+            "def removed(): pass\n",
+            "def writer():\n",
+            "    global removed\n",
+            "    return unrelated.load('ignore')\n",
+            "if condition:\n",
+            "    alternate = overwritten\n",
+            "    def replaced(name): return name\n",
+            "del overwritten\n",
+            "import too_late\n",
+            "def __getattr__(name): return name\n",
+            "class Scope:\n",
+            "    def call(self): return café.__load('input')\n",
+        );
+        for target in TargetMinor::ALL {
+            let syntax = ProgramSyntax::parse(source, target).unwrap();
+            let names = syntax.declarations().unwrap();
+            let syntax = syntax.into_canonical();
+            let facts = ModulePublications::collect(syntax.tree(), names.has_star_import);
+            assert_eq!(
+                facts.leading_imports,
+                BTreeMap::from([("café".into(), "library".into())])
+            );
+            assert_eq!(
+                facts.functions.keys().map(Box::as_ref).collect::<Vec<_>>(),
+                ["__getattr__", "good", "writer"]
+            );
+            assert!(facts.module_getattr);
+            let [
+                (site, (binding, member)),
+                (_, (private_binding, private_member)),
+            ] = facts.qualified_calls.iter().collect::<Vec<_>>()[..]
+            else {
+                panic!("expected one qualified call: {:?}", facts.qualified_calls);
+            };
+            assert_eq!((site.line, site.col, site.end_col), (2, 23, 39));
+            assert_eq!((binding.as_ref(), member.as_ref()), ("café", "load"));
+            assert_eq!(
+                (private_binding.as_ref(), private_member.as_ref()),
+                ("café", "_Scope__load")
+            );
+        }
+    }
+
+    #[test]
     fn external_declarations_reuse_the_lexical_owner_and_exclude_default_values() {
         let source = concat!(
             "@decorate\n",
@@ -443,7 +495,10 @@ mod tests {
                 .unwrap();
             assert!(original.decorated);
             assert!(!original.unambiguous_symbol);
-            let (_, selected) = syntax.into_support_slice(&["keep".into()]).unwrap();
+            let (_, selected) = syntax
+                .into_canonical()
+                .into_support_slice(&["keep".into()])
+                .unwrap();
             let selected = selected.unwrap();
             assert_eq!(selected.len(), 1);
             let function = &selected[0];

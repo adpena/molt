@@ -75,10 +75,9 @@ from molt.compiler_analysis.python_import_scan import (
 )
 from molt.compiler_analysis.python_namespace_graph import (
     PythonNamespacePremise,
-    PythonModulePublications,
+    SourceModulePublications,
     python_namespace_stability_reason,
     PythonGraphNamespaceIndex,
-    python_module_publications,
     UNKNOWN_GRAPH_NAMESPACE_WRITES,
     graph_python_namespace_writes,
     join_python_namespace_premises,
@@ -1639,11 +1638,9 @@ def _discovery_pass(
             )
     drain_source_demands()
 
-    source_publications: dict[str, PythonModulePublications] = {}
-
     def publications(
         module: str,
-    ) -> tuple[PythonModulePublications, _ModuleSourceScanAuthority] | None:
+    ) -> tuple[SourceModulePublications, _ModuleSourceScanAuthority] | None:
         authority = scan_sources.get(module)
         snapshot = source_generations.get(module, (None, None))[1]
         if (
@@ -1661,11 +1658,14 @@ def _discovery_pass(
             or authority.namespace_own_line != 0
         ):
             return None
-        if module not in source_publications:
-            facts = python_module_publications(snapshot.tree)
-            source_publications[module] = facts
-            resolution_cache.import_publications[snapshot.path, snapshot.sha256] = facts
-        return source_publications[module], authority
+        key = (snapshot.path, snapshot.sha256)
+        facts = resolution_cache.import_publications.get(key)
+        if facts is None:
+            facts = resolution_cache.source_publications(snapshot, target_python)
+            if facts is None:
+                return None
+            resolution_cache.import_publications[key] = facts
+        return facts, authority
 
     @typed_cache(maxsize=None)
     def current_return_dispatch(

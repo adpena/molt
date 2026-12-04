@@ -107,6 +107,17 @@ from development load. Add process only for a measured bottleneck.
 
 ## Performance is correctness
 
+- The compiler throughput program targets 1,000× on its named product cells.
+  Keep the primary implementation lane on the largest measured end-to-end cost.
+  Before spending that lane on a change, identify the remaining wall-time budget,
+  the dependency that prevents skipping work, and the normal product route where
+  that work will cease. Use the [compiler pipeline plan](docs/design/rust_compiler_pipeline.md)
+  and the active integration row in the findings ledger. A prerequisite belongs
+  on this path only when its consumer and the work it enables us to remove are
+  named. A port, line count, cache hit rate or isolated pass speedup is an
+  implementation observation. Accept a throughput milestone using matched cold
+  and ready product receipts, a held-out workload, and counters that show the
+  work actually ceased. Keep the unresolved wall time and its owner visible.
 - Correctness, CPython conformance and compiled performance are inseparable. Preserve observables
   with proven semantics and representative whole-program time/memory evidence; no benchmark tricks,
   weakened oracles or unbounded memory. The bar is equivalent C

@@ -59,9 +59,8 @@ from molt.compiler_analysis.python_binding_facts import ResolvedInitializer
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.compiler_analysis.python_imports import ImportScanMode, _ImportScanRequests
 from molt.compiler_analysis.python_namespace_graph import (
-    PythonModulePublications,
+    SourceModulePublications,
     PythonNamespacePremise,
-    python_module_publications,
 )
 from molt.compiler_analysis.python_source_keys import (
     PythonAstLineIdentity,
@@ -85,7 +84,7 @@ from molt.target_python import TargetPythonVersion, _parse_source_for_target
 
 _MAX_BYTES = 16 * 1024 * 1024
 _MAX_OWNER_SOURCE_BYTES = 1024 * 1024
-_SCHEMA = 11
+_SCHEMA = 12
 _KIND = "import-graph"
 _T = TypeVar("_T")
 
@@ -136,7 +135,7 @@ def _bytes(value: object) -> bytes:
 
 
 def _publication_digest(
-    facts: PythonModulePublications, locations: PythonSourceLocations
+    facts: SourceModulePublications, locations: PythonSourceLocations
 ) -> str:
     # Qualified argument transfer reads these projections independently of the
     # source scan. Both the caller and provider can change the answer.
@@ -1348,6 +1347,7 @@ def _replay(
                 return None
         resolver.coalesced_import_arguments.add((path, snapshot.sha256))
     retained_publications: list[list[str]] = []
+    edited_publications: list[tuple[PythonSourceSnapshot, str, str]] = []
     for raw in _list(value["publications"]):
         path_text, source_sha, digest = _texts(raw)
         path = Path(path_text)
@@ -1361,9 +1361,20 @@ def _replay(
         if snapshot.sha256 == source_sha:
             retained_publications.append([path_text, source_sha, digest])
             continue
-        facts = python_module_publications(snapshot.tree)
+        edited_publications.append((snapshot, source_sha, digest))
+        resolver.syntax_facts.expect_names(
+            snapshot.text,
+            context.target_python,
+            snapshot.path,
+            utf8_file=snapshot.utf8_file,
+        )
+    if edited_publications:
+        resolver.syntax_facts.flush()
+    for snapshot, source_sha, digest in edited_publications:
+        facts = resolver.source_publications(snapshot, context.target_python)
         if (
-            _publication_digest(
+            facts is None
+            or _publication_digest(
                 facts,
                 comparison_locations.get(
                     (source_sha, snapshot.sha256), result_locations[snapshot.sha256]
@@ -1372,7 +1383,7 @@ def _replay(
             != digest
         ):
             return None
-        resolver.import_publications[path, snapshot.sha256] = facts
+        resolver.import_publications[snapshot.path, snapshot.sha256] = facts
     for module, raw in _map(value["older_foreign_writes"]).items():
         resolver.import_foreign_writes[module] = set(_texts(raw))
 

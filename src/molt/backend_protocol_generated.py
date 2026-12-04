@@ -87,7 +87,7 @@ class SourceKey(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields
 class CallableCandidate(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """An undecorated top-level def whose body only binds plainly."""
+    """A source declaration candidate identified by its name and definition site."""
 
     key: SourceKey
     name: str
@@ -108,6 +108,37 @@ class ModuleFunctionFacts(
     unambiguous_symbol: bool
 
 
+class SourceImportAlias(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A leading import and its stable source binding candidate."""
+
+    binding: str
+    module: str
+
+
+class SourceQualifiedCall(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A call through a candidate leading import alias."""
+
+    site: SourceKey
+    binding: str
+    member: str
+
+
+class ModulePublicationsFacts(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Local source observations that require closed-world qualification before specializing calls."""
+
+    leading_imports: tuple[SourceImportAlias, ...]
+    # Undecorated synchronous top-level definitions with no competing source binding.
+    functions: tuple[CallableCandidate, ...]
+    qualified_calls: tuple[SourceQualifiedCall, ...]
+    module_getattr: bool
+
+
 class ModuleNamesFacts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -123,10 +154,11 @@ class ModuleNamesFacts(
     initializer: InitializerShape
     # The first line whose string literal names the isolate spawn intrinsic.
     isolate_spawn_line: int | None
-    # Sorted by source key, then name.
+    # Undecorated top-level defs whose bodies only bind plainly. Sorted by source key, then name.
     callable_candidates: tuple[CallableCandidate, ...]
     # Deferred source keys that may admit a complete deferred owner transfer.
     transfer_owners: tuple[SourceKey, ...]
+    publications: ModulePublicationsFacts
 
 
 class StringBound(

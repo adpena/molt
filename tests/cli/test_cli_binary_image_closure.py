@@ -221,6 +221,65 @@ def test_production_import_query_closure_matches_clean_and_cached_graphs(
         missing_peer.validate(warm.scan_authority)
 
 
+def test_retained_graph_revalidates_rust_callable_publications(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.cli import import_graph_record, module_stdlib_policy
+    from molt.cli.frontend_record_files import FrontendRecordFiles
+    from molt.cli.models import _ImportAdmissionPolicy, RuntimeImportMachinery
+
+    entry = tmp_path / "app.py"
+    entry.write_text(
+        "import peer\nprint(peer.inspect_box(peer.make()))\n", encoding="utf-8"
+    )
+    peer = tmp_path / "peer.py"
+    source = (
+        "class Box:\n"
+        "    def value(self): return 7\n"
+        "def make(): return Box()\n"
+        "def inspect_box(obj): return obj.value()\n"
+    )
+    peer.write_text(source, encoding="utf-8")
+    resolved, error = _resolve_entry(tmp_path, file_path=str(entry))
+    assert error is None and resolved is not None
+    context = import_graph_record.ImportGraphContext(
+        resolved,
+        _ImportAdmissionPolicy(),
+        admit_target("native"),
+        _DEFAULT_TARGET_PYTHON_VERSION,
+        None,
+        cli_module_resolution._stdlib_root_path(),
+        "standard",
+        (),
+        RuntimeImportMachinery.PYTHON,
+        frozenset(module_stdlib_policy._stdlib_allowlist()),
+        0,
+    )
+    files = FrontendRecordFiles(tmp_path / "publication-cache")
+    monkeypatch.setattr(import_graph_record, "frontend_record_files", lambda: files)
+    fresh = _materialize_plan(tmp_path, entry, "app", image_scope=resolved.image_scope)
+    used = fresh.module_resolution_cache.import_publications
+    assert {entry, peer} <= {path for path, _ in used}
+    import_graph_record.publish_import_graph(fresh, context)
+    unchanged = import_graph_record.replay_import_graph(context)
+    assert unchanged is not None
+    assert unchanged.scan_authority == fresh.scan_authority
+
+    peer.write_text("\n" + source, encoding="utf-8")
+    moved = import_graph_record.replay_import_graph(context)
+    assert moved is not None
+    fresh_moved = _materialize_plan(
+        tmp_path, entry, "app", image_scope=resolved.image_scope
+    )
+    assert moved.closure_payload() == fresh_moved.closure_payload()
+    assert any(
+        path == peer for path, _ in moved.module_resolution_cache.import_publications
+    )
+
+    peer.write_text("\n" + source + "inspect_box = print\n", encoding="utf-8")
+    assert import_graph_record.replay_import_graph(context) is None
+
+
 @pytest.mark.slow
 def test_persisted_import_graph_replays_body_edit_and_refuses_new_demand(
     tmp_path: Path,
