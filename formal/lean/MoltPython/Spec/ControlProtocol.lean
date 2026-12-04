@@ -40,6 +40,37 @@ private def encodeException (e : LinkedException) : Json :=
   Json.mkObj [("identity", toJson e.identity), ("context", toJson e.context),
     ("cause", toJson e.cause), ("suppressed", toJson e.suppressed)]
 
+/-- The probe makes a repeated explicit raise through either lowering. A
+    handler graph is finite and has one row per owner. Missing leaves have no
+    context. Local/callee selection is preserved in the audit input. -/
+def repeatedRaiseOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM fun input => do
+    let minor ← input.getObjValAs? Nat "minor"
+    if !([12, 13, 14, 15] : List Nat).contains minor then
+      throw "unsupported semantic raise minor"
+    let placement ← input.getObjValAs? String "placement"
+    if placement != "local" && placement != "callee" then
+      throw "unknown semantic raise placement"
+    let id ← input.getObjValAs? String "identity"
+    let active ← input.getObjValAs? (Option String) "active"
+    let graph ← input.getObjValAs? (ContextGraph String) "graph"
+    let owners := graph.map Prod.fst
+    if id.isEmpty || active == some "" ||
+        owners.contains "" || owners.length != owners.eraseDups.length then
+      throw "invalid exception graph owner"
+    if graph.any (fun entry => entry.2 == some "") then
+      throw "invalid context identity"
+    let mode ← match ← input.getObjValAs? String "mode" with
+      | "implicit" => pure RaiseCause.implicit
+      | "suppress" => pure RaiseCause.suppress
+      | _ => throw "unmodeled repeated cause"
+    let current : LinkedException := ⟨id, graph.read id, none, false⟩
+    let (chosen, cut) := current.repeat active graph mode
+    let restored := (RunningHandlers.resume [chosen.identity] active).leave.bind
+      RunningHandlers.observe
+    return Json.mkObj [("exception", encodeException chosen),
+      ("cut", toJson cut), ("restored", toJson restored)]
+
 /-- Controlled try/finally observations using the existing statement-exit
 rule. Optional identities name an outer handled exception and a fresh
 exception raised from the try body. -/

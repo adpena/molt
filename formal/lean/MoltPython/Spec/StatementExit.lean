@@ -65,7 +65,7 @@ theorem finally_unreached (cleanup : Unit → StatementExit V E) :
     finishFinally .diverge cleanup = .diverge := rfl
 
 /-- Symbolic references stand for distinct, already allocated exception
-identities. No traceback, cycle surgery, or repeated explicit raise is modeled. -/
+identities. Tracebacks are outside this representation. -/
 structure ExceptionLinks (Identity : Type) where
   identity : Identity
   context : Option Identity
@@ -77,18 +77,90 @@ inductive RaiseCause (Identity : Type) where
   | explicit (identity : Identity)
   | suppress
 
+/-- An implicit raise leaves explicit cause and suppression as supplied.
+    In particular, repeated raise does not reset either flag. -/
+def ExceptionLinks.applyCause {Identity : Type} (links : ExceptionLinks Identity)
+    (mode : RaiseCause Identity) : ExceptionLinks Identity :=
+  match mode with
+  | .implicit => links
+  | .explicit cause => { links with cause := some cause, suppressed := true }
+  | .suppress => { links with cause := none, suppressed := true }
+
 def ExceptionLinks.fresh {Identity : Type} (identity : Identity) (active : Option (ExceptionLinks Identity))
     (mode : RaiseCause Identity) : ExceptionLinks Identity :=
-  let context := active.map (·.identity)
-  match mode with
-  | .implicit => ⟨identity, context, none, false⟩
-  | .explicit cause => ⟨identity, context, some cause, true⟩
-  | .suppress => ⟨identity, context, none, true⟩
+  (⟨identity, active.map (·.identity), none, false⟩ : ExceptionLinks Identity).applyCause mode
 
 theorem fresh_raise_keeps_context {Identity : Type} (identity : Identity) (active : Option (ExceptionLinks Identity))
     (mode : RaiseCause Identity) :
     (ExceptionLinks.fresh identity active mode).context = active.map (·.identity) := by
   cases mode <;> rfl
+
+/-- A bounded context graph is a projection of already allocated exception
+    owners, not a second interpreter or a physical C field layout. -/
+abbrev ContextGraph (Identity : Type) := List (Identity × Option Identity)
+
+def ContextGraph.read {Identity : Type} [DecidableEq Identity]
+    (graph : ContextGraph Identity) (owner : Identity) : Option Identity :=
+  (graph.find? (fun entry => entry.1 == owner)).bind Prod.snd
+
+def ContextGraph.cutBefore {Identity : Type} [DecidableEq Identity]
+    (graph : ContextGraph Identity) (target : Identity) :
+    Nat → Identity → Option Identity
+  | 0, _ => none
+  | fuel+1, cursor =>
+    match graph.read cursor with
+    | none => none
+    | some next => if next = target then some cursor else cutBefore graph target fuel next
+
+theorem ContextGraph.cutBefore_names_target {Identity : Type} [DecidableEq Identity]
+    (graph : ContextGraph Identity) (target owner : Identity) (fuel : Nat) (cursor : Identity)
+    (found : graph.cutBefore target fuel cursor = some owner) : graph.read owner = some target := by
+  induction fuel generalizing cursor with
+  | zero => simp [ContextGraph.cutBefore] at found
+  | succ fuel ih =>
+    cases link : graph.read cursor with
+    | none => simp [ContextGraph.cutBefore, link] at found
+    | some next =>
+      by_cases chosen : next = target
+      · have ownerEq : cursor = owner := by
+          simpa [ContextGraph.cutBefore, link, chosen] using found
+        subst owner
+        simpa [chosen] using link
+      · apply ih next
+        simpa [ContextGraph.cutBefore, link, chosen] using found
+
+/-- The selected owner retains its identity. A distinct active exception
+    replaces its stale context, and precisely one predecessor may be detached
+    before publication to avoid creating a new directed cycle. The finite
+    search ignores unrelated pre-existing cycles. -/
+def ExceptionLinks.repeat {Identity : Type} [DecidableEq Identity]
+    (links : ExceptionLinks Identity) (active : Option Identity) (graph : ContextGraph Identity)
+    (mode : RaiseCause Identity) : ExceptionLinks Identity × Option Identity :=
+  let selected := links.applyCause mode
+  match active with
+  | none => (selected, none)
+  | some current =>
+    if current = links.identity then (selected, none)
+    else ({ selected with context := some current },
+          graph.cutBefore links.identity (graph.length + 1) current)
+
+theorem repeat_raise_does_not_link_to_itself {Identity : Type} [DecidableEq Identity]
+    (links : ExceptionLinks Identity) (graph : ContextGraph Identity) (mode : RaiseCause Identity) :
+    links.repeat (some links.identity) graph mode = (links.applyCause mode, none) := by
+  simp [ExceptionLinks.repeat]
+
+theorem repeat_raise_replaces_stale_context {Identity : Type} [DecidableEq Identity]
+    (links : ExceptionLinks Identity) (current : Identity) (graph : ContextGraph Identity)
+    (different : current ≠ links.identity) (mode : RaiseCause Identity) :
+    (links.repeat (some current) graph mode).1.context = some current := by
+  simp [ExceptionLinks.repeat, different]
+
+theorem repeat_suppress_does_not_delete_context {Identity : Type} [DecidableEq Identity]
+    (links : ExceptionLinks Identity) (current : Identity) (graph : ContextGraph Identity)
+    (different : current ≠ links.identity) :
+    let next := (links.repeat (some current) graph .suppress).1
+    next.context = some current ∧ next.cause = none ∧ next.suppressed = true := by
+  simp [ExceptionLinks.repeat, ExceptionLinks.applyCause, different]
 
 /-- Running handled state owns its local levels and borrows the current
 caller. Only the owned part is stored while suspended. -/

@@ -2543,3 +2543,17 @@ propagates by identity with the caught error as its context. These observations
 use the same four pinned CPython sources as the entry check above. The model
 does not establish general deepcopy graph semantics, exact dictionary probing
 sequences, or Molt compiled runtime parity.
+
+### Repeated explicit raise and context chains
+
+`control.repeated_raise` extends the existing statement-exit exception links
+with an explicit repeated-raise operation. A distinct handled exception
+replaces the selected exception's stale context, even across a call. If its
+chain points back to the selected exception, only that predecessor link is
+cleared. A pre-existing cycle that does not reach the selected exception is
+unchanged. Raising without a handled exception or raising the handled exception
+itself does not replace the existing context. Explicit `from None` suppresses
+display while retaining the handled context, and leaving a nested handler
+restores the previously handled exception. The reference fixture compares
+identity and link observations on the four pinned CPython minors. It does
+not assert compiled runtime, foreign ABI, or traceback parity.

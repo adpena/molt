@@ -126,6 +126,7 @@ private def response (args : Json) : Except String Json := do
     | "exception.notes_custody" => args.getObjValAs? (List Json) "inputs" >>= ExceptionNotes.outputs
     | "stdlib.directory_error_fields" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.directoryErrorOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
+    | "control.repeated_raise" => args.getObjValAs? (List Json) "inputs" >>= repeatedRaiseOutputs
     | "control.delivered_finally" => args.getObjValAs? (List Json) "inputs" >>= deliveredFinallyOutputs
     | "control.handled_activation" => args.getObjValAs? (List (List Json)) "inputs" >>= handledActivationOutputs
     | "state.exact_list" => args.getObjValAs? (List (List Json)) "inputs" >>= listStoreOutputs

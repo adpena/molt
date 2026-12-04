@@ -1626,3 +1626,15 @@ model = "formal/lean/MoltPython/Spec/DeepcopyCompletion.lean"
 checker = "formal/tests/check_python_deepcopy_completion.py"
 reference_operation = "stdlib.deepcopy_completion"
 next = "Verify handled-state custody and exception chaining with production Rust and native and Wasm regressions."
+
+[[fixtures]]
+path = "tests/differential/basic/raise_context_custody.py"
+sha256 = "2041b641013b5a88d02f259194daf7c8b55e29fcc29569e748e96373b7530713"
+
+[[fixtures.observations]]
+id = "control.repeated-explicit-raise-context"
+description = "Replacing a stale exception context preserves the original raised identity and repairs only an edge back to that exception. Suppression does not remove the context, and a self raise does not link to itself."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_repeated_raise.py"
+reference_operation = "control.repeated_raise"
+next = "Run both frontend raise lowerings and shared runtime context publication on native and Wasm."
