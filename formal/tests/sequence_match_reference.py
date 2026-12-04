@@ -3,19 +3,26 @@ from itertools import product
 
 
 def cases():
-    return (dict(pattern=p, length=n, iterator=it, shrinks=s)
-            for p, n, it, s in product(
-                ("fixed", "capture-rest", "drop-rest", "all-wildcards"), (1, 2, 3, 4),
-                ("normal", "short", "long", "fail"), (False, True)))
+    for p, n, it, s in product(
+        ("fixed", "capture-rest", "drop-rest", "all-wildcards"), (1, 2, 3, 4),
+        ("normal", "short", "long", "fail"), (False, True),
+    ):
+        yield dict(pattern=p, length=n, iterator=it, shrinks=s)
+    for n, it in product(range(5), ("normal", "fail")):
+        yield dict(pattern="sole-discard", length=n, iterator=it, shrinks=False)
 
 
 def observe(row):
     events = []
     underlying = [1, 2, 3, 4][:row["length"]]
     error = RuntimeError("iterator")
+    length_error = RuntimeError("length")
 
     class Subject(list):
         def __len__(self):
+            if row["pattern"] == "sole-discard":
+                events.append("length:unexpected")
+                raise length_error
             size = list.__len__(self)
             events.append(f"length:{size}")
             return size
@@ -49,6 +56,10 @@ def observe(row):
             match subject:
                 case [a, *_, z]:
                     ans = ["drop-rest", a, z]
+        elif mode == "sole-discard":
+            match subject:
+                case [*_]:
+                    ans = ["sole-discard"]
         else:
             match subject:
                 case [_, *_, _]:

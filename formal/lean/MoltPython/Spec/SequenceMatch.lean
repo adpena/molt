@@ -17,7 +17,9 @@ private def observeSequence (mode : String) (len : Nat) (iterator : String) (shr
   let raised (kind : String) (same : Bool) :=
     Lean.Json.arr #[Lean.toJson "error", Lean.toJson kind, Lean.toJson same]
   let trace := allWildcardEffects len
-  if (if mode == "fixed" then len != 3 else len < 2) then
+  if mode == "sole-discard" then
+    result [] (Lean.toJson ["sole-discard"])
+  else if (if mode == "fixed" then len != 3 else len < 2) then
     result trace (Lean.toJson ["miss"])
   else if mode == "all-wildcards" then
     result trace (Lean.toJson ["all-wildcards"])
@@ -39,13 +41,19 @@ private def observeSequence (mode : String) (len : Nat) (iterator : String) (shr
       result iterTrace (.arr #[Lean.toJson mode, Lean.toJson (values.headD 0),
         Lean.toJson ((values.drop 1).take (values.length - 2)), Lean.toJson (values.getLastD 0)])
 
+private theorem sole_discard_never_reads_length_or_items (len : Nat)
+    (iterator : String) (shrinks : Bool) :
+    observeSequence "sole-discard" len iterator shrinks =
+      Lean.Json.arr #[Lean.toJson ([] : List String), Lean.toJson ["sole-discard"]] := rfl
+
 private def sequenceProbe (row : Lean.Json) : Except String Lean.Json := do
   let mode ← row.getObjValAs? String "pattern"
   let len ← row.getObjValAs? Nat "length"
   let iterator ← row.getObjValAs? String "iterator"
   let shrinks ← row.getObjValAs? Bool "shrinks"
-  if !["fixed", "capture-rest", "drop-rest", "all-wildcards"].contains mode then throw "bad sequence pattern"
-  if len < 1 || len > 4 then throw "outside modeled lengths"
+  if !["fixed", "capture-rest", "drop-rest", "all-wildcards", "sole-discard"].contains mode then
+    throw "bad sequence pattern"
+  if (mode != "sole-discard" && len < 1) || len > 4 then throw "outside modeled lengths"
   if !["short", "normal", "long", "fail"].contains iterator then throw "bad unpack iterator"
   return observeSequence mode len iterator shrinks
 
