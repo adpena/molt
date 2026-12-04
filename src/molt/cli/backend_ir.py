@@ -11,7 +11,7 @@ from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
 from molt.compilation_target import ArtifactTarget, Target, TargetKind
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 
 from collections import Counter
 import hashlib
@@ -48,10 +48,7 @@ from molt.native_callable_exports import NativeCallableExport
 
 from molt import file_publication
 from molt.cli.cache_keys import FunctionDigests, _json_ir_default
-from molt.cli.cache_fingerprints import (
-    _frontend_semantic_tooling_fingerprint,
-    _source_tree_fingerprint_transaction,
-)
+from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
 from molt.cli.config_resolution import DEFAULT_STDLIB_PROFILE
 from molt.cli.frontend_integration import (
     _register_global_code_id_with_state,
@@ -67,10 +64,8 @@ from molt.cli.models import (
     _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
 )
 from molt.cli.module_cache import _normalize_backend_ir_functions
-from molt.cli.module_graph_cache import _namespace_premise_cache_identity
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_body_materialization import BodyMaterializationMode
-from molt.compiler_analysis.python_source_keys import PythonSourceKey
 from molt.cli.closed_world_bindings import ModuleNamespaceFacts, bind_closed_world_calls
 from molt.cli.static_module_cells import (
     FunctionCells,
@@ -98,7 +93,6 @@ if TYPE_CHECKING:
     from molt.cli.function_records import FunctionDigestSeed
     from molt.cli.frontend_pipeline import _PreparedFrontendPipelineBundle
     from molt.cli.models import PgoProfileSummary, RuntimeFeedbackSummary
-    from molt.cli.module_cache import _ModuleLoweringContext
 
 
 @dataclass(frozen=True)
@@ -128,12 +122,6 @@ class _PreparedBackendIR:
     static_cell_diagnostics: dict[str, object] = field(default_factory=dict)
     source_publication_counts: dict[str, int] = field(default_factory=dict)
     declarations: FrontendDeclarationTable | None = None
-    plan_seal: str | None = None
-    # Provenance of the input module bodies, including ones rewritten or
-    # pruned during assembly. Their conditions certify the source lowering.
-    module_lowering_inputs: Mapping[str, _ModuleLoweringContext] = field(
-        default_factory=dict
-    )
 
     def take_function_digests(self) -> FunctionDigests:
         digests = FunctionDigests(self.function_digest_seeds)
@@ -2272,41 +2260,38 @@ def _finalize_gpu_descriptors(
             }
 
 
-def _seal_frontend_body_plan(
+def _select_demanded_bodies(
     frontend: _PreparedFrontendPipelineBundle,
     *,
     entry_module: str,
-    mode: BodyMaterializationMode,
-    target: Target,
-    target_python: TargetPythonVersion,
-    stdlib_profile: str | None,
-) -> str:
+) -> None:
     context = frontend.prepared_frontend_run_ticket.frontend_layer_execution_context
-    metadata = context.module_graph_metadata
-    scan_authority = metadata.scan_authority
-    authorities = scan_authority.by_module if scan_authority is not None else {}
+    catalog = frontend.module_source_catalog
+    scan_authority = context.module_graph_metadata.scan_authority
+    if scan_authority is None or frontend.native_artifact_plan.artifacts:
+        return
+
     redirects = frontend.integration_state.import_redirects
-    selections: dict[str, tuple[PythonSourceKey, ...]] = {}
-    premises = {}
-    for module, lease in sorted(frontend.module_source_catalog.leases.items()):
-        authority = authorities.get(module)
-        premise = authority.namespace_premise if authority is not None else None
-        premises[module] = _namespace_premise_cache_identity(premise)
-        names = frontend.module_source_catalog.namespace_declarations.get(module)
+    selections: dict[str, ModuleBodySelection] = {}
+    for module, names in catalog.namespace_declarations.items():
+        lease = catalog.leases.get(module)
+        authority = scan_authority.by_module.get(module)
         if (
-            mode != "demanded"
-            or names is None
+            lease is None
             or authority is None
             or authority.source_sha256 != lease.source_sha256
             or authority.body_selection.kind != "complete_source"
             or authority.namespace_own_line != 0
-            or premise is None
+            or module in frontend.runtime_import_dispatch_roots
+        ):
+            continue
+        premise = authority.namespace_premise
+        if (
+            premise is None
             or premise.foreign_writes is None
             or premise.namespace_reflected
             or premise.code_rebinding
             or premise.opaque_activation_sources is None
-            or frontend.native_artifact_plan.artifacts
-            or module in frontend.runtime_import_dispatch_roots
             or redirects.redirect(module)
         ):
             continue
@@ -2315,64 +2300,23 @@ def _seal_frontend_body_plan(
             | {key for key, _arguments in authority.deferred_owners}
             | set(premise.opaque_activation_sources)
         )
-        selection = tuple(
+        omitted = tuple(
             key
             for key, name in names.callable_candidates
             if key not in read
             and (module != entry_module or name.startswith("_"))
             and name not in premise.foreign_writes
         )
-        if selection:
-            selections[module] = selection
-    seal = hashlib.sha256(
-        json.dumps(
-            {
-                "producer": _frontend_semantic_tooling_fingerprint(),
-                "target": str(target),
-                "python": asdict(target_python),
-                "platform": context.target_sys_platform,
-                "stdlib_profile": stdlib_profile,
-                "entry": entry_module,
-                "mode": mode,
-                "spawn": frontend.spawn_enabled,
-                "runtime_import_roots": sorted(frontend.runtime_import_dispatch_roots),
-                "import_redirects": asdict(redirects),
-                "native_artifacts": frontend.native_artifact_plan.digest_payload(),
-                "sources": {
-                    module: [
-                        lease.source_sha256,
-                        premises[module],
-                        metadata.logical_source_path_by_module.get(module),
-                        metadata.module_execution_kind_by_module.get(module),
-                        metadata.module_source_role_by_module.get(module),
-                        metadata.module_is_package_by_module.get(module),
-                        sorted(context.module_deps.get(module, ())),
-                        (
-                            authority.body_selection.payload()
-                            if (authority := authorities.get(module)) is not None
-                            else None
-                        ),
-                    ]
-                    for module, lease in frontend.module_source_catalog.leases.items()
-                },
-                "declaration_only": selections,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode(),
-    ).hexdigest()
-    if context.scoped_lowering_inputs is not None:
-        context.scoped_lowering_inputs.body_selections.update(
-            {
-                module: ModuleBodySelection("complete_source", declaration_only=keys)
-                for module, keys in selections.items()
-            },
-        )
-    elif selections:
-        raise ValueError(
-            "declaration-only body selection requires scoped lowering inputs"
-        )
-    return seal
+        if omitted:
+            selections[module] = ModuleBodySelection(
+                "complete_source", declaration_only=omitted
+            )
+    if selections:
+        if context.scoped_lowering_inputs is None:
+            raise ValueError(
+                "declaration-only body selection requires scoped lowering inputs"
+            )
+        context.scoped_lowering_inputs.body_selections.update(selections)
 
 
 def materialize_tir_closure(
@@ -2390,7 +2334,7 @@ def materialize_tir_closure(
     defer_link_policy: bool = False,
     hold_initializers: bool = False,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
-    """Lower and integrate the source closure under a single sealed plan."""
+    """Lower and integrate the source closure once for the admitted request."""
     state = frontend.materialization
     request = (
         entry_module,
@@ -2466,15 +2410,9 @@ def _run_tir_materialization(
     ticket = frontend.prepared_frontend_run_ticket
     stages = ticket.frontend_parallel_details.setdefault("pipeline_stage_ms", {})
     started = perf_counter()
-    seal = _seal_frontend_body_plan(
-        frontend,
-        entry_module=entry_module,
-        mode=mode,
-        target=target,
-        target_python=target_python,
-        stdlib_profile=stdlib_profile,
-    )
-    sealing_s = perf_counter() - started
+    if mode == "demanded":
+        _select_demanded_bodies(frontend, entry_module=entry_module)
+    selection_s = perf_counter() - started
     frontend_s = 0.0
 
     def lower_frontend(registry: ModuleRegistry | None) -> _CliFailure | None:
@@ -2507,6 +2445,10 @@ def _run_tir_materialization(
             module: initializer["function_digest_seeds"][0].digest.hex()
             for module, initializer in initializers.items()
         }
+        ticket.frontend_parallel_details["rust_module_initializer_source_lowering"] = {
+            module: initializer["source_lowering_counts"]
+            for module, initializer in initializers.items()
+        }
         run_ticket = ticket
         if initializers:
             hooks = ticket.frontend_layer_runtime_hooks
@@ -2536,7 +2478,7 @@ def _run_tir_materialization(
             )
         issue = _run_frontend_pipeline(prepared_frontend_run_ticket=run_ticket)
         frontend_s = perf_counter() - lowering_start
-        stages["run_frontend_pipeline"] = round((sealing_s + frontend_s) * 1000.0, 6)
+        stages["run_frontend_pipeline"] = round((selection_s + frontend_s) * 1000.0, 6)
         return issue
 
     started = perf_counter()
@@ -2570,7 +2512,7 @@ def _run_tir_materialization(
     stages["prepare_backend_ir"] = round(
         (perf_counter() - started - frontend_s) * 1000.0, 6
     )
-    return (replace(prepared, plan_seal=seal) if prepared is not None else None), issue
+    return prepared, issue
 
 
 def _prepare_backend_ir(
@@ -3034,7 +2976,6 @@ def _prepare_backend_ir(
         function_digest_seeds=tuple(surviving_seeds),
         source_publication_counts=publication,
         reference_index=reference_index,
-        module_lowering_inputs=dict(integration_state.module_lowering_inputs),
         function_metadata={
             symbol: {"app_callable_bindings": row["app_callable_bindings"]}
             for symbol, row in integration_state.function_metadata.items()

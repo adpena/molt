@@ -6,7 +6,8 @@ import os
 import sys
 import time
 import tracemalloc
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -632,45 +633,67 @@ def _build_build_diagnostics_payload(
     return payload, out_path
 
 
-def _frontend_lowering_cache_summary(
-    frontend_parallel_details: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    worker_timings = frontend_parallel_details.get("worker_timings")
-    if not isinstance(worker_timings, list):
-        return None
+@dataclass(frozen=True, slots=True)
+class _FrontendLoweringCacheStats:
+    hits: int
+    misses: int
+    reused_s: float
+    relowered_s: float
+
+
+def _frontend_lowering_cache_stats(
+    worker_timings: Iterable[object],
+) -> _FrontendLoweringCacheStats:
     hits = 0
+    misses = 0
     reused_ms = 0.0
     relowered_ms = 0.0
     for raw_item in worker_timings:
         if not isinstance(raw_item, Mapping):
             continue
         mode = raw_item.get("mode")
+        if mode == "rust_module_initializer":
+            continue
         if mode in {"parallel_cache_hit", "serial_cache_hit"}:
             hits += 1
             reused_ms += float(raw_item.get("reused_ms", 0.0))
         else:
+            misses += 1
             relowered_ms += float(raw_item.get("exec_ms", 0.0))
-    observed = sum(1 for item in worker_timings if isinstance(item, Mapping))
+    return _FrontendLoweringCacheStats(
+        hits=hits,
+        misses=misses,
+        reused_s=round(reused_ms / 1000.0, 6),
+        relowered_s=round(relowered_ms / 1000.0, 6),
+    )
+
+
+def _frontend_lowering_cache_summary(
+    frontend_parallel_details: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    worker_timings = frontend_parallel_details.get("worker_timings")
+    if not isinstance(worker_timings, list):
+        return None
+    cache = _frontend_lowering_cache_stats(worker_timings)
+    observed = cache.hits + cache.misses
     if observed == 0:
         return None
-    misses = max(0, observed - hits)
-    # Machine-readable effectiveness signal: the fraction of lowered modules
-    # served from the persistent cache. A warm rebuild should report a hit_rate
+    # Machine-readable effectiveness signal for the Python module-result cache.
+    # A warm rebuild of the eligible modules should report a hit_rate
     # near 1.0; a regression that silently disables persistence collapses it
     # toward 0.0, which the effectiveness gate
     # (test_cli_module_frontend_shared_cache) asserts against.
-    hit_rate = round(hits / observed, 6) if observed else 0.0
+    hit_rate = round(cache.hits / observed, 6)
     return {
-        "hits": hits,
-        "misses": misses,
+        "hits": cache.hits,
+        "misses": cache.misses,
         "observed": observed,
         "hit_rate": hit_rate,
-        "reused_s": round(reused_ms / 1000.0, 6),
-        "relowered_s": round(relowered_ms / 1000.0, 6),
+        "reused_s": cache.reused_s,
+        "relowered_s": cache.relowered_s,
         "message": (
-            f"lowering cache: {hits}/{observed} hits (hit_rate={hit_rate:.3f}), "
-            f"{reused_ms / 1000.0:.6f}s reused / "
-            f"{relowered_ms / 1000.0:.6f}s re-lowered"
+            f"lowering cache: {cache.hits}/{observed} hits (hit_rate={hit_rate:.3f}), "
+            f"{cache.reused_s:.6f}s reused / {cache.relowered_s:.6f}s re-lowered"
         ),
     }
 

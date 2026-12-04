@@ -6,7 +6,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, MutableMapping, Sequence, TYPE_CHECKING, cast
 
-from molt.cli.build_diagnostics import _duration_ms_from_ns
+from molt.cli.build_diagnostics import (
+    _duration_ms_from_ns,
+    _FrontendLoweringCacheStats,
+    _frontend_lowering_cache_stats,
+)
 from molt.cli.models import (
     _FrontendLayerPlan,
     _FrontendModuleResultTimings,
@@ -312,7 +316,7 @@ def _frontend_parallel_layer_detail(
     module_count: int,
     candidate_count: int,
     workers: int,
-    cache_hits: int,
+    cache: _FrontendLoweringCacheStats,
     predicted_cost_total: float,
     effective_min_predicted_cost: float,
     stdlib_candidates: int,
@@ -322,7 +326,6 @@ def _frontend_parallel_layer_detail(
     finished_ns: int,
     fallback_reason: str | None = None,
 ) -> dict[str, Any]:
-    cache_misses = max(0, timing_summary.count - cache_hits)
     detail: dict[str, Any] = {
         "index": layer_index,
         "mode": mode,
@@ -330,13 +333,13 @@ def _frontend_parallel_layer_detail(
         "module_count": module_count,
         "candidate_count": candidate_count,
         "workers": workers,
-        "cache_hits": cache_hits,
-        "cache_misses": cache_misses,
+        "cache_hits": cache.hits,
+        "cache_misses": cache.misses,
         "lowering_cache": {
-            "hits": cache_hits,
-            "misses": cache_misses,
-            "reused_s": round(timing_summary.reused_ms_total / 1000.0, 6),
-            "relowered_s": round(timing_summary.exec_ms_total / 1000.0, 6),
+            "hits": cache.hits,
+            "misses": cache.misses,
+            "reused_s": cache.reused_s,
+            "relowered_s": cache.relowered_s,
         },
         "predicted_cost_total": round(predicted_cost_total, 3),
         "effective_min_predicted_cost": round(effective_min_predicted_cost, 3),
@@ -567,14 +570,6 @@ def _worker_timing_summary_payload(summary: _WorkerTimingSummary) -> dict[str, A
     }
 
 
-def _layer_cache_hit_count(items: Sequence[Mapping[str, Any]]) -> int:
-    return sum(
-        1
-        for item in items
-        if item.get("mode") in {"parallel_cache_hit", "serial_cache_hit"}
-    )
-
-
 def _frontend_layer_static_metrics(
     module_names: Sequence[str],
     *,
@@ -646,7 +641,7 @@ def _append_frontend_parallel_layer_detail(
             module_count=len(module_names),
             candidate_count=candidate_count,
             workers=workers,
-            cache_hits=_layer_cache_hit_count(timing_items),
+            cache=_frontend_lowering_cache_stats(timing_items),
             predicted_cost_total=predicted_cost_total,
             effective_min_predicted_cost=effective_min_predicted_cost,
             stdlib_candidates=stdlib_candidates,

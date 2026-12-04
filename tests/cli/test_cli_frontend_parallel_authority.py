@@ -27,7 +27,6 @@ _FRONTEND_PARALLEL_NAMES = (
     "_frontend_serial_worker_mode",
     "_initialize_frontend_parallel_details",
     "_known_classes_snapshot_copy",
-    "_layer_cache_hit_count",
     "_note_frontend_parallel_layer_failure",
     "_predict_frontend_module_cost",
     "_record_parallel_cached_module_result",
@@ -65,7 +64,7 @@ def test_cli_frontend_parallel_authority_is_single_home() -> None:
         assert marker not in cli_source
 
 
-def test_serial_cache_hit_counts_as_layer_cache_hit(tmp_path: Path) -> None:
+def test_layer_cache_counts_only_eligible_python_results(tmp_path: Path) -> None:
     recorded: list[dict[str, object]] = []
 
     def record_worker_timing(**kwargs: object) -> dict[str, object]:
@@ -84,7 +83,41 @@ def test_serial_cache_hit_counts_as_layer_cache_hit(tmp_path: Path) -> None:
 
     assert recorded[0]["mode"] == "serial_cache_hit"
     assert recorded[0]["reused_ms"] == 2500.0
-    assert frontend_parallel._layer_cache_hit_count(recorded) == 1
+    frontend_parallel._record_serial_frontend_worker_timing(
+        record_frontend_parallel_worker_timing=record_worker_timing,
+        recorded_worker_timings=recorded,
+        layer_index=0,
+        module_name="rust_owned",
+        module_path=tmp_path / "rust_owned.py",
+        mode="rust_module_initializer",
+        total_s=1.0,
+    )
+    layers: list[dict[str, object]] = []
+    frontend_parallel._append_frontend_parallel_layer_detail(
+        layers,
+        layer_index=0,
+        layer_mode="serial",
+        layer_policy_reason="serial",
+        module_names=("cached", "rust_owned"),
+        candidate_count=1,
+        workers=1,
+        timing_items=recorded,
+        predicted_cost_total=0.0,
+        effective_min_predicted_cost=0.0,
+        stdlib_candidates=0,
+        target_cost_per_worker=0.0,
+        started_ns=0,
+        finished_ns=0,
+    )
+    assert layers[0]["cache_hits"] == 1
+    assert layers[0]["cache_misses"] == 0
+    assert layers[0]["exec_ms_total"] == 1000.0
+    assert layers[0]["lowering_cache"] == {
+        "hits": 1,
+        "misses": 0,
+        "reused_s": 2.5,
+        "relowered_s": 0.0,
+    }
 
 
 @pytest.mark.usefixtures("no_ambient_guard_caps")

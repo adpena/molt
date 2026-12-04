@@ -124,7 +124,6 @@ def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
         )
         assert entrypoint.main() == 0
     eager, demanded, observed = results
-    assert observed.plan_seal == demanded.plan_seal
     assert observed.declarations == demanded.declarations
     assert observed.ir == demanded.ir
     assert eager.declarations is not None
@@ -134,7 +133,6 @@ def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
     assert demanded.declarations.declaration_only == omitted
     assert demanded.declarations.callables == eager.declarations.callables
     assert eager.ir["code_slots"] == demanded.ir["code_slots"]
-    assert eager.plan_seal != demanded.plan_seal
     assert omitted.isdisjoint(
         seed.function["name"] for seed in demanded.function_digest_seeds
     )
@@ -235,7 +233,12 @@ def test_demanded_leaf_edit_reuses_unchanged_module_until_demand_changes(
     assert first.declarations is not None and edit.declarations is not None
     assert omitted in first.declarations.declaration_only
     assert first.declarations.declaration_only == edit.declarations.declaration_only
-    assert first.plan_seal != edit.plan_seal
+    provider_symbol = "py.provider.value"
+    first_bodies = {body["name"]: body for body in first.ir["functions"]}
+    edited_bodies = {body["name"]: body for body in edit.ir["functions"]}
+    assert encode_function_body(first_bodies[provider_symbol]) != encode_function_body(
+        edited_bodies[provider_symbol]
+    )
     assert entry_hits == [False, True]
 
     eager_edit = compile_entry("value() + 1", mode="eager")

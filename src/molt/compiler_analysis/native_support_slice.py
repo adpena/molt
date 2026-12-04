@@ -27,8 +27,8 @@ class ModuleBodySelection:
     Complete source is distinct from a support slice, including on the wire.
     For complete source, the closed-program planner supplies module-local
     declaration identities whose bodies it has proven unread. The resulting
-    selection is a lowering input and may remain equal across different
-    program seals. Neither variant certifies target lowerability.
+    selection is a lowering input and may remain equal across program edits.
+    Both variants require the producer's target-lowerability checks.
     """
 
     kind: Literal["complete_source", "native_support"]

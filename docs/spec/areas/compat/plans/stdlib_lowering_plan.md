@@ -221,9 +221,10 @@ per premise revision.
 
 #### Development source-to-TIR materialization
 
-The frontend exposes one operation that returns a sealed TIR closure and its declaration table.
-The compilation plan seals source bytes, target, settled namespace facts, declaration identities
-and body selection. Declaration collection is eager, including class layouts, member tables,
+The frontend exposes one operation that assembles the TIR closure and its declarations under
+an admitted request. The source leases retain exact revisions. Target, settled namespace facts
+and body selection are inputs to the lowering records. Declaration collection is eager,
+including class layouts, member tables,
 MROs, signatures, defaults, closure shapes and module layouts. The entry and module initializers
 seed demand. Calls, value escapes, import custody and observable metadata add demands through the
 source-value graph. An unresolved selection demands every eligible body in its conservative set.
@@ -238,11 +239,10 @@ receiver's class family. Instance operations use their own protocol demand.
 
 Produce the body, frame layout and existing function digest per demanded definition. Module
 lowering keys include the current module-local body selection, its source digest, and the scoped
-analysis inputs used by lowering. The assembled closure carries the whole-program seal.
-Concurrent requests share the result or diagnostic. Publish the closure
-after validating declarations, demanded frame layouts, referenced definitions and runtime symbols
-against the sealed plan. Release compilation and whole-program diagnostics select every body
-through the same frontend operation.
+analysis inputs used by lowering. Concurrent callers with the same request share the result
+or diagnostic. Validate declarations, demanded frame layouts, referenced definitions and
+runtime symbols. Recheck the source and topology when publishing the artifact. Eager and
+demanded builds use the same frontend operation.
 
 The analysis summaries own writer and binding facts in both eager and demanded builds.
 Static module cells, InitOnce constant folding, function cells (design 78 §5.9) and proven
@@ -260,7 +260,7 @@ final TIR byte for byte with the eager build, along with its diagnostics. Exerci
 through each of the rules above, escaped and import-selected callables, closures, resumable frames
 and concurrent first calls. Verify an unreachable body stays unanalyzed.
 
-The first integration settles source demands during compilation and passes the sealed TIR closure
+The first integration settles source demands during compilation and passes the TIR closure
 to the existing JIT image and first-call code owner. Every runtime-visible function and launch
 descriptor must have custody before publication. The runner keeps stable entries, launch
 metadata and first-call native compilation. Deferring source-to-TIR work beyond launch would
@@ -273,7 +273,7 @@ the image and runner. Measure launch and first-call latency separately.
 Native, WASM and MLIR AOT builds lower and assemble the closure from the same frontend
 bundle through `molt.cli.backend_ir.materialize_tir_closure`. A prepared bundle owns one
 materialization request. Concurrent callers receive the same result or diagnostic.
-The entry returns the plan seal and the module, class and callable declarations.
+Materialization supplies the program bodies and the module, class and callable declarations.
 Definition-time values remain in their enclosing initializer.
 
 The first demand selection applies to flat, undecorated synchronous definitions whose
