@@ -1722,3 +1722,15 @@ model = "formal/lean/MoltPython/Spec/StatementExit.lean"
 checker = "formal/tests/check_python_repeated_raise.py"
 reference_operation = "control.repeated_raise"
 next = "Compare exact task witness on native and linked Wasm; qualify scheduler and finalizer behavior separately."
+
+[[fixtures]]
+path = "tests/differential/basic/assignment_nested_partial_publication.py"
+sha256 = "97986e0d612299647955ece78ca8730ed67120b6a4819a28c1c2f381e7f2cb01"
+
+[[fixtures.observations]]
+id = "syntax.nested-assignment-partial-publication"
+description = "Validate the outer iterable before storing, preserve successful earlier setters when a later unpack or setter fails, and observe the live nested iterator after an earlier setter changes it."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_nested_assignment.py"
+reference_operation = "syntax.nested_assignment"
+next = "Run the same differential witness under native and linked Wasm. Check original failure identity, setter order and nonrollback independently of compilation."
