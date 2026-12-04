@@ -2738,3 +2738,22 @@ that byte-level relation. A separate bounded surrogate-preserving byte search
 check compares CPython string values on 44,800 directional input pairs per
 pinned release; it does not execute Molt. Four named existing partition fixture results also
 bind to the model; that projection checks values, not operand identity.
+
+### Alignment of searches over encoded text
+
+The shared encoded-text model bridges byte matches to code point matches
+under two conditions: a codeword's lead byte never occurs inside another
+codeword, and equal encoded prefixes identify the same first code point.
+It proves that nonempty needle matches start at code point boundaries, that
+byte and code point occurrences correspond, and that byte offsets preserve
+the order of code point offsets. Thus a nearest byte match in either
+direction selects a nearest code point match, with absence reflected by
+the same occurrence equivalence.
+
+The mathematical surrogate-pass byte encoder satisfies those conditions
+for every code point through U+10FFFF, including individual surrogates.
+Its words decode injectively, and every produced value is an octet. The
+JSON encoding operation compares the mathematical words to CPython.
+This does not prove that the actual Rust encoder implements the quotient
+formula or that a Rust search helper returns a nearest byte match. Release
+performance and compiled guest correctness remain separate checks.

@@ -22,6 +22,7 @@ import MoltPython.Spec.TupleHashCustody
 import MoltPython.Spec.StringJoin
 import MoltPython.Spec.StringTranslate
 import MoltPython.Spec.StringPartition
+import MoltPython.Spec.SurrogatePassWords
 import MoltPython.Spec.ListSearchCustody
 import MoltPython.Spec.DictFromKeys
 import MoltPython.Spec.DictUpdate
@@ -110,6 +111,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.round_dispatch" => args.getObjValAs? (List Json) "inputs" >>= RoundDispatch.outputs
     | "builtin.hash_dispatch" => args.getObjValAs? (List Json) "inputs" >>= HashDispatch.outputs
     | "builtin.tuple_hash_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleHashCustody.outputs
+    | "text.surrogatepass_encoding" => args.getObjValAs? (List Json) "inputs" >>= MoltPython.EncodedText.SurrogatePass.outputs
     | "str.partition_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringPartition.outputs
     | "str.translate_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringTranslate.outputs
     | "builtin.str_join_custody" => args.getObjValAs? (List Json) "inputs" >>= StringJoin.outputs
