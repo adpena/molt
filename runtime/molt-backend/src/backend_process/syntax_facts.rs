@@ -86,7 +86,7 @@ pub(crate) fn serve_syntax_facts(
     }
     let store = request.store.as_deref().map(|root| {
         Path::new(root)
-            .join(molt_discovery::PRODUCER)
+            .join(super::SOURCE_PUBLICATION_PRODUCER)
             .join(format!("py3{}", target.minor()))
     });
     let described: Vec<Described> = if request.sources.len() == 1 {
@@ -149,7 +149,7 @@ pub(crate) fn serve_syntax_facts(
         .collect();
     Ok((
         SyntaxFactsResponse {
-            producer: molt_discovery::PRODUCER.to_string(),
+            producer: super::SOURCE_PUBLICATION_PRODUCER.to_string(),
             results,
             elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
         },

@@ -540,6 +540,13 @@ already Rust queries. The phases below name where the queries live, not a sequen
    Python starts, so the floor falls from ~0.25 s toward 10 ms (`build_early_cutoff.md`).
 4. The rest of the CLI driver, until no Python runs on the build path.
 
+Cargo and Molt answer different edit questions. Cargo keeps the pure discovery crate reusable
+when only a downstream projection changes. The backend build owns the digest for syntax, owner
+and executable-body publications. Its digest still includes the discovery and admission sources
+that can change those answers. Replacing a publication input therefore invalidates shared facts
+without rebuilding discovery. The checked Cargo units and the application edit receipts establish
+these two obligations independently.
+
 ## Porting method
 
 Work on translating code into Rust with language models, and on Python analyzers, sets the method:

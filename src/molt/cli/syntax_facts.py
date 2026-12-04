@@ -826,7 +826,7 @@ class SyntaxFactsTable:
 
     def producer_fingerprint(self) -> str:
         """The fingerprint of the Rust producer that answers this table: the
-        digest of the molt-discovery sources (``SyntaxFactsResponse.producer``).
+        discovery and publication digest (``SyntaxFactsResponse.producer``).
         Records derived from its facts are keyed by it."""
         if self._fingerprint is None:
             self._request(_DEFAULT_TARGET_PYTHON_VERSION.feature_version[1], [])

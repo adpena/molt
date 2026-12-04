@@ -1,11 +1,10 @@
-//! The inputs of the producer fingerprint, shared by `build.rs` and the tests.
+//! Inputs of the backend's source publication fingerprint.
 //!
 //! Stored per-module tables are keyed by the fingerprint, so it must cover
 //! every file that decides them and nothing else:
 //!
-//! - this crate's `Cargo.toml` (the Ruff pin), `build.rs` and every `.rs`
-//!   file under `src/` (inline test modules included: a test edit costs one
-//!   cold store, which is cheaper than a second list of files to trust);
+//! - discovery's manifest and Rust sources, including inline tests;
+//! - the backend projections that publish the syntax, owner and body records;
 //! - the admission inputs outside the crate: each minor's Unicode database in
 //!   `molt-obj-model` and the vendored, repaired `ruff_unicode_names2` that the
 //!   workspace `[patch]` selects.
@@ -36,15 +35,18 @@ const SOURCE_BODY_INPUTS: &[&str] = &[
     "runtime/molt-ir/src/tir/op_kinds_generated.rs",
 ];
 
-/// The files that decide stored tables, in a fixed order: the crate's own
-/// inputs, then the admission inputs. `crate_root` is this crate's manifest
-/// directory, two levels below the workspace root.
-pub fn producer_inputs(crate_root: &Path) -> io::Result<Vec<PathBuf>> {
-    let workspace = workspace_root(crate_root)?;
-    let mut inputs = vec![crate_root.join("Cargo.toml"), crate_root.join("build.rs")];
-    files_with_extension(&crate_root.join("src"), "rs", &mut inputs)?;
+/// Required source files in the order used by the publication digest.
+pub fn producer_inputs(backend: &Path) -> io::Result<Vec<PathBuf>> {
+    let workspace = workspace_root(backend)?;
+    let discovery = backend.with_file_name("molt-discovery");
+    let mut inputs = vec![
+        discovery.join("Cargo.toml"),
+        backend.join("build.rs"),
+        backend.join("build_support/source_publication_inputs.rs"),
+    ];
+    files_with_extension(&discovery.join("src"), "rs", &mut inputs)?;
     // These projections choose which Rust facts become public scan records.
-    let carrier = workspace.join("runtime/molt-backend/src/backend_process");
+    let carrier = backend.join("src/backend_process");
     inputs.push(carrier.join("protocol/schema_generated.rs"));
     inputs.push(carrier.join("syntax_facts.rs"));
     files_with_extension(&carrier.join("owner_scans"), "rs", &mut inputs)?;
@@ -115,10 +117,10 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    fn covered(crate_root: &Path) -> (Vec<PathBuf>, Vec<u8>) {
-        let inputs = producer_inputs(crate_root).expect("inputs");
+    fn covered(backend: &Path) -> (Vec<PathBuf>, Vec<u8>) {
+        let inputs = producer_inputs(backend).expect("inputs");
         let mut bytes = Vec::new();
-        let workspace = workspace_root(crate_root).expect("workspace");
+        let workspace = workspace_root(backend).expect("workspace");
         feed_producer_inputs(workspace, &inputs, &mut |chunk| {
             bytes.extend_from_slice(chunk)
         })
@@ -138,13 +140,18 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&workspace);
-        let crate_root = workspace.join("runtime/molt-discovery");
+        let discovery = workspace.join("runtime/molt-discovery");
+        let backend = workspace.join("runtime/molt-backend");
         let unicode = workspace.join("runtime/molt-obj-model/src");
         let names = workspace.join("vendor/rust/ruff_unicode_names2");
-        write(&crate_root.join("Cargo.toml"), "[package]\n");
-        write(&crate_root.join("build.rs"), "fn main() {}\n");
-        write(&crate_root.join("src/lib.rs"), "pub mod facts;\n");
-        write(&crate_root.join("src/facts/mod.rs"), "\n");
+        write(&discovery.join("Cargo.toml"), "[package]\n");
+        write(&backend.join("build.rs"), "fn main() {}\n");
+        write(
+            &backend.join("build_support/source_publication_inputs.rs"),
+            "\n",
+        );
+        write(&discovery.join("src/lib.rs"), "pub mod facts;\n");
+        write(&discovery.join("src/facts/mod.rs"), "\n");
         write(&unicode.join("unicode.rs"), "\n");
         write(&unicode.join("unicode_generated.rs"), "\n");
         write(&unicode.join("lib.rs"), "\n");
@@ -163,15 +170,16 @@ mod tests {
         for input in SOURCE_BODY_INPUTS {
             write(&workspace.join(input), "\n");
         }
-        let (clean_inputs, clean_bytes) = covered(&crate_root);
+        let (clean_inputs, clean_bytes) = covered(&backend);
         assert_eq!(
             clean_inputs,
             vec![
-                crate_root.join("Cargo.toml"),
-                crate_root.join("build.rs"),
-                crate_root.join("src/facts/mod.rs"),
-                crate_root.join("src/lib.rs"),
-                protocol,
+                discovery.join("Cargo.toml"),
+                backend.join("build.rs"),
+                backend.join("build_support/source_publication_inputs.rs"),
+                discovery.join("src/facts/mod.rs"),
+                discovery.join("src/lib.rs"),
+                protocol.clone(),
                 carrier.join("syntax_facts.rs"),
                 carrier.join("owner_scans/mod.rs"),
             ]
@@ -190,35 +198,39 @@ mod tests {
 
         // What tools leave behind: the generator's publication lock and other
         // files that decide nothing, beside the sources and in subdirectories.
-        write(&crate_root.join("src/.molt-artifact-publication.lock"), "");
-        write(&crate_root.join("src/facts/notes.txt"), "scratch");
+        write(&discovery.join("src/.molt-artifact-publication.lock"), "");
+        write(&discovery.join("src/facts/notes.txt"), "scratch");
         write(&names.join("data/.molt-artifact-publication.lock"), "");
-        let (stray_inputs, stray_bytes) = covered(&crate_root);
+        write(&backend.join("src/main.rs"), "fn main() {}\n");
+        let (stray_inputs, stray_bytes) = covered(&backend);
         assert_eq!(stray_inputs, clean_inputs);
         assert_eq!(stray_bytes, clean_bytes);
 
         // An edit to a crate source or to an admission input changes it.
         write(
-            &crate_root.join("src/facts/mod.rs"),
+            &discovery.join("src/facts/mod.rs"),
             "pub const X: u8 = 1;\n",
         );
-        let (_, source_edit) = covered(&crate_root);
+        let (_, source_edit) = covered(&backend);
         assert_ne!(source_edit, clean_bytes);
         write(
             &names.join("data/UnicodeData.txt"),
             "0042;LATIN CAPITAL LETTER B\n",
         );
-        assert_ne!(covered(&crate_root).1, source_edit);
+        let (_, admission_edit) = covered(&backend);
+        assert_ne!(admission_edit, source_edit);
+        write(&protocol, "pub struct OwnerScanAnswer { field: bool }\n");
+        assert_ne!(covered(&backend).1, admission_edit);
         fs::remove_dir_all(&workspace).expect("cleanup");
     }
 
     #[test]
-    fn this_crate_fingerprints_its_sources_and_admission_inputs() {
-        let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let (inputs, _) = covered(crate_root);
-        assert!(inputs.contains(&crate_root.join("src/lib.rs")));
-        assert!(inputs.contains(&crate_root.join("src/producer_inputs.rs")));
-        let workspace = workspace_root(crate_root).expect("workspace");
+    fn backend_fingerprints_the_sources_of_its_publications() {
+        let backend = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (inputs, _) = covered(backend);
+        let workspace = workspace_root(backend).expect("workspace");
+        assert!(inputs.contains(&workspace.join("runtime/molt-discovery/src/lib.rs")));
+        assert!(inputs.contains(&backend.join("src/backend_process/syntax_facts.rs")));
         assert!(
             inputs.contains(&workspace.join("runtime/molt-obj-model/src/unicode_generated.rs"))
         );

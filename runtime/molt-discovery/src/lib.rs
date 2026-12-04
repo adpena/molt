@@ -20,16 +20,11 @@ pub mod module_names;
 pub mod namespace_summary;
 #[cfg(test)]
 mod namespace_summary_vectors;
-#[cfg(test)]
-mod producer_inputs;
 pub mod source;
 pub mod support_slice;
 pub mod symtable;
 pub mod tree;
 pub mod value;
-
-/// The digest of this crate's sources: stored tables are keyed by it.
-pub const PRODUCER: &str = env!("MOLT_DISCOVERY_PRODUCER");
 
 pub use module_names::{ModuleNames, module_names};
 pub use ruff_python_ast::{CmpOp, Operator, UnaryOp};

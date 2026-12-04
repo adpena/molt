@@ -21,6 +21,12 @@ mod shared_stdlib_cache;
 mod stdio;
 mod syntax_facts;
 
+#[cfg(test)]
+#[path = "../../build_support/source_publication_inputs.rs"]
+mod source_publication_inputs;
+
+const SOURCE_PUBLICATION_PRODUCER: &str = env!("MOLT_DISCOVERY_PRODUCER");
+
 pub(crate) use cli_args::*;
 #[cfg(all(test, molt_backend_daemon))]
 pub(crate) use config::{BACKEND_DAEMON_PROTOCOL_VERSION, MIB};

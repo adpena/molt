@@ -333,7 +333,7 @@ impl OwnerSession {
         }
         self.begin(request.operation);
         let mut answer = wire::OwnerScansResponse {
-            producer: molt_discovery::PRODUCER.into(),
+            producer: super::SOURCE_PUBLICATION_PRODUCER.into(),
             source_key: input.key.clone(),
             source_missing: false,
             source_parsed: false,
