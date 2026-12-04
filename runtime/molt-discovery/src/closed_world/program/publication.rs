@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use petgraph::algo::kosaraju_scc;
-use petgraph::graph::{DiGraph, NodeIndex};
+use petgraph::graphmap::DiGraphMap;
 
 use super::{
-    CatalogLookup, ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission, UnitDiscovery,
+    CatalogLookup, CatalogModules, ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission,
+    UnitDiscovery,
 };
 use crate::catalog_generated::{PythonIdentity, UNBOUND_IDENTITY};
 use crate::closed_world::cfg::NameId;
@@ -172,16 +173,16 @@ pub(super) fn normal_exit(
 /// values after source closure. The closure is neither widened nor used
 /// to run any newly identified candidate body.
 pub(super) fn project_calls(
-    modules: &[ProgramModule<'_, '_>],
+    modules: &CatalogModules<'_, '_, '_>,
     catalog: &mut CatalogLookup<'_, '_>,
-    publications: &[Option<Arc<InitializerPublication>>],
+    publications: &HashMap<ModuleId, Arc<InitializerPublication>>,
     discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
 ) {
-    let components = import_components(modules.len(), discovered);
+    let components = import_components(discovered);
     let mut requests = VecDeque::new();
     for (&importer, module) in discovered.iter_mut() {
         module.imported_functions.clear();
-        let tree = modules[importer.0].source.tree();
+        let tree = modules[&importer].source.tree();
         let initializer = &module.initializer;
         let initializer_bindings = from_import_bindings(initializer);
         let initializer_direct: HashSet<_> = admitted_providers(initializer).collect();
@@ -244,16 +245,16 @@ pub(super) fn project_calls(
                         ],
                     };
                     if let Some(provider) = catalog.resolve(base)
-                        && let Some(publication) = &publications[provider.0]
+                        && let Some(publication) = publications.get(&provider)
                     {
                         let member_name = qualify_provider(
                             &mut row,
                             provider,
-                            &modules[provider.0],
+                            modules[&provider],
                             publication,
                             member,
                             direct.contains(&provider)
-                                && components[importer.0] == components[provider.0],
+                                && components[&importer] == components[&provider],
                         );
                         if let Some(name) = member_name {
                             requests.push_back((
@@ -299,9 +300,9 @@ enum Origin {
 }
 
 fn propagate_origins(
-    modules: &[ProgramModule<'_, '_>],
+    modules: &CatalogModules<'_, '_, '_>,
     catalog: &mut CatalogLookup<'_, '_>,
-    publications: &[Option<Arc<InitializerPublication>>],
+    publications: &HashMap<ModuleId, Arc<InitializerPublication>>,
     discovered: &mut BTreeMap<ModuleId, ModuleDiscovery>,
     mut requests: VecDeque<(Member, CallBinding)>,
 ) {
@@ -312,7 +313,7 @@ fn propagate_origins(
         let row = incidences.entry(member).or_insert_with(|| {
             let mut row = Incidences::default();
             if let Some(InitializerPublication::Normal { names, .. }) =
-                publications[member.module.0].as_deref()
+                publications.get(&member.module).map(Arc::as_ref)
                 && let Some(binding) = &names[member.name.index()]
             {
                 for &declaration in &binding.declarations {
@@ -329,7 +330,7 @@ fn propagate_origins(
                         alias.member.as_deref().expect("from-import member").into();
                     for base in &alias.bases {
                         if let Some(provider) = catalog.resolve(base)
-                            && let Some(name) = modules[provider.0].source.table().names.find(&name)
+                            && let Some(name) = modules[&provider].source.table().names.find(&name)
                         {
                             row.publish(Origin::Provider(Member {
                                 module: provider,
@@ -422,26 +423,23 @@ struct ImportComponentId(usize);
 /// Strong components of the admitted candidate graph, indexed by ModuleId.
 /// Both kinds of activated owner contribute edges reached during initialization.
 fn import_components(
-    module_count: usize,
     discovered: &BTreeMap<ModuleId, ModuleDiscovery>,
-) -> Vec<ImportComponentId> {
-    let mut graph = DiGraph::<(), ()>::with_capacity(module_count, 0);
-    for _ in 0..module_count {
-        graph.add_node(());
-    }
+) -> HashMap<ModuleId, ImportComponentId> {
+    let mut graph = DiGraphMap::<ModuleId, ()>::with_capacity(discovered.len(), 0);
     for (&importer, module) in discovered {
+        graph.add_node(importer);
         let units = std::iter::once(&module.initializer)
             .chain(module.owners.values())
             .chain(module.contextual_calls.values().map(|call| &call.unit))
             .chain(module.demanded.values());
         for provider in units.flat_map(admitted_providers) {
-            graph.add_edge(NodeIndex::new(importer.0), NodeIndex::new(provider.0), ());
+            graph.add_edge(importer, provider, ());
         }
     }
-    let mut components = vec![ImportComponentId(0); module_count];
+    let mut components = HashMap::with_capacity(discovered.len());
     for (index, members) in kosaraju_scc(&graph).into_iter().enumerate() {
         for member in members {
-            components[member.index()] = ImportComponentId(index);
+            components.insert(member, ImportComponentId(index));
         }
     }
     components

@@ -8,9 +8,9 @@ use std::sync::{Arc, Weak};
 use super::ProgramSource;
 use super::demand_flow::{Callable, CallableFlow, Use, Value};
 use super::{
-    CatalogReads, ImportedCallContext, ModuleDiscovery, ModuleId, OwnerEvaluationCache, OwnerQuery,
-    OwnerQueryError, ProgramInputError, ProgramModule, ProgramScanCache, ReachedProgram,
-    UnitDiscovery,
+    CatalogModules, CatalogReads, ImportedCallContext, ModuleDiscovery, ModuleId,
+    OwnerEvaluationCache, OwnerQuery, OwnerQueryError, ProgramInputError, ProgramModule,
+    ProgramScanCache, ReachedProgram, UnitDiscovery,
 };
 use crate::SourceKey;
 use crate::catalog_generated::DemandPhase;
@@ -281,7 +281,7 @@ impl SourceDemands {
     fn collect(
         &mut self,
         graph: &BTreeMap<ModuleId, ModuleDiscovery>,
-        inputs: &[ProgramModule<'_, '_>],
+        inputs: &CatalogModules<'_, '_, '_>,
     ) {
         for (&id, module) in graph {
             let ordinary = std::iter::once(&module.initializer)
@@ -332,7 +332,7 @@ impl SourceDemands {
                 self.observe(id, &unit.scan);
             }
             for row in &module.imported_functions {
-                let tree = inputs[id.0].source.tree();
+                let tree = inputs[&id].source.tree();
                 let unit = match &row.context {
                     ImportedCallContext::Initializer => Some(&module.initializer),
                     ImportedCallContext::Owner(owner) => module
@@ -521,7 +521,7 @@ impl ProgramScanCache {
         roots: &[ModuleId],
         reads: Option<&mut CatalogReads>,
     ) -> Result<DemandDiscovery, DemandError> {
-        let modules = catalog.modules;
+        let modules = &catalog.modules;
         let mut program =
             ReachedProgram::new(catalog, roots, reads).map_err(DemandError::Catalog)?;
         let mut demands = SourceDemands::default();
@@ -542,7 +542,7 @@ impl ProgramScanCache {
             }
             for (id, owner) in next {
                 scanned.insert((id, owner.clone()));
-                let module = &modules[id.0];
+                let module = modules[&id];
                 let scan = self
                     .demands
                     .scan(module, &owner)
@@ -558,12 +558,12 @@ impl ProgramScanCache {
         }
         self.demands.sources.retain(|name, cached| {
             catalog.names.get(name.as_ref()).is_some_and(|id| {
-                std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id.0].source))
+                std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id].source))
             })
         });
         self.modules.retain(|name, cached| {
             catalog.names.get(name.as_ref()).is_some_and(|id| {
-                std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id.0].source))
+                std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id].source))
             })
         });
         Ok(DemandDiscovery {

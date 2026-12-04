@@ -40,7 +40,8 @@ pub use publication::{
     ImportedCallContext, ImportedFunctionPublication, PublicationObligation, PublishedFunction,
 };
 
-/// A module's position in this solve's admitted catalog.
+/// The typed slot of an admitted module in its owning catalog.
+/// A resident operation keeps this slot across source generations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ModuleId(pub usize);
 
@@ -458,6 +459,7 @@ pub enum ProgramInputError {
         policy_minor: u8,
     },
     MixedTargets(ModuleId),
+    InvalidModuleSlot(ModuleId),
     UnknownRoot(ModuleId),
 }
 
@@ -687,8 +689,8 @@ fn discover_with<'source>(
 ) -> Result<BTreeMap<ModuleId, ModuleDiscovery>, ProgramInputError> {
     let catalog = ProgramCatalog::new(modules)?;
     let mut program = ReachedProgram::new(&catalog, roots, None)?;
-    program.initialize(modules, &mut evaluate);
-    program.project(modules);
+    program.initialize(&catalog.modules, &mut evaluate);
+    program.project(&catalog.modules);
     Ok(program.discovered)
 }
 
@@ -716,26 +718,46 @@ impl CatalogLookup<'_, '_> {
 /// publication and demand worklist read the same catalog.
 struct ReachedProgram<'catalog, 'source> {
     catalog: CatalogLookup<'catalog, 'source>,
-    scheduled: Vec<bool>,
+    scheduled: HashSet<ModuleId>,
     queue: VecDeque<ModuleId>,
     discovered: BTreeMap<ModuleId, ModuleDiscovery>,
-    publications: Vec<Option<Arc<publication::InitializerPublication>>>,
+    publications: HashMap<ModuleId, Arc<publication::InitializerPublication>>,
 }
+
+type CatalogModules<'modules, 'source, 'policy> =
+    HashMap<ModuleId, &'modules ProgramModule<'source, 'policy>>;
 
 /// The immutable sources and name admission of one revision. Multiple entry
 /// roots can use this catalog with independent reachable demand sets.
 pub struct ProgramCatalog<'modules, 'source, 'policy> {
     revision: Arc<()>,
-    modules: &'modules [ProgramModule<'source, 'policy>],
+    modules: CatalogModules<'modules, 'source, 'policy>,
     names: HashMap<&'source str, ModuleId>,
 }
 impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
     pub fn new(
         modules: &'modules [ProgramModule<'source, 'policy>],
     ) -> Result<Self, ProgramInputError> {
+        Self::with_slots(
+            modules
+                .iter()
+                .enumerate()
+                .map(|(i, module)| (ModuleId(i), module)),
+        )
+    }
+
+    /// Install the current members of a resident operation. Withdrawn slots
+    /// stay vacant and are never silently reassigned to another module.
+    pub fn with_slots(
+        modules: impl ExactSizeIterator<Item = (ModuleId, &'modules ProgramModule<'source, 'policy>)>,
+    ) -> Result<Self, ProgramInputError> {
         let mut names = HashMap::with_capacity(modules.len());
-        for (index, module) in modules.iter().enumerate() {
-            let id = ModuleId(index);
+        let mut slots = HashMap::with_capacity(modules.len());
+        let mut policy = None;
+        for (id, module) in modules {
+            if slots.insert(id, module).is_some() {
+                return Err(ProgramInputError::InvalidModuleSlot(id));
+            }
             if module.name.is_empty() {
                 return Err(ProgramInputError::EmptyModuleName(id));
             }
@@ -752,18 +774,21 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
                     policy_minor: module.policy.target_minor,
                 });
             }
-            if module.source.target != modules[0].source.target
-                || module.policy.target_sys_platform != modules[0].policy.target_sys_platform
-            {
+            let current = (module.source.target, module.policy.target_sys_platform);
+            if *policy.get_or_insert(current) != current {
                 return Err(ProgramInputError::MixedTargets(id));
             }
         }
 
         Ok(Self {
-            modules,
+            modules: slots,
             names,
             revision: Arc::new(()),
         })
+    }
+
+    pub fn module_id(&self, name: &str) -> Option<ModuleId> {
+        self.names.get(name).copied()
     }
 }
 impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
@@ -772,14 +797,13 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         roots: &[ModuleId],
         reads: Option<&'catalog mut CatalogReads>,
     ) -> Result<Self, ProgramInputError> {
-        let modules = catalog.modules;
-        let mut scheduled = vec![false; modules.len()];
+        let mut scheduled = HashSet::with_capacity(roots.len());
         let mut queue = VecDeque::new();
         for &root in roots {
-            let Some(seen) = scheduled.get_mut(root.0) else {
+            if !catalog.modules.contains_key(&root) {
                 return Err(ProgramInputError::UnknownRoot(root));
-            };
-            if !std::mem::replace(seen, true) {
+            }
+            if scheduled.insert(root) {
                 queue.push_back(root);
             }
         }
@@ -792,7 +816,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             scheduled,
             queue,
             discovered: BTreeMap::new(),
-            publications: vec![None; modules.len()],
+            publications: HashMap::new(),
         })
     }
 
@@ -804,7 +828,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 let Some(target) = self.catalog.resolve(candidate) else {
                     return SourceAdmission::RequiresResolver;
                 };
-                if !std::mem::replace(&mut self.scheduled[target.0], true) {
+                if self.scheduled.insert(target) {
                     self.queue.push_back(target);
                 }
                 SourceAdmission::Admitted(target)
@@ -815,18 +839,18 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
 
     fn initialize(
         &mut self,
-        modules: &[ProgramModule<'source, '_>],
+        modules: &CatalogModules<'_, 'source, '_>,
         evaluate: &mut impl FnMut(&ProgramModule<'source, '_>) -> LocalScans,
     ) {
         while let Some(id) = self.queue.pop_front() {
-            let module = &modules[id.0];
+            let module = modules[&id];
             let LocalScans {
                 initializer,
                 publication,
                 activations,
             } = evaluate(module);
             let initializer = self.admit(initializer);
-            self.publications[id.0] = Some(publication);
+            self.publications.insert(id, publication);
             let mut owners = BTreeMap::new();
             let mut contextual_calls = BTreeMap::new();
             for (activation, scan) in activations {
@@ -852,7 +876,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
             );
         }
     }
-    fn project(&mut self, modules: &[ProgramModule<'_, '_>]) {
+    fn project(&mut self, modules: &CatalogModules<'_, '_, '_>) {
         publication::project_calls(
             modules,
             &mut self.catalog,

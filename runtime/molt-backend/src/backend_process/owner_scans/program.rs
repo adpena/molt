@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 struct Input {
+    id: ModuleId,
     name: String,
     key: String,
     source: Arc<ProgramSource>,
@@ -60,8 +61,8 @@ type Rows = BTreeMap<String, Arc<wire::ProgramModuleResult>>;
 struct Answer {
     revision: u64,
     program: Arc<SettledProgram>,
-    rows: Rows,
-    previous: Option<(u64, Rows)>,
+    rows: Arc<Rows>,
+    previous: Option<(u64, Arc<Rows>)>,
 }
 impl Answer {
     fn delta(&self, request: &wire::ProgramEntryRequest) -> wire::ProgramEntryResult {
@@ -73,22 +74,27 @@ impl Answer {
                 .filter(|(r, _)| Some(*r) == request.since)
                 .map(|(_, v)| v)
         };
-        let changed = self
-            .rows
-            .iter()
-            .filter(|(name, row)| {
-                prior
-                    .and_then(|old| old.get(*name))
-                    .is_none_or(|old| old != *row)
-            })
-            .map(|(_, row)| (**row).clone())
-            .collect();
-        let withdrawn = prior
-            .into_iter()
-            .flat_map(|before| before.keys())
-            .filter(|name| !self.rows.contains_key(*name))
-            .cloned()
-            .collect();
+        let (changed, withdrawn) = if prior.is_some_and(|old| Arc::ptr_eq(old, &self.rows)) {
+            (Vec::new(), Vec::new())
+        } else {
+            let changed = self
+                .rows
+                .iter()
+                .filter(|(name, row)| {
+                    prior
+                        .and_then(|old| old.get(*name))
+                        .is_none_or(|old| old != *row)
+                })
+                .map(|(_, row)| (**row).clone())
+                .collect();
+            let withdrawn = prior
+                .into_iter()
+                .flat_map(|before| before.keys())
+                .filter(|name| !self.rows.contains_key(*name))
+                .cloned()
+                .collect();
+            (changed, withdrawn)
+        };
         wire::ProgramEntryResult {
             entry: request.name.clone(),
             reset: prior.is_none(),
@@ -105,6 +111,7 @@ pub(super) struct ProgramState {
     update: Option<[u8; 32]>,
     target: Option<(TargetMinor, Option<String>)>,
     sources: BTreeMap<String, Arc<Input>>,
+    next_source_slot: usize,
     cache: ProgramScanCache,
     projections: projections::SourceProjections,
     answers: BTreeMap<String, Answer>,
@@ -115,6 +122,7 @@ impl OwnerSession {
         &mut self,
         row: &wire::ProgramSourceInput,
         target: TargetMinor,
+        id: ModuleId,
     ) -> Result<Arc<Input>, String> {
         let input = &row.source;
         if row.name.is_empty()
@@ -173,6 +181,7 @@ impl OwnerSession {
             })
             .transpose()?;
         Ok(Arc::new(Input {
+            id,
             name: row.name.clone(),
             key: input.key.clone(),
             source: Arc::clone(&revision.source),
@@ -279,48 +288,73 @@ impl OwnerSession {
                     .collect(),
             });
         }
-        let mut sources = self.program.sources.clone();
+        // Stage only admitted changes. The old source table stays intact
+        // while each requested root and publication checks the successor.
+        let mut changes = BTreeMap::new();
+        let mut next_source_slot = self.program.next_source_slot;
         if !same {
-            let mut touched = BTreeSet::new();
             for key in &request.withdrawn {
-                if !touched.insert(key) || sources.remove(key).is_none() {
+                if !self.program.sources.contains_key(key)
+                    || changes.insert(key.as_str(), None).is_some()
+                {
                     return Err("unknown or duplicate withdrawn source".into());
                 }
             }
             for row in &request.changed {
-                if !touched.insert(&row.name) {
+                let slot = changes.entry(row.name.as_str());
+                let std::collections::btree_map::Entry::Vacant(slot) = slot else {
                     return Err("duplicate changed source".into());
-                }
-                sources.insert(row.name.clone(), self.program_input(row, target)?);
+                };
+                let id = match self.program.sources.get(&row.name) {
+                    Some(previous) => previous.id,
+                    None => {
+                        let id = ModuleId(next_source_slot);
+                        next_source_slot = next_source_slot
+                            .checked_add(1)
+                            .ok_or("source slot capacity exhausted")?;
+                        id
+                    }
+                };
+                slot.insert(Some(self.program_input(row, target, id)?));
             }
         }
-        let ordered = sources.values().collect::<Vec<_>>();
-        let policies = ordered
+        let sources = &self.program.sources;
+        let policies = sources
             .iter()
-            .map(|m| m.policy(target, request.target_sys_platform.as_deref()))
-            .collect::<Vec<_>>();
-        let modules = ordered
-            .iter()
-            .zip(&policies)
-            .map(|(m, p)| ProgramModule {
-                name: &m.name,
-                source: &m.source,
-                context: ModuleContext {
-                    module_name: m.context.as_deref(),
-                    is_package: m.package,
-                },
-                policy: p,
-                opaque_activation_sources: m.opaque.as_deref(),
+            .filter_map(|(name, input)| (!changes.contains_key(name.as_str())).then_some(input))
+            .chain(changes.values().flatten())
+            .map(|input| {
+                (
+                    input,
+                    input.policy(target, request.target_sys_platform.as_deref()),
+                )
             })
             .collect::<Vec<_>>();
-        let catalog =
-            ProgramCatalog::new(&modules).map_err(|e| format!("invalid source catalog: {e:?}"))?;
+        let modules = policies
+            .iter()
+            .map(|(m, p)| {
+                (
+                    m.id,
+                    ProgramModule {
+                        name: &m.name,
+                        source: &m.source,
+                        context: ModuleContext {
+                            module_name: m.context.as_deref(),
+                            is_package: m.package,
+                        },
+                        policy: p,
+                        opaque_activation_sources: m.opaque.as_deref(),
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let catalog = ProgramCatalog::with_slots(modules.iter().map(|(id, module)| (*id, module)))
+            .map_err(|e| format!("invalid source catalog: {e:?}"))?;
         let mut solved = Vec::with_capacity(request.entries.len());
         for entry in &request.entries {
-            let id = ordered
-                .binary_search_by(|m| m.name.as_str().cmp(&entry.name))
-                .map(ModuleId)
-                .map_err(|_| "unadmitted entry name")?;
+            let id = catalog
+                .module_id(&entry.name)
+                .ok_or("unadmitted entry name")?;
             let answer = self
                 .program
                 .cache
@@ -330,9 +364,18 @@ impl OwnerSession {
             let rows = if let Some(a) = prior
                 && Arc::ptr_eq(&a.program, &answer)
             {
-                a.rows.clone()
+                Arc::clone(&a.rows)
             } else {
-                project(&answer, &ordered)
+                Arc::new(project(&answer, |name| {
+                    changes.get(name).map_or_else(
+                        || &*sources[name],
+                        |input| {
+                            input
+                                .as_deref()
+                                .expect("reached source cannot be withdrawn")
+                        },
+                    )
+                }))
             };
             solved.push((entry.name.clone(), answer, rows));
         }
@@ -344,15 +387,20 @@ impl OwnerSession {
         let application_entries =
             self.publish_application_entries(request.application_entries.as_ref(), target)?;
         // Publish the revision only after every root and initializer is ready.
-        self.program.sources = sources;
+        for (name, change) in changes {
+            if let Some(input) = change {
+                self.program.sources.insert(name.into(), input);
+            } else {
+                self.program.sources.remove(name);
+                self.program.answers.remove(name);
+            }
+        }
+        self.program.next_source_slot = next_source_slot;
         self.program.revision = Some(request.revision);
         self.program.target = Some(policy);
         if !same {
             self.program.update = update;
         }
-        self.program
-            .answers
-            .retain(|name, _| self.program.sources.contains_key(name));
         for (name, program, rows) in solved {
             let previous = self.program.answers.remove(&name).and_then(|a| {
                 if a.revision == request.revision {
@@ -388,11 +436,12 @@ impl OwnerSession {
     }
 }
 
-fn project(program: &SettledProgram, inputs: &[&Arc<Input>]) -> Rows {
+fn project<'a>(program: &SettledProgram, input_for: impl Fn(&str) -> &'a Input) -> Rows {
     let mut rows = Rows::new();
     let graph = program.demand();
     for (&id, module) in &graph.modules {
-        let input = inputs[id.0];
+        let source = program.source(id).expect("reached source lease");
+        let input = input_for(source.name());
         let tree = input.source.tree();
         let mut bodies: BTreeSet<_> = module.demanded.keys().cloned().collect();
         for owner in module
@@ -444,4 +493,120 @@ fn project(program: &SettledProgram, inputs: &[&Arc<Input>]) -> Rows {
         );
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(name: &str, text: &str) -> wire::ProgramSourceInput {
+        wire::ProgramSourceInput {
+            name: name.into(),
+            source: wire::SyntaxFactsSource {
+                key: text_key(text),
+                path: None,
+                text: Some(text.into()),
+                package: None,
+                support_roots: Vec::new(),
+            },
+            context_name: Some(name.into()),
+            is_package: false,
+            canonical_imports: true,
+            namespace_reflected: false,
+            native_class_preparation: false,
+            premise: wire::OwnerScanPremise {
+                foreign_writes: Some(Vec::new()),
+                foreign_universe: Some(Vec::new()),
+                noncanonical_imports: Vec::new(),
+                member_writes: vec![0; 3],
+                entry_member_writes: vec![0; 3],
+                normal_none_intrinsics: vec![0; 4],
+                code_rebinding: false,
+                opaque_activation_sources: None,
+            },
+        }
+    }
+
+    #[test]
+    fn resident_roots_reuse_answers_across_unrelated_catalog_insertion() {
+        let mut owners = OwnerSession::default();
+        let mut request = wire::ProgramRevisionRequest {
+            operation: 1,
+            revision: 1,
+            previous: None,
+            target_minor: 15,
+            target_sys_platform: None,
+            changed: vec![source("entry", "import provider\n")],
+            withdrawn: Vec::new(),
+            entries: vec![wire::ProgramEntryRequest {
+                name: "entry".into(),
+                since: None,
+            }],
+            projections: None,
+            splices: None,
+            initializers: None,
+            application_entries: None,
+        };
+        let baseline = owners.settle_program(&request).unwrap();
+        assert_eq!(
+            baseline.entries[0].changed[0].requires_resolver,
+            ["provider"]
+        );
+        let initial = &owners.program.answers["entry"];
+        let initial_program = Arc::clone(&initial.program);
+        let initial_rows = Arc::clone(&initial.rows);
+
+        request.previous = Some(1);
+        request.revision = 2;
+        request.entries[0].since = request.previous;
+        request.changed = vec![source("before_entry", "value = 3\n")];
+        let unrelated = owners.settle_program(&request).unwrap();
+        let current = &owners.program.answers["entry"];
+        assert!(Arc::ptr_eq(&initial_program, &current.program));
+        assert!(Arc::ptr_eq(&initial_rows, &current.rows));
+        assert!(unrelated.entries[0].changed.is_empty());
+        assert!(unrelated.entries[0].withdrawn.is_empty());
+
+        request.previous = Some(2);
+        request.revision = 3;
+        request.entries[0].since = request.previous;
+        request.changed = vec![source("provider", "value = 17\n")];
+        let admitted = owners.settle_program(&request).unwrap();
+        assert!(!Arc::ptr_eq(
+            &initial_program,
+            &owners.program.answers["entry"].program
+        ));
+        assert_eq!(admitted.entries[0].changed.len(), 2);
+        assert!(admitted.entries[0].changed[0].requires_resolver.is_empty());
+
+        request.previous = Some(3);
+        request.revision = 4;
+        request.entries[0].since = request.previous;
+        request.changed.clear();
+        request.withdrawn = vec!["provider".into()];
+        let withdrawn = owners.settle_program(&request).unwrap();
+        assert_eq!(withdrawn.entries[0].withdrawn, ["provider"]);
+        assert_eq!(withdrawn.entries[0].changed, baseline.entries[0].changed);
+
+        request.previous = Some(4);
+        request.revision = 5;
+        request.entries[0].since = request.previous;
+        request.withdrawn = vec!["before_entry".into()];
+        request.entries.push(wire::ProgramEntryRequest {
+            name: "missing_root".into(),
+            since: None,
+        });
+        assert!(
+            matches!(owners.settle_program(&request), Err(error) if error == "unadmitted entry name")
+        );
+        assert_eq!(owners.program.revision, Some(4));
+        assert!(owners.program.sources.contains_key("before_entry"));
+
+        request.entries.pop();
+        let retried = owners.settle_program(&request).unwrap();
+        assert_eq!(owners.program.revision, Some(5));
+        assert!(!owners.program.sources.contains_key("before_entry"));
+        assert!(retried.entries[0].changed.is_empty());
+        assert!(retried.entries[0].withdrawn.is_empty());
+    }
 }

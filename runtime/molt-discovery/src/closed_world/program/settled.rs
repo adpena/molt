@@ -74,7 +74,7 @@ impl SettledProgram {
             && self.sources.iter().all(|(id, generation)| {
                 catalog
                     .modules
-                    .get(id.0)
+                    .get(id)
                     .is_some_and(|module| generation.same_policy(module))
             })
     }
@@ -130,7 +130,7 @@ impl ProgramScanCache {
     ) -> Option<Arc<SettledProgram>> {
         let mut replacements = Vec::new();
         for (&id, generation) in &prior.sources {
-            let module = &catalog.modules[id.0];
+            let module = catalog.modules[&id];
             if Arc::ptr_eq(&generation.source, module.source) {
                 continue;
             }
@@ -200,7 +200,7 @@ impl ProgramScanCache {
         let sources = touched
             .into_iter()
             .map(|id| {
-                let module = &catalog.modules[id.0];
+                let module = catalog.modules[&id];
                 let local = self
                     .modules
                     .get(module.name)

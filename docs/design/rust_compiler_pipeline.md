@@ -45,9 +45,11 @@ design reaches it; the discovery lane measured the floor above.
    one request per build naming the entry and target, and receives one content-addressed result
    artifact holding exactly the answers its unported code reads, generated from the one boundary
    schema and read lazily, so Python decodes only what it touches. No per-wave or per-module round
-   trips, and no answer crosses back into Rust. Each port shrinks the artifact; the driver moves
-   (HF-982) when the artifact is empty. A port lands only if the build's wall, CPU and peak memory
-   are no worse with the boundary cost counted, measured on the five-import program and SQLGlot.
+   trips, and no answer crosses back into Rust. Develop the Rust driver (HF-982) alongside
+   the query producers. Move each command when it can send the native compiler a complete
+   typed request and consume its result. Remove the corresponding Python producer and wire
+   fields in the same change. Compare ordinary build wall, CPU and peak memory including
+   the boundary, with the five-import program and SQLGlot.
 3. **Parser: Ruff's `ruff_python_parser` and `ruff_python_ast`** (MIT), the parser Ruff, ty and
    Pyrefly share. They are not on crates.io: pin a git revision with provenance, apply the
    newest-release-at-least-7-days rule, and record the license notice. Parse acceptance must match
@@ -548,6 +550,18 @@ Decode and compile only misses, then publish the new manifest and products
 atomically. Decide which link work remains from the exact changed fragments
 and exported linkage, including native and Wasm target obligations.
 
+A module's identity is a slot in the resident operation. Its source generation
+and resolution evidence can change independently. A catalog edit stages only
+its new or withdrawn inputs through the existing revision admission. Import
+cycle analysis enumerates reached modules and their edges. When the observed
+sources and lookup answers still agree, the compiler retains the settled root
+and its already projected wire rows. File admission still needs actual
+resolver observations before the ordinary build can use this ownership to
+retire Python graph convergence. Keep explicit controls for inserting an
+unrelated earlier name, resolving a previously absent provider, withdrawing
+that provider and refusing an invalid successor without invalidating readers
+of the last successful revision.
+
 Use the warm native stdlib partition as the first product cut. Today
 `read_daemon_job_document` pins resident wire bodies and decodes them before
 `PreparedLinkSession` can compute link requirements. The stdlib partition
@@ -600,6 +614,35 @@ Stable placement needs a contract for code, import stubs, data and
 relocations together. Derive stable import identities from the existing
 runtime ABI. Carry data and signing work in the same byte budget. The
 controls replayed complete links over retained objects.
+
+The same retained SQLGlot edits also ran with all 374 unchanged objects in
+one signed executable and each revision's three changed objects linked in a
+roughly 540 KB library. Both variants shared the 63,792,312-byte executable.
+The successful guest reproduced 58,114 stdout bytes and the other returned the
+expected provider exception. An orders ETL control used a single executable
+for the stock, loop and signature variants. Each reproduced its CPython
+output. The experiment chose the editable group from observed object changes.
+Production must pick stable ownership before the edit and bind the executable
+to the exact admitted library generation. A changed interface invalidates
+the consumers whose approved relocation or call contracts it changes.
+
+On the retained SQLGlot delta, three interleaved pairs gave a median
+152 ms for the compiler driver and 132 ms for direct invocation of Apple's
+linker. All six produced the same signed library bytes. An LLVM JITLink
+control with assigned import addresses relocated the same three objects in
+about 8 ms including process launch. The control performed no real import
+resolution, signing, publication or guest execution. It diagnoses cost in
+the native file link route and does not qualify a product speedup. Measure
+a resident relocation path through the existing code owner with the live
+ABI and independently retain the ordinary build's publication budget.
+
+Five paired external APFS publications used the existing copy-on-write clone
+and durable replacement. The ordinary layout needed 62.4 MB of writes and a
+2.05 s median. Controlled stable layout needed 4.28 MB of writes and a
+200 ms median. The presigned edit library cloned and published in under
+1 ms in both variants. Exact signed products and guest behavior were checked
+after each measured arm. These clocks start with the needed bytes already
+available. The ordinary signed output still needs its own publication proof.
 
 The Stratego compiler study demonstrates the split between separately retained
 definitions and dependency-driven summaries. LLVM JITLink supplies a
