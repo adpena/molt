@@ -87,11 +87,19 @@ private theorem unpack_rollback_order_length (held : Nat) :
     (unpackRollbackOrder held).length = held := by
   simp [unpackRollbackOrder]
 
+private def fixedCustodyOutput (answer : Lean.Json) (events : List Lean.Json) : Lean.Json :=
+  Lean.Json.arr #[answer, .arr events.toArray]
+
+private def fixedCustodyEvent (label : String) (n : Nat) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson label, Lean.toJson n]
+
+private def fixedCompareEvent (position : Nat) : Lean.Json :=
+  Lean.Json.arr #[Lean.toJson "eq", Lean.toJson position, Lean.toJson (42 : Nat)]
+
 private def observeFixedCustody (position : Nat) (behavior : String) : Lean.Json := Id.run do
-  let output (answer : Lean.Json) (events : List Lean.Json) :=
-    Lean.Json.arr #[answer, .arr events.toArray]
-  let event (label : String) (n : Nat) := Lean.Json.arr #[Lean.toJson label, Lean.toJson n]
-  let compareEvent (n : Nat) := Lean.Json.arr #[Lean.toJson "eq", Lean.toJson n, Lean.toJson (42 : Nat)]
+  let output := fixedCustodyOutput
+  let event := fixedCustodyEvent
+  let compareEvent := fixedCompareEvent
   let dropEvent := event "drop"
   let trace := [Lean.toJson "len"]
   if behavior == "length-mismatch" then return output (Lean.toJson false) trace
@@ -110,8 +118,30 @@ private def observeFixedCustody (position : Nat) (behavior : String) : Lean.Json
     (if i == position then [compareEvent i] else []) ++ [dropEvent i]
   return output (Lean.toJson true) (checked ++ consumed ++ [Lean.toJson "body"])
 
+/-! Observable finalizers for the fixture's Python-defined comparison.
+The comparison traceback may retain the compared value after unwinding starts:
+finalization order is not a claim about VM stack release order or C callbacks. -/
+private def observeFixedComparisonCustody (position : Nat) (behavior : String) : Lean.Json :=
+  let dropEvent := fixedCustodyEvent "drop"
+  let before := [Lean.toJson "len", Lean.toJson "iter"]
+    ++ (List.range position).map dropEvent ++ [fixedCompareEvent position]
+  let suffix := (List.range (2 - position)).map fun i => dropEvent (position + i + 1)
+  if behavior == "error" then
+    fixedCustodyOutput (Lean.toJson ["LookupError", "comparison witness"])
+      (before ++ suffix ++ [dropEvent position])
+  else
+    let accepted := behavior == "accept"
+    fixedCustodyOutput (Lean.toJson accepted)
+      (before ++ [dropEvent position] ++ suffix ++ if accepted then [Lean.toJson "body"] else [])
+
 private def sequenceProbe (row : Lean.Json) : Except String Lean.Json := do
   let mode ← row.getObjValAs? String "pattern"
+  if mode == "fixed-comparison-custody" then
+    let position ← row.getObjValAs? Nat "position"
+    let behavior ← row.getObjValAs? String "behavior"
+    if position > 1 || !["accept", "reject", "error"].contains behavior then
+      throw "outside modeled fixed comparison custody"
+    return observeFixedComparisonCustody position behavior
   if mode == "fixed-custody" then
     let position ← row.getObjValAs? Nat "position"
     let behavior ← row.getObjValAs? String "behavior"

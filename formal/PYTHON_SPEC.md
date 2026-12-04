@@ -1431,6 +1431,15 @@ extra item, then the already acquired outputs in reverse order. Length mismatch
 does not acquire the iterator. This bounded evidence does not certify guest
 lifetime behavior or the general effect of iterator-owned finalizers.
 
+The [fixed comparison custody witness](../tests/differential/basic/match_fixed_comparison_suffix_custody.py)
+separates comparison failure from acquisition failure. After completed unpack,
+a rejecting Python comparison observes finalization of the compared value before
+unvisited positions. The throwing Python comparison observes finalization of
+unvisited positions first. Its traceback can retain the compared value, so this
+is not evidence that the VM releases the compared value last. The bounded oracle
+uses literal comparison at the first or middle position; it does not cover C
+comparisons or nested captures.
+
 `sequence.starred_unpack` checks prefix and remainder custody shared by
 assignment and captured-star patterns. The subject supplies an iterator,
 which is advanced for the fixed prefix before list materialization.

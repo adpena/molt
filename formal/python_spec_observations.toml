@@ -1844,3 +1844,16 @@ description = "Fixed two-position sequence patterns with a value comparison and 
 model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
 checker = "formal/tests/check_python_sequence_match.py"
 next = "Run the exact guest under native and Wasm after fixing both ordered output consumption and shared unpack rollback. Type admission, iterator-owned finalizers and captures have separate obligations."
+
+
+[[fixtures]]
+path = "tests/differential/basic/match_fixed_comparison_suffix_custody.py"
+sha256 = "7286460d2a2385ff9b874e3f74a74dd7335519457acc394af0a663586ef20d09"
+
+[[fixtures.observations]]
+id = "pattern.fixed-comparison-suffix-custody"
+reference_operation = "pattern.sequence_unpack"
+description = "After successful fixed unpack, the fixture's throwing Python comparison observes finalization of unvisited values before the compared receiver, which its traceback can retain. Nonthrowing rejection finalizes the receiver first. Not a VM stack-release order claim."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_sequence_match.py"
+next = "Verify compiled normal, reject and exceptional ownership edges with separate Python and native comparator cases; do not infer VM ownership from Python traceback retention."
