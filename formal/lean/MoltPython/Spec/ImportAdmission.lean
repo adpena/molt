@@ -3,7 +3,7 @@ import Lean.Data.Json
 open Lean
 
 /- Bounded reference for a missing public dotted child.
-   Intentionally excludes an already-initializing child, general registry callbacks,
+   Intentionally excludes an already-initializing child, arbitrary registry callbacks,
    audit, relative name conversion, and concurrent ownership. Lock events record requests, not ownership. -/
 namespace MoltImportAdmission
 
@@ -17,6 +17,7 @@ inductive Parent where
 
 inductive Event where
   | requestParentLock | findParent | execParent | requestChildLock | findChild | execChild
+  | removeParent
   deriving DecidableEq, Repr
 
 inductive Outcome where
@@ -71,6 +72,41 @@ def renderEvent : Event → String
   | .requestChildLock => "lock:child"
   | .findChild => "find:child"
   | .execChild => "exec:child"
+  | .removeParent => "remove:parent"
+
+/- When the second child registry lookup removes a parent that pre-resolution
+   loaded, the locked fallback must observe the removal and reload. The older
+   route has not loaded a parent at that lookup, so the callback is a no-op.
+   This case starts cold and assumes ordinary parent and child loaders. -/
+def admissionWithParentDrop (epoch : Epoch) (drop : Bool) : List Event :=
+  match epoch, drop with
+  | .since315, true =>
+    parentEffects .loads ++
+      (Event.requestChildLock :: Event.removeParent :: parentEffects .loads) ++
+      childEffects .loads
+  | _, _ => admission epoch .loads
+
+theorem parent_drop_unchanged_before_315 (drop : Bool) :
+    admissionWithParentDrop .before315 drop = admission .before315 .loads := by
+  cases drop <;> rfl
+
+theorem modern_parent_drop_reloads_before_child_finder :
+    admissionWithParentDrop .since315 true =
+      [.requestParentLock, .findParent, .execParent, .requestChildLock,
+       .removeParent, .requestParentLock, .findParent, .execParent, .findChild, .execChild] := by
+  rfl
+
+def observedRegistryEffects (events : List Event) : List String :=
+  (events.filter (fun e => e != .requestParentLock && e != .requestChildLock)).map renderEvent
+
+def registryOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let minor ← row.getObjValAs? Nat "minor"
+    let drop ← row.getObjValAs? Bool "drop_parent"
+    if ![12, 13, 14, 15].contains minor then
+      throw "unsupported dotted import version"
+    let epoch := if minor == 15 then Epoch.since315 else Epoch.before315
+    pure (toJson (observedRegistryEffects (admissionWithParentDrop epoch drop)))
 
 def renderOutcome : Outcome → String
   | .loaded => "registered"

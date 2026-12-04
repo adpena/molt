@@ -2550,6 +2550,15 @@ order in the tested cold cases. This reference-only probe excludes concurrent
 ownership, already-initializing children, parent disappearance and reimport,
 general registry callbacks, and compiled Molt correspondence.
 
+`import.dotted_parent_reload` uses the same admission model to cover one
+registry callback: the second child lookup removes a parent already loaded
+by pre-resolution. CPython 3.15 reloads the parent before the child finder;
+3.12–3.14 have not loaded the parent at that lookup. Both public APIs are
+checked without lock instrumentation. CPython return and attachment identity
+are harness controls, not Lean output. The underlying fallback is in
+[CPython 3.15.2](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py#L1209-L1222).
+No concurrency, general registry effects or compiled Molt parity is implied.
+
 `import.registry_get` extends that same boundary to a public mapping's
 `get` callback. In these probes an initialized module returned by the
 callback is still accepted in 3.12 when that callback replaces or deletes

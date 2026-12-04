@@ -213,6 +213,7 @@ private def response (args : Json) : Except String Json := do
     | "import.statement_hook" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.StatementHook.outputs
     | "import.registry_selection" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.registryOutputs
     | "import.dotted_child_admission" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.outputs
+    | "import.dotted_parent_reload" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.registryOutputs
     | "import.registry_get" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.registryGetOutputs
     | "expression.bytes_percent_payload" => args.getObjValAs? (List (List String)) "inputs" >>= BytesPercent.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs
