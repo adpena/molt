@@ -1081,7 +1081,10 @@ fn the_function_store_ships_each_body_once_and_asks_again_after_eviction() {
     let (first, edited) = (program(false), program(true));
     let missing = |response: &DaemonJobResponse| {
         assert!(response.ok, "{:?}", response.message);
-        response.missing_functions.clone()
+        response
+            .missing_functions
+            .as_ref()
+            .map(|request| request.0.clone())
     };
 
     let cache = DaemonCache::new(None);

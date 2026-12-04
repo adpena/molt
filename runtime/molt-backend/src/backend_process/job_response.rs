@@ -1,4 +1,6 @@
 use super::protocol::DaemonJobResponse;
+#[cfg(molt_backend_daemon)]
+use super::protocol::FunctionBodyRequest;
 
 /// A cache miss, or a lease whose unshipped bodies the store no longer holds:
 /// the caller ships the bodies at `missing_functions` and asks again.
@@ -14,7 +16,7 @@ pub(crate) fn daemon_job_needs_functions_response(
         cached: false,
         cache_tier: None,
         output_written: false,
-        missing_functions: Some(missing_functions),
+        missing_functions: Some(FunctionBodyRequest(missing_functions)),
         message: None,
         warnings: Vec::new(),
     }

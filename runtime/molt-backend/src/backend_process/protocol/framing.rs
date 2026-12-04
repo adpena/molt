@@ -21,5 +21,5 @@ pub(crate) fn read_daemon_request_bytes<R: BufRead>(
 }
 
 pub(crate) fn daemon_response_payload(response: &DaemonResponse) -> io::Result<Vec<u8>> {
-    serde_json::to_vec(&response.to_json_value()).map_err(io::Error::other)
+    serde_json::to_vec(response).map_err(io::Error::other)
 }
