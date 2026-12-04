@@ -1758,3 +1758,27 @@ model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_handler_suspension.py"
 reference_operation = "control.handler_suspension"
 next = "Verify the same standalone live-generator witness on native and linked Wasm targets; dead generator reclamation remains separate."
+
+[[fixtures]]
+path = "tests/differential/basic/list_extend_iterator_publication.py"
+sha256 = "b5854286b612c0e97edcaac52de8a87ab92ecad4974214619c308ad15beb618a"
+
+[[fixtures.observations]]
+id = "list.extend-iterator-publication"
+description = "An exact list extending from a custom iterable observes successful iterator admission or the original admission exception, then the source hint and each append before later next calls, including clear, stop, and original callback failure. Excludes malformed iterator returns, built-in iterable fast paths, and allocator behavior."
+model = "formal/lean/MoltPython/Spec/ListProtocol.lean"
+checker = "formal/tests/check_python_list_extend_protocol.py"
+reference_operation = "list.extend_protocol"
+next = "Run this shared witness under native and linked Wasm; test exact-self and allocator paths separately."
+
+[[fixtures]]
+path = "tests/differential/basic/augmented_slice_callback_custody.py"
+sha256 = "82257725370523c8e1887e7873f150db3848468625bdeccb23b5858bd441e6ac"
+
+[[fixtures.observations]]
+id = "syntax.augmented-slice-callback-custody"
+description = "Observe receiver and stop-bound evaluation, item load, right operand, in-place operator, and store order. Record (rather than assume) load/store key identity and original errors for a literal or computed stop and an omitted or explicit None step."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_augmented_slice.py"
+reference_operation = "syntax.augmented_slice"
+next = "Compare each supported version on native and linked Wasm; do not infer unrelated slice constant or built-in container behavior."

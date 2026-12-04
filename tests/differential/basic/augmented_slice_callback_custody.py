@@ -60,3 +60,8 @@ def observe(explicit, constant, failure):
     except LookupError as exc:
         result = ["error", exc is error]
     return [events, result]
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps([[row, observe(*row)] for row in cases()], separators=(",", ":")))
