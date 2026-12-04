@@ -1925,3 +1925,15 @@ description = "Observe explicit None arity, subtype priority, Python 3.14 ternar
 model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
 checker = "formal/tests/check_python_power_dispatch.py"
 next = "Replay through native and Wasm guests; audit mixed native slots and reentrant descriptor behavior separately."
+
+[[fixtures]]
+path = "tests/differential/basic/reflected_class_priority_custody.py"
+sha256 = "0be63aa6574adff5eaf95cbcc0c0c901cbc74eb9968b05c5177e002da0462889"
+
+[[fixtures.observations]]
+id = "number.reflected-class-priority-custody"
+reference_operation = "object.reflected_class_priority"
+description = "Shared right-first optional class lookup, inequality preference, nonboolean truth and result release, owned lookup-operand reference release, and legacy true-ternary power exclusion. The witness separately controls live callback replacement without asserting a Molt result."
+model = "formal/lean/MoltPython/Spec/NumericDispatch.lean"
+checker = "formal/tests/check_python_reflected_class_priority.py"
+next = "Exercise attached runtime and both native and Wasm guests, including exception identity and native-slot guards. A model receipt alone does not qualify the runtime."

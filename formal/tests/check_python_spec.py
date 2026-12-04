@@ -128,6 +128,7 @@ def main() -> None:
                          "check_python_class_subscription.py",
                          "check_python_super_frame.py",
                          "check_python_reflected_dispatch.py",
+                         "check_python_reflected_class_priority.py",
                          "check_python_inplace_dispatch.py",
                          "check_python_match_capture.py",
                          "check_python_tuple_slice.py",

@@ -185,6 +185,7 @@ private def response (args : Json) : Except String Json := do
     | "object.class_bases" => args.getObjValAs? (List Json) "inputs" >>= baseReplacementOutputs
     | "object.class_cell" => args.getObjValAs? (List Json) "inputs" >>= classCellOutputs
     | "object.super_frame" => args.getObjValAs? (List Json) "inputs" >>= superFrameOutputs
+    | "object.reflected_class_priority" => args.getObjValAs? (List Json) "inputs" >>= reflectedClassPriorityOutputs
     | "object.power_dispatch" => args.getObjValAs? (List Json) "inputs" >>= powerDispatchOutputs
     | "object.reflected_dispatch" => args.getObjValAs? (List Json) "inputs" >>= reflectedDispatchOutputs
     | "object.inplace_dispatch" => args.getObjValAs? (List Json) "inputs" >>= inplaceDispatchOutputs

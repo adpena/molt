@@ -49,21 +49,131 @@ private def rightSlot (relation : Relation) : String :=
 
 private def get (slot scope cls : String) : Json := toJson ["get", slot, scope, cls]
 
-/-- Compare class-visible values in right-lookup then left-lookup order.
-    Getting the same object bypasses inequality, but not descriptor lookup. -/
+/-- Results of a public optional class lookup, not raw MRO presence. -/
+inductive ClassProbe where
+  | missing | raised | owned
+  deriving DecidableEq
+
+inductive ClassComparison where
+  | identical | booleanResult (value : Bool) | truthResult (value : Bool)
+  | comparisonRaised | truthRaised
+  deriving DecidableEq
+
+/-- `compare` is the PyObject_RichCompare attempt inside RichCompareBool
+    after its identity guard, not a guarantee of Python special-method order.
+    `releaseComparison` models an owned nonboolean result only. Releases are
+    reference drops, not guarantees of object finalization. Error classification
+    does not identify the raised object. -/
+inductive ClassStep where
+  | lookupRight | lookupLeft | compare | truth | releaseComparison | releaseLeft | releaseRight
+  deriving DecidableEq
+
+/-- No invocation is saved by this admission decision. If reflection is chosen,
+    special-method resolution occurs when that direction executes. -/
+def classPriority (eligible : Bool) (right left : ClassProbe)
+    (comparison : ClassComparison) : List ClassStep × Option Bool :=
+  if !eligible then ([], some false)
+  else match right with
+  | .missing => ([.lookupRight], some false)
+  | .raised => ([.lookupRight], none)
+  | .owned =>
+    let head := [ClassStep.lookupRight, .lookupLeft]
+    match left with
+    | .missing => (head ++ [.releaseRight], some true)
+    | .raised => (head ++ [.releaseRight], none)
+    | .owned =>
+      let tail := [ClassStep.releaseLeft, .releaseRight]
+      match comparison with
+      | .identical => (head ++ tail, some false)
+      | .booleanResult value => (head ++ [.compare] ++ tail, some value)
+      | .truthResult value => (head ++ [.compare, .truth, .releaseComparison] ++ tail, some value)
+      | .comparisonRaised => (head ++ [.compare] ++ tail, none)
+      | .truthRaised => (head ++ [.compare, .truth, .releaseComparison] ++ tail, none)
+
+theorem classPriority_ineligible_has_no_callbacks (right left : ClassProbe)
+    (comparison : ClassComparison) : classPriority false right left comparison = ([], some false) :=
+  rfl
+
+theorem classPriority_missing_right_short_circuits (left : ClassProbe)
+    (comparison : ClassComparison) :
+    classPriority true .missing left comparison = ([.lookupRight], some false) := rfl
+
+theorem classPriority_failed_left_releases_only_owned_right (comparison : ClassComparison) :
+    classPriority true .owned .raised comparison = ([.lookupRight, .lookupLeft, .releaseRight], none) :=
+  rfl
+
+theorem classPriority_two_owned_release_in_left_right_order (comparison : ClassComparison) :
+    ∃ consumed, (classPriority true .owned .owned comparison).1 =
+      [.lookupRight, .lookupLeft] ++ consumed ++ [.releaseLeft, .releaseRight] := by
+  cases comparison with
+  | identical => exact ⟨[], rfl⟩
+  | booleanResult _ => exact ⟨[.compare], rfl⟩
+  | truthResult _ => exact ⟨[.compare, .truth, .releaseComparison], rfl⟩
+  | comparisonRaised => exact ⟨[.compare], rfl⟩
+  | truthRaised => exact ⟨[.compare, .truth, .releaseComparison], rfl⟩
+
+private def classStepText : ClassStep → String
+  | .lookupRight => "lookupRight"
+  | .lookupLeft => "lookupLeft"
+  | .compare => "compare"
+  | .truth => "truth"
+  | .releaseComparison => "releaseComparison"
+  | .releaseLeft => "releaseLeft"
+  | .releaseRight => "releaseRight"
+
+private def powerSupportsReflection (minor : Nat) (ternary : Bool) : Bool :=
+  !(ternary && minor < 14)
+
+/-- The same admission semantics apply to addition and Python-managed power
+    once the caller's version and slot guards admit subtype preference. -/
+def classPriorityProbe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unknown reflected class priority target minor"
+  let form ← row.getObjValAs? String "form"
+  if !["add", "pow_binary", "pow2", "pow3"].contains form then throw "unknown reflected class priority form"
+  let strictSubtype ← row.getObjValAs? Bool "strict_subtype"
+  let bothPythonWrappers ← row.getObjValAs? Bool "both_python_wrappers"
+  let eligible := strictSubtype && bothPythonWrappers && powerSupportsReflection minor (form == "pow3")
+  let lookup := fun (s : String) => match s with
+    | "missing" => Except.ok ClassProbe.missing
+    | "raises" => Except.ok ClassProbe.raised
+    | "owned" => Except.ok ClassProbe.owned
+    | _ => Except.error "unknown class lookup"
+  let right ← row.getObjValAs? String "right" >>= lookup
+  let left ← row.getObjValAs? String "left" >>= lookup
+  let comparison ← match ← row.getObjValAs? String "comparison" with
+    | "identical" => pure ClassComparison.identical
+    | "equal" => pure (.booleanResult false)
+    | "truth-false" => pure (.truthResult false)
+    | "unequal" => pure (.booleanResult true)
+    | "truth-true" => pure (.truthResult true)
+    | "compare-raises" => pure .comparisonRaised
+    | "truth-raises" => pure .truthRaised
+    | _ => throw "unknown class comparison"
+  let (steps, preference) := classPriority eligible right left comparison
+  pure (Json.arr #[toJson (steps.map classStepText), toJson preference])
+
+/-- Plain reflection fixtures project only the observable events of the generic
+    class-visible overload decision (their comparison values have no finalizers). -/
 def overload (relation : Relation) (comparison : Comparison) : List Json × Option Bool :=
-  if relation == .same || relation == .unrelated then ([], some false)
-  else
-    let right := get (rightSlot relation) "class" (name relation)
-    let left := get "base-radd" "class" "Base"
-    if comparison == .rightGetRaises then ([right], none)
-    else if comparison == .leftGetRaises then ([right, left], none)
-    else if relation == .inherits then ([right, left], some false)
-    else
-      let events := [right, left, toJson ["ne", "base-radd", "derived-radd"]]
-      if comparison == .compareRaises then (events, none)
-      else let withTruth := events ++ [toJson "bool"]
-           (withTruth, if comparison == .truthRaises then none else some (comparison == .unequal))
+  let right : ClassProbe := if comparison == .rightGetRaises then .raised else .owned
+  let left : ClassProbe := if comparison == .leftGetRaises then .raised else .owned
+  let outcome : ClassComparison :=
+    if relation == .inherits then .identical
+    else match comparison with
+      | .compareRaises => .comparisonRaised
+      | .truthRaises => .truthRaised
+      | .unequal => .truthResult true
+      | _ => .truthResult false
+  let (steps, preferred) := classPriority (relation != .same && relation != .unrelated)
+    right left outcome
+  (steps.filterMap fun
+      | .lookupRight => some (get (rightSlot relation) "class" (name relation))
+      | .lookupLeft => some (get "base-radd" "class" "Base")
+      | .compare => some (toJson ["ne", "base-radd", "derived-radd"])
+      | .truth => some (toJson "bool")
+      | .releaseLeft | .releaseRight | .releaseComparison => none,
+    preferred)
 
 private def answer (events : List Json) (result : Json) : Json :=
   .arr #[toJson events, result]
@@ -123,13 +233,13 @@ private def probe (row : Json) (inplace : String := "omit") : Except String Json
 /-- Python-wrapper power only. The numeric C slot selection and descriptor
     observation semantics are separate from this plain-method schedule. -/
 def powerSchedule (minor : Nat) (ternary : Bool) (relation : Relation) : List Direction :=
-  if ternary && minor < 14 then [.forward]
-  else schedule relation (relation == .overrides)
+  if powerSupportsReflection minor ternary then schedule relation (relation == .overrides)
+  else [.forward]
 
 theorem old_ternary_power_cannot_reflect
     (minor : Nat) (relation : Relation) (legacy : minor < 14) :
     powerSchedule minor true relation = [.forward] := by
-  simp [powerSchedule, legacy]
+  simp [powerSchedule, powerSupportsReflection, legacy]
 
 theorem same_type_power_cannot_reflect (minor : Nat) (ternary : Bool) :
     powerSchedule minor ternary .same = [.forward] := by
@@ -179,4 +289,8 @@ def inplaceDispatchOutputs (inputs : List Json) : Except String (List Json) :=
     if !["omit", "return", "self", "raise", "none", "decline"].contains action then
       throw "unknown in-place arithmetic action"
     ReflectedDispatch.probe row action
+def reflectedClassPriorityOutputs (inputs : List Json) : Except String (List Json) :=
+  inputs.mapM ReflectedDispatch.classPriorityProbe
+
 end MoltPython.Spec
+
