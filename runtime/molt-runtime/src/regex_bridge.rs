@@ -410,17 +410,17 @@ pub unsafe extern "C" fn __molt_regex_group_index(
     out: *mut i64,
 ) -> i32 {
     let py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
-    let index = if let Some(index) = crate::builtins::numbers::index_from_number_protocol(&py, bits)
+    let index = if let Some(index) = crate::builtins::numbers::index_from_number_protocol(py, bits)
     {
         index
-    } else if exception_pending(&py) {
+    } else if exception_pending(py) {
         return 0;
     } else if obj_from_bits(names)
         .as_ptr()
         .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_DICT && dict_len(ptr) != 0 })
     {
         crate::object::ops_dict::molt_dict_get_attached_body(
-            &py,
+            py,
             names,
             bits,
             MoltObject::none().bits(),
@@ -429,13 +429,13 @@ pub unsafe extern "C" fn __molt_regex_group_index(
         MoltObject::none().bits()
     };
     let value = to_i64(obj_from_bits(index));
-    dec_ref_bits(&py, index);
+    dec_ref_bits(py, index);
     if let Some(value) = value {
         unsafe { out.write(value) };
         return 1;
     }
-    if !exception_pending(&py) {
-        raise_exception::<()>(&py, BuiltinExc::IndexError, "no such group");
+    if !exception_pending(py) {
+        raise_exception::<()>(py, BuiltinExc::IndexError, "no such group");
     }
     0
 }
