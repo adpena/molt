@@ -971,7 +971,6 @@ def test_artifact_owned_source_retains_precomputed_execution_root_without_scanni
 @pytest.mark.parametrize("retain", [False, True])
 def test_cold_inventory_preserves_retention_and_miss(
     retain: bool,
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     compiler_sources: Path,
 ) -> None:
@@ -979,21 +978,29 @@ def test_cold_inventory_preserves_retention_and_miss(
     text = "VALUE = 1\n"
     source.write_text(text, encoding="utf-8")
 
+    cache = module_resolution._ModuleResolutionCache()
     result = discovery._load_module_import_scan(
         source,
         source=None,
         source_filename="<logical-entry>",
         purpose=SourceImportPurpose.INVENTORY,
-        resolution_cache=module_resolution._ModuleResolutionCache(),
+        resolution_cache=cache,
         project_root=tmp_path,
         retain_source=retain,
         retain_tree=retain,
         **_scan_options("entry"),
     )
     assert result.scan.imports == ()
-    assert not result.cache_hit
-    assert (result.tree is not None) is retain
-    assert result.source == (text if retain else None)
+    assert not result.cache_hit and result.source_parsed
+    assert isinstance(result.tree, ast.Module)
+    assert result.source == text
+    if retain:
+        assert result.snapshot is cache.source_cache[source.resolve()]
+        (cached_ast,) = cache.ast_cache.values()
+        assert result.tree is cached_ast.tree
+    else:
+        assert not cache.source_cache
+        assert not cache.ast_cache
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r\n"])

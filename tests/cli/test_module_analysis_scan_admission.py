@@ -214,7 +214,7 @@ def test_frontend_analysis_uses_admitted_native_selection(
     }
 
 
-def test_discovery_tree_is_reused_readonly_by_unretained_analysis(
+def test_discovery_tree_is_reused_readonly_by_unretained_inventory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entry = tmp_path / "app.py"
@@ -252,6 +252,7 @@ def test_discovery_tree_is_reused_readonly_by_unretained_analysis(
         key: (record, ast.dump(record.tree, include_attributes=True))
         for key, record in cache.ast_cache.items()
     }
+    retained_sources = cache.source_cache.copy()
     result = _inventory(
         helper,
         module_name="helper",
@@ -264,8 +265,12 @@ def test_discovery_tree_is_reused_readonly_by_unretained_analysis(
     assert sorted(parsed) == sorted((str(entry), str(helper)))
     # Full inventory still admits deferred imports. Discovery's module-init
     # projection cannot satisfy this query.
-    assert result.tree is None and result.source is None
+    assert any(result.tree is record.tree for record, _ in retained.values())
+    assert result.source == helper.read_text(encoding="utf-8")
     assert result.scan.imports == ("leaf",)
+    assert cache.source_cache.keys() == retained_sources.keys()
+    for key, previous in retained_sources.items():
+        assert cache.source_cache[key] is previous
     assert cache.ast_cache.keys() == retained.keys()
     for key, (record, before) in retained.items():
         assert cache.ast_cache[key] is record
