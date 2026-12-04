@@ -33,7 +33,10 @@ def f(value: int) -> str:
     assert not any("__annotate__" in name for name in names)
 
 
-def test_future_function_annotations_do_not_emit_dead_annotate_function() -> None:
+@pytest.mark.parametrize("minor", [12, 13, 14, 15])
+def test_future_function_annotations_emit_evaluator_on_deferred_targets(
+    minor: int,
+) -> None:
     source = """
 from __future__ import annotations
 
@@ -41,19 +44,24 @@ def f(value: int) -> str:
     return "ok"
 """
 
-    names = _function_names(source)
+    names = _function_names(source, (3, minor))
 
-    assert not any("__annotate__" in name for name in names)
+    assert any("__annotate__" in name for name in names) is (minor >= 14)
 
 
-def test_eager_function_annotations_still_materialize_annotations_dict() -> None:
+@pytest.mark.parametrize("minor", [12, 13])
+def test_eager_function_annotations_still_materialize_annotations_dict(
+    minor: int,
+) -> None:
     source = """
 from __future__ import annotations
 
 def f(value: int) -> str:
     return "ok"
 """
-    ir = compile_to_tir(source)
+    generator = SimpleTIRGenerator(target_python=(3, minor))
+    generator.visit(ast.parse(source))
+    ir = generator.to_json()
     main_ops = next(
         func["ops"] for func in ir["functions"] if func["name"] == "molt_main"
     )
