@@ -234,21 +234,16 @@ unpublished return owner.
 
 Fallible construction is part of that contract: every valid outparam has a defined `None` result on failure and a pending exception. Native initializes all anchor slots and frame-entry custody before its first constructor, then routes any failed constructor to the shared return without executing the function body. Partial initialization releases only successfully constructed anchors; untouched `None` slots are safe no-ops. No cleanup path may read an unwritten outparam or publish a failed construction as a successful literal.
 
-The generated opcode authority classifies heap literals as `pure_may_throw`:
-their immutable values do not mutate user-visible state, but construction can
-raise. Frontend emission supplies the current exception edge. A used literal
-keeps its constructor and edge. An unused one is dead: a source literal's
-size is fixed when it is compiled, so its allocation raises nothing (a failure
-ends the process: `allocation_failure = "fixed"`, verified-subset contract,
-"Allocation failure"), and DCE removes it whichever pass left it unused
-(HF-846; a source name that a
-`StaticCellLoad` no longer reads was the case that made it visible, 25% of
-`fib`'s samples). GVN may reuse a dominated equal heap code
-literal through its generated payload key and existing ownership replacements;
-the first constructor and its exception edge remain. Independent Python
-bindings keep their own references. This does not authorize DCE of arbitrary
-fallible operations or moving the first constructor across an observer.
-Check elision requires
+The generated opcode authority classifies admitted str, bytes and int literals
+as pure with fixed-size allocation. Their size is known at compile time.
+An allocation failure ends the process under the verified subset's allocation
+contract. Both source frontends emit the literal without a Python exception
+poll. DCE can remove an unused literal (HF-846), and GVN can reuse a dominated
+equal literal through its generated payload key and ownership replacements.
+Independent Python bindings keep their own references.
+
+An operation that can raise a Python exception still transfers through the
+current handler. Check elision for those operations requires
 a proven-clean fallthrough across non-throwing operations, not merely one
 non-throwing immediate predecessor; joins, unknown operations and polling remain
 barriers. Backend-synthesized names have temporary ownership: guard construction,
