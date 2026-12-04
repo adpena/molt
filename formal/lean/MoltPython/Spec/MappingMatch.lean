@@ -10,7 +10,7 @@ private inductive KeyFailure where
   | missing | duplicate | raised
 
 private inductive KeyLookup (α : Type) where
-  | missing | raised | got (value : α)
+  | missing | raised | raisedBeforeGet | got (value : α)
 
 private inductive KeyStage (α : Type) where
   | failed (reason : KeyFailure) (ownedRev : List (String × α))
@@ -28,6 +28,7 @@ private def fetchKeys {α : Type} (getter : String → KeyLookup α)
     else match getter key with
       | .missing => (["get:" ++ key], .failed .missing ownedRev)
       | .raised => (["get:" ++ key], .failed .raised ownedRev)
+      | .raisedBeforeGet => ([], .failed .raised ownedRev)
       | .got value =>
         let (steps, result) := fetchKeys getter ((key, value) :: ownedRev) rest
         (("get:" ++ key) :: steps, result)
@@ -62,29 +63,55 @@ private theorem rejected_slot_releases_unvisited_without_comparing
       (["compare:" ++ key, "drop:" ++ key] ++ releaseKeys rest, false) := by
   simp [compareKeys]
 
+private def releaseLookupFailure {α : Type}
+    (getterDrops : List String) (reason : KeyFailure) (ownedRev : List (String × α)) :
+    List String :=
+  match reason with
+  | .missing => releaseKeys ownedRev ++ getterDrops
+  | .raised | .duplicate => getterDrops ++ releaseKeys ownedRev
+
+private theorem missing_releases_values_before_getter {α : Type}
+    (ownedRev : List (String × α)) :
+    releaseLookupFailure ["drop:getter"] .missing ownedRev =
+      releaseKeys ownedRev ++ ["drop:getter"] := rfl
+
+private theorem raised_releases_getter_before_values {α : Type}
+    (ownedRev : List (String × α)) :
+    releaseLookupFailure ["drop:getter"] .raised ownedRev =
+      "drop:getter" :: releaseKeys ownedRev := rfl
+
 private def mappingCustodyProbe (r : Lean.Json) : Except String Lean.Json := do
   let mode ← r.getObjValAs? String "custody"
-  if !["missing", "error", "duplicate", "reject", "normal"].contains mode then
+  if !["missing", "error", "duplicate", "reject", "normal", "hash-error"].contains mode then
     throw "invalid mapping custody case"
   let count ← r.getObjValAs? Nat "arity"
   if count != 3 && count != 4 then throw "invalid mapping custody arity"
+  let observableGetter ← match r.getObjVal? "getter_custody" with
+    | .ok v => Lean.fromJson? v
+    | .error _ => pure false
+  let getterDrops := if observableGetter then ["drop:getter"] else []
+  let rejectKey ← match r.getObjVal? "reject_key" with
+    | .ok v => Lean.fromJson? v
+    | .error _ => pure "b"
+  if !["a", "b"].contains rejectKey then throw "invalid mapping rejection slot"
   let earlyKeys := if count == 3 then ["a", "b"] else ["a", "b", "c"]
   let last := if count == 3 then "c" else "d"
   let lastKey := if mode == "duplicate" then (if count == 3 then "b" else "c") else last
   let getter (key : String) : KeyLookup Unit :=
-    if key == last && mode == "error" then .raised
+    if key == last && mode == "hash-error" then .raisedBeforeGet
+    else if key == last && mode == "error" then .raised
     else if key == last && mode == "missing" then .missing else .got ()
   let (gets, branch) := fetchKeys getter [] (earlyKeys ++ [lastKey])
   let miss := Lean.toJson "miss"
   let err (kind : String) (same : Bool) :=
     Lean.Json.arr #[Lean.toJson kind, Lean.toJson same]
   let (tail, outcome) := match branch with
-    | .failed .missing ownedRev => (releaseKeys ownedRev, miss)
-    | .failed .raised ownedRev => (releaseKeys ownedRev, err "RuntimeError" true)
-    | .failed .duplicate ownedRev => (releaseKeys ownedRev, err "ValueError" false)
+    | .failed .missing ownedRev => (releaseLookupFailure getterDrops .missing ownedRev, miss)
+    | .failed .raised ownedRev => (releaseLookupFailure getterDrops .raised ownedRev, err "RuntimeError" true)
+    | .failed .duplicate ownedRev => (releaseLookupFailure getterDrops .duplicate ownedRev, err "ValueError" false)
     | .materialized owned =>
-      let (events, ok) := compareKeys (if mode == "reject" then some "b" else none) owned
-      (events, if ok then Lean.toJson "matched" else miss)
+      let (events, ok) := compareKeys (if mode == "reject" then some rejectKey else none) owned
+      (getterDrops ++ events, if ok then Lean.toJson "matched" else miss)
   return Lean.Json.arr #[Lean.toJson (["length", "bind"] ++ gets ++ tail), outcome]
 
 private def mappingProbe (r : Lean.Json) : Except String Lean.Json := do

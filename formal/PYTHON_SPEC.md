@@ -1386,6 +1386,12 @@ identities and fresh values that have no other owner. It does not model
 arbitrary hash/equality reentry, traceback-owned values, or guest finalizers.
 [CPython's key helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L440-L518)
 is the source boundary for partial-result ownership and referral to subpatterns.
+When a bound getter has no other owner, the missing and error exits have
+different cleanup sequences: a missing key drops the partial results before
+the getter, while a throwing hash drops the getter first. The hash error
+retains exception identity and does not call the getter for that key. On
+success the getter is dropped before the first subpattern comparison.
+These bounded traces do not claim arbitrary hash or destructor reentry.
 
 The [Molt frontend](https://github.com/adpena/molt/blob/4af9132eb904544b641d4ecc52d4375293a3b5ae/src/molt/frontend/visitors/pattern_match.py#L272-L339)
 currently admits dictionaries and emits storage-level gets interleaved

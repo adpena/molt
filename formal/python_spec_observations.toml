@@ -1285,7 +1285,7 @@ next = "Run this source at linux-x86_64-py315-cpython-language-gil-native-dev; d
 
 [[fixtures]]
 path = "tests/differential/basic/match_mapping_value_custody.py"
-sha256 = "dbf08c485ecaf49fcef51cd02ae18424c382e6d9f25becdb13ef7ec7f3d76e94"
+sha256 = "b2e0c7be9f10b225b4f5ea1621488e2911ab6c52bd43fd1448bffb82619fe01b"
 
 [[fixtures.observations]]
 id = "pattern.mapping-acquired-value-custody"
@@ -1294,6 +1294,14 @@ description = "A late missing key, error or duplicate releases partial acquisiti
 model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
 checker = "formal/tests/check_python_mapping_match.py"
 next = "Run real native and Wasm after mapping protocol dispatch and shared key acquisitions are implemented. Four CPython reference versions only; no Molt guest custody evidence."
+
+[[fixtures.observations]]
+id = "pattern.mapping-bound-getter-custody"
+reference_operation = "pattern.mapping_keys"
+description = "A missing key releases partial values before the ephemeral bound getter; a late hash failure releases the getter first and skips that lookup."
+model = "formal/lean/MoltPython/Spec/MappingMatch.lean"
+checker = "formal/tests/check_python_mapping_match.py"
+next = "Test the shared acquisition helpers in native and Wasm; this fixture records CPython reference effects only."
 
 [[fixtures]]
 path = "tests/differential/basic/match_class_positional_kw_order.py"

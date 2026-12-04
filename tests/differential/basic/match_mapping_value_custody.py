@@ -2,6 +2,8 @@ from collections.abc import Mapping
 
 
 def observe(case):
+    if case.get("getter_custody", False):
+        return observe_getter_custody(case)
     trace = []
     mode, arity = case["custody"], case["arity"]
     last_key = "c" if arity == 3 else "d"
@@ -72,11 +74,76 @@ def observe(case):
     return [trace, outcome]
 
 
+def observe_getter_custody(case):
+    trace = []
+    mode = case["custody"]
+    marker = RuntimeError("hash rejected")
+
+    class Item:
+        def __init__(self, key):
+            self.key = key
+
+        def __eq__(self, other):
+            trace.append("compare:" + self.key)
+            return False
+
+        def __del__(self):
+            trace.append("drop:" + self.key)
+
+    class Getter:
+        def __call__(self, key, default):
+            name = key.name
+            trace.append("get:" + name)
+            if name == "c" and mode == "missing":
+                return default
+            return Item(name)
+
+        def __del__(self):
+            trace.append("drop:getter")
+
+    class Subject(dict):
+        def __len__(self):
+            trace.append("length")
+            return 3
+
+        @property
+        def get(self):
+            trace.append("bind")
+            return Getter()
+
+    class Key:
+        def __init__(self, name):
+            self.name = name
+
+        def __hash__(self):
+            if self.name == "c" and mode == "hash-error":
+                raise marker
+            return ord(self.name)
+
+    class Keys:
+        a, b, c = Key("a"), Key("b"), Key("c")
+
+    def match_subject(subject):
+        match subject:
+            case {Keys.a: 7, Keys.b: _, Keys.c: _}:
+                return "matched"
+        return "miss"
+
+    try:
+        outcome = match_subject(Subject())
+    except RuntimeError as exc:
+        outcome = [type(exc).__name__, exc is marker]
+    return [trace, outcome]
+
+
 def cases():
     return [
         {"custody": mode, "arity": arity}
         for arity in (3, 4)
         for mode in ("missing", "error", "duplicate", "reject", "normal")
+    ] + [
+        {"custody": mode, "arity": 3, "getter_custody": True, "reject_key": "a"}
+        for mode in ("reject", "missing", "hash-error")
     ]
 
 

@@ -37,7 +37,13 @@ def main():
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
-        for invalid in ({"custody": "unknown", "arity": 3}, {"custody": "missing", "arity": 2}):
+        for invalid in (
+            {"custody": "unknown", "arity": 3},
+            {"custody": "missing", "arity": 2},
+            {"custody": "missing", "arity": 3, "getter_custody": 1},
+            {"custody": "reject", "arity": 3, "reject_key": "c"},
+            {"custody": "reject", "arity": 3, "reject_key": 0},
+        ):
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
     script = Path(__file__).resolve()
@@ -48,7 +54,7 @@ def main():
         spec_sources / "MappingMatch.lean",
     ])
     print(f"{len(rows)} mapping pattern traces matched CPython {sys.version.split()[0]}; "
-          "5 invalid requests rejected")
+          "8 invalid requests rejected")
 
 
 if __name__ == "__main__":
