@@ -300,9 +300,7 @@ pub fn initializer_shape(tree: &Tree) -> InitializerShape {
             | Node::Global { .. }
             | Node::Import { is_lazy: false, .. }
             | Node::ImportFrom { is_lazy: false, .. }
-            | Node::FunctionDef {
-                is_async: false, ..
-            }
+            | Node::FunctionDef { .. }
             | Node::ClassDef { .. } => shape = InitializerShape::Ordered,
             _ => return InitializerShape::Unsupported,
         }

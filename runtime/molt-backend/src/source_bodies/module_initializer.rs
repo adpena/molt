@@ -26,6 +26,8 @@ pub(super) use constants::ConstantTuples;
 use declaration::CallableExecutable;
 pub use declaration::{CallableFrameContract, RequestedCallableBody};
 mod imports;
+mod suspension;
+pub(super) use suspension::StatefulFrame;
 mod task;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
@@ -978,6 +980,362 @@ mod tests {
                 frame_locals_may_be_written: true,
             },
         )
+    }
+
+    #[test]
+    fn coroutine_method_issues_unsplit_resume_and_owns_its_publication() {
+        let source = Arc::new(
+            ProgramSource::parse(
+                concat!(
+                    "class Owner:\n",
+                    "    weight = 7\n",
+                    "    @classmethod\n",
+                    "    async def read(cls, pending, /):\n",
+                    "        return (await pending) + __class__.weight\n",
+                ),
+                TargetMinor::Py315,
+            )
+            .unwrap(),
+        );
+        let tree = source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let class = source.class_statement(body[0]).unwrap();
+        let method = tree.source_key(class.statements[1]);
+        let poll = "py.provider.Owner_read_poll";
+        let symbols = BTreeMap::from([
+            (class.source, "py.provider.Owner__class_body"),
+            (method, "py.provider.Owner_read"),
+        ]);
+        let imports = ModuleImportPolicy {
+            hook: ImportHook::ObserveFrame,
+            ..OPEN_IMPORTS
+        };
+        let input = ModuleInitializerInput {
+            module: "provider",
+            symbol: "pyinit.provider",
+            filename: "provider.py",
+            invocation: ModuleInvocation::Script,
+            code_symbols: &symbols,
+            imports,
+            global_layout: &[],
+            frame_locals_may_be_written: true,
+        };
+        let plan = plan_module_initializer(source.clone(), input).unwrap();
+        assert_eq!(plan.requested_bodies().count(), 0);
+        let initializer = plan.finish(None).unwrap();
+        assert!(!initializer.callable_declarations[poll].python_body);
+        let executable = initializer
+            .declared_functions
+            .iter()
+            .find(|body| body.name == poll)
+            .unwrap();
+        let dispatch = executable
+            .ops
+            .iter()
+            .find(|op| op.kind == OpKind::StateSwitch)
+            .unwrap();
+        assert_eq!(dispatch.value, Some(32));
+        assert!(dispatch.cold().state_targets.is_none());
+        let await_index = executable
+            .ops
+            .iter()
+            .position(|op| op.kind == OpKind::StateTransition)
+            .unwrap();
+        let await_site = &executable.ops[await_index];
+        assert_eq!(await_site.cold().await_slot, Some(24));
+        assert_eq!(await_site.source_line, Some(5));
+        let edges: Vec<_> = executable.ops[await_index + 1..]
+            .iter()
+            .filter(|op| op.kind != OpKind::FrameSetLocation)
+            .take(3)
+            .map(|op| (op.kind, op.exception_edge))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                (OpKind::CheckException, Some(ExceptionEdgeKind::Origin)),
+                (OpKind::DecRef, None),
+                (OpKind::CheckException, Some(ExceptionEdgeKind::Origin)),
+            ]
+        );
+        let mut wrong_layout = executable.clone();
+        let transition = wrong_layout
+            .ops
+            .iter_mut()
+            .find(|op| op.kind == OpKind::StateTransition)
+            .unwrap();
+        transition.cold_mut().await_slot = Some(32);
+        let error = molt_ir::ir::validate_function_transport_contract(&wrong_layout).unwrap_err();
+        assert!(
+            error.contains("outside the frontend frame layout"),
+            "{error}"
+        );
+        assert!(
+            initializer
+                .function
+                .ops
+                .iter()
+                .any(|op| op.s_value.as_deref() == Some(poll)
+                    && op.cold().task_kind.as_deref() == Some("coroutine"))
+        );
+        use molt_ir::tir::ops::AttrValue;
+        use molt_passes::tir::lower_from_simple::{
+            STATEFUL_FRAME_SIZE_ATTR, STATEFUL_SPILL_BASE_ATTR, lower_to_tir,
+        };
+        let lifted = lower_to_tir(executable);
+        assert!(matches!(
+            lifted.attrs.get(STATEFUL_SPILL_BASE_ATTR),
+            Some(AttrValue::Int(32))
+        ));
+        assert!(
+            matches!(lifted.attrs.get(STATEFUL_FRAME_SIZE_ATTR), Some(AttrValue::Int(size)) if *size >= 32)
+        );
+        molt_ir::tir::verify::verify_function(&lifted)
+            .expect("the shared frame split admits the source poll");
+        assert!(initializer.into_fragment(imports, &[], true).is_ok());
+    }
+
+    #[test]
+    fn stateful_callable_families_publish_owned_polls_and_keep_live_local_homes() {
+        use molt_codegen_abi::{GEN_SEND_OFFSET, GEN_THROW_OFFSET};
+        use molt_ir::tir::ops::AttrValue;
+        use molt_passes::tir::lower_from_simple::{
+            STATEFUL_FRAME_SIZE_ATTR, STATEFUL_SPILL_BASE_ATTR, lower_to_tir,
+        };
+
+        let source = Arc::new(
+            ProgramSource::parse(
+                concat!(
+                    "async def read(pending, /):\n",
+                    "    value = await pending\n",
+                    "    return value\n",
+                    "class Owner:\n",
+                    "    def walk(self, values, /, *, bonus=2):\n",
+                    "        for value in values:\n",
+                    "            result = yield value + bonus\n",
+                    "        return result\n",
+                    "    async def stream(self, pending, /):\n",
+                    "        try:\n",
+                    "            yield await pending\n",
+                    "        finally:\n",
+                    "            self.done = True\n",
+                ),
+                TargetMinor::Py315,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            source.initializer_shape(),
+            molt_discovery::module_names::InitializerShape::Ordered
+        );
+        let tree = source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let owner = source.class_statement(body[1]).unwrap();
+        let symbols = BTreeMap::from([
+            (tree.source_key(body[0]), "py.provider.read"),
+            (owner.source, "py.provider.Owner__class_body"),
+            (
+                tree.source_key(owner.statements[0]),
+                "py.provider.Owner_walk",
+            ),
+            (
+                tree.source_key(owner.statements[1]),
+                "py.provider.Owner_stream",
+            ),
+        ]);
+        let imports = ModuleImportPolicy {
+            hook: ImportHook::ObserveFrame,
+            ..OPEN_IMPORTS
+        };
+        let input = ModuleInitializerInput {
+            module: "provider",
+            symbol: "pyinit.provider",
+            filename: "provider.py",
+            invocation: ModuleInvocation::Script,
+            code_symbols: &symbols,
+            imports,
+            global_layout: &[],
+            frame_locals_may_be_written: true,
+        };
+        let direct = lower_module_initializer(&source, ModuleInitializerInput { ..input })
+            .expect("Rust-owned polls do not require a callable supplier");
+        let plan = plan_module_initializer(source, input).unwrap();
+        assert_eq!(plan.requested_bodies().count(), 0);
+        let initializer = plan.finish(None).unwrap();
+        for (suffix, awaits, yields, frame_base) in [
+            ("read_poll", true, false, 24),
+            ("Owner_walk_poll", false, true, 88),
+            ("Owner_stream_poll", true, true, 72),
+        ] {
+            let symbol = format!("py.provider.{suffix}");
+            assert!(!initializer.callable_declarations[&symbol].python_body);
+            let executable = initializer
+                .declared_functions
+                .iter()
+                .find(|body| body.name == symbol)
+                .unwrap();
+            let directly_lowered = direct
+                .declared_functions
+                .iter()
+                .find(|body| body.name == symbol)
+                .unwrap();
+            assert_eq!(
+                rmp_serde::to_vec_named(executable).unwrap(),
+                rmp_serde::to_vec_named(directly_lowered).unwrap()
+            );
+            let ops = &executable.ops;
+            let dispatch = ops
+                .iter()
+                .find(|op| op.kind == OpKind::StateSwitch)
+                .unwrap();
+            assert_eq!(dispatch.value, Some(frame_base));
+            assert!(dispatch.cold().state_targets.is_none());
+            assert_eq!(
+                ops.iter().any(|op| op.kind == OpKind::StateTransition),
+                awaits
+            );
+            assert_eq!(ops.iter().any(|op| op.kind == OpKind::StateYield), yields);
+            if yields {
+                let suspension = ops
+                    .iter()
+                    .position(|op| op.kind == OpKind::StateYield)
+                    .unwrap();
+                let resumed_loads: Vec<_> = ops[suspension + 1..]
+                    .iter()
+                    .filter(|op| op.kind == OpKind::ClosureLoad)
+                    .take(2)
+                    .filter_map(|op| op.value)
+                    .collect();
+                assert_eq!(
+                    resumed_loads,
+                    [GEN_THROW_OFFSET as i64, GEN_SEND_OFFSET as i64]
+                );
+                assert!(ops.iter().any(|op| op.kind == OpKind::StateSet
+                    && op.value == Some(molt_codegen_abi::GENERATOR_RESUME_RETURNED)));
+            }
+            if suffix == "Owner_stream_poll" {
+                let suspension = ops
+                    .iter()
+                    .position(|op| op.kind == OpKind::StateYield)
+                    .unwrap();
+                let resume = ops[suspension + 1..]
+                    .iter()
+                    .position(|op| op.kind == OpKind::StateLabel)
+                    .unwrap()
+                    + suspension
+                    + 1;
+                let handler = ops[resume + 1..]
+                    .iter()
+                    .find(|op| op.kind == OpKind::TryStart)
+                    .unwrap();
+                assert_eq!(handler.cold().lazy_handler_level, Some(true));
+                assert!(
+                    ops.iter()
+                        .any(|op| op.kind == OpKind::CheckException && op.value == handler.value)
+                );
+                assert_eq!(
+                    ops.iter()
+                        .filter(|op| op.kind == OpKind::SetAttrGenericObj
+                            && op.s_value.as_deref() == Some("done"))
+                        .count(),
+                    2,
+                    "normal and exceptional cleanup each own one copy"
+                );
+            }
+            let lifted = lower_to_tir(executable);
+            assert!(
+                matches!(lifted.attrs.get(STATEFUL_SPILL_BASE_ATTR), Some(AttrValue::Int(base)) if *base == frame_base)
+            );
+            assert!(
+                matches!(lifted.attrs.get(STATEFUL_FRAME_SIZE_ATTR), Some(AttrValue::Int(size)) if *size >= frame_base)
+            );
+            molt_ir::tir::verify::verify_function(&lifted).unwrap();
+        }
+        assert!(initializer.into_fragment(imports, &[], true).is_ok());
+    }
+
+    #[test]
+    fn unsupported_suspension_paths_keep_the_issued_callable_supplier() {
+        let source = Arc::new(
+            ProgramSource::parse(
+                concat!(
+                    "class Owner:\n",
+                    "    async def suspend_cleanup(self, pending):\n",
+                    "        try:\n",
+                    "            yield 1\n",
+                    "        finally:\n",
+                    "            await pending\n",
+                    "    def delegate(self, source):\n",
+                    "        yield from source\n",
+                    "    async def return_in_try(self, pending, cleanup):\n",
+                    "        try:\n",
+                    "            return await pending\n",
+                    "        finally:\n",
+                    "            cleanup()\n",
+                ),
+                TargetMinor::Py315,
+            )
+            .unwrap(),
+        );
+        let tree = source.tree();
+        let Node::Module { body } = tree.node(Tree::ROOT) else {
+            unreachable!()
+        };
+        let class = source.class_statement(body[0]).unwrap();
+        let symbols = BTreeMap::from([
+            (class.source, "py.provider.Owner__class_body"),
+            (
+                tree.source_key(class.statements[0]),
+                "py.provider.Owner_suspend_cleanup",
+            ),
+            (
+                tree.source_key(class.statements[1]),
+                "py.provider.Owner_delegate",
+            ),
+            (
+                tree.source_key(class.statements[2]),
+                "py.provider.Owner_return_in_try",
+            ),
+        ]);
+        let input = ModuleInitializerInput {
+            module: "provider",
+            symbol: "pyinit.provider",
+            filename: "provider.py",
+            invocation: ModuleInvocation::Script,
+            code_symbols: &symbols,
+            imports: ModuleImportPolicy {
+                hook: ImportHook::ObserveFrame,
+                ..OPEN_IMPORTS
+            },
+            global_layout: &[],
+            frame_locals_may_be_written: true,
+        };
+        let plan = plan_module_initializer(source, input).unwrap();
+        let refusals: BTreeMap<_, _> = plan
+            .requested_bodies()
+            .map(|row| (row.contract.symbol.as_str(), row.refusal))
+            .collect();
+        assert_eq!(
+            refusals,
+            BTreeMap::from([
+                (
+                    "py.provider.Owner_delegate_poll",
+                    BodyRefusal::StatefulDelegation
+                ),
+                (
+                    "py.provider.Owner_return_in_try_poll",
+                    BodyRefusal::StatefulProtectedControl
+                ),
+                (
+                    "py.provider.Owner_suspend_cleanup_poll",
+                    BodyRefusal::StatefulCleanupSuspension
+                ),
+            ])
+        );
     }
 
     #[test]

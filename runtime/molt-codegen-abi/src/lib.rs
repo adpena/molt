@@ -169,6 +169,32 @@ pub const TUPLE_STORAGE_LEN_OFFSET: i32 = 0;
 pub const TUPLE_STORAGE_ITEMS_OFFSET: i32 = 8;
 
 pub const GENERATOR_CONTROL_BYTES: i32 = 48;
+// A generator's control region, the first `GENERATOR_CONTROL_BYTES` of its
+// payload. Edge slots own a boxed value that heap traversal visits and
+// detachment takes; raw words hold plain integers and are never edges.
+/// Edge: the value `send()` passes to the resumed body.
+pub const GEN_SEND_OFFSET: usize = 0;
+/// Edge: the exception `throw()` injects at the resumed yield.
+pub const GEN_THROW_OFFSET: usize = 8;
+/// Raw word: the activation's frame state (`async_rt::generators::FrameState`).
+pub const GEN_STATE_OFFSET: usize = 16;
+/// Edge: the generator's `__name__`, a str (CPython's `gi_name`).
+pub const GEN_NAME_OFFSET: usize = 24;
+/// Edge: the iterator a `yield from` delegates to.
+pub const GEN_YIELD_FROM_OFFSET: usize = 32;
+/// Edge: the generator's `__qualname__`, a str (CPython's `gi_qualname`).
+pub const GEN_QUALNAME_OFFSET: usize = 40;
+/// Every control-region slot that owns a reference, the one layout authority
+/// for heap traversal and detachment. The activation's saved exception state
+/// lives in its sidecar.
+pub const GEN_EDGE_OFFSETS: [usize; 5] = [
+    GEN_SEND_OFFSET,
+    GEN_THROW_OFFSET,
+    GEN_NAME_OFFSET,
+    GEN_YIELD_FROM_OFFSET,
+    GEN_QUALNAME_OFFSET,
+];
+
 /// The resume label a generator body stores at its normal return. The poll
 /// returns the yielded or returned value itself, with no `(value, done)`
 /// tuple, and this label tells the runtime that the body completed, as a Rust

@@ -1,6 +1,8 @@
 //! Admission of the physical payload supplied for a compiler-issued poll body.
 
 use super::{BodyRefusal, Lowered};
+use molt_codegen_abi::GENERATOR_CONTROL_BYTES;
+use molt_codegen_abi::task_site::TaskConstructorLayout;
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::CodeExecutionKind;
 use molt_ir::tir::op_kinds_generated::{ExceptionEdgeKind, kind_defers_source_exception_check};
@@ -24,6 +26,15 @@ pub(super) struct TaskLayout {
 }
 
 impl TaskLayout {
+    pub(super) fn constructor(kind: CodeExecutionKind) -> Lowered<TaskConstructorLayout> {
+        match kind {
+            CodeExecutionKind::Generator => Ok(TaskConstructorLayout::generator()),
+            CodeExecutionKind::Coroutine => Ok(TaskConstructorLayout::coroutine()),
+            CodeExecutionKind::AsyncGenerator => Ok(TaskConstructorLayout::async_generator()),
+            CodeExecutionKind::Direct => Err(BodyRefusal::ExecutionKind),
+        }
+    }
+
     pub fn admit(
         kind: CodeExecutionKind,
         parameters: &[String],
@@ -39,21 +50,16 @@ impl TaskLayout {
             .and_then(|op| op.value)
             .filter(|size| *size >= 0 && size % 8 == 0 && switches.next().is_none())
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let control = match kind {
-            CodeExecutionKind::Generator | CodeExecutionKind::AsyncGenerator => {
-                u64::try_from(molt_codegen_abi::GENERATOR_CONTROL_BYTES)
-                    .map_err(|_| BodyRefusal::DeclarationLayout)?
-            }
-            CodeExecutionKind::Coroutine => 0,
-            CodeExecutionKind::Direct => return Err(BodyRefusal::DeclarationLayout),
-        };
-        let closure_offset = (!free.is_empty()).then_some(control);
-        let base = control + u64::from(closure_offset.is_some()) * 8;
-        let minimum = u64::try_from(parameters.len())
-            .ok()
-            .and_then(|count| count.checked_mul(8))
-            .and_then(|bytes| base.checked_add(bytes))
-            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let constructor = Self::constructor(kind)?;
+        let has_closure = !free.is_empty();
+        let control = constructor.payload_base_offset(GENERATOR_CONTROL_BYTES) as u64;
+        let closure_offset = has_closure.then_some(control);
+        let base = control + u64::from(has_closure) * 8;
+        let minimum = constructor.required_closure_size(
+            parameters.len(),
+            has_closure,
+            GENERATOR_CONTROL_BYTES,
+        ) as u64;
         let extent = u64::try_from(size).map_err(|_| BodyRefusal::DeclarationLayout)?;
         if extent < minimum
             || !slots

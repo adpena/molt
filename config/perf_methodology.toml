@@ -116,7 +116,7 @@ schema = "molt-perf-methodology-v1"
 # v190: Replay validated source revisions during discovery.
 # v191: Bind deferred-body and static import scans used to admit benchmark dependencies.
 # v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
-version = 204
+version = 205
 content_sha256 = "131d37d4b8e85f9ae72555946bdb9904dc2294a29bf170439de388b9a73e44e8"
 
 [[methodology]]

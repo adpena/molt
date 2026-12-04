@@ -36,6 +36,11 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BodyRefusal {
     ExecutionKind,
+    StatefulCells,
+    StatefulDelegation,
+    StatefulProtectedControl,
+    StatefulCleanupSuspension,
+    StatefulAsyncIteration,
     DeclarationLayout,
     Statement,
     Expression,
@@ -194,6 +199,7 @@ struct Emitter<'t> {
     module: Option<String>,
     class_namespace: Option<ClassNamespace<'t>>,
     class_free_cell: Option<String>,
+    stateful: Option<module_initializer::StatefulFrame<'t>>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     module_layout: Option<(&'t str, &'t [String])>,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
@@ -249,6 +255,7 @@ impl<'t> Emitter<'t> {
             module: None,
             class_namespace: None,
             class_free_cell: None,
+            stateful: None,
             callable_scope: None,
             module_layout: None,
             reserved_code_symbols: None,
@@ -443,6 +450,7 @@ impl<'t> Emitter<'t> {
         } else {
             operand
         };
+        self.prepare_stateful_return();
         self.push(OpIR::new(OpKind::TraceExit), pos);
         let mut ret = OpIR::new(OpKind::Ret);
         ret.args = Some(vec![value.name]);
@@ -509,13 +517,7 @@ impl<'t> Emitter<'t> {
                 // Evaluate the RHS before replacing the frame home. A failing
                 // callback must see the previous binding at the assignment.
                 let operand = self.expression(*value)?;
-                if self
-                    .callable_scope
-                    .is_some_and(|(scopes, scope)| scopes.storage(scope, name) != Storage::Fast)
-                {
-                    return Err(BodyRefusal::DeclarationLayout);
-                }
-                self.store_fast_name(name, operand.name, Some(pos));
+                self.store_callable_local(name, operand.name, pos)?;
                 Ok(StatementExit::Normal)
             }
             Node::AnnAssign {
@@ -531,9 +533,47 @@ impl<'t> Emitter<'t> {
             Node::If { test, body, orelse } => {
                 self.if_statement(*test, body, orelse, pos, Self::statement)
             }
+            Node::For {
+                is_async: false,
+                target,
+                iter,
+                body,
+                orelse,
+            } if self.stateful.is_some() => self.task_for(*target, *iter, body, orelse, pos),
+            Node::While { test, body, orelse } if self.stateful.is_some() => {
+                self.task_while(*test, body, orelse, pos)
+            }
+            Node::For { is_async: true, .. } if self.stateful.is_some() => {
+                Err(BodyRefusal::StatefulAsyncIteration)
+            }
+            Node::Try {
+                is_star: false,
+                body,
+                handlers,
+                orelse,
+                finalbody,
+            } if self.stateful.is_some()
+                && handlers.is_empty()
+                && orelse.is_empty()
+                && !finalbody.is_empty() =>
+            {
+                self.task_try_finally(body, finalbody, pos)
+            }
+            Node::Try { .. } | Node::With { .. } | Node::Break | Node::Continue
+                if self.stateful.is_some() =>
+            {
+                Err(BodyRefusal::StatefulProtectedControl)
+            }
             Node::Return { value } => {
                 if self.module.is_some() {
                     return Err(BodyRefusal::Statement);
+                }
+                if self
+                    .stateful
+                    .as_ref()
+                    .is_some_and(module_initializer::StatefulFrame::protected)
+                {
+                    return Err(BodyRefusal::StatefulProtectedControl);
                 }
                 let result = match value {
                     Some(value) => self.expression(*value)?,
@@ -542,12 +582,41 @@ impl<'t> Emitter<'t> {
                 self.exit(result, Some(pos));
                 Ok(StatementExit::Return)
             }
+            Node::Raise {
+                exc: Some(exc),
+                cause: None,
+            } if self.stateful.is_some() => {
+                let error = self.expression(*exc)?;
+                self.raise_in_task(error.name, Some(pos));
+                Ok(StatementExit::Return)
+            }
             Node::Import { .. } | Node::ImportFrom { .. } if self.module.is_some() => {
                 self.module_import(id)?;
                 Ok(StatementExit::Normal)
             }
             _ => Err(BodyRefusal::Statement),
         }
+    }
+
+    fn store_callable_local(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
+        if self
+            .callable_scope
+            .is_some_and(|(scopes, scope)| scopes.storage(scope, name) != Storage::Fast)
+        {
+            return Err(BodyRefusal::DeclarationLayout);
+        }
+        if let Some(frame) = &self.stateful {
+            let offset = self
+                .slots
+                .get(name)
+                .and_then(|&slot| frame.lexical_offsets.get(slot))
+                .copied()
+                .ok_or(BodyRefusal::DeclarationLayout)?;
+            self.store_task_word(offset, value, Some(pos));
+        } else {
+            self.store_fast_name(name, value, Some(pos));
+        }
+        Ok(())
     }
 
     fn store_fast_name(&mut self, name: &str, value: String, pos: Option<Position>) {
@@ -758,6 +827,9 @@ impl<'t> Emitter<'t> {
                 if let Some(module) = self.module.clone() {
                     return self.load_source_name(module, name, pos);
                 }
+                if let Some(value) = self.load_task_free(name, pos) {
+                    return Ok(value);
+                }
                 if name.as_ref() == "__class__"
                     && let Some(cell) = self.class_free_cell.clone()
                 {
@@ -778,6 +850,9 @@ impl<'t> Emitter<'t> {
                     }
                     return Err(BodyRefusal::NonParameterRead);
                 };
+                if let Some(frame) = &self.stateful {
+                    return Ok(self.load_task_local(name, frame.lexical_offsets[slot], pos));
+                }
                 self.reads.push(self.tree.source_key(id));
                 let value = if self.assigned.contains(&slot) {
                     let mut load = OpIR::new(OpKind::FrameHomeLoad);
@@ -790,6 +865,11 @@ impl<'t> Emitter<'t> {
                     name: value,
                     home: Some(slot),
                 })
+            }
+            Node::Await { value } if self.stateful.is_some() => self.await_task(*value, pos),
+            Node::Yield { value } if self.stateful.is_some() => self.yield_task(*value, pos),
+            Node::YieldFrom { .. } if self.stateful.is_some() => {
+                Err(BodyRefusal::StatefulDelegation)
             }
             Node::Constant { value } => self.literal(value, pos),
             Node::BinOp {
