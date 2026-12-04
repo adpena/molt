@@ -817,14 +817,6 @@ class SerializationBasicOpsMixin(GeneratorMixinBase):
                 if "task_vararg_slot" in metadata:
                     entry["task_vararg_slot"] = metadata["task_vararg_slot"]
             ctx.json_ops.append(entry)
-        elif op.kind == FrontendKinds.CODE_NEW:
-            ctx.json_ops.append(
-                {
-                    "kind": "code_new",
-                    "args": [arg.name for arg in op.args],
-                    "out": op.result.name,
-                }
-            )
         elif op.kind in {
             FrontendKinds.NAMESPACE_CODE_COMPILED,
             FrontendKinds.FUNCTION_INIT_COMPILED,
