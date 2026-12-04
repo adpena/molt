@@ -1818,3 +1818,16 @@ model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
 checker = "formal/tests/check_python_sequence_match.py"
 reference_operation = "pattern.sequence_unpack"
 next = "Compare actual native and linked Wasm fixture against each pinned CPython; the existing length/index source path is not guest parity."
+
+
+[[fixtures]]
+path = "tests/differential/basic/modular_pow_arbitrary_precision.py"
+sha256 = "e73ac6cbad3924c135c9e95cac7fab2998214b95fd9a9de867cc249bcb4c8db9"
+
+[[fixtures.observations]]
+id = "int.modular-power-wide-exponent"
+reference_operation = "int.modular_power"
+description = "The seven shipped guest observations cover exact integers at and beyond a 64-bit exponent, inverse power, signed modulus including exponent zero, modulus one, and noninvertibility type."
+model = "formal/lean/MoltPython/Spec/ModularPower.lean"
+checker = "formal/tests/check_python_modular_power.py"
+next = "Run the exact current-main fixture on native and Wasm. Main has an attached-runtime regression and uses arbitrary-precision modular power; this reference receipt does not certify either guest."

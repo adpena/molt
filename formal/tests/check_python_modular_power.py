@@ -5,7 +5,8 @@ import subprocess
 import sys
 import tempfile
 
-from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
+from conformance_evidence import (CapturedWitness, compare_rows, read_reply,
+                                  record_reference_pass, require_equal)
 
 OP = "int.modular_power"
 
@@ -37,6 +38,21 @@ def main():
     checker = Path(sys.argv[1]).resolve(strict=True)
     inputs = [dict(zip(("base", "exponent", "modulus"), row)) for row in rows()]
     expected = [observe(row) for row in inputs]
+    script = Path(__file__).resolve()
+    fixture = script.parents[2] / "tests/differential/basic/modular_pow_arbitrary_precision.py"
+    snapshot = CapturedWitness.read(fixture)
+    # Preserve the shipped guest witness byte for byte. Its seven print calls
+    # deliberately project integer values or the final exception's type.
+    fixture_expected = []
+    fixture_inputs = []
+
+    def capture_pow(base, exponent, modulus):
+        fixture_inputs.append({"base": base, "exponent": exponent, "modulus": modulus})
+        return pow(base, exponent, modulus)
+
+    snapshot.namespace({"pow": capture_pow, "print": lambda value: fixture_expected.append(str(value))})
+    if len(fixture_inputs) != 7 or len(fixture_expected) != 7:
+        raise ValueError("expected seven power calls and seven visible results")
     with tempfile.TemporaryDirectory(prefix="molt-modular-pow-") as folder:
         request = Path(folder) / "request.json"
 
@@ -46,15 +62,28 @@ def main():
 
         reply = read_reply(checker, OP, run(inputs), len(inputs))
         compare_rows(checker, OP, inputs, expected, reply)
+        fixture_rows = read_reply(checker, OP, run(fixture_inputs), len(fixture_inputs))
+        for i, (case, row) in enumerate(zip(fixture_inputs, fixture_rows, strict=True)):
+            # Reject output shapes that might otherwise stringify to a matching line.
+            success = (isinstance(row, list) and len(row) == 3 and row[0] == "returned" and type(row[1]) is int
+                       and row[2] is True)
+            error = (isinstance(row, list) and len(row) == 3 and row[0] == "raised"
+                     and type(row[1]) is str and type(row[2]) is str)
+            require_equal(checker, OP, case, True, success if i < 6 else error, index=i)
+        fixture_reply = [str(row[1]) for row in fixture_rows]
+        compare_rows(checker, OP, fixture_inputs, fixture_expected, fixture_reply)
         for invalid in (dict(inputs[0], exponent="bad"), dict(inputs[0], base=2**150)):
             require_equal(checker, OP, invalid, 2, run([invalid]).returncode, kind="protocol_error")
-    script = Path(__file__).resolve()
     spec = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, OP, inputs, expected, reply, [
         script, script.with_name("conformance_evidence.py"),
         spec / "Main.lean", spec / "ModularPower.lean", spec / "IntDivMod.lean",
     ])
-    print(f"{len(inputs)} ternary modular power observations matched CPython "
+    record_reference_pass(checker, OP, fixture_inputs, fixture_expected, fixture_reply, [
+        script, fixture, script.with_name("conformance_evidence.py"),
+        spec / "Main.lean", spec / "ModularPower.lean", spec / "IntDivMod.lean",
+    ], executed_fixture=fixture, executed_fixture_sha256=snapshot.digest)
+    print(f"{len(inputs)} grid and {len(fixture_inputs)} exact fixture ternary modular power observations matched CPython "
           f"{sys.version.split()[0]}; 2 invalid requests rejected")
 
 
