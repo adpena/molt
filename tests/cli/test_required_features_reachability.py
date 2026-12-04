@@ -681,11 +681,12 @@ def _rust_source(relative: str) -> str:
 
 def test_defined_function_consumers_use_generated_authority() -> None:
     source = _rust_source("runtime/molt-tir/src/passes/dead_functions.rs")
-    # Reachability follows typed callees (HF-847 slice 1); no consumer
-    # matches a wire spelling.
+    # Reachability follows typed callee IDs (HF-847 slice 1). Named
+    # registry and runtime roots come from declarations. The edge walk
+    # must avoid operation payload spellings and stringified op kinds.
     assert "op.callee" in source
     assert "s_value" not in source
-    assert "as_str()" not in source
+    assert ".kind.as_str()" not in source
     assert FR.SIMPLEIR_FUNCTION_REFERENCE_KINDS is (SIMPLEIR_FUNCTION_REFERENCE_KINDS)
     assert not hasattr(FR, "FUNCTION_REFERENCE_OP_KINDS")
     assert not hasattr(FR, "POLL_COMPANION_OP_KINDS")
