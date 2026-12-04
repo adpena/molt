@@ -1926,6 +1926,64 @@ mod tests {
     }
 
     #[test]
+    fn deferred_import_body_stays_with_the_ordinary_module_owner() {
+        for local_import in [
+            "",
+            "            from marker import read as selected\n",
+            "            from . import marker as selected\n",
+            "            import marker.child as selected\n",
+            "            global selected\n            import marker.child as selected\n",
+        ] {
+            // While is unsupported before lowering sees its body. The
+            // method's symbol table still owns its complete import facts.
+            let text = format!(
+                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        while value:\n{local_import}            return value\n"
+            );
+            let source = Arc::new(ProgramSource::parse(&text, TargetMinor::Py315).unwrap());
+            let tree = source.tree();
+            let Node::Module { body } = tree.node(Tree::ROOT) else {
+                unreachable!();
+            };
+            let class = source.class_statement(body[1]).unwrap();
+            let method = class.statements[1];
+            assert_eq!(
+                source
+                    .callable_statement(method)
+                    .unwrap()
+                    .has_import_statement,
+                !local_import.is_empty()
+            );
+            let symbols = BTreeMap::from([
+                (class.source, "py.provider.Owner__class_body"),
+                (tree.source_key(method), "py.provider.Owner_read"),
+            ]);
+            let input = ModuleInitializerInput {
+                module: "provider",
+                symbol: "pyinit.provider",
+                filename: "provider.py",
+                invocation: ModuleInvocation::Script,
+                code_symbols: &symbols,
+                imports: OPEN_IMPORTS,
+                global_layout: &[],
+                frame_locals_may_be_written: true,
+            };
+            let plan = plan_module_initializer(source, input);
+            if local_import.is_empty() {
+                let pending = plan.unwrap();
+                let mut requests = pending.requested_bodies();
+                let method = requests.next().expect("one import-free method is issued");
+                assert_eq!(method.contract.symbol, "py.provider.Owner_read");
+                assert!(requests.next().is_none());
+            } else {
+                assert_eq!(
+                    plan.err().unwrap().reason,
+                    BodyRefusal::CallableImportIntegration
+                );
+            }
+        }
+    }
+
+    #[test]
     fn deferred_class_body_consumes_one_issued_revision_without_relowering() {
         let text = "class Owner:\n    def read(self, value):\n        while value:\n            return value\n";
         let direct = "class Owner:\n    def read(self, value):\n        return value\n";
