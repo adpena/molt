@@ -4512,7 +4512,7 @@ pytest = [
   "tests/cli/test_cli_import_collection.py::test_entry_source_identity_survives_json_and_explicit_main_registry_alias",
   "tests/cli/test_cli_import_collection.py::test_persisted_module_lowering_rejects_incomplete_parameter_declarations",
   "tests/cli/test_cli_import_collection.py::test_persisted_module_lowering_returns_isolated_mutable_results",
-  "tests/cli/test_cli_import_collection.py::test_malformed_cached_values_are_rejected_by_both_frontend_validators",
+  "tests/cli/test_cli_import_collection.py::test_malformed_cached_values_are_rejected_by_lowering_validator",
   "tests/cli/test_cli_lowering_context_ast_idempotent.py::test_persisted_cache_admission_rejects_noncanonical_integer_metadata",
   "tests/cli/test_cli_import_collection.py::test_load_cached_module_lowering_result_needs_no_module_stat",
   "tests/cli/test_cli_import_collection.py::test_load_cached_module_lowering_result_reuses_precomputed_views",

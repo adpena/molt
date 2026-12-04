@@ -58,20 +58,6 @@ semantic validation and the cross-session oracle remain the authority.
 """
 fast_path_test = "test_lowering_reuse_across_sessions_no_relower"
 
-[[site]]
-file = "src/molt/cli/module_cache.py"
-symbol = "_load_module_analysis"
-signature = "def _load_module_analysis(path: Path, *, module_name: str, is_package: bool, import_scan_mode: ImportScanMode, ..., project_root: Path | None, ...) -> tuple[ast.AST | None, ...]"
-classification = "sound_keep"
-justification = """
-B2 -- shared module-analysis records. Every session reads the same source- and
-semantic-qualified SQLite row; no session hydration or duplicate file exists.
-A genuine miss recomputes analysis. The actual cross-session oracle traps
-re-analysis and verifies reuse of the same row without republishing it.
-"""
-fast_path_test = "test_analysis_reuse_across_sessions_uses_same_row"
-
-
 # =============================================================================
 # sound_keep -- correctness / genuine-cost bails. NOT metabugs. Frozen.
 # =============================================================================
