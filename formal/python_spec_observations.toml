@@ -1638,3 +1638,39 @@ model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_repeated_raise.py"
 reference_operation = "control.repeated_raise"
 next = "Run both frontend raise lowerings and shared runtime context publication on native and Wasm."
+
+[[fixtures]]
+path = "tests/differential/basic/pep584_dict_union.py"
+sha256 = "39dd1ac3642dbd5b9c532f69414edfdf0747d14d6685fa2e6d22b474554a5a3a"
+
+[[fixtures.observations]]
+id = "dict.binary-union-copy-update-admission"
+description = "On binary union, left copying propagates its missing-keys error while right update may fall back to pairs; a right lookup RuntimeError retains identity. Excludes reflected dispatch, augmented union and standalone dict.copy."
+model = "formal/lean/MoltPython/Spec/DictUpdate.lean"
+checker = "formal/tests/check_python_dict_union.py"
+reference_operation = "dict.union_admission"
+next = "Reconcile ordinary native/Wasm on this source digest; the formal oracle does not claim exact reflected dispatch or all union fixture lines."
+
+[[fixtures]]
+path = "tests/differential/basic/list_init_self_alias.py"
+sha256 = "5f2cef8246191917f936cc4343dfb365ec649534f9a93457ba4117f55bd3d5d6"
+
+[[fixtures.observations]]
+id = "list.reinitialize-exact-self-publication"
+description = "Exact-list self reinitialization clears before reading the source. A finalizer sees the cleared list and may repopulate the live source; no claim about subclass iterator order or multi-victim retirement detail."
+model = "formal/lean/MoltPython/Spec/ListProtocol.lean"
+checker = "formal/tests/check_python_list_reinitialize.py"
+reference_operation = "list.reinitialize"
+next = "Run unchanged fixture on both native backends and Wasm; extension, indirect-iterator and subclass cases need their own scoped links."
+
+[[fixtures]]
+path = "tests/differential/basic/import_registry_selection.py"
+sha256 = "c096041393aac8dbf2851b39e83bb75f544cb5bc3b5ea62c8f3b9c9a2583e129"
+
+[[fixtures.observations]]
+id = "import.retained-vs-public-live-selection"
+description = "A live retained module survives rebinding or deleting sys.modules for the builtin import, while importlib consults the public registry and rejects a missing attribute. Does not cover reentrant get, retirement, custom mappings or extension ABI."
+model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
+checker = "formal/tests/check_python_import_registry_selection.py"
+reference_operation = "import.registry_selection"
+next = "Replay the exact supported fixture on native and Wasm; independently cover versioned custom mapping behavior rather than labeling the full fixture modeled."
