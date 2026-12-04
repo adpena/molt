@@ -402,6 +402,14 @@ no Python fallback was observed in the reviewed launch paths.
 
 ### Development cost and release discipline
 
+P0 compiler acceptance includes work skipped after an edit, runtime compatibility
+cost by source site, and artifact correctness across upgrade and recovery. Use
+the [frontier acceptance witnesses](../design/frontier_program.md#p0-generated-code-and-edit-outcomes)
+and the [generated-code quality protocol](../spec/areas/perf/0008-benchmarking.md#4-generated-code-quality).
+SQLGlot is the first application witness. The existing rows retain their gates
+and closure evidence.
+
+
 User-code compilation and edit/rebuild latency take priority over compiler
 self-build cost, while preserving correctness, conformance and generated-program
 performance. Keep cold user compilation, whole-build reuse, full-pipeline reuse

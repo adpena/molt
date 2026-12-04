@@ -728,6 +728,12 @@ publishes a performance result.
 and the explorer both read through it. A claimed optimization names its limiter
 from these outputs, then shows the change in the canonical gate above.
 
+The [generated-code quality protocol](../docs/spec/areas/perf/0008-benchmarking.md#4-generated-code-quality)
+uses these same measurements for application-first attribution, independent
+effect checks and offline search. Its first application is the admitted SQLGlot
+workload. Keep search and diagnostic observations in their existing non-canonical
+lanes until the measured product meets the required acceptance scope.
+
 ## v1.0 Acceptance Scope
 
 The existing core gate is necessary, not sufficient, for v1.0. A native/LLVM

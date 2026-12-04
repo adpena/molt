@@ -72,6 +72,22 @@ owns the current work and evidence.
   [phase exit](docs/design/CENTURY_SYSTEMS_PLAN.md#5-horizons-and-machine-checkable-phase-exits), alongside
   closure of the compatibility and security obligations.
 
+### Compiler performance and delivery order
+
+First reach CPython parity across the existing supported benchmark corpus and
+turn the measured losses into verified gains. Continue the Rust frontend and
+CLI migration alongside this work. Use SQLGlot as the first installed
+application witness and keep CPU, memory, standalone execution and an ordinary
+edit in its acceptance results. Use the remaining slower cells to identify
+shared compiler or runtime work before changing individual libraries.
+
+Complete CPython 3.15 standard-library coverage next. NumPy, pandas and Flask
+remain P0 delivery targets and run throughout as stock integration witnesses
+for missing semantics, performance and extension interoperability. Qualify
+those workloads through the installed product as their dependencies close.
+See the [application coverage and template boundary](docs/design/foundation/69_benchmark_corpus_union_and_dynamic_calibration.md#p0-delivery-workloads)
+and the [generated-code quality protocol](docs/spec/areas/perf/0008-benchmarking.md#4-generated-code-quality).
+
 ### Typed identity comes first
 
 String-literal identity is absolute poison. Op kinds, exceptions, classes,

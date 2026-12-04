@@ -215,6 +215,51 @@ Missing implementation inside the verified subset remains engineering debt.
 A Flask application remains blocked until its server, request trace, database
 and response/state oracle are qualified.
 
+### P0 delivery workloads
+
+The first production application is the existing SQLGlot workload. Require an
+installed native and Wasm build with pinned dependencies and independent output,
+ordinary cold and edited compilation, useful refusal diagnostics, and installed
+artifact upgrade and recovery. The Python Developers Survey identifies NumPy and
+pandas as commonly used data tools and shows substantial Flask use. These are
+delivery targets with their own declared coordinates.
+[PSF and JetBrains Python Developers Survey](https://lp.jetbrains.com/python-developers-survey-2024/)
+
+| Workload | First deliverable | Compiler and runtime evidence |
+|---|---|---|
+| NumPy | A compiled numerical data-preparation CLI using the upstream package | Recreate the current-contract native extension seal. Check dtype and shape coercion, contiguous and strided views, ownership, exceptions, and explicit floating-point comparison rules. Measure Python orchestration separately from library kernels. |
+| pandas with NumPy | The same CLI reads a real dataset, filters, joins, groups and writes a deterministic report | Check exact schema, nulls, ordering, output and failure behavior. Exercise NumPy and pandas extensions, and prove package and data custody with the installed compiler. Add Arrow or Parquet when the actual extension/deployment coordinate is admitted. |
+| Flask with Jinja | An upstream Flask application with routing, JSON and a rendered HTML response | Qualify real HTTP status, headers, response bytes, escaping, error handling and shutdown. Use the stock pinned Flask stack to find compiler and stdlib defects. Run the ordinary runtime template path as a separate compatibility case. |
+
+Use Jinja's existing `Environment.compile_templates` and `ModuleLoader` interfaces
+for a deployment with a bounded template set. Configure the build from the
+application's real Jinja environment. Admit the generated Python modules along
+with the application. Supply them by an application-level loader integration
+with stable names and pinned source, options, extensions and filters. Validate
+the include and inheritance closure, resolved template identity, escaping,
+undefined behavior and custom filters. Jinja can generate calls or imports
+that still need compiler support. Compile the generated modules in Molt and
+prove their closure before calling the result standalone.
+[Flask and Jinja integration](https://jinja.palletsprojects.com/en/stable/integration/) ·
+[Jinja compilation and loaders](https://jinja.palletsprojects.com/en/stable/api/#jinja2.Environment.compile_templates)
+
+The static template witness and unmodified runtime-template compatibility
+witness own different admission claims. If a template name or source can be
+supplied dynamically, prove its bounded set or report a source-located refusal
+under the existing dynamic-execution contract. Keep the optional application
+integration outside Flask and Jinja. Generalize source/package admission,
+generator and exception support, and standard-library fixes in their existing
+owners. Preserve upstream packages and C-API/ABI-based interoperability.
+
+SQLAlchemy with SQLite is an adjacent database witness for ordinary driver,
+transaction and row behavior. Track async tests that need greenlet separately
+under HF-612. Framework and Arrow interoperability candidates expand after
+the P0 workloads reach the installed product. A benchmark claim identifies
+which work ran in compiler-generated code and which work ran in an external
+library. [SQLAlchemy engine tutorial](https://docs.sqlalchemy.org/en/20/tutorial/engine.html) ·
+[NumPy C API](https://numpy.org/doc/stable/reference/c-api/) ·
+[Arrow C data interface](https://arrow.apache.org/docs/format/CDataInterface.html)
+
 This tranche is a starting point, not representative coverage of all Python:
 
 | Dimension | Representative work and required evidence | Existing execution/measurement owner |

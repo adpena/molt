@@ -85,6 +85,39 @@ existing semantic validators can admit their results.
 [Partial evaluation](https://arxiv.org/abs/2411.10559) ·
 [Optimization inconsistencies under stronger facts](https://doi.org/10.1145/3656404)
 
+## P0 generated-code and edit outcomes
+
+Use the [generated-code quality protocol](../spec/areas/perf/0008-benchmarking.md#4-generated-code-quality)
+with the existing benchmark, proof and release owners. Start with installed
+SQLGlot and use the Rust migration to eliminate duplicated discovery, lowering
+and planning work surfaced by its edits.
+
+The first guest milestone is to beat the pinned CPython baseline across the
+existing supported corpus. Rank relative regressions and absolute guest CPU
+loss separately. Follow the same semantic work through target instructions,
+runtime and ABI boundaries to typed IR and the compiler decision that kept
+them. Validate every proposed structural change on a second workload that
+exercises the same premise. Run the frontend and CLI migration in parallel,
+then use CPython 3.15 standard-library coverage as the next delivery boundary.
+
+1. **Plan from changed facts.** Use one typed assumption to select a
+   specialization, track its consumers and admit the reused artifact. Measure an
+   irrelevant provider edit, an altered signature, a withdrawn binding and
+   a restored binding against fresh native and linked Wasm builds. Count work
+   skipped before planner and emitter dispatch.
+2. **Price compatibility at the actual site.** Join retained runtime calls to
+   their source facts and observed cost. Profile the generic path and the guarded
+   alternative on the same inputs. Keep release, callback, exception and ABI
+   obligations in scope when a runtime transition disappears.
+3. **Exercise upgrade and recovery.** Run old and new compiler/runtime images
+   through the existing product and proof custody checks. Test stale artifacts,
+   partial publication, worker loss and rollback. Require rejected stale
+   generations, intact usable outputs and fresh-build equivalence after recovery.
+   Bind semantic proof and measurement receipts to the producer images that ran.
+
+These outcomes use the existing HF-847, HF-938, HF-981, HF-982, HF-908 and V1-07
+acceptance authorities. The ledger still coordinates their existing dependencies.
+
 ## Supporting levers, ordered by measured share, never as hard prerequisites
 
 - **Instruction oracle.** The hourly and nightly instruction signal exists (HF-459 fixed, HF-222).
