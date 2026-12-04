@@ -724,6 +724,38 @@ defect is corrected to CPython's behavior, not reproduced.
 | Frontend lowering (HF-981) | HF-847 (facts that cross calls), HF-203 (decorators matched by spelling), HF-254 (semantic fingerprint covers 165 files), HF-266 (lowering cache stored as JSON), HF-908 (edit latency) |
 | No-change check (HF-250) and driver (HF-982) | HF-250, HF-252, HF-517 (guard overhead), HF-371 (`molt run` always links), HF-634 (first-exec scan of fresh binaries) |
 
+### Command and source admission
+
+The native command owns argument parsing, request submission and result
+rendering. The build driver owns tool selection, linking and transactional
+product publication. The compiler owns source resolution, dependency answers
+and ordered IR. A cold in-process build and a resident build use the same
+request and produce the same result. A resident command carries one request
+and a result. Lowering and codegen use the typed values already in that
+operation.
+
+A source request starts from the admitted target policy, entry and build
+record. The shared record reader checks the request key, source generations
+and positive and negative lookup observations. Source admission can reuse
+that proof after the prior executable disappears. The product still needs a
+closing fence because an importer may gain a higher-priority provider during
+lowering. Reuse the existing file validation and publication authority at both
+ends of the operation.
+
+Ruff's pinned ty resolver provides a stub-free lookup with exact search roots.
+Use it for the filesystem question where independent runtime controls agree.
+The Molt build policy owns allowed roots, compiled native providers and dynamic
+import obligations. Cache a lookup only against the source and topology
+observations it actually read. Qualify lookup shadowing, namespace portions,
+case, package replacement and withdrawal before admitting a Rust answer.
+
+The CLI cutover must run the ordinary cold and ready build with tripwires at
+the old Python graph, replay, IR assembly and body transport entrypoints.
+Attribute startup, source refresh, changed semantic queries, codegen, link and
+publication to the owner that performed them. Require native and linked Wasm
+guest equivalence, a retained and fresh comparison, and a held-out application.
+The command can render additional output from the same compiler result.
+
 ### Whole-module lowering and code generation
 
 Use the settled `ProgramSource` as the owner of source coordinates, lexical storage,
