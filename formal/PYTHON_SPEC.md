@@ -1034,8 +1034,13 @@ Pass `--reference-evidence-dir DIR` to `formal/tests/python_spec_inventory.py`
 to attach matching records. Only a current fixture association with an
 explicitly named operation can receive the reference result. A changed fixture
 blocks the association; a changed checker or model makes the reference receipt
-stale. These are local comparison records, not signed artifacts and not
-evidence that the referenced fixture itself ran or that compiled Molt matched.
+stale. To be labeled `exact_fixture`, a receipt must explicitly identify
+one executed fixture bound by its captured execution digest, verified at
+receipt emission. Additional
+differential sources can be dependencies, not extra executed fixtures.
+Legacy and model-only receipts are labeled `model_only`; the coordinate
+inventory reports fixture-bound references separately. These local records
+are not signed artifacts, and do not establish compiled Molt behavior.
 Proof, host runtime, and compiled target receipts remain distinct.
 
 ### Weak proxy comparison and hashing
@@ -2557,3 +2562,11 @@ display while retaining the handled context, and leaving a nested handler
 restores the previously handled exception. The reference fixture compares
 identity and link observations on the four pinned CPython minors. It does
 not assert compiled runtime, foreign ABI, or traceback parity.
+
+For `placement: "resumed"`, the same executable operation derives the
+handled identity from the resumed handler stack, rather than trusting a
+direct `active` input. A proof connects owned-handler restoration to the
+existing repeated-context rule. Two independently parked CPython tasks are
+the reference for this link: the resumed task's raised exception must get
+its own active exception as context, not the stale or another task's one.
+The chosen task schedule is a witness, not an executable scheduler model.

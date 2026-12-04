@@ -52,6 +52,12 @@ def read_reference_passes(directory, repo_root):
             or not isinstance(record.get("sources"), dict) or not record["sources"]
         ):
             raise ValueError(f"invalid reference comparison receipt: {path.name}")
+        if "executed_fixture" in record:
+            fixture = record["executed_fixture"]
+            if (not isinstance(fixture, str)
+                    or reference_source_root(fixture) != Path("tests/differential")
+                    or fixture not in record["sources"]):
+                raise ValueError("invalid executed fixture in reference comparison receipt")
         current = True
         for name, source_digest in record["sources"].items():
             source = root / name
@@ -106,13 +112,19 @@ def associate_observations(records, spec, lanes, repo_root, reference_passes=())
             references = []
             if state == "modeled_reference" and (operation := observation.get("reference_operation")):
                 for evidence in reference_by_operation[operation]:
-                    if all(path in evidence["sources"] for path in refs):
-                        references.append({
-                            k: evidence[k] for k in (
-                                "receipt_sha256", "version", "case_count",
-                                "model_executable_sha256", "oracle_executable_sha256",
-                            )
-                        })
+                    sources = evidence["sources"]
+                    if not all(ref in sources for ref in refs):
+                        continue
+                    executed = evidence.get("executed_fixture")
+                    if executed is not None and executed != path:
+                        continue
+                    references.append({
+                        **{k: evidence[k] for k in (
+                            "receipt_sha256", "version", "case_count",
+                            "model_executable_sha256", "oracle_executable_sha256",
+                        )},
+                        "source_scope": "exact_fixture" if executed == path else "model_only",
+                    })
             record.setdefault("observations", []).append({
                 **observation,
                 "expected_fixture_sha256": fixture["sha256"],
@@ -175,6 +187,7 @@ def plan_operation_links(records, coordinates, registered_operations):
             "programs_by_link": Counter(),
             "expected_failure_programs_by_link": Counter(),
             "programs_with_current_exact_oracle_reference": 0,
+            "programs_with_current_exact_fixture_reference": 0,
         }
         for row in coordinates
     }
@@ -182,7 +195,7 @@ def plan_operation_links(records, coordinates, registered_operations):
         if record["role"] != "program" or record["scope"] != "cpython_equivalence":
             continue
         observations = record["observations"]
-        exact_versions = set()
+        exact_versions, fixture_versions = set(), set()
         current = False
         stale_only = False
         for observation in observations:
@@ -201,7 +214,10 @@ def plan_operation_links(records, coordinates, registered_operations):
             if state == "modeled_reference":
                 fresh[operation].append(item)
                 current = True
-                exact_versions.update(receipt["version"] for receipt in observation["cpython_receipts"])
+                receipts = observation["cpython_receipts"]
+                exact_versions.update(receipt["version"] for receipt in receipts)
+                fixture_versions.update(receipt["version"] for receipt in receipts
+                                        if receipt.get("source_scope") == "exact_fixture")
         state = ("current_declared_link" if current else "stale_declared_link" if stale_only
                  else "observation_without_current_operation" if observations else "no_observation")
         failures = set(record["expected_failure_coordinates"])
@@ -212,6 +228,8 @@ def plan_operation_links(records, coordinates, registered_operations):
                 cell["expected_failure_programs_by_link"][state] += 1
             if cell["expected_cpython"] in exact_versions:
                 cell["programs_with_current_exact_oracle_reference"] += 1
+            if cell["expected_cpython"] in fixture_versions:
+                cell["programs_with_current_exact_fixture_reference"] += 1
     states = {
         "with_current_fixture_link": sorted(fresh),
         "with_only_stale_fixture_links": sorted(set(stale) - set(fresh)),

@@ -198,4 +198,16 @@ theorem suspend_returns_current_caller (state : RunningHandlers E) :
 
 end RunningHandlers
 
+/-- A resumed task raises against its own retained handled exception, not
+    the ambient caller. This is a link law, not a scheduler equivalence. -/
+theorem repeated_raise_uses_resumed_owned_handler
+    {Identity : Type} [DecidableEq Identity]
+    (selected : ExceptionLinks Identity) (own : Identity) (rest : List Identity)
+    (caller : Option Identity) (graph : ContextGraph Identity) (mode : RaiseCause Identity)
+    (different : own ≠ selected.identity) :
+    let state := RunningHandlers.resume (own :: rest) caller
+    (selected.repeat state.observe graph mode).1.context = some own := by
+  simpa [RunningHandlers.resume, RunningHandlers.observe] using
+    repeat_raise_replaces_stale_context selected own graph different mode
+
 end MoltPython.Spec

@@ -49,10 +49,21 @@ def repeatedRaiseOutputs (inputs : List Json) : Except String (List Json) :=
     if !([12, 13, 14, 15] : List Nat).contains minor then
       throw "unsupported semantic raise minor"
     let placement ← input.getObjValAs? String "placement"
-    if placement != "local" && placement != "callee" then
-      throw "unknown semantic raise placement"
     let id ← input.getObjValAs? String "identity"
-    let active ← input.getObjValAs? (Option String) "active"
+    let active ← if placement == "resumed" then do
+      if (input.getObjVal? "active").isOk then
+        throw "resumed raise cannot supply active directly"
+      let activation ← input.getObjVal? "activation"
+      let owned ← activation.getObjValAs? (List String) "owned"
+      let caller ← activation.getObjValAs? (Option String) "caller"
+      if owned.contains "" || caller == some "" then
+        throw "invalid resumed handler identity"
+      pure (RunningHandlers.resume owned caller).observe
+    else if placement == "local" || placement == "callee" then do
+      if (input.getObjVal? "activation").isOk then
+        throw "activation requires resumed placement"
+      input.getObjValAs? (Option String) "active"
+    else throw "unknown semantic raise placement"
     let graph ← input.getObjValAs? (ContextGraph String) "graph"
     let owners := graph.map Prod.fst
     if id.isEmpty || active == some "" ||

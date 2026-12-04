@@ -84,6 +84,33 @@ class ObservedValueTypeTests(unittest.TestCase):
             require_equal(sys.executable, "wire.value", "list-order", left, right)
 
 
+    def test_reference_pass_cannot_rebind_a_previously_executed_fixture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "tests/differential/basic/example.py"
+            source.parent.mkdir(parents=True)
+            executed = b"print(1)\n"
+            source.write_bytes(executed)
+            snapshot = sha256(source.read_bytes()).hexdigest()
+            source.write_bytes(b"print(2)\n")
+            receipts = root / "evidence"
+            module = root / "formal/tests/conformance_evidence.py"
+            with (patch.dict(os.environ, {"MOLT_CONFORMANCE_EVIDENCE_DIR": str(receipts)}),
+                  patch("conformance_evidence.__file__", str(module))):
+                with self.assertRaisesRegex(ValueError, "executed fixture bytes differ"):
+                    record_reference_pass(sys.executable, "wire.value", ["input"], [1], [1],
+                                          [source], executed_fixture=source,
+                                          executed_fixture_sha256=snapshot)
+                self.assertFalse(receipts.exists())
+                source.write_bytes(executed)
+                record_reference_pass(sys.executable, "wire.value", ["input"], [1], [1],
+                                      [source], executed_fixture=source,
+                                      executed_fixture_sha256=snapshot)
+            [receipt] = receipts.glob("reference-pass-*.json")
+            row = json.loads(receipt.read_bytes())
+            self.assertEqual(row["executed_fixture"], "tests/differential/basic/example.py")
+            self.assertEqual(row["sources"][row["executed_fixture"]], snapshot)
+
     def test_reference_pass_is_never_written_for_different_wire_outputs(self):
         script = Path(__file__).resolve()
         with tempfile.TemporaryDirectory() as tmp:

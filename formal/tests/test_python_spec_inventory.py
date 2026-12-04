@@ -160,6 +160,7 @@ class ObservationJoinTests(unittest.TestCase):
         associate_observations(self.records, self.spec, {}, self.root, evidence)
         modeled, unopened = self.records[0]["observations"]
         self.assertEqual(modeled["cpython_receipts"][0]["version"], "3.15.2")
+        self.assertEqual(modeled["cpython_receipts"][0]["source_scope"], "model_only")
         self.assertEqual(modeled["product_receipts"], [])
         self.assertIsNone(modeled["proof_receipt"])
         self.assertEqual(unopened["cpython_receipts"], [])
@@ -174,6 +175,49 @@ class ObservationJoinTests(unittest.TestCase):
         self.assertFalse(current[0]["current_sources"])
         associate_observations(self.records, self.spec, {}, self.root, current)
         self.assertEqual(self.records[0]["observations"][0]["cpython_receipts"], [])
+
+    def test_receipt_bound_to_one_fixture_does_not_cover_another_fixture(self):
+        left, right = ("tests/differential/basic/a.py", "tests/differential/basic/b.py")
+        for i, path in enumerate((left, right)):
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(f"print({i})\n", encoding="utf-8")
+            self.records[i].update(path=path, source_sha256=sha256(target.read_bytes()).hexdigest())
+        fixture = self.spec["fixtures"][0]
+        fixture.update(path=left, sha256=self.records[0]["source_sha256"])
+        fixture["observations"][0]["reference_operation"] = "shape.trace"
+        self.spec["fixtures"].append({
+            "path": right, "sha256": self.records[1]["source_sha256"],
+            "observations": [{**fixture["observations"][0], "id": "other"}],
+        })
+        named = ("formal/model.lean", "formal/checker.py", left, right)
+        sources = {path: sha256((self.root / path).read_bytes()).hexdigest() for path in named}
+        receipt = self.make_receipt(sources=sources, executed_fixture=left)
+        # The second differential input is a helper, not a witness. An older
+        # receipt with the same inputs has no explicit role for either file.
+        self.make_receipt(sources=sources)
+        evidence = list(read_reference_passes(receipt.parent, self.root))
+        associate_observations(self.records, self.spec, {}, self.root, evidence)
+        left_receipts, right_receipts = (r["observations"][0]["cpython_receipts"]
+                                        for r in self.records)
+        self.assertCountEqual([r["source_scope"] for r in left_receipts],
+                              ["exact_fixture", "model_only"])
+        self.assertEqual([r["source_scope"] for r in right_receipts], ["model_only"])
+        for row in self.records:
+            row["expected_failure_coordinates"] = []
+        coordinates = [{"id": name, "target": {"reference_python": version}}
+                       for name, version in (("native", "3.15.2"), ("wasm", "3.14.10"))]
+        counts = plan_operation_links(self.records, coordinates, ("shape.trace",))["coordinates"]
+        self.assertEqual(counts["native"]["programs_with_current_exact_fixture_reference"], 1)
+        self.assertEqual(counts["wasm"]["programs_with_current_exact_fixture_reference"], 0)
+
+    def test_executed_fixture_must_be_a_digest_bound_differential_source(self):
+        for path in ("formal/model.lean", "tests/differential/basic/missing.py", None):
+            with self.subTest(path=path):
+                receipt = self.make_receipt(executed_fixture=path)
+                with self.assertRaisesRegex(ValueError, "invalid executed fixture"):
+                    list(read_reference_passes(receipt.parent, self.root))
+                receipt.unlink()
 
     def test_reference_rejects_tampering_outside_paths_and_wrong_boundary(self):
         receipt = self.make_receipt()

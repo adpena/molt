@@ -115,7 +115,8 @@ def reference_source_root(name):
     return None
 
 
-def record_reference_pass(executable, operation, cases, expected, observed, source_paths):
+def record_reference_pass(executable, operation, cases, expected, observed, source_paths,
+                          *, executed_fixture=None, executed_fixture_sha256=None):
     """Record an exact successful reference batch, never a compiled product run."""
     directory = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
     if not directory:
@@ -147,6 +148,15 @@ def record_reference_pass(executable, operation, cases, expected, observed, sour
         "case_count": len(cases),
         "sources": dict(sorted(sources.items())),
     }
+    if executed_fixture is not None:
+        fixture = Path(executed_fixture).resolve(strict=True).relative_to(root).as_posix()
+        if reference_source_root(fixture) != Path("tests/differential") or fixture not in sources:
+            raise ValueError("executed fixture must be a bound differential program")
+        if sources[fixture] != executed_fixture_sha256:
+            raise ValueError("executed fixture bytes differ from the bound source")
+        record["executed_fixture"] = fixture
+    elif executed_fixture_sha256 is not None:
+        raise ValueError("executed fixture digest requires a fixture")
     _write_receipt(directory, "reference-pass", _canonical(record))
 
 

@@ -1710,3 +1710,15 @@ model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
 checker = "formal/tests/check_python_import_statement_hook.py"
 reference_operation = "import.statement_hook"
 next = "Keep module-frame locals, other imported modules' calls and synthetic module publication separate from the matched observations."
+
+[[fixtures]]
+path = "tests/differential/basic/raise_context_across_task_suspend.py"
+sha256 = "657152560a9dc514ceb69cdae99cfac65a582d8a60f4ec5ac186131164fb7f25"
+
+[[fixtures.observations]]
+id = "control.resumed-task-repeated-raise-owned-handler"
+description = "After distinct asyncio tasks resume, an explicitly reraised exception receives the task's own retained handled exception instead of its prior context. The model does not certify scheduling or task admission."
+model = "formal/lean/MoltPython/Spec/StatementExit.lean"
+checker = "formal/tests/check_python_repeated_raise.py"
+reference_operation = "control.repeated_raise"
+next = "Compare exact task witness on native and linked Wasm; qualify scheduler and finalizer behavior separately."
