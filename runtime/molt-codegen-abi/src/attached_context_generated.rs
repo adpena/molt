@@ -283,6 +283,9 @@ macro_rules! attached_symbol {
     ("__molt_regex_alloc_tuple") => { "__molt_regex_alloc_tuple__molt_context_66fa900595616b00" };
     ("__molt_regex_dec_ref_bits") => { "__molt_regex_dec_ref_bits__molt_context_66fa900595616b00" };
     ("__molt_regex_dict_snapshot") => { "__molt_regex_dict_snapshot__molt_context_66fa900595616b00" };
+    ("__molt_regex_group_index") => { "__molt_regex_group_index__molt_context_66fa900595616b00" };
+    ("__molt_regex_match_result_clone") => { "__molt_regex_match_result_clone__molt_context_66fa900595616b00" };
+    ("__molt_regex_match_result_new") => { "__molt_regex_match_result_new__molt_context_66fa900595616b00" };
     ("__molt_regex_pattern_handle_clone") => { "__molt_regex_pattern_handle_clone__molt_context_66fa900595616b00" };
     ("__molt_regex_pattern_handle_new") => { "__molt_regex_pattern_handle_new__molt_context_66fa900595616b00" };
     ("__molt_regex_raise_exception") => { "__molt_regex_raise_exception__molt_context_66fa900595616b00" };
@@ -2846,6 +2849,8 @@ macro_rules! attached_symbol {
     ("molt_re_expand_replacement") => { "molt_re_expand_replacement__molt_context_66fa900595616b00" };
     ("molt_re_finditer_next") => { "molt_re_finditer_next__molt_context_66fa900595616b00" };
     ("molt_re_group_values") => { "molt_re_group_values__molt_context_66fa900595616b00" };
+    ("molt_re_match_group") => { "molt_re_match_group__molt_context_66fa900595616b00" };
+    ("molt_re_match_span") => { "molt_re_match_span__molt_context_66fa900595616b00" };
     ("molt_re_pattern_info") => { "molt_re_pattern_info__molt_context_66fa900595616b00" };
     ("molt_re_scanner_new") => { "molt_re_scanner_new__molt_context_66fa900595616b00" };
     ("molt_re_split") => { "molt_re_split__molt_context_66fa900595616b00" };

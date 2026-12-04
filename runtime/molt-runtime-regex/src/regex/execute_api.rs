@@ -61,9 +61,7 @@ pub fn molt_re_execute_attached_body(
             execute_match(&compiled.compiled, text, pos, end, mode)
         };
         match matched {
-            Ok(Some(result)) => {
-                build_match_result_bits(_py, &result, compiled.compiled.group_count)
-            }
+            Ok(Some(result)) => build_match_result_bits(_py, result),
             Ok(None) => MoltObject::none().bits(),
             Err(error) => match_error_result(_py, error),
         }
@@ -141,7 +139,6 @@ pub fn molt_re_finditer_next_attached_body(
             return MoltObject::none().bits();
         }
         let pattern = Arc::clone(&scanner.pattern);
-        let group_count = pattern.compiled.group_count;
         let subject_obj = obj_from_bits(subject_bits);
         let next = if pattern.compiled.is_bytes {
             let Some(bytes) = (unsafe { bytes_obj_to_borrowed(subject_obj) }) else {
@@ -168,7 +165,7 @@ pub fn molt_re_finditer_next_attached_body(
         };
         drop(scanner);
         match next {
-            Ok(Some(result)) => build_match_result_bits(_py, &result, group_count),
+            Ok(Some(result)) => build_match_result_bits(_py, result),
             Ok(None) => MoltObject::none().bits(),
             Err(error) => match_error_result(_py, error),
         }
@@ -207,60 +204,22 @@ pub(super) fn advance_scanner(
     Ok(result)
 }
 
-pub(super) fn build_match_result_bits(
-    _py: &CoreGilToken,
-    result: &MatchResult,
-    group_count: u32,
-) -> u64 {
-    let start_bits = MoltObject::from_int(result.start as i64).bits();
-    let end_bits = MoltObject::from_int(result.end as i64).bits();
-    let mut group_elems: Vec<u64> = Vec::with_capacity(group_count as usize);
-    let mut owned_pairs = Vec::with_capacity(group_count as usize);
-    for i in 1..=(group_count as usize) {
-        if i < result.groups.len() {
-            match result.groups[i] {
-                Some((gs, ge)) => {
-                    let pair_ptr = alloc_tuple(
-                        _py,
-                        &[
-                            MoltObject::from_int(gs as i64).bits(),
-                            MoltObject::from_int(ge as i64).bits(),
-                        ],
-                    );
-                    if pair_ptr.is_null() {
-                        for bits in owned_pairs {
-                            dec_ref_bits(_py, bits);
-                        }
-                        return MoltObject::none().bits();
-                    }
-                    let bits = MoltObject::from_ptr(pair_ptr).bits();
-                    group_elems.push(bits);
-                    owned_pairs.push(bits);
-                }
-                None => group_elems.push(MoltObject::none().bits()),
-            }
-        } else {
-            group_elems.push(MoltObject::none().bits());
-        }
-    }
-    let groups_ptr = alloc_tuple(_py, &group_elems);
-    for bits in owned_pairs {
-        dec_ref_bits(_py, bits);
-    }
-    if groups_ptr.is_null() {
-        return MoltObject::none().bits();
-    }
-    let groups_bits = MoltObject::from_ptr(groups_ptr).bits();
-    let lastindex_bits = result.lastindex.map_or_else(
+fn build_match_result_bits(py: &CoreGilToken, result: MatchResult) -> u64 {
+    let start = MoltObject::from_int(result.start as i64).bits();
+    let end = MoltObject::from_int(result.end as i64).bits();
+    let lastindex = result.lastindex.map_or_else(
         || MoltObject::none().bits(),
         |index| MoltObject::from_int(i64::from(index)).bits(),
     );
-    let result_ptr = alloc_tuple(_py, &[start_bits, end_bits, groups_bits, lastindex_bits]);
-    dec_ref_bits(_py, groups_bits);
-    if result_ptr.is_null() {
+    let Some(capture) = match_result_new(py, result) else {
+        return MoltObject::none().bits();
+    };
+    let ptr = alloc_tuple(py, &[start, end, capture, lastindex]);
+    dec_ref_bits(py, capture);
+    if ptr.is_null() {
         MoltObject::none().bits()
     } else {
-        MoltObject::from_ptr(result_ptr).bits()
+        MoltObject::from_ptr(ptr).bits()
     }
 }
 

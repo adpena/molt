@@ -2317,6 +2317,8 @@ pub enum RuntimeCallable {
     molt_re_expand_replacement = 0xFFFFFFA00C4920BE,
     molt_re_finditer_next = 0xFFFFFF8D59B756D7,
     molt_re_group_values = 0xFFFFFFB58C285D31,
+    molt_re_match_group = 0xFFFFFF57ED859F72,
+    molt_re_match_span = 0xFFFFFFA76034AF97,
     molt_re_pattern_info = 0xFFFFFFBDFDBC834F,
     molt_re_scanner_new = 0xFFFFFFDF57476EBB,
     molt_re_split = 0xFFFFFF6EAF95FC03,
@@ -5495,6 +5497,8 @@ const _: () = {
     assert!(RuntimeCallable::molt_re_expand_replacement.key() == runtime_callable_key("molt_re_expand_replacement"));
     assert!(RuntimeCallable::molt_re_finditer_next.key() == runtime_callable_key("molt_re_finditer_next"));
     assert!(RuntimeCallable::molt_re_group_values.key() == runtime_callable_key("molt_re_group_values"));
+    assert!(RuntimeCallable::molt_re_match_group.key() == runtime_callable_key("molt_re_match_group"));
+    assert!(RuntimeCallable::molt_re_match_span.key() == runtime_callable_key("molt_re_match_span"));
     assert!(RuntimeCallable::molt_re_pattern_info.key() == runtime_callable_key("molt_re_pattern_info"));
     assert!(RuntimeCallable::molt_re_scanner_new.key() == runtime_callable_key("molt_re_scanner_new"));
     assert!(RuntimeCallable::molt_re_split.key() == runtime_callable_key("molt_re_split"));

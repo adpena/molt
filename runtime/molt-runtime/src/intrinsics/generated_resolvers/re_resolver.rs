@@ -6,6 +6,10 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         #[cfg(feature = "stdlib_regex")]
         "molt_re_group_values" => Some(crate::molt_re_group_values as *const ()),
         #[cfg(feature = "stdlib_regex")]
+        "molt_re_match_group" => Some(crate::molt_re_match_group as *const ()),
+        #[cfg(feature = "stdlib_regex")]
+        "molt_re_match_span" => Some(crate::molt_re_match_span as *const ()),
+        #[cfg(feature = "stdlib_regex")]
         "molt_re_expand_replacement" => Some(crate::molt_re_expand_replacement as *const ()),
         #[cfg(feature = "stdlib_regex")]
         "molt_re_subject_snapshot" => Some(crate::molt_re_subject_snapshot as *const ()),
@@ -37,6 +41,8 @@ const _: () = {
     #[allow(unused_imports)]
     use crate::*;
     let _ = molt_re_group_values;
+    let _ = molt_re_match_group;
+    let _ = molt_re_match_span;
     let _ = molt_re_expand_replacement;
     let _ = molt_re_subject_snapshot;
     let _ = molt_re_subject_view;

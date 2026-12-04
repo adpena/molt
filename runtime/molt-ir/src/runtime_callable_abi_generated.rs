@@ -8679,7 +8679,17 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     },
     RuntimeCallableAbi {
         symbol: "molt_re_group_values",
-        arity: 2,
+        arity: 5,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_re_match_group",
+        arity: 4,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_re_match_span",
+        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -13435,6 +13445,18 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "__molt_regex_dict_snapshot" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "__molt_regex_dict_snapshot__molt_context_66fa900595616b00",
+        },
+        "__molt_regex_group_index" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "__molt_regex_group_index__molt_context_66fa900595616b00",
+        },
+        "__molt_regex_match_result_clone" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "__molt_regex_match_result_clone__molt_context_66fa900595616b00",
+        },
+        "__molt_regex_match_result_new" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "__molt_regex_match_result_new__molt_context_66fa900595616b00",
         },
         "__molt_regex_object_type_id" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Boundary,
@@ -24063,6 +24085,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_re_group_values" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_re_group_values__molt_context_66fa900595616b00",
+        },
+        "molt_re_match_group" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_re_match_group__molt_context_66fa900595616b00",
+        },
+        "molt_re_match_span" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_re_match_span__molt_context_66fa900595616b00",
         },
         "molt_re_pattern_info" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

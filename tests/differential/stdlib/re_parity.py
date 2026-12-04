@@ -12,6 +12,7 @@ https://github.com/python/cpython/blob/v3.12.13/Modules/_sre/sre.c
 """
 
 import re
+import sys
 from array import array
 
 
@@ -1879,6 +1880,51 @@ def test_raw_codepoint_regex_contract():
     print(("codepoint-iteration", units(iteration_subject), units(reversed(iteration_subject))))
 
 
+def test_capture_selector_protocol():
+    if sys.version_info >= (3, 13):
+        assert re.PatternError is re.error
+    else:
+        assert not hasattr(re, "PatternError")
+
+    class Ordinal:
+        def __index__(self):
+            print("capture index")
+            return 1
+
+    class FailedOrdinal:
+        def __index__(self):
+            raise LookupError("capture index callback")
+
+    class MutatingOrdinal:
+        def __init__(self, source: bytearray) -> None:
+            self.source = source
+
+        def __index__(self) -> int:
+            self.source[0] = 122
+            return 2
+
+    class Name:
+        def __hash__(self):
+            print("capture name hash")
+            return hash("tail")
+
+        def __eq__(self, other):
+            return other == "tail"
+
+    match = re.match(r"(a)(?P<tail>b)?", "a")
+    print(match.group(Ordinal(), Name(), 0), match[True], match.span(Name()))
+    print(match.groups("missing"), match.groupdict("missing"))
+    for selector in (None, 1.0, 1 << 100, FailedOrdinal()):
+        admission_result("capture selector", lambda: match.group(selector))
+
+    source = bytearray(b"ab")
+    byte_match = re.match(b"(a)(b)", source)
+    assert byte_match is not None
+    groups = byte_match.group(1, MutatingOrdinal(source))
+    assert groups == (b"a", b"b") and source == b"zb"
+    print("capture selector mutation", groups, source)
+
+
 def main():
     test_internal_module_imports()
     test_match_search_fullmatch()
@@ -1912,6 +1958,7 @@ def main():
     test_compile_errors()
     test_conditionals()
     test_subject_admission_and_export_custody()
+    test_capture_selector_protocol()
     print("ALL TESTS PASSED")
 
 

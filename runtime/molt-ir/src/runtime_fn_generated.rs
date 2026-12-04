@@ -2189,6 +2189,8 @@ pub enum RuntimeFn {
     ReExpandReplacement,
     ReFinditerNext,
     ReGroupValues,
+    ReMatchGroup,
+    ReMatchSpan,
     RePatternInfo,
     ReScannerNew,
     ReSplit,
@@ -5046,6 +5048,8 @@ impl RuntimeFn {
         Self::ReExpandReplacement,
         Self::ReFinditerNext,
         Self::ReGroupValues,
+        Self::ReMatchGroup,
+        Self::ReMatchSpan,
         Self::RePatternInfo,
         Self::ReScannerNew,
         Self::ReSplit,
@@ -5845,7 +5849,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2853;
+    pub const COUNT: usize = 2855;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -40023,11 +40027,45 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         symbol: "molt_re_group_values",
         linker_symbol: "molt_re_group_values__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
-        params: 2,
-        param_types: PARAMS_WW,
+        params: 5,
+        param_types: PARAMS_WWWWW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFFB58C285D31,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_re_match_group",
+        linker_symbol: "molt_re_match_group__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 4,
+        param_types: PARAMS_WWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF57ED859F72,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_re_match_span",
+        linker_symbol: "molt_re_match_span__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 3,
+        param_types: PARAMS_WWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFFA76034AF97,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
         result: RuntimeReturnContract::OwnedObject,

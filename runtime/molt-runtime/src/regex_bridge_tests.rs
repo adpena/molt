@@ -196,37 +196,38 @@ fn regex_capture_aggregate_owns_children_and_rolls_back_every_failure() {
                 }
             };
             let source = make(b"ab");
-            let first = unsafe {
+            let pattern_source = make(b"(a)(b)");
+            let mode = unsafe {
                 OwnedRuntimeValue::from_owned_bits(
                     py.core_token(),
-                    MoltObject::from_ptr(alloc_tuple(
-                        py,
-                        &[
-                            MoltObject::from_int(0).bits(),
-                            MoltObject::from_int(1).bits(),
-                        ],
-                    ))
-                    .bits(),
+                    MoltObject::from_ptr(alloc_string(py, b"fullmatch")).bits(),
                 )
             };
-            let second = unsafe {
+            let zero = MoltObject::from_int(0).bits();
+            let none = MoltObject::none().bits();
+            let pattern = unsafe {
                 OwnedRuntimeValue::from_owned_bits(
                     py.core_token(),
-                    MoltObject::from_ptr(alloc_tuple(
-                        py,
-                        &[
-                            MoltObject::from_int(1).bits(),
-                            MoltObject::from_int(2).bits(),
-                        ],
-                    ))
-                    .bits(),
+                    molt_re_compile_attached_body(py.core_token(), pattern_source.bits(), zero),
                 )
             };
-            let spans = unsafe {
+            let result = unsafe {
                 OwnedRuntimeValue::from_owned_bits(
                     py.core_token(),
-                    MoltObject::from_ptr(alloc_tuple(py, &[first.bits(), second.bits()])).bits(),
+                    molt_runtime_regex::regex::molt_re_execute_attached_body(
+                        py.core_token(),
+                        pattern.bits(),
+                        source.bits(),
+                        zero,
+                        MoltObject::from_int(2).bits(),
+                        mode.bits(),
+                    ),
                 )
+            };
+            let capture = unsafe {
+                crate::object::seq_access::with_borrowed(ptr_from_bits(result.bits()), |fields| {
+                    OwnedRuntimeValue::retain(py.core_token(), fields[2])
+                })
             };
             assert!(!exception_pending(py));
 
@@ -236,7 +237,10 @@ fn regex_capture_aggregate_owns_children_and_rolls_back_every_failure() {
                     molt_re_group_values_attached_body(
                         py.core_token(),
                         source.bits(),
-                        spans.bits(),
+                        capture.bits(),
+                        none,
+                        none,
+                        none,
                     ),
                 )
             };
@@ -259,32 +263,28 @@ fn regex_capture_aggregate_owns_children_and_rolls_back_every_failure() {
             drop(captured);
             assert!(!exception_pending(py));
 
-            // Warm the exact error-class/message projection before measuring
-            // allocation custody, then prove a prior successful capture and
-            // the raised error are both retired after a later reversed span.
-            let reversed = unsafe {
+            // An out-of-range group after a valid group must drop the
+            // already copied value while preserving the error.
+            let malformed = unsafe {
                 OwnedRuntimeValue::from_owned_bits(
                     py.core_token(),
                     MoltObject::from_ptr(alloc_tuple(
                         py,
                         &[
-                            MoltObject::from_int(2).bits(),
                             MoltObject::from_int(1).bits(),
+                            MoltObject::from_int(3).bits(),
                         ],
                     ))
                     .bits(),
                 )
             };
-            let malformed = unsafe {
-                OwnedRuntimeValue::from_owned_bits(
-                    py.core_token(),
-                    MoltObject::from_ptr(alloc_tuple(py, &[first.bits(), reversed.bits()])).bits(),
-                )
-            };
             let failed = molt_re_group_values_attached_body(
                 py.core_token(),
                 source.bits(),
+                capture.bits(),
                 malformed.bits(),
+                none,
+                none,
             );
             assert!(obj_from_bits(failed).is_none());
             assert!(exception_pending(py));
@@ -292,15 +292,16 @@ fn regex_capture_aggregate_owns_children_and_rolls_back_every_failure() {
             assert!(!exception_pending(py));
 
             let live = std::rc::Rc::new(std::cell::Cell::new(0isize));
-            // The same warmed reversed-span path now runs under a live-owner
-            // counter. A nonzero count after clearing the exception means the
-            // first boxed capture escaped the aggregate's rollback.
+            // A live owner here would mean the earlier capture or the error leaked.
             let reset = crate::test_support::restore_unlimited_tracker_on_drop();
             set_tracker(Box::new(LiveAllocationCounter(live.clone())));
             let failed = molt_re_group_values_attached_body(
                 py.core_token(),
                 source.bits(),
+                capture.bits(),
                 malformed.bits(),
+                none,
+                none,
             );
             assert!(obj_from_bits(failed).is_none());
             assert!(exception_pending(py));
@@ -321,8 +322,14 @@ fn regex_capture_aggregate_owns_children_and_rolls_back_every_failure() {
                 max_allocations: Some(2),
                 ..ResourceLimits::default()
             })));
-            let failed =
-                molt_re_group_values_attached_body(py.core_token(), source.bits(), spans.bits());
+            let failed = molt_re_group_values_attached_body(
+                py.core_token(),
+                source.bits(),
+                capture.bits(),
+                none,
+                none,
+                none,
+            );
             assert!(obj_from_bits(failed).is_none());
             crate::test_support::assert_and_clear_emergency_memory_error(py);
             let mut probes = Vec::new();

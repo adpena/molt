@@ -1681,6 +1681,8 @@ pub static INTRINSIC_SYMBOLS: &[&str] = &[
     "molt_re_expand_replacement",
     "molt_re_finditer_next",
     "molt_re_group_values",
+    "molt_re_match_group",
+    "molt_re_match_span",
     "molt_re_pattern_info",
     "molt_re_scanner_new",
     "molt_re_split",

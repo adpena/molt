@@ -152,7 +152,9 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_gpu_prim_numel": ("molt_gpu_prim_numel", 1),
     "molt_gpu_prim_device": ("molt_gpu_prim_device", 0),
     "molt_enum_init_member": ("molt_enum_init_member", 3),
-    "molt_re_group_values": ("molt_re_group_values", 2),
+    "molt_re_group_values": ("molt_re_group_values", 5),
+    "molt_re_match_group": ("molt_re_match_group", 4),
+    "molt_re_match_span": ("molt_re_match_span", 3),
     "molt_re_expand_replacement": ("molt_re_expand_replacement", 3),
     "molt_re_subject_snapshot": ("molt_re_subject_snapshot", 1),
     "molt_re_subject_view": ("molt_re_subject_view", 1),
@@ -2402,7 +2404,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0xbc8549fec5cc30bd
+INTRINSIC_MANIFEST_FINGERPRINT = 0xdbceab991ffa8240
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

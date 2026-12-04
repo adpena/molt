@@ -26,10 +26,18 @@ cannot be lost when its continuation forces backtracking.
 
 The matcher uses an explicit choice stack and a trail of changed capture/repeat
 slots. Backtracking restores the exact checkpoint of an alternative, including the
-last closed group. `Match.lastindex` is the closing order recorded by execution,
-not the highest participating group. Both direct and scanner result tuples carry
-`(start, end, group_spans, lastindex)`; the Python facade and its independent
-CPython-backed fixture consume that same boundary.
+last closed group. `Match.lastindex` records execution's closing order. Both
+direct execution and the scanner publish `(start, end, capture, lastindex)`.
+The capture retains the Rust result's contiguous capture slots. The traced
+Python match retains the original subject and pattern.
+
+Single group access reads the capture and slices the original subject once.
+Multiple group access resolves each selector and slices its group before the
+next selector can mutate the subject. Structural spans and unmatched groups
+share the same Rust record. Group conversion follows the index protocol before
+named dictionary lookup. Slice acquisition, errors and buffer lifetime still
+use the existing subject bridge, including when the original mutable subject
+has changed since the match. [CPython Match capture projection](https://github.com/python/cpython/blob/v3.15.2/Modules/_sre/sre.c)
 
 Fullmatch's end constraint and scanner `must_advance` are acceptance conditions.
 If the first successful path violates either, the VM retries alternatives at that

@@ -20,6 +20,12 @@ crate::object::native_handle::native_handle_bridge!(
     __molt_regex_scanner_handle_clone => "__molt_regex_scanner_handle_clone",
     std::sync::Mutex<molt_runtime_regex::ScannerHandle>
 );
+#[cfg(feature = "stdlib_regex")]
+crate::object::native_handle::native_handle_bridge!(
+    __molt_regex_match_result_new => "__molt_regex_match_result_new",
+    __molt_regex_match_result_clone => "__molt_regex_match_result_clone",
+    molt_runtime_regex::MatchResult
+);
 
 /// SRE's getstring role replaces every failed buffer export, including a
 /// missing slot, with its own type diagnostic. Runtime projection/allocation
@@ -395,6 +401,44 @@ pub extern "C" fn __molt_regex_dec_ref_bits(__molt_context: u64, bits: u64) {
 // ---------------------------------------------------------------------------
 // Numeric helpers
 // ---------------------------------------------------------------------------
+
+#[unsafe(export_name = molt_codegen_abi::attached_symbol!("__molt_regex_group_index"))]
+pub unsafe extern "C" fn __molt_regex_group_index(
+    __molt_context: u64,
+    bits: u64,
+    names: u64,
+    out: *mut i64,
+) -> i32 {
+    let py = unsafe { crate::PyToken::from_attached_context(__molt_context) };
+    let index = if let Some(index) = crate::builtins::numbers::index_from_number_protocol(&py, bits)
+    {
+        index
+    } else if exception_pending(&py) {
+        return 0;
+    } else if obj_from_bits(names)
+        .as_ptr()
+        .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_DICT && dict_len(ptr) != 0 })
+    {
+        crate::object::ops_dict::molt_dict_get_attached_body(
+            &py,
+            names,
+            bits,
+            MoltObject::none().bits(),
+        )
+    } else {
+        MoltObject::none().bits()
+    };
+    let value = to_i64(obj_from_bits(index));
+    dec_ref_bits(&py, index);
+    if let Some(value) = value {
+        unsafe { out.write(value) };
+        return 1;
+    }
+    if !exception_pending(&py) {
+        raise_exception::<()>(&py, BuiltinExc::IndexError, "no such group");
+    }
+    0
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __molt_regex_to_i64(bits: u64, out: *mut i64) -> i32 {

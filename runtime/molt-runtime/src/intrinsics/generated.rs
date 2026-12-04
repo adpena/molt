@@ -13494,10 +13494,26 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     IntrinsicSpec {
         name: "molt_re_group_values",
         symbol: "molt_re_group_values",
-        arity: 2,
+        arity: 5,
         defaults: &[],
         public: None,
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_re_group_values),
+    },
+    IntrinsicSpec {
+        name: "molt_re_match_group",
+        symbol: "molt_re_match_group",
+        arity: 4,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_re_match_group),
+    },
+    IntrinsicSpec {
+        name: "molt_re_match_span",
+        symbol: "molt_re_match_span",
+        arity: 3,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_re_match_span),
     },
     IntrinsicSpec {
         name: "molt_re_pattern_info",
@@ -18853,4 +18869,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xbc8549fec5cc30bd;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xdbceab991ffa8240;
