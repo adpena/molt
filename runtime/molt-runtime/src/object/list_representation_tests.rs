@@ -306,3 +306,146 @@ fn heapq_mutates_each_managed_list_representation_in_place() {
         }
     });
 }
+
+#[derive(Clone, Copy, Default)]
+struct ListInitAliasTrace {
+    len_at_iter: Option<usize>,
+    pulls: usize,
+    fail: bool,
+}
+
+thread_local! {
+    static LIST_INIT_ALIAS_TRACE: std::cell::Cell<ListInitAliasTrace> =
+        const { std::cell::Cell::new(ListInitAliasTrace {
+            len_at_iter: None,
+            pulls: 0,
+            fail: false,
+        }) };
+}
+
+extern "C" fn list_init_alias_iter(context: u64, receiver: u64) -> u64 {
+    let py = unsafe { PyToken::from_attached_context(context) };
+    let ptr = obj_from_bits(receiver).as_ptr().unwrap();
+    LIST_INIT_ALIAS_TRACE.with(|slot| {
+        let mut trace = slot.get();
+        trace.len_at_iter = Some(unsafe { crate::list_len(ptr) });
+        slot.set(trace);
+    });
+    crate::inc_ref_bits(py, receiver);
+    receiver
+}
+
+extern "C" fn list_init_alias_next(context: u64, _receiver: u64) -> u64 {
+    let py = unsafe { PyToken::from_attached_context(context) };
+    let before = LIST_INIT_ALIAS_TRACE.with(|slot| {
+        let before = slot.get();
+        slot.set(ListInitAliasTrace {
+            pulls: before.pulls + 1,
+            ..before
+        });
+        before
+    });
+    if before.pulls == 0 {
+        return MoltObject::from_int(53).bits();
+    }
+    let kind = if before.fail {
+        crate::BuiltinExc::ValueError
+    } else {
+        crate::BuiltinExc::StopIteration
+    };
+    crate::builtins::exceptions::raise_exception(py, kind, "list initializer iterator")
+}
+
+#[test]
+fn attached_list_init_self_alias_respects_target_and_iterator_custody() {
+    let _transaction = crate::test_support::RuntimeTestTransaction::new();
+    let observations = crate::with_gil_entry_nopanic!(py, {
+        let state = crate::runtime_state(py);
+        let saved = state.sys_version_info.lock().unwrap().clone();
+        let class = list_class(py, None);
+        for (name, callback) in [
+            (b"__iter__".as_slice(), list_init_alias_iter as *const ()),
+            (b"__next__".as_slice(), list_init_alias_next as *const ()),
+        ] {
+            let function =
+                MoltObject::from_ptr(crate::builtins::functions::alloc_runtime_function_obj(
+                    py,
+                    crate::test_callable_ref(callback),
+                    1,
+                ))
+                .bits();
+            let key = crate::dynamic_attr_name_bits(py, name).unwrap();
+            crate::molt_set_attr_name_attached_body(py, class, key, function);
+            dec_ref_bits(py, key);
+            dec_ref_bits(py, function);
+            assert!(!crate::exception_pending(py));
+        }
+        let class_ptr = obj_from_bits(class).as_ptr().unwrap();
+        let int = |n| MoltObject::from_int(n).bits();
+        let mut observations = Vec::new();
+        for minor in [12, 13, 14, 15] {
+            *state.sys_version_info.lock().unwrap() =
+                Some(crate::state::runtime_state::PythonVersionInfo {
+                    major: 3,
+                    minor,
+                    micro: 0,
+                    releaselevel: "final".to_owned(),
+                    serial: 0,
+                });
+            for (exact, alias, fail) in [
+                (true, true, false),
+                (false, true, false),
+                (false, false, false),
+                (false, true, true),
+            ] {
+                let make_subclass = |seed| {
+                    let bits =
+                        unsafe { crate::call::class_init::alloc_instance_for_class(py, class_ptr) };
+                    crate::molt_list_append_attached_body(py, bits, int(seed));
+                    bits
+                };
+                let target = if exact {
+                    MoltObject::from_ptr(crate::alloc_list(py, &[int(9)])).bits()
+                } else {
+                    make_subclass(9)
+                };
+                let source = if alias { target } else { make_subclass(11) };
+                LIST_INIT_ALIAS_TRACE.with(|slot| {
+                    slot.set(ListInitAliasTrace {
+                        fail,
+                        ..ListInitAliasTrace::default()
+                    })
+                });
+                let _ = crate::object::ops_list::molt_list_init_method_attached_body(
+                    py, target, source,
+                );
+                let raised = crate::exception_pending(py);
+                if raised {
+                    crate::molt_exception_clear_attached_body(py);
+                }
+                let ptr = obj_from_bits(target).as_ptr().unwrap();
+                let values = unsafe { (&*layout::seq_vec_ptr(ptr)).to_vec() };
+                let trace = LIST_INIT_ALIAS_TRACE.with(|slot| slot.get());
+                if !alias {
+                    dec_ref_bits(py, source);
+                }
+                dec_ref_bits(py, target);
+                let observed = (trace.len_at_iter, trace.pulls, raised, values);
+                let expected = match (exact, alias, fail, minor) {
+                    (true, _, _, _) => (None, 0, false, vec![]),
+                    (_, false, _, _) => (Some(1), 2, false, vec![int(53)]),
+                    (_, true, false, 12) => (Some(0), 2, false, vec![int(53)]),
+                    (_, true, true, 12) => (Some(0), 2, true, vec![]),
+                    _ => (None, 0, false, vec![]),
+                };
+                observations.push(((minor, exact, alias, fail), observed, expected));
+            }
+        }
+        dec_ref_bits(py, class);
+        *state.sys_version_info.lock().unwrap() = saved;
+        observations
+    });
+    for (case, observed, expected) in observations {
+        assert_eq!(observed, expected, "(minor, exact, alias, fail) = {case:?}");
+    }
+}

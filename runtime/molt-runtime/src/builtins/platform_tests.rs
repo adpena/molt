@@ -4055,3 +4055,90 @@ fn import_root_rule_matches_posix_and_windows_cases() {
         dec_ref_bits(py, key);
     });
 }
+
+thread_local! {
+    static DOTTED_REGISTRY_CALLBACK: std::cell::Cell<(u64, u64, usize)> =
+        const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+extern "C" fn dotted_registry_rebind_during_parent_path(context: u64, _parent: u64) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    let (sys, replacement, calls) = DOTTED_REGISTRY_CALLBACK.get();
+    assert_eq!(context, py.attached_context());
+    assert_ne!(replacement, 0);
+    DOTTED_REGISTRY_CALLBACK.set((sys, replacement, calls + 1));
+    loader_identity_setattr(py, sys, b"modules", replacement);
+    let tuple = alloc_list(py, &[]);
+    assert!(!tuple.is_null());
+    MoltObject::from_ptr(tuple).bits()
+}
+
+#[test]
+fn attached_dotted_import_rereads_live_registry_after_parent_path() {
+    use crate::builtins::exceptions::ExceptionValue;
+    let transaction = crate::test_support::RuntimeTestTransaction::new();
+    crate::with_gil_entry_nopanic!(py, {
+        transaction.with_target_python_minor(py, 14, || {
+            let none = MoltObject::none().bits();
+            let owned_string = |s| ExceptionValue::adopt(py, alloc_test_string_bits(py, s));
+            let module = |name| {
+                let ptr = alloc_module_obj(py, name);
+                assert!(!ptr.is_null());
+                ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits())
+            };
+            let sys_name = owned_string("sys");
+            let sys = module(sys_name.bits());
+            assert_eq!(
+                crate::builtins::module_table::publish_interpreter_sys_for_test(py, sys.bits()),
+                none,
+            );
+            let parent_name = owned_string("_molt_live_dotted_test");
+            let child_name = owned_string("_molt_live_dotted_test.child");
+            let child = module(child_name.bits());
+            let class = ExceptionValue::adopt(
+                py,
+                loader_identity_class(py, "LiveRegistryParent", builtin_classes(py).object),
+            );
+            let getter = crate::builtins::functions::alloc_runtime_function_obj(
+                py,
+                test_fn_ref!(dotted_registry_rebind_during_parent_path),
+                1,
+            );
+            assert!(!getter.is_null());
+            let getter = ExceptionValue::adopt(py, MoltObject::from_ptr(getter).bits());
+            let property =
+                crate::object::builders::alloc_property_obj(py, getter.bits(), none, none);
+            assert!(!property.is_null());
+            let property = ExceptionValue::adopt(py, MoltObject::from_ptr(property).bits());
+            loader_identity_class_namespace(py, class.bits(), b"__path__", property.bits());
+            let parent = ExceptionValue::adopt(py, unsafe { call_callable0(py, class.bits()) });
+            loader_identity_setattr(py, parent.bits(), b"__spec__", none);
+            let dictionary = |items: &[u64]| {
+                let ptr = alloc_dict_with_pairs(py, items);
+                assert!(!ptr.is_null());
+                ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits())
+            };
+            let before = dictionary(&[parent_name.bits(), parent.bits()]);
+            let after = dictionary(&[
+                parent_name.bits(),
+                parent.bits(),
+                child_name.bits(),
+                child.bits(),
+            ]);
+            loader_identity_setattr(py, sys.bits(), b"modules", before.bits());
+            DOTTED_REGISTRY_CALLBACK.set((sys.bits(), after.bits(), 0));
+            let actual = ExceptionValue::adopt(
+                py,
+                molt_importlib_import_module_attached_body(py, child_name.bits(), none),
+            );
+            let (_, _, calls) = DOTTED_REGISTRY_CALLBACK.replace((0, 0, 0));
+            assert_eq!(calls, 1);
+            assert!(
+                !exception_pending(py),
+                "{:?}",
+                pending_exception_kind_and_message(py)
+            );
+            assert_eq!(actual.bits(), child.bits());
+        });
+    });
+}

@@ -3151,3 +3151,365 @@ fn c_dict_update_is_mapping_only_while_merge_from_seq2_accepts_pairs() {
         assert!(!crate::exception_pending(py));
     });
 }
+
+static DICT_UNION_TRACE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DICT_UNION_KEYS_MODE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static DICT_UNION_ROR_DECLINES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn dict_union_push_event(event: usize) {
+    let _ = DICT_UNION_TRACE.try_update(
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+        |previous| Some(previous * 10 + event),
+    );
+}
+
+extern "C" fn dict_union_getattribute(context: u64, receiver: u64, name: u64) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    if crate::string_obj_to_owned(crate::obj_from_bits(name)).as_deref() != Some("keys") {
+        return crate::molt_object_getattribute_attached_body(py, receiver, name);
+    }
+    dict_union_push_event(1);
+    let order = std::sync::atomic::Ordering::SeqCst;
+    let mode = DICT_UNION_KEYS_MODE.load(order);
+    if mode == 1 || (mode == 2 && DICT_UNION_TRACE.load(order) == 1) {
+        return crate::molt_object_getattribute_attached_body(py, receiver, name);
+    }
+    let marker_name = if mode == 3 {
+        b"dict_union_runtime_marker".as_slice()
+    } else {
+        b"dict_union_marker".as_slice()
+    };
+    let marker_name = crate::dynamic_attr_name_bits(py, marker_name).unwrap();
+    let marker = crate::molt_object_getattribute_attached_body(py, receiver, marker_name);
+    dec_ref_bits(py, marker_name);
+    let result = crate::molt_raise_attached_body(py, marker);
+    dec_ref_bits(py, marker);
+    result
+}
+
+extern "C" fn dict_union_pair_iterator(context: u64, receiver: u64) -> u64 {
+    dict_union_push_event(2);
+    mapping_output_iterator(context, receiver)
+}
+
+extern "C" fn dict_union_reflected(context: u64, _receiver: u64, _other: u64) -> u64 {
+    dict_union_push_event(3);
+    if DICT_UNION_ROR_DECLINES.load(std::sync::atomic::Ordering::SeqCst) {
+        let py = unsafe { crate::PyToken::from_attached_context(context) };
+        crate::not_implemented_bits(py)
+    } else {
+        MoltObject::from_int(99).bits()
+    }
+}
+
+#[test]
+fn attached_binary_dict_union_copy_and_update_admission_are_distinct() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
+    with_gil(|py| unsafe {
+        let mut owners = Vec::new();
+        let int = |value| MoltObject::from_int(value).bits();
+        let dict_class = crate::builtin_classes(py).dict;
+        let class = mapping_owned(py, &mut owners, inquiry_class(py, dict_class, b"__iter__"));
+
+        let marker = crate::builtins::exceptions::molt_exception_new_builtin_empty_attached_body(
+            py,
+            u64::from(crate::ExcKind::from(BuiltinExc::AttributeError).code()),
+        );
+        let marker = mapping_owned(py, &mut owners, marker);
+        assert!(
+            crate::obj_from_bits(marker).as_ptr().is_some(),
+            "fixture marker allocation"
+        );
+        set_value(py, class, b"dict_union_marker", marker);
+        let runtime_marker =
+            crate::builtins::exceptions::molt_exception_new_builtin_empty_attached_body(
+                py,
+                u64::from(crate::ExcKind::from(BuiltinExc::RuntimeError).code()),
+            );
+        let runtime_marker = mapping_owned(py, &mut owners, runtime_marker);
+        set_value(py, class, b"dict_union_runtime_marker", runtime_marker);
+        let pair = mapping_owned(
+            py,
+            &mut owners,
+            MoltObject::from_ptr(crate::alloc_tuple(py, &[int(2), int(42)])).bits(),
+        );
+        let pairs = mapping_owned(
+            py,
+            &mut owners,
+            MoltObject::from_ptr(crate::alloc_list(py, &[pair])).bits(),
+        );
+        set_value(py, class, b"inquiry_result", pairs);
+        set_method(
+            py,
+            class,
+            b"__iter__",
+            dict_union_pair_iterator as *const (),
+        );
+
+        let getter = MoltObject::from_ptr(crate::builtins::functions::alloc_runtime_function_obj(
+            py,
+            test_fn_ref!(dict_union_getattribute),
+            2,
+        ))
+        .bits();
+        let getter = mapping_owned(py, &mut owners, getter);
+        set_value(py, class, b"__getattribute__", getter);
+        let plain = mapping_owned(
+            py,
+            &mut owners,
+            MoltObject::from_ptr(alloc_dict_with_pairs(py, &[int(1), int(11)])).bits(),
+        );
+        let seed = mapping_owned(
+            py,
+            &mut owners,
+            MoltObject::from_ptr(alloc_dict_with_pairs(py, &[int(0), int(1)])).bits(),
+        );
+        let subtype = construct(py, class, seed);
+        let subtype = mapping_owned(py, &mut owners, subtype);
+
+        // Calibrate the real instance, backing and both callbacks separately.
+        // A failure above/below is setup evidence, not an operator divergence.
+        assert_eq!(crate::c_api::PyDict_Size(subtype), 1, "fixture backing");
+        assert_eq!(crate::c_api::PyDict_GetItem(subtype, int(0)), int(1));
+        let physical = crate::object_type_id(crate::obj_from_bits(subtype).as_ptr().unwrap());
+        DICT_UNION_TRACE.store(0, SeqCst);
+        DICT_UNION_KEYS_MODE.store(0, SeqCst);
+        let keys = crate::NameId::Keys.bits(py);
+        let value = crate::molt_get_attr_name_attached_body(py, subtype, keys);
+        dec_ref_bits(py, value);
+        assert_eq!(
+            crate::exception_last_bits_noinc(py),
+            Some(marker),
+            "fixture keys marker"
+        );
+        crate::builtins::exceptions::clear_exception(py);
+        let iterator = crate::molt_iter_attached_body(py, subtype);
+        assert!(!crate::exception_pending(py), "fixture pairs iterator");
+        dec_ref_bits(py, iterator);
+        assert_eq!(
+            DICT_UNION_TRACE.load(SeqCst),
+            12,
+            "fixture callback calibration"
+        );
+
+        let observe = |left, right| {
+            DICT_UNION_TRACE.store(0, SeqCst);
+            let result = crate::molt_bit_or(py.attached_context(), left, right);
+            let trace = DICT_UNION_TRACE.load(SeqCst);
+            let outcome = if let Some(error) = crate::exception_last_bits_noinc(py) {
+                let outcome = if error == marker {
+                    "raise same AttributeError".to_owned()
+                } else if error == runtime_marker {
+                    "raise same RuntimeError".to_owned()
+                } else {
+                    let kind = crate::molt_exception_kind_attached_body(py, error);
+                    let name = crate::string_obj_to_owned(crate::obj_from_bits(kind));
+                    dec_ref_bits(py, kind);
+                    format!("raise {:?}", name)
+                };
+                crate::builtins::exceptions::clear_exception(py);
+                outcome
+            } else {
+                let fresh = result != left && result != right;
+                let exact = crate::type_of_bits(py, result) == dict_class;
+                let repr = crate::molt_repr_from_obj_attached_body(py, result);
+                let rendered = crate::string_obj_to_owned(crate::obj_from_bits(repr));
+                dec_ref_bits(py, repr);
+                format!("return exact-dict={exact} fresh={fresh} {rendered:?}")
+            };
+            dec_ref_bits(py, result);
+            (trace, outcome)
+        };
+
+        let exact = observe(plain, seed);
+        let left = observe(subtype, plain);
+        let right = observe(plain, subtype);
+        let final_sizes = [
+            crate::c_api::PyDict_Size(subtype),
+            crate::c_api::PyDict_Size(plain),
+        ];
+        eprintln!(
+            "dict union host: physical={physical} exact={exact:?} left={left:?} right={right:?} source_sizes={final_sizes:?}"
+        );
+        assert_eq!(
+            exact,
+            (
+                0,
+                "return exact-dict=true fresh=true Some(\"{1: 11, 0: 1}\")".to_owned()
+            ),
+            "exact dictionary control"
+        );
+        assert_eq!(final_sizes, [1, 1], "sources remain unchanged");
+        assert_eq!(crate::c_api::PyDict_GetItem(subtype, int(0)), int(1));
+        assert_eq!(crate::c_api::PyDict_GetItem(plain, int(1)), int(11));
+        assert_eq!(
+            (left, right),
+            (
+                (1, "raise same AttributeError".to_owned()),
+                (
+                    12,
+                    "return exact-dict=true fresh=true Some(\"{1: 11, 2: 42}\")".to_owned()
+                ),
+            ),
+            "dict subclass union must copy left without falling back, but update right with pairs",
+        );
+
+        DICT_UNION_KEYS_MODE.store(1, SeqCst);
+        assert_eq!(
+            observe(plain, subtype),
+            (
+                11,
+                "return exact-dict=true fresh=true Some(\"{1: 11, 0: 1}\")".to_owned()
+            ),
+            "overridden iterator requires positional and mapping keys lookups",
+        );
+        DICT_UNION_KEYS_MODE.store(2, SeqCst);
+        assert_eq!(
+            observe(plain, subtype),
+            (11, "raise same AttributeError".to_owned()),
+            "missing keys after admission must not re-enter pair iteration",
+        );
+
+        DICT_UNION_KEYS_MODE.store(3, SeqCst);
+        assert_eq!(
+            observe(plain, subtype),
+            (1, "raise same RuntimeError".to_owned()),
+            "first positional lookup preserves non-AttributeError and never retries pairs",
+        );
+
+        let inherited = inquiry_class(py, dict_class, b"unused_inquiry");
+        let inherited = mapping_owned(py, &mut owners, inherited);
+        set_value(py, inherited, b"__getattribute__", getter);
+        let inherited_class = inherited;
+        let inherited = construct(py, inherited_class, seed);
+        let inherited = mapping_owned(py, &mut owners, inherited);
+        DICT_UNION_KEYS_MODE.store(1, SeqCst);
+        assert_eq!(
+            observe(plain, inherited),
+            (
+                1,
+                "return exact-dict=true fresh=true Some(\"{1: 11, 0: 1}\")".to_owned()
+            ),
+            "inherited dict iterator cannot skip positional admission",
+        );
+
+        let reflected =
+            MoltObject::from_ptr(crate::builtins::functions::alloc_runtime_function_obj(
+                py,
+                test_fn_ref!(dict_union_reflected),
+                2,
+            ))
+            .bits();
+        let reflected = mapping_owned(py, &mut owners, reflected);
+        set_value(py, class, b"__ror__", reflected);
+        DICT_UNION_ROR_DECLINES.store(false, SeqCst);
+        assert_eq!(
+            observe(plain, subtype),
+            (
+                3,
+                "return exact-dict=false fresh=true Some(\"99\")".to_owned()
+            ),
+            "strict subtype's distinct reflected override goes first",
+        );
+        DICT_UNION_ROR_DECLINES.store(true, SeqCst);
+        DICT_UNION_KEYS_MODE.store(0, SeqCst);
+        assert_eq!(
+            observe(plain, subtype),
+            (
+                312,
+                "return exact-dict=true fresh=true Some(\"{1: 11, 2: 42}\")".to_owned()
+            ),
+            "declining reflected subtype reaches the declaring slot once",
+        );
+
+        let collision = mapping_owned(
+            py,
+            &mut owners,
+            MoltObject::from_ptr(alloc_dict_with_pairs(
+                py,
+                &[int(1), int(11), int(0), int(9)],
+            ))
+            .bits(),
+        );
+        DICT_UNION_TRACE.store(0, SeqCst);
+        DICT_UNION_KEYS_MODE.store(1, SeqCst);
+        let direct_ror = crate::object::ops_arith::native_slots::dict_ror_slot(
+            py.attached_context(),
+            subtype,
+            collision,
+        );
+        assert!(
+            !crate::exception_pending(py),
+            "explicit native reflected union succeeds"
+        );
+        assert_eq!(
+            DICT_UNION_TRACE.load(SeqCst),
+            11,
+            "no override, RHS is the receiver"
+        );
+        assert_eq!(crate::type_of_bits(py, direct_ror), dict_class);
+        assert_eq!(crate::c_api::PyDict_GetItem(direct_ror, int(0)), int(1));
+        let repr = crate::molt_repr_from_obj_attached_body(py, direct_ror);
+        assert_eq!(
+            crate::string_obj_to_owned(crate::obj_from_bits(repr)).as_deref(),
+            Some("{1: 11, 0: 1}"),
+        );
+        dec_ref_bits(py, repr);
+        dec_ref_bits(py, direct_ror);
+
+        let empty_seed = mapping_owned(
+            py,
+            &mut owners,
+            MoltObject::from_ptr(alloc_dict_with_pairs(py, &[])).bits(),
+        );
+        let empty_subtype = construct(py, inherited_class, empty_seed);
+        let empty_subtype = mapping_owned(py, &mut owners, empty_subtype);
+        DICT_UNION_TRACE.store(0, SeqCst);
+        DICT_UNION_KEYS_MODE.store(0, SeqCst);
+        let copy = crate::object::ops_dict::molt_dict_copy_attached_body(py, empty_subtype);
+        assert!(
+            !crate::exception_pending(py),
+            "empty inherited copy is direct"
+        );
+        assert_ne!(copy, empty_subtype);
+        assert_eq!(crate::type_of_bits(py, copy), dict_class);
+        assert_eq!(crate::c_api::PyDict_Size(copy), 0);
+        assert_eq!(DICT_UNION_TRACE.load(SeqCst), 0);
+        dec_ref_bits(py, copy);
+
+        let copy = crate::object::ops_dict::molt_dict_copy_attached_body(py, subtype);
+        assert_eq!(crate::exception_last_bits_noinc(py), Some(marker));
+        assert_eq!(
+            DICT_UNION_TRACE.load(SeqCst),
+            1,
+            "copy must not retry via pairs"
+        );
+        crate::builtins::exceptions::clear_exception(py);
+        dec_ref_bits(py, copy);
+        DICT_UNION_TRACE.store(0, SeqCst);
+
+        let not_implemented = crate::object::ops_arith::native_slots::dict_or_slot(
+            py.attached_context(),
+            plain,
+            pairs,
+        );
+        assert!(crate::is_not_implemented_bits(py, not_implemented));
+        dec_ref_bits(py, not_implemented);
+        assert_eq!(
+            observe(plain, pairs),
+            (0, "raise Some(\"TypeError\")".to_owned())
+        );
+        let inplace = crate::molt_inplace_bit_or(py.attached_context(), plain, pairs);
+        assert!(!crate::exception_pending(py));
+        assert_eq!(
+            inplace, plain,
+            "in-place dict union still accepts a pair source"
+        );
+        dec_ref_bits(py, inplace);
+        assert_eq!(crate::c_api::PyDict_GetItem(plain, int(2)), int(42));
+    });
+}

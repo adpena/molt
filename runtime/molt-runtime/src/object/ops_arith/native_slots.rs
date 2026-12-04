@@ -294,26 +294,53 @@ pub(crate) extern "C" fn bytearray_imul_slot(__context: u64, value: u64, count: 
     })
 }
 
-/// The declaring dict slot admits actual dict storage, never a mapping protocol.
-fn dict_binary(py: &PyToken<'_>, left: u64, right: u64) -> u64 {
-    if ![left, right].into_iter().all(|value| {
-        obj_from_bits(value)
-            .as_ptr()
-            .is_some_and(|ptr| unsafe { object_type_id(ptr) == TYPE_ID_DICT })
-    }) {
-        return not_implemented_bits(py);
-    }
+/// Keep the original boxed operands for callbacks; admission neither acquires
+/// backing storage nor probes a mapping protocol. This is the same sealed
+/// storage criterion as the declaring dict comparison family.
+fn admits_dict_union_operand(value: u64) -> bool {
+    obj_from_bits(value).as_ptr().is_some_and(|ptr| unsafe {
+        object_type_id(ptr) == TYPE_ID_DICT
+            || crate::object::layout::dict_subclass_storage_slot(ptr).is_some()
+    })
+}
+
+fn dict_binary_join(
+    py: &PyToken<'_>,
+    left: u64,
+    right: u64,
+    update: impl FnOnce(&PyToken<'_>, u64, u64) -> bool,
+) -> u64 {
     let result = molt_dict_copy_attached_body(py, left);
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    molt_dict_update_attached_body(py, result, right);
-    if exception_pending(py) {
-        dec_ref_bits(py, result);
-        MoltObject::none().bits()
-    } else {
+    if update(py, result, right) {
         result
+    } else {
+        molt_cpython_abi::api::errors::with_preserved_error(|| dec_ref_bits(py, result));
+        MoltObject::none().bits()
     }
+}
+
+/// The existing exact/exact proof in bit_or_impl bypasses subclass admission
+/// and positional keys dispatch without adding checks to its merge.
+pub(super) fn dict_binary_exact(py: &PyToken<'_>, left: u64, right: u64) -> u64 {
+    dict_binary_join(py, left, right, |py, result, source| {
+        molt_dict_update_attached_body(py, result, source);
+        !exception_pending(py)
+    })
+}
+
+fn dict_binary(py: &PyToken<'_>, left: u64, right: u64) -> u64 {
+    if ![left, right].into_iter().all(admits_dict_union_operand) {
+        return not_implemented_bits(py);
+    }
+    dict_binary_join(
+        py,
+        left,
+        right,
+        crate::object::ops_dict::dict_union_update_right,
+    )
 }
 pub(crate) extern "C" fn dict_or_slot(__context: u64, a: u64, b: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };

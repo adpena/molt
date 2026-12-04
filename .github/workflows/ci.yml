@@ -537,6 +537,7 @@ jobs:
           sync: "true"
           sync-frozen: "true"
           sync-groups: dev
+          target-pythons: "true"
       - name: Setup canonical native linker SDK
         uses: ./.github/actions/setup-llvm
         with:

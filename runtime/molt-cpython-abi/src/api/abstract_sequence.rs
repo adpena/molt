@@ -519,43 +519,89 @@ pub(crate) unsafe fn materialize_iterable_pointers(
         }
         return None;
     }
-    // Root the iterator across length-hint callbacks and failed allocation.
-    let iter_owner = unsafe { crate::api::refcount::OwnedPyObject::from_owned(iter) };
+    // PySequence_Fast obtains one iterator, then PySequence_List acquires
+    // the iterator to drain from that first object and asks the first for a hint.
+    let first_owner = unsafe { crate::api::refcount::OwnedPyObject::from_owned(iter) };
+    let fast = matches!(kind, SequenceMaterialization::Fast);
+    let second_owner = if fast {
+        let next = unsafe { crate::api::object::PyObject_GetIter(iter) };
+        if next.is_null() {
+            crate::api::errors::with_preserved_error(|| drop(first_owner));
+            return None;
+        }
+        Some(unsafe { crate::api::refcount::OwnedPyObject::from_owned(next) })
+    } else {
+        None
+    };
+    let next_iter = second_owner.as_ref().map_or(iter, |owner| owner.as_ptr());
     let consult = !matches!(kind, SequenceMaterialization::Tuple)
         || unsafe { (hooks_or_stubs().tuple_uses_length_hint)() };
     let hint = if consult {
-        let source = if matches!(kind, SequenceMaterialization::Fast) {
-            iter
-        } else {
-            o
-        };
+        let source = if fast { iter } else { o };
         let hint = unsafe { crate::api::object::PyObject_LengthHint(source, 8) };
         if hint < 0 {
+            if fast {
+                crate::api::errors::with_preserved_error(|| {
+                    drop(second_owner);
+                    drop(first_owner);
+                });
+            }
             return None;
         }
         hint as usize
     } else {
         0
     };
-    let mut out = MaterializedPointers::with_capacity(hint)?;
+    let Some(mut out) = MaterializedPointers::with_capacity(hint) else {
+        if fast {
+            crate::api::errors::with_preserved_error(|| {
+                drop(second_owner);
+                drop(first_owner);
+            });
+        }
+        return None;
+    };
     loop {
-        let item = unsafe { crate::api::object::PyIter_Next(iter) };
+        let item = unsafe { crate::api::object::PyIter_Next(next_iter) };
         if item.is_null() {
             break;
         }
         if out.pointers.try_reserve(1).is_err() {
-            unsafe {
-                crate::api::errors::PyErr_NoMemory();
-                crate::api::refcount::Py_XDECREF(item);
+            unsafe { crate::api::errors::PyErr_NoMemory() };
+            if fast {
+                crate::api::errors::with_preserved_error(|| unsafe {
+                    crate::api::refcount::Py_XDECREF(item);
+                });
+                break;
             }
+            unsafe { crate::api::refcount::Py_XDECREF(item) };
             return None;
         }
         out.pointers.push(item);
     }
-    drop(iter_owner);
+    if !fast {
+        drop(first_owner);
+        if !unsafe { crate::api::errors::PyErr_Occurred() }.is_null() {
+            return None;
+        }
+        return Some(out);
+    }
     if !unsafe { crate::api::errors::PyErr_Occurred() }.is_null() {
+        crate::api::errors::with_preserved_error(|| {
+            // The inner list retires its iterator, then its published
+            // prefix in reverse. The outer Fast owner retires last.
+            drop(second_owner);
+            for value in out.pointers.drain(..).rev() {
+                unsafe { crate::api::refcount::Py_XDECREF(value) };
+            }
+            drop(first_owner);
+        });
         return None;
     }
+    crate::api::errors::with_preserved_error(|| {
+        drop(second_owner);
+        drop(first_owner);
+    });
     Some(out)
 }
 
@@ -1258,10 +1304,23 @@ pub(crate) unsafe fn extend_list(list: *mut PyObject, iterable: *mut PyObject) -
         || unsafe { crate::api::sequences::PyList_CheckExact(iterable) } != 0
         || unsafe { crate::api::sequences::PyTuple_CheckExact(iterable) } != 0
     {
-        // Self-extension uses physical storage even for a subtype. Other
-        // subtype sources use their actual iterator below.
         let items = if list == iterable {
-            unsafe { MaterializedPointers::from_list_storage(list) }
+            if unsafe { crate::api::sequences::PyList_CheckExact(list) } != 0
+                || unsafe { (hooks_or_stubs().target_python_at_least)(3, 13) }
+            {
+                // Modern self-extension repeats live storage, even for subtypes.
+                unsafe { MaterializedPointers::from_list_storage(list) }
+            } else {
+                // In 3.12 an aliased subtype may iterate, but its yielded prefix
+                // cannot be published before Fast materialization succeeds.
+                unsafe {
+                    materialize_iterable_pointers(
+                        iterable,
+                        Some(c"argument must be iterable".as_ptr()),
+                        SequenceMaterialization::Fast,
+                    )
+                }
+            }
         } else {
             unsafe { materialize_iterable_pointers(iterable, None, SequenceMaterialization::List) }
         };

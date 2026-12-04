@@ -20,10 +20,26 @@ from molt._wasm_runtime_exports import wasm_runtime_lifetime_export_names
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 
 EMPTY_WASM_MODULE = b"\x00asm\x01\x00\x00\x00"
+
+
+def split_worker_embedded_manifest(source: str) -> dict[str, object]:
+    """Recover the checked compiler-owned manifest, not a duplicate JS map."""
+    matches = re.findall(
+        r"^const deploymentManifest = requireMoltDeploymentManifest\(JSON.parse\((.*)\)\);$",
+        source,
+        re.MULTILINE,
+    )
+    assert len(matches) == 1, (
+        "expected exactly one embedded split worker deployment manifest"
+    )
+    manifest = json.loads(json.loads(matches[0]))
+    assert isinstance(manifest, dict), "embedded deployment manifest must be an object"
+    return manifest
 
 
 def execution_abi_metadata() -> dict[str, object]:

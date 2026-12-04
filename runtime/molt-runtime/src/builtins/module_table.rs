@@ -16,6 +16,7 @@
 //! Native relocations and the WASM ModuleId dispatcher enter this same state
 //! machine. No target-specific module storage or protocol is introduced.
 use crate::BuiltinExc;
+use crate::builtins::exceptions::ExceptionValue;
 use crate::runtime_flags::{self, RuntimeFlag};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -2213,6 +2214,13 @@ pub(crate) enum CachedModuleOutcome {
     Missing,
 }
 
+pub(crate) struct CachedModuleObservation<'name, 'a, 'py> {
+    pub(crate) module: ModuleKey<'name>,
+    pub(crate) name_bits: Option<u64>,
+    pub(crate) value: ExceptionValue<'a, 'py>,
+    pub(crate) policy: ModuleImportPolicy,
+}
+
 /// Consume one public observation, keeping it owned across every metadata
 /// callback and the existing foreign-owner wait. Callers retain their actual
 /// dictionary: Python importlib may use a rebound sys.modules attribute.
@@ -2224,8 +2232,40 @@ pub(crate) fn resolve_cached_module(
     observed: u64,
     policy: ModuleImportPolicy,
 ) -> Result<CachedModuleOutcome, u64> {
-    use crate::builtins::exceptions::ExceptionValue;
-    let observed = ExceptionValue::adopt(py, observed);
+    resolve_cached_module_with(
+        py,
+        CachedModuleObservation {
+            module,
+            name_bits,
+            value: ExceptionValue::adopt(py, observed),
+            policy,
+        },
+        drop,
+        |guard| {
+            drop(guard);
+            Ok(CachedModuleOutcome::Reload)
+        },
+        |key, _with_default| {
+            unsafe { crate::dict_get_in_place(py, crate::ptr_from_bits(dictionary), key) }
+                .map_err(|()| none_bits())
+                .map(|bits| bits.map(|value| ExceptionValue::pin(py, value)))
+        },
+    )
+}
+
+pub(crate) fn resolve_cached_module_with<'a, 'py>(
+    py: &'a PyToken<'py>,
+    observation: CachedModuleObservation<'_, 'a, 'py>,
+    retain_warm_retry: impl FnOnce(ExceptionValue<'a, 'py>),
+    locked_miss: impl FnOnce(ModuleExecutionGuard) -> Result<CachedModuleOutcome, u64>,
+    reread: impl Fn(u64, bool) -> Result<Option<ExceptionValue<'a, 'py>>, u64>,
+) -> Result<CachedModuleOutcome, u64> {
+    let CachedModuleObservation {
+        module,
+        name_bits,
+        value: observed,
+        policy,
+    } = observation;
     let name = module.name();
     // A registry row probes with its interned name object; only a name
     // outside the registry allocates a key (D4).
@@ -2276,20 +2316,18 @@ pub(crate) fn resolve_cached_module(
             let execution = ModuleExecutionGuard::acquire(py, module)
                 .map_err(|failure| failure.into_exception(py, module))?;
             let key = key_bits().ok_or_else(none_bits)?;
-            let current = unsafe {
-                crate::dict_get_in_place(py, crate::ptr_from_bits(dictionary), key.bits())
-            }
-            .map_err(|()| none_bits())?
-            .map(|bits| ExceptionValue::pin(py, bits));
+            let current = reread(key.bits(), true)?;
             drop(key);
             // Assignment to Python's module local releases the former public
             // observation under this first lock, before its second wait.
             drop(observed);
-            drop(execution);
             let Some(current) = current else {
-                return Ok(CachedModuleOutcome::Reload);
+                return locked_miss(execution);
             };
-            wait_for_module_execution(py, module)?;
+            drop(execution);
+            if !crate::object::ops_sys::runtime_target_at_least(py, 3, 15) {
+                wait_for_module_execution(py, module)?;
+            }
             return if is_none_bits(current.bits()) {
                 Err(none_blocker())
             } else {
@@ -2304,11 +2342,9 @@ pub(crate) fn resolve_cached_module(
     let current_policy = crate::object::ops_sys::runtime_target_at_least(py, 3, 13);
     if current_policy {
         let key = key_bits().ok_or_else(none_bits)?;
-        let current =
-            unsafe { crate::dict_get_in_place(py, crate::ptr_from_bits(dictionary), key.bits()) }
-                .map_err(|()| none_bits())?
-                .map(|bits| ExceptionValue::pin(py, bits));
+        let current = reread(key.bits(), false)?;
         if current.as_ref().map(ExceptionValue::bits) != Some(observed.bits()) {
+            retain_warm_retry(observed);
             return Ok(if policy == ModuleImportPolicy::CGetModule {
                 CachedModuleOutcome::Missing
             } else {
