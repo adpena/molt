@@ -177,7 +177,7 @@ impl SimpleBackend {
         let mut module_registry_roots: std::collections::BTreeSet<String> = self
             .module_registry
             .as_ref()
-            .map(|registry| registry.init_symbols.iter().cloned().collect())
+            .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
             .unwrap_or_default();
         // Whole-program reachability is the first backend custody boundary for
         // app objects. The frontend/stdlib transport may carry the full

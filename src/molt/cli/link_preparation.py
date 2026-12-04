@@ -192,7 +192,7 @@ def prepare_backend_link(
     if cache and (compiler := table.compiler_cache_fingerprint()) is not None:
         header = {
             name: ir[name]
-            for name in ("module_registry", "profile", "code_slots")
+            for name in ("module_catalog", "module_registry", "profile", "code_slots")
             if name in ir
         }
         digests = program.digests

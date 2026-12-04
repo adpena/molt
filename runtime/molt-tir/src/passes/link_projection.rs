@@ -89,7 +89,7 @@ pub fn project_link_requirements(
     let registry_roots = document
         .module_registry
         .as_ref()
-        .map(|registry| registry.init_symbols.iter().cloned().collect())
+        .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
         .unwrap_or_default();
     let closure = |roots: &BTreeSet<String>| {
         reachable_from_roots(functions, roots, |id, visit| {

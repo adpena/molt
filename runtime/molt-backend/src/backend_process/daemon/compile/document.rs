@@ -1,3 +1,4 @@
+use molt_backend::module_registry::ApplicationRegistryPacker;
 use molt_backend::tir::pipeline_cache::request_parallel_map;
 use molt_ir::addressed_program::{AddressedProgram, ProgramAssemblyError};
 
@@ -30,8 +31,10 @@ pub(super) fn read_daemon_job_document(
         |error: String| format!("failed to read MessagePack ir_path {path:?}: {error}");
     let file = open_ir_file(path).map_err(|error| lease_error(error.to_string()))?;
     let mut captured = ContentReader::new(file);
-    let mut program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut captured)
-        .map_err(|error| lease_error(format!("invalid msgpack IR: {error}")))?;
+    let mut program = AddressedProgram::from_msgpack_reader_with_registry::<
+        ApplicationRegistryPacker,
+    >(&mut captured, true)
+    .map_err(|error| lease_error(format!("invalid msgpack IR: {error}")))?;
     let lease = captured.identity();
     let (pinned, held) = match cache.admit_program(&program, |digest| {
         owners

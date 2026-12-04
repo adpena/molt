@@ -1,0 +1,72 @@
+//! Source catalogue in the application lease's existing registry header.
+//! The leaf decoder holds logical rows. The compiler that owns the runtime
+//! layout turns them into the single packed registry used by later phases.
+
+use serde::{Deserialize, Deserializer};
+use std::marker::PhantomData;
+
+use super::ModuleRegistryIR;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleRegistryCatalog {
+    pub schema: u32,
+    pub registry_digest: String,
+    pub roots_fingerprint: u64,
+    pub manifest_fingerprint: u64,
+    pub catalog_rows: Vec<ModuleRegistryCatalogRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleRegistryCatalogRow {
+    pub name: String,
+    pub init_symbol: Option<String>,
+    pub parent: Option<u32>,
+    pub alias_target: Option<u32>,
+    pub kind: u8,
+    pub flags: u8,
+    pub runtime_root: Option<u8>,
+    pub origin: String,
+    pub portions: Vec<String>,
+    pub globals: Vec<String>,
+    pub static_cells: Option<u32>,
+}
+
+/// The compiler's packing authority at the input boundary. The IR library
+/// must not acquire a dependency on the runtime's concrete storage codec.
+pub trait RegistryCatalogPacker {
+    fn pack(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, String>;
+}
+
+pub(crate) struct NoRegistryPacker;
+
+impl RegistryCatalogPacker for NoRegistryPacker {
+    fn pack(_: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, String> {
+        Err("logical module registry requires admission by the compiler".into())
+    }
+}
+
+pub(crate) struct ReadCatalog<P>(ModuleRegistryIR, PhantomData<P>);
+
+impl<'de, P: RegistryCatalogPacker> Deserialize<'de> for ReadCatalog<P> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let catalog = ModuleRegistryCatalog::deserialize(deserializer)?;
+        let registry = P::pack(catalog).map_err(serde::de::Error::custom)?;
+        Ok(Self(registry, PhantomData))
+    }
+}
+
+pub(crate) fn admit_single_registry<P>(
+    packed: Option<ModuleRegistryIR>,
+    catalog: Option<ReadCatalog<P>>,
+) -> Result<Option<ModuleRegistryIR>, String> {
+    match (packed, catalog) {
+        (Some(_), Some(_)) => {
+            Err("an IR header cannot carry both module_registry and module_catalog".into())
+        }
+        (Some(registry), None) => Ok(Some(registry)),
+        (None, Some(catalog)) => Ok(Some(catalog.0)),
+        (None, None) => Ok(None),
+    }
+}

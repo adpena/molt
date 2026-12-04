@@ -75,6 +75,88 @@ fn file_receivers_reject_a_second_frame_and_accept_one_complete_frame() {
     }
 }
 
+fn registry_header_lease(key: &str, registry: &serde_json::Value) -> Vec<u8> {
+    let mut lease = vec![0x83];
+    rmp_serde::encode::write_named(&mut lease, key).unwrap();
+    rmp_serde::encode::write_named(&mut lease, registry).unwrap();
+    lease
+}
+
+#[test]
+fn addressed_registry_admission_precedes_function_body_input() {
+    let mut catalog = serde_json::json!({
+        "schema": 8,
+        "registry_digest": "b".repeat(64),
+        "roots_fingerprint": 1,
+        "manifest_fingerprint": 2,
+        "catalog_rows": [[
+            "pkg", "pyinit.pkg", null, null, 0, 4, null, "/test/pkg.py", [], ["value"], 1
+        ]]
+    });
+    let mut lease = registry_header_lease("module_catalog", &catalog);
+    lease.extend_from_slice(&MSGPACK[1..]);
+    let document = msgpack::decode(&mut lease.as_slice()).unwrap();
+    let registry = document.module_registry.as_ref().unwrap();
+    let roots: Vec<_> = registry.init_rows().collect();
+    assert_eq!(roots, [(0, "pyinit.pkg")]);
+    assert_eq!(registry.static_cells("pkg"), Some(1));
+    let image = molt_codegen_abi::module_registry::RegistryImage::parse(&registry.blob).unwrap();
+    assert_eq!(image.global_names(0).unwrap().index("value"), Some(0));
+
+    // Old packed records keep their direct decoder and exact storage.
+    let mut packed = serde_json::to_value(registry).unwrap();
+    assert!(packed.get("init_symbols").is_none());
+    packed["init_symbols"] = serde_json::json!(["pyinit.pkg"]);
+    let mut legacy = registry_header_lease("module_registry", &packed);
+    legacy.extend_from_slice(&MSGPACK[1..]);
+    let restored = msgpack::decode(&mut legacy.as_slice())
+        .unwrap()
+        .module_registry
+        .unwrap();
+    assert_eq!(restored.blob, registry.blob);
+    assert_eq!(restored.relocs, registry.relocs);
+
+    // A legacy root claim cannot hide the loss of the actual relocation.
+    let mut lost_relocation = packed.clone();
+    lost_relocation["relocs"] = serde_json::json!([]);
+    let mut invalid = registry_header_lease("module_registry", &lost_relocation);
+    invalid.extend_from_slice(&MSGPACK[1..]);
+    let error = msgpack::decode(&mut invalid.as_slice()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("relocations disagree on dispatch roots")
+    );
+
+    // The two shapes are alternatives, never competing owners of one blob.
+    lease[0] = 0x84;
+    let prior = registry_header_lease("module_registry", &packed);
+    lease.extend_from_slice(&prior[1..]);
+    let error = msgpack::decode(&mut lease.as_slice()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("both module_registry and module_catalog")
+    );
+
+    struct HeaderOnly(Cursor<Vec<u8>>);
+    impl io::Read for HeaderOnly {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(buffer)?;
+            assert_ne!(read, 0, "invalid header read the function-body area");
+            Ok(read)
+        }
+    }
+    catalog["catalog_rows"][0][4] = 2.into();
+    catalog["catalog_rows"][0][3] = 0.into();
+    let mut invalid = HeaderOnly(Cursor::new(registry_header_lease(
+        "module_catalog",
+        &catalog,
+    )));
+    let error = msgpack::decode(&mut invalid).unwrap_err();
+    assert!(error.to_string().contains("invalid ownership"));
+}
+
 #[test]
 fn json_whitespace_is_not_a_second_frame() {
     let mut bytes = JSON.to_vec();

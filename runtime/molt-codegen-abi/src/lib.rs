@@ -40,6 +40,7 @@ pub mod list_item;
 pub mod literal_cell;
 pub mod method_site;
 pub mod module_ready;
+pub mod module_registry;
 pub mod object_lifecycle;
 pub mod static_cell;
 pub mod task_site;

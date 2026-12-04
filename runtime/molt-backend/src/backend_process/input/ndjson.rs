@@ -1,3 +1,4 @@
+use molt_backend::module_registry::ApplicationRegistryPacker;
 use std::io;
 
 use super::source::{invalid_ir, open_ir_file};
@@ -9,8 +10,11 @@ pub(super) fn read_ndjson_backend_ir_document(
     if let Some(ir_path) = ir_file_path {
         let file = open_ir_file(ir_path)?;
         let reader = io::BufReader::new(file);
-        return molt_backend::BackendIrDocument::from_ndjson_reader(reader)
-            .map_err(|err| invalid_ir("NDJSON IR", err));
+        return molt_backend::BackendIrDocument::from_ndjson_reader_with_registry::<
+            ApplicationRegistryPacker,
+            _,
+        >(reader)
+        .map_err(|err| invalid_ir("NDJSON IR", err));
     }
 
     let stdin = io::stdin();
@@ -20,6 +24,6 @@ pub(super) fn read_ndjson_backend_ir_document(
         "backend stdin request",
     );
     let reader = io::BufReader::new(bounded);
-    molt_backend::BackendIrDocument::from_ndjson_reader(reader)
+    molt_backend::BackendIrDocument::from_ndjson_reader_with_registry::<ApplicationRegistryPacker, _>(reader)
         .map_err(|err| invalid_ir("NDJSON IR", err))
 }

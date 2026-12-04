@@ -30,7 +30,6 @@ from tests.process_guard_common import run_guarded_test_process
 
 import json
 import re
-import struct
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -150,12 +149,6 @@ def test_module_registry_projection_digests(tmp_path: Path) -> None:
     # One digest across every projection.
     assert json_payload["registry_digest"] == registry.digest
     assert backend_payload["registry_digest"] == registry.digest
-    blob = bytes(backend_payload["blob"])
-    embedded_digest = blob[16:32]
-    assert embedded_digest == bytes.fromhex(registry.digest[:32]), (
-        "the blob header must embed the leading digest bytes"
-    )
-
     # The emitted diagnostics projection re-derives cleanly.
     assert check_registry_json_payload(json_payload) == []
     old_schema = dict(json_payload, schema=2)
@@ -291,107 +284,27 @@ def test_runtime_builtin_projection_requires_body_even_with_valid_digest(missing
     ]
 
 
-def test_module_registry_blob_layout_matches_schema() -> None:
+def test_module_registry_catalog_keeps_runtime_layout_ownership() -> None:
     registry = _sample_registry()
-    payload = registry.backend_ir_payload()
-    blob = bytes(payload["blob"])
-    magic, schema, count = struct.unpack_from("<QII", blob, 0)
-    assert magic == authority.MODULE_REGISTRY_MAGIC
-    assert schema == authority.MODULE_REGISTRY_SCHEMA_VERSION
-    assert count == len(registry.rows)
-    assert len(payload["rows"]) == count
-    (names_len,) = struct.unpack_from("<Q", blob, 32)
-    (origins_len,) = struct.unpack_from("<Q", blob, 40)
-    rows_end = (
-        authority.MODULE_REGISTRY_HEADER_BYTES
-        + count * authority.MODULE_REGISTRY_ROW_BYTES
-    )
-    (portions_len,) = struct.unpack_from("<Q", blob, 48)
-    (globals_len,) = struct.unpack_from("<Q", blob, 56)
-    roots_fingerprint, manifest_fingerprint, seed, buckets = struct.unpack_from(
-        "<QQQI", blob, 64
-    )
-    assert roots_fingerprint == authority.RUNTIME_ROOTS_FINGERPRINT
-    assert manifest_fingerprint == authority.INTRINSIC_MANIFEST_FINGERPRINT
-    # The perfect hash tables follow the rows: every name hashes to its id.
-    disps = [
-        struct.unpack_from("<II", blob, rows_end + 8 * bucket)
-        for bucket in range(buckets)
+    payload = registry.backend_ir_payload({"demo": 3})
+    assert payload["schema"] == authority.MODULE_REGISTRY_SCHEMA_VERSION
+    assert payload["roots_fingerprint"] == authority.RUNTIME_ROOTS_FINGERPRINT
+    assert payload["manifest_fingerprint"] == authority.INTRINSIC_MANIFEST_FINGERPRINT
+    assert [row.name for row in payload["catalog_rows"]] == [
+        row.name for row in registry.rows
     ]
-    slots_start = rows_end + 8 * buckets
-    slots = struct.unpack_from(f"<{count}I", blob, slots_start)
-    for row in registry.rows:
-        g, h1, h2 = authority.phf_hashes(
-            authority._fnv1a64(row.name.encode()), seed, count
-        )
-        slot = authority.phf_slot(h1, h2, *disps[g % buckets], count)
-        assert slots[slot] == row.id
-    rows_end = slots_start + 4 * count
-    assert len(blob) == rows_end + names_len + origins_len + portions_len + globals_len
-    # Name table is the sorted id-order concatenation.
-    names = blob[rows_end : rows_end + names_len].decode("utf-8")
-    offset = 0
-    for index, row in enumerate(registry.rows):
-        assert row.id == index
-        assert payload["rows"][index] == {
-            "name": row.name,
-            "init_symbol": row.init_symbol or None,
-            **({"extension": True} if row.kind == "extension" else {}),
-        }
-        assert names[offset : offset + len(row.name)] == row.name
-        name_offset, name_length = struct.unpack_from(
-            "<II",
-            blob,
-            authority.MODULE_REGISTRY_HEADER_BYTES
-            + index * authority.MODULE_REGISTRY_ROW_BYTES,
-        )
-        assert (
-            blob[rows_end + name_offset : rows_end + name_offset + name_length].decode(
-                "utf-8"
-            )
-            == row.name
-        )
-        runtime_root = blob[
-            authority.MODULE_REGISTRY_HEADER_BYTES
-            + index * authority.MODULE_REGISTRY_ROW_BYTES
-            + 26
-        ]
-        # A row the runtime imports carries its generated RuntimeRoot index.
-        assert runtime_root == (
-            authority.RUNTIME_ROOTS.index(row.name)
-            if row.name in authority.RUNTIME_ROOTS
-            else authority.NO_RUNTIME_ROOT
-        )
-        offset += len(row.name)
-    origins = blob[rows_end + names_len : rows_end + names_len + origins_len].decode(
-        "utf-8"
-    )
-    offset = 0
-    for row in registry.rows:
-        assert origins[offset : offset + len(row.origin)] == row.origin
-        offset += len(row.origin)
-    # Every init relocation lands on a row's 8-aligned init-pointer slot.
-    for reloc_offset, symbol in payload["relocs"]:
-        row_offset = reloc_offset - authority.MODULE_REGISTRY_HEADER_BYTES
-        assert row_offset % authority.MODULE_REGISTRY_ROW_BYTES == (
-            authority.MODULE_REGISTRY_ROW_INIT_PTR_OFFSET
-        )
-        assert reloc_offset % 8 == 0
-        row = registry.rows[row_offset // authority.MODULE_REGISTRY_ROW_BYTES]
-        assert row.init_symbol == symbol
-    # Rows without init symbols contribute no relocation.
-    reloc_symbols = {symbol for _, symbol in payload["relocs"]}
-    assert "pyinit.smuggled" not in reloc_symbols
-    lazy_row = registry.row_of("lazy_row")
-    assert lazy_row is not None and lazy_row.init_symbol == ""
-    package_row = registry.row_of("pkg")
-    assert package_row is not None
-    assert package_row.flags & authority.MODULE_FLAG_PACKAGE
-    assert package_row.flags & authority.MODULE_FLAG_HAS_LOCATION
-    assert registry.row_of("demo").flags & authority.MODULE_FLAG_HAS_LOCATION
-    assert not registry.row_of("pkg.sub").flags & authority.MODULE_FLAG_HAS_LOCATION
-    assert not registry.row_of("sys").flags & authority.MODULE_FLAG_HAS_LOCATION
-    assert set(payload["init_symbols"]) == reloc_symbols
+    rows = {row.name: row for row in payload["catalog_rows"]}
+    assert rows["demo"].static_cells == 3
+    assert rows["demo"].origin == "/app/demo.py"
+    assert rows["ext._native"].kind == authority.MODULE_KIND_EXTENSION
+    assert rows["ext._native"].static_cells is None
+    assert rows["lazy_row"].init_symbol is None
+    assert rows["pkg.sub"].parent == registry.id_of("pkg")
+    assert rows["os.path"].alias_target == registry.id_of("pkg.sub")
+    assert rows["sys"].runtime_root == authority.RUNTIME_ROOTS.index("sys")
+    assert rows["pkg"].flags & authority.MODULE_FLAG_PACKAGE
+    assert rows["pkg"].flags & authority.MODULE_FLAG_HAS_LOCATION
+    assert "blob" not in payload and "relocs" not in payload
 
 
 def test_namespace_registry_portions_are_ordered_typed_digest_and_wire_facts() -> None:
@@ -415,14 +328,10 @@ def test_namespace_registry_portions_are_ordered_typed_digest_and_wire_facts() -
     payload = first.registry_json_payload()
     assert check_registry_json_payload(payload) == []
     assert payload["rows"][0]["portions"] == ["/a/pkg", "/b/pkg"]
-    blob, relocs = first._blob_and_relocs()
-    assert not relocs
-    # Independent wire oracle: ordered length-prefixed directories, no origin.
-    assert blob[-20:] == b"\x06\x00\x00\x00/a/pkg\x06\x00\x00\x00/b/pkg"
-    assert struct.unpack_from("<Q", blob, 40) == (0,)
-    assert struct.unpack_from(
-        "<II", blob, authority.MODULE_REGISTRY_HEADER_BYTES + 36
-    ) == (0, 20)
+    row = first.backend_ir_payload()["catalog_rows"][0]
+    assert row.portions == ("/a/pkg", "/b/pkg")
+    assert row.origin == ""
+    assert row.init_symbol is None
     payload["rows"][0]["portions"].reverse()
     assert any(
         "registry_digest mismatch" in problem
@@ -470,15 +379,7 @@ def test_global_slot_layout_is_a_sorted_typed_digest_and_wire_fact() -> None:
     payload = first.registry_json_payload()
     assert check_registry_json_payload(payload) == []
     assert payload["rows"][0]["globals"] == ["count", "math"]
-    blob, _ = first._blob_and_relocs()
-    # Independent wire oracle: the header's globals length, the row span, and
-    # the length-prefixed names at the end of the blob.
-    wire = b"\x05\x00\x00\x00count\x04\x00\x00\x00math"
-    assert blob.endswith(wire)
-    assert struct.unpack_from("<Q", blob, 56) == (len(wire),)
-    assert struct.unpack_from(
-        "<II", blob, authority.MODULE_REGISTRY_HEADER_BYTES + 48
-    ) == (0, len(wire))
+    assert first.backend_ir_payload()["catalog_rows"][0].globals == ("count", "math")
     payload["rows"][0]["globals"] = ["math", "count"]
     assert any("globals" in problem for problem in check_registry_json_payload(payload))
     for names in (("math", "count"), ("x", "x"), ("__name__",), ("",)):
@@ -584,21 +485,6 @@ def _rust_const(source: str, name: str) -> str:
     return match.group(1).strip()
 
 
-def test_perfect_hash_function_agrees_with_the_runtime_reader() -> None:
-    """Golden values shared with `perfect_hash_golden_values_match_the_writer`
-    in module_table/tests.rs: the writer and the reader hash names alike."""
-    assert authority.phf_hashes(authority._fnv1a64(b"os"), 1, 7) == (
-        328570632,
-        4,
-        3,
-    )
-    assert authority.phf_hashes(authority._fnv1a64(b"importlib.util"), 42, 862) == (
-        2304228059,
-        774,
-        151,
-    )
-
-
 def test_fixed_flag_is_the_redirect_fact_per_row() -> None:
     """M4: a row is Fixed exactly when ImportRedirects names no writer of it;
     a key writer of ``pkg`` redirects ``pkg`` and ``pkg.sub``, not ``pkgx``."""
@@ -630,29 +516,24 @@ def test_fixed_flag_is_the_redirect_fact_per_row() -> None:
 
 def test_module_registry_schema_authority_is_synchronized() -> None:
     reader = MODULE_TABLE_RS.read_text(encoding="utf-8")
-    assert _rust_const(reader, "MODULE_REGISTRY_SCHEMA_VERSION") == str(
+    abi_layout = (
+        MODULE_TABLE_RS.parents[3] / "molt-codegen-abi/src/module_registry.rs"
+    ).read_text(encoding="utf-8")
+    assert _rust_const(abi_layout, "MODULE_REGISTRY_SCHEMA_VERSION") == str(
         authority.MODULE_REGISTRY_SCHEMA_VERSION
     )
     assert (
-        _rust_const(reader, "MODULE_REGISTRY_MAGIC")
+        _rust_const(abi_layout, "MODULE_REGISTRY_MAGIC")
         == 'u64::from_le_bytes(*b"MOLTMOD8")'
     )
-    assert authority.MODULE_REGISTRY_MAGIC == int.from_bytes(b"MOLTMOD8", "little")
     assert _rust_const(reader, "MODULE_FLAG_FIXED") == "0x20"
     assert authority.MODULE_FLAG_FIXED == 0x20
     assert _rust_const(reader, "NO_RUNTIME_ROOT") == "0xFF"
-    assert authority.NO_RUNTIME_ROOT == 0xFF
-    assert _rust_const(reader, "MODULE_REGISTRY_HEADER_BYTES") == str(
-        authority.MODULE_REGISTRY_HEADER_BYTES
-    )
-    assert _rust_const(reader, "MODULE_REGISTRY_ROW_BYTES") == str(
-        authority.MODULE_REGISTRY_ROW_BYTES
-    )
     assert _rust_const(reader, "NO_MODULE_ID") == "u32::MAX"
     assert authority.NO_MODULE_ID == 0xFFFF_FFFF
     assert _rust_const(reader, "MODULE_FLAG_PACKAGE") == "0x02"
     assert authority.MODULE_FLAG_PACKAGE == 0x02
-    assert _rust_const(reader, "MODULE_FLAG_HAS_BODY") == "0x04"
+    assert _rust_const(abi_layout, "MODULE_FLAG_HAS_BODY") == "0x04"
     assert authority.MODULE_FLAG_HAS_BODY == 0x04
     assert _rust_const(reader, "MODULE_FLAG_HAS_LOCATION") == "0x08"
     assert authority.MODULE_FLAG_STDLIB_PROVIDER == 0x10
@@ -665,7 +546,7 @@ def test_module_registry_schema_authority_is_synchronized() -> None:
         ("MODULE_KIND_NAMESPACE_PARENT", authority.MODULE_KIND_NAMESPACE_PARENT),
         ("MODULE_KIND_RUNTIME_BUILTIN", authority.MODULE_KIND_RUNTIME_BUILTIN),
     ):
-        assert _rust_const(reader, kind_name) == str(code)
+        assert _rust_const(abi_layout, kind_name) == str(code)
 
 
 def test_module_registry_file_provenance_uses_existing_namespace_plan() -> None:
@@ -974,8 +855,24 @@ def test_init_reachable_only_via_table(tmp_path: Path) -> None:
     }, "molt_main must ensure the __main__ registry row"
 
     # The IR document projection carries the digest (G7 cross-check shape).
-    assert ir["module_registry"]["registry_digest"] == registry.digest
-    assert set(ir["module_registry"]["init_symbols"]) == set(registry.init_symbols())
+    assert ir["module_catalog"]["registry_digest"] == registry.digest
+    assert {
+        row.init_symbol
+        for row in ir["module_catalog"]["catalog_rows"]
+        if row.init_symbol is not None
+    } == set(registry.init_symbols())
+
+    from io import BytesIO
+
+    import msgspec
+
+    from molt.cli.backend_ir_transport import BackendIrProgram
+
+    lease = BytesIO()
+    BackendIrProgram(ir, prepared.take_function_digests()).write(lease)
+    fields = msgspec.msgpack.decode(lease.getvalue())
+    assert next(iter(fields)) == "module_catalog"
+    assert fields["module_catalog"]["registry_digest"] == registry.digest
 
     # No trampoline: __main__ and the entry module share one init body.
     assert compiled_symbols.module_init_symbol("__main__") not in function_names
@@ -1046,9 +943,11 @@ def test_runtime_builtin_initializers_do_not_require_explicit_import_roots(
         assert registry.ensure_lane_id(name) == row.id
         symbol = compiled_symbols.module_init_symbol(name)
         assert row.init_symbol == symbol
-        assert symbol in payload["init_symbols"]
-        assert payload["rows"][row.id] == {"name": row.name, "init_symbol": symbol}
-        assert symbol in {reloc[1] for reloc in payload["relocs"]}
+        assert symbol in registry.init_symbols()
+        packed_row = payload["catalog_rows"][row.id]
+        assert packed_row.name == row.name
+        assert packed_row.init_symbol == symbol
+        assert packed_row.kind == authority.MODULE_KIND_RUNTIME_BUILTIN
     unrelated = registry.row_of("unrelated")
     assert unrelated is not None and unrelated.kind == "source"
     assert not unrelated.flags & authority.MODULE_FLAG_HAS_BODY

@@ -40,7 +40,7 @@ pub fn prepare_native_application_ir(
     molt_ir::ir::validate_module_slots(module_registry, &ir.functions)?;
     if !stdlib_split {
         let module_registry_roots: BTreeSet<String> = module_registry
-            .map(|registry| registry.init_symbols.iter().cloned().collect())
+            .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
             .unwrap_or_default();
         crate::passes::eliminate_dead_functions_with_roots(ir, &module_registry_roots);
     }

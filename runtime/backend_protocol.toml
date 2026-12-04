@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 20
+version = 21
 
 [[enum]]
 name = "SyntaxFactsOutcome"

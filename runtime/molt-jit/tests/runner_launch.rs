@@ -365,7 +365,6 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
         let symbol = format!("molt_init_{name}");
         functions.push(function(&symbol, false, vec![op(molt_ir::OpKind::RetVoid)]));
         registry.relocs.push(((index * 8) as u64, symbol.clone()));
-        registry.init_symbols.push(symbol.clone());
         registry.rows.push(molt_ir::ir::ModuleRegistryRowIR {
             name,
             extension: false,

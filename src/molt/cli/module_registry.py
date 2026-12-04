@@ -1,88 +1,17 @@
-"""Module registry authority — the import bedrock's compile-time artifact.
+"""Logical module registry, including stable row IDs and build diagnostics.
 
-Design authority: ``docs/design/foundation/import_bedrock_frozen_module_layer.md``
-(§3 "Compile-time artifacts").  Every projection of the per-build module graph
-(the runtime registry blob, the native ``MODULE_INIT_TABLE`` relocations, the
-``module_registry.json`` diagnostics file) is emitted from this one module and
-stamped with the same ``registry_digest``.  The CLI front for out-of-build
-checks lives in ``tools/check_module_registry.py`` and is a thin wrapper over
-this module.
-
-Layout contract
----------------
-The binary blob emitted into the native application object under the exported
-symbol ``molt_module_registry_blob`` has exactly two layout authorities: the
-writer here and the reader in
-``runtime/molt-runtime/src/builtins/module_table.rs``.  The structural gate
-``tests/test_module_registry_gates.py`` asserts the two sets of layout
-constants agree; bump ``MODULE_REGISTRY_SCHEMA_VERSION`` in both files in the
-same arc for any layout change.
-
-Blob layout (little-endian, 8-byte aligned):
-
-    header (HEADER_BYTES = 96):
-        0..8    magic       u64  = b"MOLTMOD8"
-        8..12   schema      u32
-        12..16  count       u32
-        16..32  digest      [u8; 16]  (first 16 bytes of the registry sha256)
-        32..40  names_len   u64
-        40..48  origins_len u64
-        48..56  portions_len u64
-        56..64  globals_len u64
-        64..72  runtime_roots_fingerprint u64  (``RUNTIME_ROOTS_FINGERPRINT``)
-        72..80  manifest_fingerprint      u64  (``INTRINSIC_MANIFEST_FINGERPRINT``)
-        80..88  phf_seed    u64
-        88..92  phf_buckets u32
-        92..96  reserved    u32 = 0
-    rows (count * ROW_BYTES = 56 each):
-        0..4    name_off    u32   (byte offset into the names blob)
-        4..8    name_len    u32
-        8..16   init_ptr    u64   (function-address relocation; 0 = no init lane)
-        16..20  parent_id   u32   (NO_MODULE_ID = none)
-        20..24  alias_target u32  (NO_MODULE_ID = none)
-        24      kind        u8
-        25      flags       u8
-        26      runtime_root u8   (RuntimeRoot index; NO_RUNTIME_ROOT = none)
-        27      reserved    u8 = 0
-        28..32  origin_off  u32   (byte offset into the origins blob)
-        32..36  origin_len  u32
-        36..40  portions_off u32  (byte offset into the portions blob)
-        40..44  portions_len u32
-        44..48  reserved    u32 = 0
-        48..52  globals_off u32   (byte offset into the globals blob)
-        52..56  globals_len u32
-    phf_disps: phf_buckets pairs of u32 displacements (d1, d2)
-    phf_slots: count u32 ids; ``phf_slots[slot]`` is the row whose name
-               hashes to ``slot``
-    names: concatenated UTF-8 module names in id (sorted-name) order
-    origins: concatenated UTF-8 canonical source origins in id order
-    portions: ordered namespace directories, each a u32 byte length followed
-              by UTF-8 bytes; each namespace row owns one contiguous span
-    globals: each row's global slot layout (``ModuleRegistryEntry.globals``):
-             strictly sorted names, each a u32 byte length followed by UTF-8
-             bytes; slot k of a module namespace table is the k-th name
-
-Row ``id`` assignment is the sorted order of canonical dotted names. The
-runtime maps a name to its id with the minimal perfect hash the blob carries
-(bedrock §13 D5, IC5): one hash, one table read, one name comparison, the
-same function here and in ``module_table.rs``. See :func:`phf_hashes`.
-
-The ready block is not part of the blob. The backend that emits the blob also
-emits ``molt_module_ready``: ``count`` writable, zeroed, 8-aligned words. The
-application passes both to ``molt_module_registry_install``. Word ``i`` is a
-borrowed pointer to ``sys.modules[name_i]`` while row ``i`` is done, else zero
-(bedrock §13 D2, IC2); the runtime writes it only for ``MODULE_FLAG_FIXED``
-rows, and every ``sys.modules`` mutation of the key clears it (D2a).
+The compiler admits these rows and owns the packed runtime image and
+initializer relocations. The registry digest binds the original logical rows
+to both the emitted diagnostics and the linked runtime registry.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import struct
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, NamedTuple, TypedDict
 
 from molt._intrinsic_symbols import (
     INTRINSIC_MANIFEST_FINGERPRINT,
@@ -93,13 +22,7 @@ from molt._intrinsic_symbols import (
 MODULE_REGISTRY_SCHEMA_VERSION = 8
 MODULE_REGISTRY_BLOB_SYMBOL = "molt_module_registry_blob"
 MODULE_READY_SYMBOL = "molt_module_ready"
-MODULE_REGISTRY_MAGIC = int.from_bytes(b"MOLTMOD8", "little")
-MODULE_REGISTRY_HEADER_BYTES = 96
-MODULE_REGISTRY_ROW_BYTES = 56
-MODULE_REGISTRY_ROW_INIT_PTR_OFFSET = 8
-MODULE_REGISTRY_PHF_BUCKET_SIZE = 5
 NO_MODULE_ID = 0xFFFF_FFFF
-NO_RUNTIME_ROOT = 0xFF
 
 MODULE_KIND_SOURCE = 0
 MODULE_KIND_EXTENSION = 1
@@ -183,105 +106,6 @@ MODULE_FLAG_KNOWN_MASK = (
     | MODULE_FLAG_STDLIB_PROVIDER
     | MODULE_FLAG_FIXED
 )
-
-
-_MASK64 = (1 << 64) - 1
-_MASK32 = (1 << 32) - 1
-
-
-def _fnv1a64(data: bytes) -> int:
-    value = 0xCBF2_9CE4_8422_2325
-    for byte in data:
-        value = ((value ^ byte) * 0x0000_0100_0000_01B3) & _MASK64
-    return value
-
-
-def _splitmix64(value: int) -> int:
-    value = (value + 0x9E37_79B9_7F4A_7C15) & _MASK64
-    value = ((value ^ (value >> 30)) * 0xBF58_476D_1CE4_E5B9) & _MASK64
-    value = ((value ^ (value >> 27)) * 0x94D0_49BB_1331_11EB) & _MASK64
-    return value ^ (value >> 31)
-
-
-def phf_hashes(name_hash: int, seed: int, count: int) -> tuple[int, int, int]:
-    """``(g, h1, h2)`` for a name whose FNV-1a 64 hash is ``name_hash``: the
-    bucket selector and two displacement inputs below ``count`` (the CHD
-    scheme of rust-phf). ``ModuleRegistry::phf_hashes`` in ``module_table.rs``
-    is the same function.
-    """
-    first = _splitmix64(name_hash ^ seed)
-    second = _splitmix64(first)
-    return first >> 32, (first & _MASK32) % count, (second & _MASK32) % count
-
-
-def phf_slot(h1: int, h2: int, d1: int, d2: int, count: int) -> int:
-    return (h2 + h1 * d1 + d2) % count
-
-
-def build_phf(
-    names: Sequence[str],
-) -> tuple[int, tuple[tuple[int, int], ...], tuple[int, ...]]:
-    """A minimal perfect hash over ``names``: ``(seed, disps, slots)``.
-
-    Hash, displace and compress (Belazzougui et al. 2009) as rust-phf builds
-    it: buckets of about five keys, largest first, each given the first
-    displacement pair ``(d1, d2)`` that lands all its keys on free slots. For
-    a fixed ``d1`` every ``d2`` shifts the bucket rigidly, so a candidate
-    ``d2`` comes from a free slot rather than a scan of every pair.
-    Ensures: ``slots[phf_slot(h1, h2, *disps[g % len(disps)], len(names))]``
-    is ``i`` for the ``i``-th name.
-    """
-    count = len(names)
-    if count == 0:
-        return 0, ((0, 0),), ()
-    bucket_count = (count + MODULE_REGISTRY_PHF_BUCKET_SIZE - 1) // (
-        MODULE_REGISTRY_PHF_BUCKET_SIZE
-    )
-    name_hashes = [_fnv1a64(name.encode("utf-8")) for name in names]
-    for seed in range(1, 1 << 16):
-        hashes = [phf_hashes(value, seed, count) for value in name_hashes]
-        buckets: list[list[int]] = [[] for _ in range(bucket_count)]
-        for index, (g, _, _) in enumerate(hashes):
-            buckets[g % bucket_count].append(index)
-        disps = [(0, 0)] * bucket_count
-        slots = [NO_MODULE_ID] * count
-        order = sorted(range(bucket_count), key=lambda b: (-len(buckets[b]), b))
-        cursor = 0
-        placed = True
-        for bucket in order:
-            keys = buckets[bucket]
-            if not keys:
-                continue
-            if len(keys) == 1:
-                while slots[cursor] != NO_MODULE_ID:
-                    cursor += 1
-                slots[cursor] = keys[0]
-                disps[bucket] = (0, (cursor - hashes[keys[0]][2]) % count)
-                continue
-            found = False
-            for d1 in range(count):
-                bases = [(hashes[k][2] + hashes[k][1] * d1) % count for k in keys]
-                if len(set(bases)) != len(bases):
-                    continue
-                for first in range(count):
-                    if slots[first] != NO_MODULE_ID:
-                        continue
-                    d2 = (first - bases[0]) % count
-                    targets = [(base + d2) % count for base in bases]
-                    if all(slots[target] == NO_MODULE_ID for target in targets):
-                        for key, target in zip(keys, targets):
-                            slots[target] = key
-                        disps[bucket] = (d1, d2)
-                        found = True
-                        break
-                if found:
-                    break
-            if not found:
-                placed = False
-                break
-        if placed:
-            return seed, tuple(disps), tuple(slots)
-    raise ValueError("module registry perfect hash found no seed")
 
 
 # Modules whose registry kind is RuntimeBuiltin: the runtime itself
@@ -391,6 +215,28 @@ class ModuleRegistryRow:
         return self.name.rsplit(".", 1)[-1]
 
 
+class _RegistryCatalogRow(NamedTuple):
+    name: str
+    init_symbol: str | None
+    parent: int | None
+    alias_target: int | None
+    kind: int
+    flags: int
+    runtime_root: int | None
+    origin: str
+    portions: tuple[str, ...]
+    globals: tuple[str, ...]
+    static_cells: int | None
+
+
+class _RegistryCatalog(TypedDict):
+    schema: int
+    registry_digest: str
+    roots_fingerprint: int
+    manifest_fingerprint: int
+    catalog_rows: list[_RegistryCatalogRow]
+
+
 @dataclass(frozen=True)
 class ModuleRegistry:
     schema: int
@@ -443,10 +289,6 @@ class ModuleRegistry:
             or terminal.import_path_probe_observable
         )
 
-    @property
-    def digest16_hex(self) -> str:
-        return self.digest[:32]
-
     def init_symbols(self) -> tuple[str, ...]:
         return tuple(sorted({row.init_symbol for row in self.rows if row.init_symbol}))
 
@@ -475,122 +317,34 @@ class ModuleRegistry:
             ],
         }
 
-    def backend_ir_payload(self) -> dict[str, object]:
-        """The backend projection embedded in the IR document.
-
-        Carries the fully serialized blob bytes (init-ptr slots zeroed) plus
-        the relocation list ``[byte_offset, init_symbol]`` the backend applies
-        with native function-address relocations, so the backend needs no
-        layout knowledge of its own.
-        """
-        blob, relocs = self._blob_and_relocs()
+    def backend_ir_payload(
+        self, static_cells: Mapping[str, int] | None = None
+    ) -> _RegistryCatalog:
+        """Carry logical rows to the compiler's existing program-header admission."""
         return {
             "schema": self.schema,
             "registry_digest": self.digest,
-            "blob": list(blob),
-            "relocs": [[offset, symbol] for offset, symbol in relocs],
-            "init_symbols": list(self.init_symbols()),
-            "rows": [
-                {
-                    "name": row.name,
-                    "init_symbol": row.init_symbol or None,
-                    **({"extension": True} if row.kind == "extension" else {}),
-                }
+            "roots_fingerprint": RUNTIME_ROOTS_FINGERPRINT,
+            "manifest_fingerprint": INTRINSIC_MANIFEST_FINGERPRINT,
+            "catalog_rows": [
+                _RegistryCatalogRow(
+                    name=row.name,
+                    init_symbol=row.init_symbol or None,
+                    parent=row.parent,
+                    alias_target=row.alias_target,
+                    kind=row.kind_code,
+                    flags=row.flags,
+                    runtime_root=row.runtime_root,
+                    origin=row.origin,
+                    portions=row.portions,
+                    globals=row.globals,
+                    static_cells=static_cells.get(row.name)
+                    if static_cells is not None
+                    else None,
+                )
                 for row in self.rows
             ],
         }
-
-    def _blob_and_relocs(self) -> tuple[bytes, tuple[tuple[int, str], ...]]:
-        names_blob = bytearray()
-        origins_blob = bytearray()
-        portions_blob = bytearray()
-        globals_blob = bytearray()
-        name_spans: list[tuple[int, int]] = []
-        origin_spans: list[tuple[int, int]] = []
-        portion_spans: list[tuple[int, int]] = []
-        global_spans: list[tuple[int, int]] = []
-        for row in self.rows:
-            encoded = row.name.encode("utf-8")
-            name_spans.append((len(names_blob), len(encoded)))
-            names_blob.extend(encoded)
-            encoded_origin = row.origin.encode("utf-8")
-            origin_spans.append((len(origins_blob), len(encoded_origin)))
-            origins_blob.extend(encoded_origin)
-            start = len(portions_blob)
-            for portion in row.portions:
-                encoded_portion = portion.encode("utf-8")
-                portions_blob.extend(struct.pack("<I", len(encoded_portion)))
-                portions_blob.extend(encoded_portion)
-            portion_spans.append((start, len(portions_blob) - start))
-            start = len(globals_blob)
-            for name in row.globals:
-                encoded_name = name.encode("utf-8")
-                globals_blob.extend(struct.pack("<I", len(encoded_name)))
-                globals_blob.extend(encoded_name)
-            global_spans.append((start, len(globals_blob) - start))
-        seed, disps, slots = build_phf([row.name for row in self.rows])
-        header = struct.pack(
-            "<QII16sQQQQQQQII",
-            MODULE_REGISTRY_MAGIC,
-            self.schema,
-            len(self.rows),
-            bytes.fromhex(self.digest16_hex),
-            len(names_blob),
-            len(origins_blob),
-            len(portions_blob),
-            len(globals_blob),
-            RUNTIME_ROOTS_FINGERPRINT,
-            INTRINSIC_MANIFEST_FINGERPRINT,
-            seed,
-            len(disps),
-            0,
-        )
-        assert len(header) == MODULE_REGISTRY_HEADER_BYTES
-        rows_blob = bytearray()
-        relocs: list[tuple[int, str]] = []
-        for row, (name_off, name_len), (origin_off, origin_len), (
-            portions_off,
-            portions_len,
-        ), (globals_off, globals_len) in zip(
-            self.rows, name_spans, origin_spans, portion_spans, global_spans
-        ):
-            row_base = MODULE_REGISTRY_HEADER_BYTES + len(rows_blob)
-            if row.init_symbol:
-                relocs.append(
-                    (row_base + MODULE_REGISTRY_ROW_INIT_PTR_OFFSET, row.init_symbol)
-                )
-            packed = struct.pack(
-                "<IIQIIBBBBIIIIIII",
-                name_off,
-                name_len,
-                0,  # init_ptr: relocation-filled
-                NO_MODULE_ID if row.parent is None else row.parent,
-                NO_MODULE_ID if row.alias_target is None else row.alias_target,
-                row.kind_code,
-                row.flags,
-                NO_RUNTIME_ROOT if row.runtime_root is None else row.runtime_root,
-                0,
-                origin_off,
-                origin_len,
-                portions_off,
-                portions_len,
-                0,
-                globals_off,
-                globals_len,
-            )
-            assert len(packed) == MODULE_REGISTRY_ROW_BYTES
-            rows_blob.extend(packed)
-        blob = (
-            bytes(header)
-            + bytes(rows_blob)
-            + b"".join(struct.pack("<II", d1, d2) for d1, d2 in disps)
-            + b"".join(struct.pack("<I", slot) for slot in slots)
-            + bytes(names_blob)
-            + bytes(origins_blob)
-            + bytes(portions_blob)
-            + bytes(globals_blob)
-        )
-        return blob, tuple(relocs)
 
 
 def registry_digest_for_rows(

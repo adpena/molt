@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from molt.cli.cache_keys import FunctionDigests
 
 # The header fields the backend admits; the lease carries no other key.
-_LEASE_HEADER_KEYS = ("code_slots", "module_registry", "profile")
+_LEASE_HEADER_KEYS = ("code_slots", "module_catalog", "module_registry", "profile")
 
 
 def _bin_header(length: int) -> bytes:
@@ -134,7 +134,10 @@ class BackendIrProgram:
             ("function_bodies", None),
             ("function_digests", None),
         ]
-        for key, value in sorted(fields, key=lambda field: field[0]):
+        # Admit registry storage before opening any shipped function body.
+        for key, value in sorted(
+            fields, key=lambda field: (field[0] != "module_catalog", field[0])
+        ):
             handle.write(encode(key))
             if key == "function_bodies":
                 handle.write(container_header(len(positions), array=True))

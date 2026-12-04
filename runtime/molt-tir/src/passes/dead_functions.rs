@@ -42,7 +42,7 @@ pub fn eliminate_dead_functions(ir: &mut SimpleIR) {
 /// The import-bedrock registry lane (design doc 69) reaches module init
 /// bodies ONLY through `MODULE_INIT_TABLE` function-address relocations in
 /// the registry blob — there are no `call` edges to them in the IR — so the
-/// native application-object pipeline seeds `module_registry.init_symbols`
+/// native application-object pipeline seeds the module registry's relocation roots
 /// here (linker symbols, the registry's own identity). Every native DFE
 /// invocation on IR that carries a module registry MUST pass those roots or
 /// the registry blob relocations dangle at link.

@@ -54,7 +54,7 @@ Malformed input returns an error before target admission or emission.
 
 Compiler-owned leases use content-addressed MessagePack for daemon, one-shot,
 factgraph and JIT-image dispatch (`runtime/molt-ir/src/addressed_program.rs`):
-one map with the header fields `code_slots`, `module_registry` and `profile`,
+one map with the header fields `code_slots`, `module_catalog` or `module_registry`, and `profile`,
 `function_digests` (one `bin` of 32-byte body digests in program order) and
 `function_bodies` (one `bin` per shipped body). Each receiver hashes every
 shipped body in the `molt.function-body.msgpack.v1\0` domain below; a body can
@@ -70,6 +70,18 @@ compile with a nonempty MessagePack `ir_path`; inline `ir` is rejected,
 including null. A cache hit need not open an unused lease. Native batch jobs
 retain their separate complete JSON artifact/request decoding. None of these
 boundaries adds a cache receipt or changes the semantic digest domain.
+
+The CLI writes `module_catalog` before the function body array. The compiler
+checks the typed rows and derives the runtime blob, perfect hash, initializer
+relocations and dispatch roots together. Each row's dense module ID is its
+array index. Its fields are name, initializer symbol, parent index, alias
+target index, kind, flags, runtime root, origin, namespace portions, global names
+and static-cell count, in that order. Diagnostic JSON written by `--emit-ir`
+uses the same logical rows. Compiler-owned records may instead carry the
+already packed `module_registry` with the original runtime layout version.
+A header that carries both forms is invalid. The initializer roots come from
+the relocation targets. The compiler checks that those targets match the
+symbolic initializer rows, including when it reads a packed record.
 
 The boundary follows [Serde JSON's whole-reader EOF contract](https://docs.rs/serde_json/1.0.151/serde_json/fn.from_reader.html).
 The binary value decoders require an explicit EOF check on their retained reader;
@@ -126,7 +138,7 @@ their distinct function-stream and complete-program validation.
 | `profile`   | `PgoProfileIR?`   | no       | Optional PGO profile data            |
 | `code_slots` | `object<string,u64>` | when code slots are used | Stable code-owner symbols mapped to unique dense program indices |
 
-`code_slots` belongs to `BackendIrDocument`, alongside `module_registry`.
+`code_slots` belongs to `BackendIrDocument`, alongside the module registry.
 Indices cover exactly `0..count`; every slot operation names a bound symbol.
 Unused bindings can remain after dead-function elimination. The map is part of
 final application cache identity, but never of reusable function bodies or

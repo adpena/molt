@@ -12,6 +12,8 @@
 // projection and representation planning live in molt-tir. Keep backend-local
 // `crate::*` routes explicit so moved facts are not silently borrowed through a
 // legacy crate boundary.
+pub mod module_registry;
+
 pub mod source_bodies;
 
 pub use molt_ir::OpKind;

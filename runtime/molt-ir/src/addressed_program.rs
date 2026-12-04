@@ -26,6 +26,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::code_slots::CodeSlotBindings;
 use crate::content_digest::bytes_to_lower_hex;
+use crate::ir::registry_catalog::{
+    NoRegistryPacker, ReadCatalog, RegistryCatalogPacker, admit_single_registry,
+};
 use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, PgoProfileIR, SimpleIR,
     validate_function_transport_contract, validate_function_transport_execution,
@@ -285,16 +288,21 @@ impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBodies<R> {
     }
 }
 
-/// The lease map. Keys are in lexical order, as the CLI writes them.
+/// Application leases publish a logical catalogue before the body array.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, bound = "R: WireRetention")]
-struct LeaseWire<R> {
+#[serde(
+    deny_unknown_fields,
+    bound = "R: WireRetention, P: RegistryCatalogPacker"
+)]
+struct LeaseWire<R, P> {
     #[serde(default)]
     code_slots: CodeSlotBindings,
     function_bodies: AdmittedBodies<R>,
     function_digests: WireBytes,
     #[serde(default)]
     module_registry: Option<ModuleRegistryIR>,
+    #[serde(default)]
+    module_catalog: Option<ReadCatalog<P>>,
     #[serde(default)]
     profile: Option<PgoProfileIR>,
 }
@@ -507,7 +515,7 @@ impl AddressedProgram {
     /// Decode one lease from a bounded reader and require EOF after it. Each
     /// shipped body's buffer is dropped once it is decoded.
     pub fn from_msgpack_reader(reader: &mut impl std::io::Read) -> Result<Self, String> {
-        Self::read::<DropWire>(reader)
+        Self::read::<DropWire, NoRegistryPacker>(reader)
     }
 
     /// Decode one lease and keep each shipped body's admitted bytes for a
@@ -515,14 +523,27 @@ impl AddressedProgram {
     pub fn from_msgpack_reader_keeping_wire(
         reader: &mut impl std::io::Read,
     ) -> Result<Self, String> {
-        Self::read::<KeepWire>(reader)
+        Self::read::<KeepWire, NoRegistryPacker>(reader)
     }
 
-    fn read<R: WireRetention>(reader: &mut impl std::io::Read) -> Result<Self, String> {
+    pub fn from_msgpack_reader_with_registry<P: RegistryCatalogPacker>(
+        reader: &mut impl std::io::Read,
+        keep_wire: bool,
+    ) -> Result<Self, String> {
+        if keep_wire {
+            Self::read::<KeepWire, P>(reader)
+        } else {
+            Self::read::<DropWire, P>(reader)
+        }
+    }
+
+    fn read<R: WireRetention, P: RegistryCatalogPacker>(
+        reader: &mut impl std::io::Read,
+    ) -> Result<Self, String> {
         let mut reader = BufReader::with_capacity(64 * 1024, reader);
         let mut deserializer = rmp_serde::Deserializer::new(&mut reader);
         let wire =
-            LeaseWire::<R>::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
+            LeaseWire::<R, P>::deserialize(&mut deserializer).map_err(|error| error.to_string())?;
         if !crate::ir::ir_frame_at_eof(&mut reader).map_err(|error| error.to_string())? {
             return Err("trailing bytes after the IR value".to_string());
         }
@@ -534,12 +555,13 @@ impl AddressedProgram {
         Self::from_msgpack_reader(&mut bytes)
     }
 
-    fn admit<R>(wire: LeaseWire<R>) -> Result<Self, String> {
+    fn admit<R, P>(wire: LeaseWire<R, P>) -> Result<Self, String> {
         let LeaseWire {
             code_slots,
             function_bodies: AdmittedBodies(shipped, _),
             function_digests,
             module_registry,
+            module_catalog,
             profile,
         } = wire;
         let digests = FunctionDigest::split_concatenated(&function_digests.0)?;
@@ -563,7 +585,7 @@ impl AddressedProgram {
             digests,
             shipped,
             profile,
-            module_registry,
+            module_registry: admit_single_registry(module_registry, module_catalog)?,
             code_slots,
             compiler_owned: false,
         })

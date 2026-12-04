@@ -33,27 +33,22 @@ use crate::{
     dec_ref_bits, exception_pending, inc_ref_bits, obj_from_bits, raise_exception, runtime_state,
 };
 
-// ─── Blob layout (reader side; writer authority: molt.cli.module_registry) ──
-// Structural gate: tests/test_module_registry_gates.py asserts these
-// constants equal the Python authority's. Bump both in the same arc.
+use molt_codegen_abi::module_registry::{
+    GlobalNames, MODULE_FLAG_HAS_BODY, MODULE_KIND_ALIAS, MODULE_KIND_EXTENSION,
+    MODULE_KIND_NAMESPACE_PARENT, MODULE_KIND_RUNTIME_BUILTIN, MODULE_KIND_SOURCE,
+    MODULE_REGISTRY_HEADER_BYTES, MODULE_REGISTRY_ROW_BYTES, RegistryImage, RegistryLayout,
+    phf_hashes,
+};
 
-pub(crate) const MODULE_REGISTRY_SCHEMA_VERSION: u32 = 8;
-const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"MOLTMOD8");
-const MODULE_REGISTRY_HEADER_BYTES: usize = 96;
-const MODULE_REGISTRY_ROW_BYTES: usize = 56;
+#[cfg(test)]
+use molt_codegen_abi::module_registry::{MODULE_REGISTRY_MAGIC, MODULE_REGISTRY_SCHEMA_VERSION};
+
 const NO_MODULE_ID: u32 = u32::MAX;
 const NO_RUNTIME_ROOT: u8 = 0xFF;
-
-const MODULE_KIND_SOURCE: u8 = 0;
-const MODULE_KIND_EXTENSION: u8 = 1;
-const MODULE_KIND_ALIAS: u8 = 2;
-const MODULE_KIND_NAMESPACE_PARENT: u8 = 3;
-const MODULE_KIND_RUNTIME_BUILTIN: u8 = 4;
 
 #[allow(dead_code)] // consumed by the PR4 extension-snapshot reinit lane
 const MODULE_FLAG_REINIT_RESURRECT: u8 = 0x01;
 const MODULE_FLAG_PACKAGE: u8 = 0x02;
-const MODULE_FLAG_HAS_BODY: u8 = 0x04;
 const MODULE_FLAG_HAS_LOCATION: u8 = 0x08;
 const MODULE_FLAG_STDLIB_PROVIDER: u8 = 0x10;
 /// No code in the program can change what importing the row yields
@@ -105,26 +100,7 @@ pub(crate) struct CompiledModuleSpec {
     pub(crate) namespace_portions: Option<NamespacePortions>,
 }
 
-/// A row's global slot layout (call_anatomy.md 4.5): strictly sorted UTF-8
-/// names, each length-prefixed; slot k of the module's namespace table is the
-/// k-th name. Borrowed from the validated registry blob.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct GlobalLayoutNames(&'static [u8]);
-
-impl GlobalLayoutNames {
-    pub(crate) fn iter(self) -> impl Iterator<Item = &'static [u8]> {
-        let mut remaining = self.0;
-        std::iter::from_fn(move || {
-            if remaining.is_empty() {
-                return None;
-            }
-            let len = u32::from_le_bytes(remaining[..4].try_into().unwrap()) as usize;
-            let name = &remaining[4..4 + len];
-            remaining = &remaining[4 + len..];
-            Some(name)
-        })
-    }
-}
+pub(crate) type GlobalLayoutNames = GlobalNames<'static>;
 
 /// Ordered UTF-8 directories borrowed from a validated namespace registry row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,41 +122,15 @@ impl NamespacePortions {
     }
 }
 
-/// `(g, h1, h2)` of a registry name: the bucket selector and the two
-/// displacement inputs, below `count`. The same function as `phf_hashes` in
-/// `molt.cli.module_registry` (FNV-1a 64, then splitmix64 with the seed).
-pub(crate) fn phf_hashes(name: &[u8], seed: u64, count: u32) -> (u64, u64, u64) {
-    fn splitmix64(mut value: u64) -> u64 {
-        value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        value ^ (value >> 31)
-    }
-    let mut hash = 0xCBF2_9CE4_8422_2325u64;
-    for &byte in name {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    let first = splitmix64(hash ^ seed);
-    let second = splitmix64(first);
-    let count = u64::from(count);
-    (
-        first >> 32,
-        (first & 0xFFFF_FFFF) % count,
-        (second & 0xFFFF_FFFF) % count,
-    )
-}
-
 #[derive(Debug)]
 pub(crate) struct ModuleRegistry {
     base: *const u8,
     count: u32,
-    names_off: usize,
+    image: RegistryImage<'static>,
     origins_off: usize,
     origins_len: usize,
     portions_off: usize,
     portions_len: usize,
-    globals_off: usize,
-    globals_len: usize,
     phf_seed: u64,
     phf_buckets: u32,
     phf_disps_off: usize,
@@ -224,10 +174,7 @@ impl ModuleRegistry {
     }
 
     fn name_bytes(&self, id: u32) -> &'static [u8] {
-        let row = self.row_base(id);
-        let name_off = Self::read_u32(row) as usize;
-        let name_len = Self::read_u32(unsafe { row.add(4) }) as usize;
-        unsafe { std::slice::from_raw_parts(self.base.add(self.names_off + name_off), name_len) }
+        self.image.name_bytes(id).expect("validated registry row")
     }
 
     /// The row the perfect hash assigns to `name`, before the name check.
@@ -265,15 +212,7 @@ impl ModuleRegistry {
     }
 
     pub(crate) fn name_of(&self, id: u32) -> &'static str {
-        debug_assert!(id < self.count);
-        let row = self.row_base(id);
-        let name_off = Self::read_u32(row) as usize;
-        let name_len = Self::read_u32(unsafe { row.add(4) }) as usize;
-        let bytes = unsafe {
-            std::slice::from_raw_parts(self.base.add(self.names_off + name_off), name_len)
-        };
-        // UTF-8 validity is checked once at install; fail closed on decode.
-        std::str::from_utf8(bytes).expect("module registry names validated at install")
+        self.image.name(id).expect("validated registry row")
     }
 
     /// Whether `id` is the program entry. CPython runs exactly one module as
@@ -306,13 +245,7 @@ impl ModuleRegistry {
 
     /// The global slot layout of row `id`.
     pub(crate) fn globals_of(&self, id: u32) -> GlobalLayoutNames {
-        debug_assert!(id < self.count);
-        let row = self.row_base(id);
-        let off = Self::read_u32(unsafe { row.add(48) }) as usize;
-        let len = Self::read_u32(unsafe { row.add(52) }) as usize;
-        GlobalLayoutNames(unsafe {
-            std::slice::from_raw_parts(self.base.add(self.globals_off + off), len)
-        })
+        self.image.global_names(id).expect("validated registry row")
     }
 
     pub(crate) fn row(&self, id: u32) -> RegistryRow {
@@ -382,33 +315,13 @@ impl ModuleRegistry {
             return Err("module registry blob pointer is null".to_string());
         }
         let base = blob;
-        let magic = Self::read_u64(base);
-        if magic != MODULE_REGISTRY_MAGIC {
-            return Err(format!(
-                "module registry blob magic mismatch: 0x{magic:016x} (artifact mixing?)"
-            ));
-        }
-        let schema = Self::read_u32(unsafe { base.add(8) });
-        if schema != MODULE_REGISTRY_SCHEMA_VERSION {
-            return Err(format!(
-                "module registry schema {schema} does not match runtime schema \
-                 {MODULE_REGISTRY_SCHEMA_VERSION}; the binary and runtime come from \
-                 different molt builds"
-            ));
-        }
-        let count = Self::read_u32(unsafe { base.add(12) });
-        let mut digest = [0u8; 16];
-        digest.copy_from_slice(unsafe { std::slice::from_raw_parts(base.add(16), 16) });
-        let names_len = usize::try_from(Self::read_u64(unsafe { base.add(32) }))
-            .map_err(|_| "module registry name table exceeds the target address space")?;
-        let origins_len = usize::try_from(Self::read_u64(unsafe { base.add(40) }))
-            .map_err(|_| "module registry origin table exceeds the target address space")?;
-        let portions_len = usize::try_from(Self::read_u64(unsafe { base.add(48) }))
-            .map_err(|_| "module registry portions table exceeds the target address space")?;
-        let globals_len = usize::try_from(Self::read_u64(unsafe { base.add(56) }))
-            .map_err(|_| "module registry globals table exceeds the target address space")?;
-        let roots_fingerprint = Self::read_u64(unsafe { base.add(64) });
-        let manifest_fingerprint = Self::read_u64(unsafe { base.add(72) });
+        // The existing linker entry owns a complete immutable image. Only
+        // the fixed header is read before calculating the checked byte span.
+        let header = unsafe { std::slice::from_raw_parts(base, MODULE_REGISTRY_HEADER_BYTES) };
+        let layout = RegistryLayout::read(header).map_err(|error| error.to_string())?;
+        let count = layout.count;
+        let roots_fingerprint = layout.roots_fingerprint;
+        let manifest_fingerprint = layout.manifest_fingerprint;
         if roots_fingerprint != RUNTIME_ROOTS_FINGERPRINT
             || manifest_fingerprint != crate::intrinsics::INTRINSIC_MANIFEST_FINGERPRINT
         {
@@ -421,85 +334,41 @@ impl ModuleRegistry {
                 crate::intrinsics::INTRINSIC_MANIFEST_FINGERPRINT,
             ));
         }
-        let phf_seed = Self::read_u64(unsafe { base.add(80) });
-        let phf_buckets = Self::read_u32(unsafe { base.add(88) });
-        if phf_buckets == 0 {
-            return Err("module registry perfect hash has no buckets".to_string());
-        }
         if count != 0 && ready.is_null() {
             return Err("module registry ready block pointer is null".to_string());
         }
         if !ready.cast::<u8>().addr().is_multiple_of(8) {
             return Err("module registry ready block is not 8-aligned".to_string());
         }
-        let phf_disps_off = usize::try_from(count)
-            .ok()
-            .and_then(|count| count.checked_mul(MODULE_REGISTRY_ROW_BYTES))
-            .and_then(|rows_len| MODULE_REGISTRY_HEADER_BYTES.checked_add(rows_len))
-            .ok_or("module registry row table exceeds the target address space")?;
-        let phf_slots_off = (phf_buckets as usize)
-            .checked_mul(8)
-            .and_then(|len| phf_disps_off.checked_add(len))
-            .ok_or("module registry perfect hash table offset overflow")?;
-        let names_off = (count as usize)
-            .checked_mul(4)
-            .and_then(|len| phf_slots_off.checked_add(len))
-            .ok_or("module registry perfect hash table offset overflow")?;
-        let origins_off = names_off
-            .checked_add(names_len)
-            .ok_or("module registry name table offset overflow")?;
-        let portions_off = origins_off
-            .checked_add(origins_len)
-            .ok_or("module registry origin table offset overflow")?;
-        let globals_off = portions_off
-            .checked_add(portions_len)
-            .ok_or("module registry portions table offset overflow")?;
-        let total_len = globals_off
-            .checked_add(globals_len)
-            .ok_or("module registry globals table offset overflow")?;
-        base.addr()
-            .checked_add(total_len)
-            .ok_or("module registry address range overflow")?;
+        let total_len = layout.image_size();
+        if total_len > isize::MAX as usize || base.addr().checked_add(total_len).is_none() {
+            return Err("module registry address range overflow".to_string());
+        }
+        let image = RegistryImage::parse(unsafe { std::slice::from_raw_parts(base, total_len) })
+            .map_err(|error| error.to_string())?;
+        let phf_buckets = layout.phf_buckets;
+        let phf_disps_off = layout.phf_displacements.start;
+        let phf_slots_off = layout.phf_slots.start;
         let mut registry = Self {
             base,
             count,
-            names_off,
-            origins_off,
-            origins_len,
-            portions_off,
-            portions_len,
-            globals_off,
-            globals_len,
-            phf_seed,
+            image,
+            origins_off: layout.origins.start,
+            origins_len: layout.origins.len(),
+            portions_off: layout.portions.start,
+            portions_len: layout.portions.len(),
+            phf_seed: layout.phf_seed,
             phf_buckets,
             phf_disps_off,
             phf_slots_off,
-            digest,
+            digest: layout.digest,
             ready,
             root_rows: [NO_ROOT_ROW; RuntimeRoot::COUNT],
         };
         // Validate every row once so all later reads are infallible.
-        let mut previous_name: Option<&str> = None;
         for id in 0..count {
             let row_base = registry.row_base(id);
-            let name_off = Self::read_u32(row_base) as usize;
-            let name_len = Self::read_u32(unsafe { row_base.add(4) }) as usize;
-            if name_off
-                .checked_add(name_len)
-                .is_none_or(|end| end > names_len)
-            {
-                return Err(format!(
-                    "module registry row {id} name span exceeds the name table"
-                ));
-            }
-            let bytes = unsafe {
-                std::slice::from_raw_parts(
-                    registry.base.add(registry.names_off + name_off),
-                    name_len,
-                )
-            };
-            let name = std::str::from_utf8(bytes)
-                .map_err(|_| format!("module registry row {id} name is not UTF-8"))?;
+            let name = registry.name_of(id);
             let origin_off = Self::read_u32(unsafe { row_base.add(28) }) as usize;
             let origin_len = Self::read_u32(unsafe { row_base.add(32) }) as usize;
             if origin_off
@@ -518,14 +387,6 @@ impl ModuleRegistry {
             };
             std::str::from_utf8(origin_bytes)
                 .map_err(|_| format!("module registry row {id} origin is not UTF-8"))?;
-            if let Some(previous) = previous_name
-                && previous >= name
-            {
-                return Err(format!(
-                    "module registry rows are not in sorted-name order at row {id}"
-                ));
-            }
-            previous_name = Some(name);
             let row = registry.row(id);
             let portion_off = Self::read_u32(unsafe { row_base.add(36) }) as usize;
             let portion_len = Self::read_u32(unsafe { row_base.add(40) }) as usize;
@@ -553,40 +414,6 @@ impl ModuleRegistry {
                     ));
                 }
                 portions = &portions[length..];
-            }
-            let global_off = Self::read_u32(unsafe { row_base.add(48) }) as usize;
-            let global_len = Self::read_u32(unsafe { row_base.add(52) }) as usize;
-            if global_off
-                .checked_add(global_len)
-                .is_none_or(|end| end > registry.globals_len)
-            {
-                return Err(format!(
-                    "module registry row {id} globals span exceeds the globals table"
-                ));
-            }
-            let mut layout = registry.globals_of(id).0;
-            let mut previous_global: Option<&[u8]> = None;
-            while !layout.is_empty() {
-                let Some(length) = layout.get(..4) else {
-                    return Err(format!("module registry row {id} truncated global length"));
-                };
-                let length = u32::from_le_bytes(length.try_into().unwrap()) as usize;
-                layout = &layout[4..];
-                let Some(name) = layout.get(..length) else {
-                    return Err(format!("module registry row {id} truncated global name"));
-                };
-                let dunder = name.len() > 4 && name.starts_with(b"__") && name.ends_with(b"__");
-                if name.is_empty()
-                    || dunder
-                    || std::str::from_utf8(name).is_err()
-                    || previous_global.is_some_and(|previous| previous >= name)
-                {
-                    return Err(format!(
-                        "module registry row {id} globals must be strictly sorted non-dunder UTF-8 names"
-                    ));
-                }
-                previous_global = Some(name);
-                layout = &layout[length..];
             }
             if let Some(root) = registry.runtime_root_of(id) {
                 let Some(root) = RuntimeRoot::from_index(root).filter(|root| root.name() == name)

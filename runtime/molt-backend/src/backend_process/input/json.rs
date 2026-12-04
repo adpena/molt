@@ -1,10 +1,18 @@
+use molt_backend::module_registry::ApplicationRegistryPacker;
 use std::io;
 
 use super::source::{invalid_ir, open_ir_file};
 use crate::backend_process::io_limits::{read_bounded_request_bytes, stdin_request_limit_bytes};
 
 pub(crate) fn decode(reader: impl io::Read) -> io::Result<molt_backend::BackendIrDocument> {
-    serde_json::from_reader(reader).map_err(|err| invalid_ir("IR JSON", err))
+    let mut decoder = serde_json::Deserializer::from_reader(reader);
+    let document = molt_backend::BackendIrDocument::deserialize_with_registry::<
+        ApplicationRegistryPacker,
+        _,
+    >(&mut decoder)
+    .map_err(|err| invalid_ir("IR JSON", err))?;
+    decoder.end().map_err(|err| invalid_ir("IR JSON", err))?;
+    Ok(document)
 }
 
 pub(super) fn read_json_backend_ir_document(
@@ -27,7 +35,5 @@ pub(super) fn read_json_backend_ir_document(
             format!("backend stdin request is not UTF-8: {err}"),
         )
     })?;
-    let result = serde_json::from_str::<molt_backend::BackendIrDocument>(&buffer);
-    drop(buffer);
-    result.map_err(|err| invalid_ir("IR JSON", err))
+    decode(buffer.as_bytes())
 }

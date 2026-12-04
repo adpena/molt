@@ -4225,7 +4225,7 @@ def test_backend_ir_isolate_import_is_bounded_by_runtime_dispatch_roots(
     )
     assert (
         compiled_symbols.module_init_symbol("importlib.machinery")
-        not in prepared.ir["module_registry"]["init_symbols"]
+        not in registry.init_symbols()
     )
 
 
@@ -4299,7 +4299,7 @@ def test_backend_ir_isolate_import_roots_runtime_support_closure(
     )
     registry = prepared.module_registry
     assert registry is not None
-    init_symbols = set(prepared.ir["module_registry"]["init_symbols"])
+    init_symbols = set(registry.init_symbols())
     for module_name in (
         "gc",
         "importlib",
@@ -4432,7 +4432,7 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
 
     registry = prepared.module_registry
     assert registry is not None
-    rows = prepared.ir["module_registry"]["rows"]
+    rows = prepared.ir["module_catalog"]["catalog_rows"]
     for module_name, init_symbol in (
         ("nativepkg", root_init),
         ("nativepkg.ndimage", public_init),
@@ -4441,17 +4441,17 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
     ):
         row = registry.row_of(module_name)
         assert row is not None
-        assert rows[row.id] == {
-            "name": module_name,
-            "init_symbol": init_symbol,
-            **({"extension": True} if init_symbol == extension_init else {}),
-        }
+        assert rows[row.id].name == module_name
+        assert rows[row.id].init_symbol == init_symbol
+        assert rows[row.id].kind == row.kind_code
     alias_row = registry.row_of("nativepkg.legacy._nd_image")
     target_row = registry.row_of("nativepkg.ndimage._nd_image")
     assert alias_row is not None and target_row is not None
     assert alias_row.init_symbol == ""
     assert alias_row.alias_target == target_row.id
-    assert rows[alias_row.id] == {"name": alias_row.name, "init_symbol": None}
+    assert rows[alias_row.id].name == alias_row.name
+    assert rows[alias_row.id].init_symbol is None
+    assert rows[alias_row.id].alias_target == target_row.id
 
     extension_ops = functions[extension_init]
     invoke_ops = [op for op in extension_ops if op.get("kind") == "invoke_ffi"]

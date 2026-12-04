@@ -57,8 +57,8 @@ mod tests {
         let read_slot = json!({"module":"m", "index":0, "cell":true, "init_once":true});
         let write_slot = json!({"module":"m", "index":0, "cell":true});
         let registry = ModuleRegistryIR {
-            blob: vec![0],
-            init_symbols: vec!["initialize".into()],
+            blob: vec![0; 8],
+            relocs: vec![(0, "initialize".into())],
             rows: vec![molt_ir::ir::ModuleRegistryRowIR {
                 name: "m".into(),
                 extension: false,

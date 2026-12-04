@@ -162,8 +162,7 @@ impl NativeBatchObjectJob {
             names.extend(manifest.names().cloned());
         }
         if let Some(registry) = &self.module_registry {
-            names.extend(registry.init_symbols.iter().cloned());
-            names.extend(registry.relocs.iter().map(|(_, name)| name.clone()));
+            names.extend(registry.relocation_roots().map(str::to_owned));
         }
         self.module_context = context.project_object_dependencies(&names);
         self.external_function_names

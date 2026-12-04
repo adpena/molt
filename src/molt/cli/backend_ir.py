@@ -2588,27 +2588,14 @@ def _prepare_backend_ir(
     )
     ir["code_slots"] = dict(global_code_ids)
     if module_registry is not None:
-        registry_payload = module_registry.backend_ir_payload()
-        # The backend emits one cell block per eligible module, sized to its
-        # layout: every layout name owns a word, deleted-only names included.
-        registry_rows = registry_payload["rows"]
-        assert isinstance(registry_rows, list)
-        for row in registry_rows:
-            if row["name"] in static_cells.modules:
-                row["static_cells"] = len(
-                    integration_state.global_layouts[row["name"]]
-                ) + function_cells.counts().get(row["name"], 0)
-        ir["module_registry"] = registry_payload
-    # ModuleRegistry init bodies are reached through relocation slots in
-    # MODULE_INIT_TABLE, not through SimpleIR call edges.  They must therefore
-    # enter the same reachability authority as explicit roots before runtime
-    # feature selection.  Omitting them let the layout probe compile a narrow
-    # runtime, then backend emission exposed the table-reachable imports and
-    # forced a second Cargo compile with a larger feature plan.  The registry is the canonical relocation-root
-    # authority; do not revive module-presence or source-text feature scans.
-    runtime_feature_roots = (
-        module_registry.init_symbols() if module_registry is not None else ()
-    )
+        # Size each eligible block once, including slots for deleted names.
+        function_counts = function_cells.counts()
+        cell_words = {
+            name: len(integration_state.global_layouts[name])
+            + function_counts.get(name, 0)
+            for name in static_cells.modules
+        }
+        ir["module_catalog"] = module_registry.backend_ir_payload(cell_words)
     # Reachability-driven runtime-feature requirement / refusal (Option b,
     # docs/design/foundation/feature_reachability_tree_shaking.md). ``ir`` is the
     # finalized merged backend IR (exactly the function list the native/WASM
@@ -2621,6 +2608,16 @@ def _prepare_backend_ir(
     reference_index = None
     required_link_features = frozenset()
     if not defer_link_policy:
+        # ModuleRegistry init bodies are reached through relocation slots in
+        # MODULE_INIT_TABLE, not through SimpleIR call edges.  They must therefore
+        # enter the same reachability authority as explicit roots before runtime
+        # feature selection.  Omitting them let the layout probe compile a narrow
+        # runtime, then backend emission exposed the table-reachable imports and
+        # forced a second Cargo compile with a larger feature plan.  The registry is the canonical relocation-root
+        # authority; do not revive module-presence or source-text feature scans.
+        runtime_feature_roots = (
+            module_registry.init_symbols() if module_registry is not None else ()
+        )
         reference_index = FunctionReferenceIndex.from_ir(ir)
         reached_symbols = reference_index.closure(
             extra_roots=runtime_feature_roots

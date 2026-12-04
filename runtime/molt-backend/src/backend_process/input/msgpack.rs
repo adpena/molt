@@ -1,13 +1,14 @@
 use std::io;
 
-#[cfg(feature = "native-backend")]
+use molt_backend::module_registry::ApplicationRegistryPacker;
 use molt_ir::addressed_program::AddressedProgram;
 
 use super::source::{invalid_ir, open_ir_file};
 use crate::backend_process::io_limits::{RequestBoundedRead, stdin_request_limit_bytes};
 
 pub(super) fn decode(reader: &mut impl io::Read) -> io::Result<molt_backend::BackendIrDocument> {
-    molt_backend::BackendIrDocument::from_msgpack_reader(reader)
+    AddressedProgram::from_msgpack_reader_with_registry::<ApplicationRegistryPacker>(reader, false)
+        .and_then(AddressedProgram::into_complete_document)
         .map_err(|err| invalid_ir("msgpack IR", err))
 }
 
@@ -48,8 +49,10 @@ pub(crate) fn read_captured_mixed_msgpack(
         super::content::AddressedInputIdentity,
     )> {
         let mut reader = super::content::ContentReader::new(reader);
-        let mut program = AddressedProgram::from_msgpack_reader(&mut reader)
-            .map_err(|error| invalid_ir("msgpack IR", error))?;
+        let mut program = AddressedProgram::from_msgpack_reader_with_registry::<
+            ApplicationRegistryPacker,
+        >(&mut reader, false)
+        .map_err(|error| invalid_ir("msgpack IR", error))?;
         let fragments = fragments(&program).map_err(|error| invalid_ir("msgpack IR", error))?;
         program
             .supply_fragments(fragments)

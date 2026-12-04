@@ -37,7 +37,7 @@ pub(crate) fn prepare_native_application_artifact<'a>(
     let module_registry_roots: std::collections::BTreeSet<String> = request
         .module_registry
         .as_ref()
-        .map(|registry| registry.init_symbols.iter().cloned().collect())
+        .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
         .unwrap_or_default();
 
     if let Some(stdlib_path_str) = request.stdlib_archive_path {
