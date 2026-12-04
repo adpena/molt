@@ -1674,3 +1674,39 @@ model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
 checker = "formal/tests/check_python_import_registry_selection.py"
 reference_operation = "import.registry_selection"
 next = "Replay the exact supported fixture on native and Wasm; independently cover versioned custom mapping behavior rather than labeling the full fixture modeled."
+
+[[fixtures]]
+path = "tests/differential/basic/bytes_percent_format.py"
+sha256 = "621812b1d4a3e713a027da7ecd4942e3cf23974850554034b3afb003a69c584d"
+
+[[fixtures.observations]]
+id = "expression.bytes-percent-payload-buffer-custody"
+description = "A bytes subclass supplies physical storage without user bytes/buffer conversion, and a foreign buffer is acquired and released before the precision-limited result becomes observable. Excludes unrelated numeric or mapping cases."
+model = "formal/lean/MoltPython/Spec/BytesPercent.lean"
+checker = "formal/tests/check_python_bytes_percent.py"
+reference_operation = "expression.bytes_percent_payload"
+next = "Execute the pinned fixture on native and Wasm; compare only named conversion and buffer observations for this link."
+
+[[fixtures]]
+path = "tests/differential/basic/assignment_starred_error_order.py"
+sha256 = "48f2160b754c8f54cd8dcd058b7332e68921782b38f387666205e405235c0bd9"
+
+[[fixtures.observations]]
+id = "sequence.starred-assignment-short-iterator"
+description = "A short iterator underflows extended unpack with ValueError. The model's assignment-short case does not establish the fixture's attribute-store side effects."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_starred_unpack.py"
+reference_operation = "sequence.starred_unpack"
+next = "Qualify target stores and iterator errors separately on compiled backends."
+
+[[fixtures]]
+path = "tests/differential/basic/import_dunder_import_hook.py"
+sha256 = "8d8cdf1c2f2f7d097f176abbcccbc364e23e566363d468e1ab8bdda712c75004"
+
+[[fixtures.observations]]
+id = "import.statement-captured-builtins-call"
+description = "Function-frame import statements pass None for locals and distinct from-list forms, retain the builtins mapping captured at definition, and see hook updates in that mapping."
+model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
+checker = "formal/tests/check_python_import_statement_hook.py"
+reference_operation = "import.statement_hook"
+next = "Keep module-frame locals, other imported modules' calls and synthetic module publication separate from the matched observations."
