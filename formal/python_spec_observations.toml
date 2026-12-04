@@ -1746,3 +1746,15 @@ model = "formal/lean/MoltPython/Spec/ImportFromMetadata.lean"
 checker = "formal/tests/check_python_import_registry_get.py"
 reference_operation = "import.registry_get"
 next = "Run exact native and linked Wasm witnesses and check callback order and identity against each versioned CPython oracle."
+
+[[fixtures]]
+path = "tests/differential/basic/generator_handler_alias_suspension.py"
+sha256 = "c7227d4eb823201814c4e06582fc5762259c47fc72736ed7ea20396484ffc846"
+
+[[fixtures.observations]]
+id = "control.generator-handler-alias-across-suspension"
+description = "A closure reads the handler alias or its replacement while its generator is suspended. Resuming, closing or throwing clears the alias before finally; injected throw preserves exception identity and the handled error as context."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_handler_suspension.py"
+reference_operation = "control.handler_suspension"
+next = "Verify the same standalone live-generator witness on native and linked Wasm targets; dead generator reclamation remains separate."
