@@ -116,8 +116,8 @@ schema = "molt-perf-methodology-v1"
 # v190: Replay validated source revisions during discovery.
 # v191: Bind deferred-body and static import scans used to admit benchmark dependencies.
 # v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
-version = 201
-content_sha256 = "ed1d3fe58426286b16550b5aae6f6f74b5ddf9ee530b83b7c4eec638c1a12004"
+version = 202
+content_sha256 = "7137dd6d34450e40caad83edca5976013a57d9af279bb8dd9532d141acf471a7"
 
 [[methodology]]
 path = "tools/safe_run.py"
