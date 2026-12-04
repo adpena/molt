@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import FunctionKind
+
 from tests.source_declaration_support import module_function
 
 from collections.abc import Iterable
@@ -17586,7 +17588,10 @@ def test_module_lowering_context_payload_ignores_unrelated_declarations(
             "main": {"run": module_function("run", unambiguous_symbol=False)},
             "alpha": {
                 "helper": module_function(
-                    "helper", kind="gen", parameter_count=1, unambiguous_symbol=False
+                    "helper",
+                    kind=FunctionKind.GENERATOR,
+                    parameter_count=1,
+                    unambiguous_symbol=False,
                 )
             },
             "beta": {
@@ -17756,7 +17761,10 @@ def test_module_worker_payload_scopes_parallel_lowering_inputs() -> None:
             "main": {"run": module_function("run", unambiguous_symbol=False)},
             "alpha": {
                 "helper": module_function(
-                    "helper", kind="gen", parameter_count=1, unambiguous_symbol=False
+                    "helper",
+                    kind=FunctionKind.GENERATOR,
+                    parameter_count=1,
+                    unambiguous_symbol=False,
                 )
             },
             "unrelated": {
@@ -18194,7 +18202,10 @@ def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
             "main": {"run": module_function("run", unambiguous_symbol=False)},
             "alpha": {
                 "helper": module_function(
-                    "helper", kind="gen", parameter_count=1, unambiguous_symbol=False
+                    "helper",
+                    kind=FunctionKind.GENERATOR,
+                    parameter_count=1,
+                    unambiguous_symbol=False,
                 )
             },
         },
@@ -18763,7 +18774,7 @@ def test_module_lowering_context_digest_includes_scoped_execution_kind(
         module_functions={
             "helpers": {
                 "cpu_profile": module_function(
-                    "cpu_profile", kind="gen", unambiguous_symbol=False
+                    "cpu_profile", kind=FunctionKind.GENERATOR, unambiguous_symbol=False
                 )
             }
         },

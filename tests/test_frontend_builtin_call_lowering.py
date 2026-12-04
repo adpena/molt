@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import FunctionKind
+
 from tests.source_declaration_support import module_function
 
 
@@ -3729,7 +3731,7 @@ def test_imported_plain_generator_calls_actual_function() -> None:
             "tinygrad.engine.realize": {
                 "unwrap_multi": module_function(
                     "unwrap_multi",
-                    kind="gen",
+                    kind=FunctionKind.GENERATOR,
                     parameter_count=1,
                     unambiguous_symbol=True,
                 )
@@ -3766,7 +3768,7 @@ def test_imported_decorated_generator_uses_runtime_binding() -> None:
             "tinygrad.helpers": {
                 "cpu_profile": module_function(
                     "cpu_profile",
-                    kind="gen",
+                    kind=FunctionKind.GENERATOR,
                     parameter_count=1,
                     decorated=True,
                     unambiguous_symbol=True,
@@ -3817,7 +3819,7 @@ def test_from_import_generator_keeps_defaults_on_actual_callable() -> None:
             "helpers": {
                 "cpu_profile": module_function(
                     "cpu_profile",
-                    kind="gen",
+                    kind=FunctionKind.GENERATOR,
                     parameter_count=3,
                     unambiguous_symbol=True,
                 )
@@ -3861,7 +3863,7 @@ def test_aliased_import_generator_kind_without_defaults_never_direct_calls_base(
         module_functions={
             "helpers": {
                 "cpu_profile": module_function(
-                    "cpu_profile", kind="gen", unambiguous_symbol=False
+                    "cpu_profile", kind=FunctionKind.GENERATOR, unambiguous_symbol=False
                 )
             }
         },
@@ -3895,7 +3897,7 @@ def test_assigned_alias_of_imported_generator_owns_live_defaults() -> None:
             "helpers": {
                 "cpu_profile": module_function(
                     "cpu_profile",
-                    kind="gen",
+                    kind=FunctionKind.GENERATOR,
                     parameter_count=2,
                     unambiguous_symbol=True,
                 )
@@ -3933,7 +3935,7 @@ def test_aliased_import_async_generator_calls_actual_function() -> None:
             "helpers": {
                 "events": module_function(
                     "events",
-                    kind="asyncgen",
+                    kind=FunctionKind.ASYNC_GENERATOR,
                     parameter_count=2,
                     unambiguous_symbol=False,
                 )
@@ -3973,7 +3975,7 @@ def test_imported_module_attr_generator_uses_same_callable_path() -> None:
             "helpers": {
                 "cpu_profile": module_function(
                     "cpu_profile",
-                    kind="gen",
+                    kind=FunctionKind.GENERATOR,
                     parameter_count=2,
                     unambiguous_symbol=False,
                 )

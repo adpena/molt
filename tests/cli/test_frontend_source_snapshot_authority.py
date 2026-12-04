@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
@@ -1064,8 +1062,10 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
     )
     seen: list[PythonSourceSnapshot] = []
 
-    def inventory(path: Path, **kwargs: Any):
-        captured = kwargs["source_snapshot"]
+    def inventory(
+        path: Path, *, source_snapshot: PythonSourceSnapshot, **_kwargs: object
+    ) -> discovery._LoadedModuleImportScan:
+        captured = source_snapshot
         assert captured.content == content
         seen.append(captured)
         before = path.stat()
@@ -1073,7 +1073,14 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         if syntax_stub:
             raise SyntaxError("invalid captured source")
-        return SimpleNamespace(scan=SimpleNamespace(imports=()))
+        return discovery._LoadedModuleImportScan(
+            scan=_CompleteImportScan(_ImportScanRequests((), ()), (), ()),
+            cache_hit=False,
+            source_parsed=False,
+            source=None,
+            tree=None,
+            snapshot=captured,
+        )
 
     monkeypatch.setattr(frontend_pipeline, "_load_module_import_scan", inventory)
     resolver = module_resolution._ModuleResolutionCache()

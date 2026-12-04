@@ -11,6 +11,8 @@ the existing god-object dicts from SemaResult so the walk stays byte-identical.
 
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import FunctionKind
+
 import ast
 
 from molt.frontend.sema.funcmeta import local_function_declarations
@@ -262,17 +264,19 @@ def test_populate_sema_state_fills_god_object_dicts_from_result() -> None:
 
 
 def test_populate_sema_state_reads_the_issued_rows_without_an_ast_walk(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import molt.frontend.sema as sema
 
-    def forbidden(_node):
+    def forbidden(_node: ast.Module) -> None:
         raise AssertionError("admitted declarations must bypass the local AST fallback")
 
     monkeypatch.setattr(sema, "local_function_declarations", forbidden)
     rows = {
         "f": module_function("f", parameter_count=2, positional_only=1),
-        "stream": module_function("stream", kind="gen", decorated=True, keyword_only=1),
+        "stream": module_function(
+            "stream", kind=FunctionKind.GENERATOR, decorated=True, keyword_only=1
+        ),
     }
     gen = SimpleTIRGenerator(module_name="mymod", module_functions={"mymod": rows})
     gen._populate_sema_state(ast.parse("def f(a, /, b=1): return a\n"))

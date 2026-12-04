@@ -6,6 +6,7 @@ import ast
 
 import pytest
 
+from molt.compiled_symbols import module_function_symbol
 from molt.frontend import BuiltinClass, ClassId, SimpleTIRGenerator
 from molt.frontend._types import OBJECT_CLASS
 from molt.compiler_analysis.python_function_kind import FunctionKind
@@ -13,7 +14,7 @@ from tests.class_model_support import class_model
 from tests.source_declaration_support import module_function
 
 
-def _definer_facts(module: str, name: str, kind: str) -> dict[str, object]:
+def _definer_facts(module: str, name: str, kind: FunctionKind) -> dict[str, object]:
     return {
         "module_functions": {
             module: {name: module_function(name, kind=kind, parameter_count=1)}
@@ -265,7 +266,7 @@ def test_shared_native_dispatch_is_total_before_import_refusal(
     )
 
 
-@pytest.mark.parametrize("kind", [kind.value for kind in FunctionKind])
+@pytest.mark.parametrize("kind", list(FunctionKind))
 @pytest.mark.parametrize("native", ["visibility", "metadata", "unlinked_source"])
 @pytest.mark.parametrize("local", [False, True])
 @pytest.mark.parametrize(
@@ -278,7 +279,7 @@ def test_shared_native_dispatch_is_total_before_import_refusal(
     ],
 )
 def test_hybrid_or_unlinked_import_never_mints_native_function_hint(
-    kind: str, native: str, body: str, local: bool
+    kind: FunctionKind, native: str, body: str, local: bool
 ) -> None:
     exports = (
         {
@@ -323,8 +324,10 @@ def test_hybrid_or_unlinked_import_never_mints_native_function_hint(
     )
 
 
-@pytest.mark.parametrize("kind", [kind.value for kind in FunctionKind])
-def test_linked_python_source_retains_function_hint_authority(kind: str) -> None:
+@pytest.mark.parametrize("kind", list(FunctionKind))
+def test_linked_python_source_retains_function_hint_authority(
+    kind: FunctionKind,
+) -> None:
     generator = SimpleTIRGenerator(
         known_modules={"sourcepkg"},
         direct_call_modules={"sourcepkg"},
@@ -386,13 +389,18 @@ def test_published_native_class_collision_uses_object_before_argument_effects(
             "    " + line + "\n" for line in source.splitlines()
         )
     generator.visit(ast.parse(source))
-    operations = [
-        op for function in generator.to_json()["functions"] for op in function["ops"]
-    ]
+    functions = generator.to_json()["functions"]
     assert not any(
         op["kind"]
         in {"exception_new_from_class", "object_new", "object_new_bound", "invoke_ffi"}
-        for op in operations
+        for function in functions
+        for op in function["ops"]
+    )
+    # Temporary names are local to a function. Find the callee's producer in
+    # the activation containing the source call.
+    activation = module_function_symbol("__main__", "invoke") if local else "molt_main"
+    operations = next(
+        function["ops"] for function in functions if function["name"] == activation
     )
     calls = [
         op
@@ -439,7 +447,7 @@ def test_linked_asyncio_intrinsic_hint_preserves_source_authority(
     generator = SimpleTIRGenerator(
         known_modules={"asyncio"},
         direct_call_modules={"__main__", "asyncio"},
-        **_definer_facts("asyncio", name, kind.value),
+        **_definer_facts("asyncio", name, kind),
     )
     generator.visit(ast.parse(f"from asyncio import {name} as operation\n"))
     hint = generator._module_attr_type_hints["operation"]

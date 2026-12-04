@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from molt.compiler_analysis.python_function_kind import FunctionKind
+
 
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
@@ -38,23 +40,35 @@ def isolated_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _inventory(path: Path, **overrides: Any):
-    options: dict[str, Any] = {
-        "module_name": "app",
-        "is_package": False,
-        "import_scan_mode": "full",
-        "namespace_premise": None,
-        "source": None,
-        "source_filename": str(path),
-        "purpose": SourceImportPurpose.INVENTORY,
-        "resolution_cache": _ModuleResolutionCache(),
-        "project_root": path.parent,
-        "roots": (path.parent,),
-        "stdlib_root": path.parent / "stdlib",
-        "stdlib_allowlist": set(),
-    }
-    options.update(overrides)
-    return module_graph_discovery._load_module_import_scan(path, **options)
+def _inventory(
+    path: Path,
+    *,
+    module_name: str = "app",
+    resolution_cache: _ModuleResolutionCache | None = None,
+    source: str | None = None,
+    source_filename: str | None = None,
+    include_project_root: bool = True,
+    retain_source: bool = True,
+    retain_tree: bool = True,
+    native_support_function_roots: tuple[str, ...] = (),
+) -> module_graph_discovery._LoadedModuleImportScan:
+    return module_graph_discovery._load_module_import_scan(
+        path,
+        module_name=module_name,
+        is_package=False,
+        import_scan_mode="full",
+        source=source,
+        source_filename=str(path) if source_filename is None else source_filename,
+        purpose=SourceImportPurpose.INVENTORY,
+        resolution_cache=resolution_cache or _ModuleResolutionCache(),
+        project_root=path.parent if include_project_root else None,
+        roots=(path.parent,),
+        stdlib_root=path.parent / "stdlib",
+        stdlib_allowlist=set(),
+        retain_source=retain_source,
+        retain_tree=retain_tree,
+        native_support_function_roots=native_support_function_roots,
+    )
 
 
 @pytest.fixture
@@ -135,7 +149,7 @@ def test_native_selection_reuses_cached_scan_for_missing_syntax_facts(
         for key, record in cache.ast_cache.items()
     }
 
-    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+    def forbidden(*_args: object, **_kwargs: object) -> None:
         pytest.fail("a warm support inventory must not open its Python AST")
 
     monkeypatch.setattr(cache, "parse_module_ast", forbidden)
@@ -192,7 +206,11 @@ def test_frontend_analysis_uses_admitted_native_selection(
     from tests.source_declaration_support import module_function
 
     assert analysis.module_functions == {
-        "app": {"later": module_function("later", kind="async", parameter_count=1)}
+        "app": {
+            "later": module_function(
+                "later", kind=FunctionKind.ASYNC, parameter_count=1
+            )
+        }
     }
 
 
@@ -238,7 +256,7 @@ def test_discovery_tree_is_reused_readonly_by_unretained_analysis(
         helper,
         module_name="helper",
         source_filename="/__molt__/stdlib/helper.py",
-        project_root=None,
+        include_project_root=False,
         resolution_cache=cache,
         retain_source=False,
         retain_tree=False,
