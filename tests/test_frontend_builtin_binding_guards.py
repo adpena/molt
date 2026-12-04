@@ -480,7 +480,9 @@ def test_class_body_reads_are_proved_until_a_call() -> None:
     namespace; the later `type` read keeps the live lookup, as on main.
     """
     ops = _premise_ops(CLASS_BODY, "molt_main")
-    assert _global_reads(ops) == ["type"]
+    # The implicit __module__ assignment first resolves __name__ through the
+    # prepared class mapping, then the module namespace on a miss.
+    assert _global_reads(ops) == ["__name__", "type"]
     assert {"exception_class", "builtin_type", "const_not_implemented"} <= set(
         _kinds(ops)
     )
