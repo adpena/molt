@@ -32,7 +32,7 @@ use crate::ir::registry_catalog::{
 };
 use crate::ir::{
     BackendIrDocument, FunctionIR, ModuleRegistryIR, PgoProfileIR, SimpleIR,
-    validate_function_transport_execution, validate_module_slots,
+    symbolic_function_body, validate_function_transport_execution, validate_module_slots,
     validate_program_transport_contract,
 };
 
@@ -236,6 +236,16 @@ struct ShippedBody {
     origin: BodyOrigin,
 }
 
+fn require_symbolic_body(function: &FunctionIR) -> Result<(), String> {
+    if let Some(site) = function.ops.iter().position(|op| op.callee.is_some()) {
+        return Err(format!(
+            "addressed function `{}` op#{site} carries a document-local callee",
+            function.name
+        ));
+    }
+    Ok(())
+}
+
 /// Decode and admit one body while the lease is read. The decoder can reuse
 /// its wire buffer for the next body once the typed function owns its data.
 struct AdmittedBody<R>(FunctionDigest, ShippedBody, PhantomData<R>);
@@ -255,6 +265,7 @@ impl<'de, R: WireRetention> Deserialize<'de> for AdmittedBody<R> {
                 let digest = FunctionDigest::of_body(bytes);
                 let function = rmp_serde::from_slice(bytes)
                     .map_err(|error| E::custom(format!("function body {digest}: {error}")))?;
+                require_symbolic_body(&function).map_err(E::custom)?;
                 let execution = validate_function_transport_execution(&function)
                     .map_err(|error| E::custom(format!("invalid SimpleIR contract: {error}")))?;
                 let facts = R::KEEP
@@ -599,12 +610,7 @@ impl AddressedProgram {
         let mut shipped = HashMap::with_capacity_and_hasher(functions.len(), Default::default());
         let mut observations = Vec::with_capacity(functions.len());
         for function in functions {
-            if function.ops.iter().any(|op| op.callee.is_some()) {
-                return Err(format!(
-                    "compiler function `{}` already contains a document-local function id",
-                    function.name
-                ));
-            }
+            require_symbolic_body(&function)?;
             let execution = validate_function_transport_execution(&function)
                 .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
             let digest = FunctionDigest::of_function(&function)?;
@@ -990,24 +996,25 @@ pub fn encode_lease(
     document: &BackendIrDocument,
     ship: impl Fn(usize) -> bool,
 ) -> Result<Vec<u8>, String> {
-    let bodies: Vec<Vec<u8>> = document
-        .ir
-        .functions
-        .iter()
-        .map(|function| rmp_serde::to_vec_named(function).map_err(|error| error.to_string()))
-        .collect::<Result<_, _>>()?;
-    let digests: Vec<u8> = bodies
-        .iter()
-        .flat_map(|body| FunctionDigest::of_body(body).0)
-        .collect();
+    let functions = &document.ir.functions;
+    let mut digests = Vec::with_capacity(functions.len() * DIGEST_BYTES);
+    let mut bodies = Vec::new();
+    for (position, function) in functions.iter().enumerate() {
+        let symbolic = symbolic_lease_body(functions, function)?;
+        let digest = if ship(position) {
+            let bytes =
+                rmp_serde::to_vec_named(symbolic.as_ref()).map_err(|error| error.to_string())?;
+            let digest = FunctionDigest::of_body(&bytes);
+            bodies.push(bytes);
+            digest
+        } else {
+            FunctionDigest::of_function(symbolic.as_ref())?
+        };
+        digests.extend_from_slice(digest.as_bytes());
+    }
     rmp_serde::to_vec_named(&LeaseWireRef {
         code_slots: &document.code_slots,
-        function_bodies: bodies
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| ship(*position))
-            .map(|(_, body)| WireBytesRef(body))
-            .collect(),
+        function_bodies: bodies.iter().map(|body| WireBytesRef(body)).collect(),
         function_digests: WireBytesRef(&digests),
         module_registry: &document.module_registry,
         profile: &document.ir.profile,
@@ -1017,12 +1024,25 @@ pub fn encode_lease(
 
 /// The digest each body of `document` has in a lease from [`encode_lease`].
 pub fn lease_function_digests(document: &BackendIrDocument) -> Result<Vec<FunctionDigest>, String> {
-    document
-        .ir
-        .functions
+    let functions = &document.ir.functions;
+    functions
         .iter()
-        .map(FunctionDigest::of_function)
+        .map(|function| {
+            let symbolic = symbolic_lease_body(functions, function)?;
+            FunctionDigest::of_function(symbolic.as_ref())
+        })
         .collect()
+}
+
+fn symbolic_lease_body<'a>(
+    functions: &[FunctionIR],
+    function: &'a FunctionIR,
+) -> Result<std::borrow::Cow<'a, FunctionIR>, String> {
+    symbolic_function_body(
+        function,
+        |id| functions.get(id.index()).map(|row| row.name.as_str()),
+        |_| {},
+    )
 }
 
 #[cfg(test)]

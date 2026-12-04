@@ -406,6 +406,12 @@ program's digests and no `ir_path`, or `Lease` with a nonempty MessagePack
 path. A probe without digests, a null probe path or a retired inline `ir` is an
 error.
 
+A portable lease body names its callees by symbol. The Rust encoder projects
+document-local function IDs through the same symbolic representation used by
+the function contract hash. It streams digests for bodies the request omits.
+The receiver rejects a document-local ID at body admission. Retained bodies
+bind their symbols against the destination program's current function order.
+
 The daemon keeps each admitted body's exact MessagePack bytes and immutable
 function facts (`AdmittedWireBody`) in its resident cache alongside compiled
 artifacts and closed stdlib plans, under `MOLT_BACKEND_DAEMON_CACHE_MB`. Lease

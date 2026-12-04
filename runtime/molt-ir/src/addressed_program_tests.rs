@@ -178,6 +178,70 @@ fn a_complete_lease_reproduces_the_program_in_order() {
 }
 
 #[test]
+fn a_resolved_call_has_one_wire_identity_across_program_orders() {
+    let mut first = three_functions();
+    let mut call = op(crate::OpKind::Call);
+    call.callee = Some(crate::FunctionId(1));
+    first.ir.functions[0].ops.insert(0, call);
+    let mut reordered = first.clone();
+    reordered.ir.functions.swap(1, 2);
+    reordered.ir.functions[0].ops[0].callee = Some(crate::FunctionId(2));
+
+    let caller_digest = lease_function_digests(&first).unwrap()[0];
+    assert_eq!(
+        lease_function_digests(&reordered).unwrap()[0],
+        caller_digest
+    );
+    let initial_lease = encode_complete_lease(&first).unwrap();
+    let initial =
+        AddressedProgram::from_msgpack_reader_keeping_wire(&mut &initial_lease[..]).unwrap();
+    let (_, caller) = initial
+        .shipped_wire()
+        .find(|(digest, _)| *digest == caller_digest)
+        .unwrap();
+    let wire_body = caller.decode().unwrap();
+    assert_eq!(wire_body.ops[0].s_value.as_deref(), Some("helper_a"));
+    assert_eq!(wire_body.ops[0].callee, None);
+
+    let partial = encode_lease(&reordered, |position| position != 0).unwrap();
+    let program = decode(&partial).unwrap();
+    assert_eq!(program.digests()[0], caller_digest);
+    assert!(!program.ships(&caller_digest));
+    let resolved = program
+        .resolve(|_, digest| (*digest == caller_digest).then(|| caller.clone()))
+        .unwrap()
+        .into_document(|bodies| {
+            bodies
+                .into_iter()
+                .map(|body| body.materialize().map(|(function, _)| function))
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(
+        resolved.ir.functions[0].ops[0].callee,
+        Some(crate::FunctionId(2))
+    );
+
+    let nonportable = rmp_serde::to_vec_named(&first.ir.functions[0]).unwrap();
+    let invalid = rmp_serde::to_vec_named(&LeaseWireRef {
+        code_slots: &CodeSlotBindings::default(),
+        function_bodies: vec![WireBytesRef(&nonportable)],
+        function_digests: WireBytesRef(FunctionDigest::of_body(&nonportable).as_bytes()),
+        module_registry: &None,
+        profile: &None,
+    })
+    .unwrap();
+    for rejected in [
+        decode(&invalid),
+        AddressedProgram::from_msgpack_reader_keeping_wire(&mut &invalid[..]),
+    ] {
+        let message = rejected.err().unwrap();
+        assert!(message.contains("molt_main"), "{message}");
+        assert!(message.contains("a document-local callee"), "{message}");
+    }
+}
+
+#[test]
 fn compiler_bodies_keep_their_addresses_and_owned_operations() {
     let source = three_functions();
     let wire = decode(&encode_complete_lease(&source).unwrap()).unwrap();
@@ -228,7 +292,7 @@ fn compiler_fragments_are_symbolic_until_the_destination_chooses_order() {
     let error = AddressedProgram::from_compiler_document(resolved)
         .err()
         .unwrap();
-    assert!(error.contains("a document-local function id"), "{error}");
+    assert!(error.contains("a document-local callee"), "{error}");
 
     let source = three_functions();
     let encoded = encode_complete_lease(&source).unwrap();

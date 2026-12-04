@@ -816,23 +816,14 @@ fn write_function_ir_contract_with_sites(
     function: &FunctionIR,
     table: &crate::FunctionTable,
     writer: &mut dyn std::io::Write,
-    mut resolved_site: impl FnMut(usize),
+    resolved_site: impl FnMut(usize),
 ) -> Result<(), String> {
     const FUNCTION_IR_CONTRACT_VERSION: &[u8] = b"molt-function-ir-contract-v7\0";
-    let symbolized;
-    let function = if function.ops.iter().any(|op| op.callee.is_some()) {
-        let mut copy = function.clone();
-        for (site, op) in copy.ops.iter_mut().enumerate() {
-            if let Some(callee) = op.callee.take() {
-                resolved_site(site);
-                op.s_value = Some(table.symbol(callee).to_string());
-            }
-        }
-        symbolized = copy;
-        &symbolized
-    } else {
-        function
-    };
+    let function = symbolic_function_body(
+        function,
+        |id| (id.index() < table.len()).then(|| table.symbol(id)),
+        resolved_site,
+    )?;
     // MessagePack's f64 carrier is total and bit-preserving for every legal IR
     // value, including NaN payloads, infinities, and signed zero. JSON is not:
     // JSON cannot represent their complete bit patterns. Named struct
@@ -841,8 +832,35 @@ fn write_function_ir_contract_with_sites(
         .write_all(FUNCTION_IR_CONTRACT_VERSION)
         .map_err(|error| format!("FunctionIR contract prefix write failed: {error}"))?;
     let mut serializer = rmp_serde::Serializer::new(writer).with_struct_map();
-    serde::Serialize::serialize(function, &mut serializer)
+    serde::Serialize::serialize(function.as_ref(), &mut serializer)
         .map_err(|error| format!("FunctionIR contract serialization failed: {error}"))
+}
+
+/// Project document-local callees to the symbols carried by portable bodies.
+/// A body that already uses symbols can be serialized directly.
+pub(crate) fn symbolic_function_body<'body, 'symbols>(
+    function: &'body FunctionIR,
+    symbol_of: impl Fn(crate::FunctionId) -> Option<&'symbols str>,
+    mut resolved_site: impl FnMut(usize),
+) -> Result<std::borrow::Cow<'body, FunctionIR>, String> {
+    use std::borrow::Cow;
+    let Some(first) = function.ops.iter().position(|op| op.callee.is_some()) else {
+        return Ok(Cow::Borrowed(function));
+    };
+    let mut symbolic = function.clone();
+    for (site, op) in symbolic.ops.iter_mut().enumerate().skip(first) {
+        if let Some(callee) = op.callee.take() {
+            let symbol = symbol_of(callee).ok_or_else(|| {
+                format!(
+                    "function `{}` op#{site} has callee {} outside its document",
+                    function.name, callee.0
+                )
+            })?;
+            op.s_value = Some(symbol.to_owned());
+            resolved_site(site);
+        }
+    }
+    Ok(Cow::Owned(symbolic))
 }
 
 // `OpIR` and `OpCold` are generated from `runtime/molt-ir/op_fields.toml`
