@@ -30,6 +30,12 @@ def main():
             invalid = dict(rows[0], **{key: value})
             require_equal(checker, op, invalid, 2, run([invalid]).returncode,
                           kind="protocol_error")
+        invalid_compare = dict(next(r for r in rows if r["route"] == "compare-all"), literal=False)
+        require_equal(checker, op, invalid_compare, 2, run([invalid_compare]).returncode,
+                      kind="protocol_error")
+        invalid_owned = dict(rows[-1], positional=1)
+        require_equal(checker, op, invalid_owned, 2, run([invalid_owned]).returncode,
+                      kind="protocol_error")
     script = Path(__file__).resolve()
     spec_sources = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, op, rows, expected, reply, [
@@ -38,7 +44,7 @@ def main():
         spec_sources / "DescriptorRead.lean",
     ])
     print(f"{len(rows)} class pattern traces matched CPython {sys.version.split()[0]}; "
-          "3 invalid requests rejected")
+          "5 invalid requests rejected")
 
 
 if __name__ == "__main__":

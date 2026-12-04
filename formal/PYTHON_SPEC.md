@@ -1434,11 +1434,18 @@ retains one exact tuple even when an attribute callback replaces it on
 the class, and consumed names must be exact strings. A duplicate is
 rejected when reached, before reading that attribute again. A missing
 attribute makes the pattern miss; other lookup errors keep their identity.
-Attributes are collected before checking the literal subpattern. The
+Attributes are collected before checking the literal subpattern: a later
+missing attribute or lookup failure suppresses the earlier comparison,
+including an overloaded equality callback. The mixed and positional
+oracles observe the lookup and comparison events separately. The
 inherited built-in match-self rule applies only when `__match_args__`
-is absent. The bounded oracle covers ordinary classes and an int subtype;
-it does not model arbitrary instance checks, metaclass lookup, or
-recursive class patterns. See [CPython's class-match helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L562-L663).
+is absent. A class takes that trait from its selected physical base even
+when a custom MRO hides the base. An ephemeral positional tuple is released
+after positional extraction and before keyword extraction or comparison;
+a positional miss or exception releases it without running a keyword getter.
+The oracle observes release through an otherwise unused tuple element. These
+bounded cases do not model arbitrary metaclass lookup or recursive class
+patterns. See [CPython's class-match helper](https://github.com/python/cpython/blob/v3.15.2/Python/ceval.c#L562-L663).
 Molt's frontend currently tests tuple/string membership rather than exact
 types at this boundary; that is a source/IR finding, not a guest result.
 

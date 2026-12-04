@@ -25,6 +25,24 @@ def cases():
     yield dict(shape="absent", route="normal", positional=1, keyword="z",
                mode="int-child", admitted=True, literal=True)
 
+    for route, (n, kw) in product(
+        ("compare-all", "compare-later-missing", "compare-later-error"),
+        ((2, "none"), (1, "z")),
+    ):
+        yield dict(shape="exact", route=route, positional=n, keyword=kw,
+                   mode="ordinary", admitted=True, literal=True)
+
+    for mode, shape, n, kw in product(
+        ("hidden-int", "hidden-object"), ("absent", "empty"),
+        (0, 1, 2), ("none", "z"),
+    ):
+        yield dict(shape=shape, route="normal", positional=n, keyword=kw,
+                   mode=mode, admitted=True, literal=False)
+    for route in ("owned-accept", "owned-reject", "owned-missing", "owned-error", "owned-keyword"):
+        literal = route != "owned-keyword"
+        yield dict(shape="exact", route=route, positional=int(literal), keyword="z",
+                   mode="ordinary", admitted=True, literal=literal)
+
 
 @lru_cache
 def invoke(n, kw, literal):
@@ -48,32 +66,65 @@ def observe(row):
             events.append("tuple-subclass len")
             return super().__len__()
 
+    class Comparison:
+        def __eq__(self, other):
+            assert other == 999
+            events.append("compare")
+            return route == "owned-accept"
+
+    class TupleTail:
+        def __del__(self):
+            events.append("release-args")
+
+    class EphemeralArgs(type):
+        def __getattribute__(cls, name):
+            if name == "__match_args__":
+                events.append("args")
+                return ("x", TupleTail())
+            return type.__getattribute__(cls, name)
+
+    class HidePhysicalBase(type):
+        def mro(cls):
+            return [cls, object]
+
+    def later(name):
+        events.append(name)
+        if route == "compare-later-missing":
+            raise AttributeError(name)
+        if route == "compare-later-error":
+            raise error
+
     def attr_x(self):
         events.append("x")
-        if route == "missing":
+        if route in ("missing", "owned-missing"):
             raise AttributeError("x")
-        if route == "failure":
+        if route in ("failure", "owned-error"):
             raise error
         if route == "edit":
             cls.__match_args__ = ("z", "z")
-        return 1
+        return Comparison() if route.startswith(("compare-", "owned-")) else 1
 
     def attr_y(self):
-        events.append("y")
+        later("y")
         return 2
 
     def attr_z(self):
-        events.append("z")
+        later("z")
         return 3
 
-    cls = type("Subject", (int if row["mode"] == "int-child" else object,),
+    mode = row["mode"]
+    base = int if mode in ("int-child", "hidden-int") else object
+    make = EphemeralArgs if route.startswith("owned-") else HidePhysicalBase if mode.startswith("hidden-") else type
+    cls = make("Subject", (base,),
                {key: property(value) for key, value in
                 (("x", attr_x), ("y", attr_y), ("z", attr_z))})
+    if mode == "hidden-int":
+        assert cls.__base__ is int and not issubclass(cls, int)
     shape = row["shape"]
     shapes = {"exact": ("x", "y"), "name-subclass": ("x", Name("y")),
               "duplicate": ("x", "x"), "empty": (),
               "tuple-subclass": TupleFamily(("x", "y"))}
-    if shape != "absent":
+    if shape != "absent" and not route.startswith("owned-"):
         cls.__match_args__ = shapes[shape]
     subject = cls() if row["admitted"] else object()
     try:

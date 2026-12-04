@@ -321,12 +321,67 @@ private def stagePatternAttrs (names seen events : List String) (route : String)
       let next := events ++ [name]
       if name == "x" && route == "missing" then (next, ["miss"])
       else if name == "x" && route == "failure" then (next, ["error", "same"])
+      else if name != "x" && route == "compare-later-missing" then (next, ["miss"])
+      else if name != "x" && route == "compare-later-error" then (next, ["error", "same"])
       else stagePatternAttrs later (name :: seen) next route
 
 private theorem duplicate_pattern_name_does_not_read (name : String) (later seen trace : List String)
     (route : String) (nonempty : name ≠ "") (seenName : name ∈ seen) :
     stagePatternAttrs (name :: later) seen trace route = (trace, ["type", "duplicate"]) := by
   simp [stagePatternAttrs, nonempty, seenName]
+
+private def finishPatternAttrs (events status : List String) (literal : Bool) (route : String) :
+    List String × List String :=
+  if literal && (status == ["match"] || status == ["self"]) then
+    (if route == "compare-all" then events ++ ["compare"] else events, ["miss"])
+  else (events, status)
+
+private theorem successful_batch_runs_literal_after_all_events (events : List String) :
+    finishPatternAttrs events ["match"] true "compare-all" =
+      (events ++ ["compare"], ["miss"]) := by simp [finishPatternAttrs]
+
+private theorem missing_attribute_prevents_literal_comparison (events : List String)
+    (route : String) : finishPatternAttrs events ["miss"] true route = (events, ["miss"]) := rfl
+
+private theorem attribute_error_prevents_literal_comparison (events : List String)
+    (route : String) : finishPatternAttrs events ["error", "same"] true route =
+      (events, ["error", "same"]) := rfl
+
+/-- The inherited flag comes from the selected physical base at readiness.
+    Linearization evidence may disagree and must not rescue or suppress it. -/
+private def matchSelfWhenMissing (physicalBase : Bool) (_visibleMro : Bool) (shape : String) : Bool :=
+  physicalBase && shape == "absent"
+
+private theorem hidden_physical_base_retains_match_self :
+    matchSelfWhenMissing true false "absent" = true := rfl
+
+private theorem absent_trait_is_not_created_by_visible_mro :
+    matchSelfWhenMissing false true "absent" = false := rfl
+
+private theorem explicit_empty_args_disables_inherited_match_self
+    (visibleMro : Bool) : matchSelfWhenMissing true visibleMro "empty" = false := rfl
+
+
+private def stageOwnedMatchArgs (route : String) (keywords : List String) :
+    List String × List String :=
+  let posRoute := if route == "owned-missing" then "missing"
+    else if route == "owned-error" then "failure" else "normal"
+  let (pos, status) := stagePatternAttrs ["x"] [] ["args"] posRoute
+  let released := pos ++ ["release-args"]
+  if status == ["match"] then stagePatternAttrs keywords ["x"] released "normal"
+  else (released, status)
+
+private theorem retained_tuple_disposed_before_keyword :
+    stageOwnedMatchArgs "owned-accept" ["z"] =
+      (["args", "x", "release-args", "z"], ["match"]) := rfl
+
+private theorem miss_disposes_without_keyword :
+    stageOwnedMatchArgs "owned-missing" ["z"] =
+      (["args", "x", "release-args"], ["miss"]) := rfl
+
+private theorem exception_disposes_without_replacement :
+    stageOwnedMatchArgs "owned-error" ["z"] =
+      (["args", "x", "release-args"], ["error", "same"]) := rfl
 
 private def classPatternProbe (row : Lean.Json) : Except String Lean.Json := do
   let shape ← row.getObjValAs? String "shape"
@@ -337,26 +392,41 @@ private def classPatternProbe (row : Lean.Json) : Except String Lean.Json := do
   let literal ← row.getObjValAs? Bool "literal"
   let admitted ← row.getObjValAs? Bool "admitted"
   if !["exact", "name-subclass", "duplicate", "empty", "absent", "tuple-subclass"].contains shape ||
-    !["normal", "missing", "failure", "edit"].contains route || count > 3 ||
-    !["none", "x", "z"].contains kw || !["ordinary", "int-child"].contains mode ||
-    (literal && count == 0) then throw "unsupported class pattern scenario"
+    !["normal", "missing", "failure", "edit", "compare-all",
+      "compare-later-missing", "compare-later-error", "owned-accept", "owned-reject",
+      "owned-missing", "owned-error", "owned-keyword"].contains route || count > 3 ||
+    !["none", "x", "z"].contains kw || !["ordinary", "int-child", "hidden-int", "hidden-object"].contains mode ||
+    (literal && count == 0) || (route.startsWith "compare-" &&
+      !(shape == "exact" && mode == "ordinary" && literal && admitted &&
+        ((count == 2 && kw == "none") || (count == 1 && kw == "z")))) ||
+    (route.startsWith "owned-" &&
+      !(shape == "exact" && mode == "ordinary" && admitted && kw == "z" &&
+        ((route == "owned-keyword" && count == 0 && !literal) ||
+         (route != "owned-keyword" && count == 1 && literal)))) then
+    throw "unsupported class pattern scenario"
   let keywords := if kw == "none" then [] else [kw]
+  let physical := mode == "int-child" || mode == "hidden-int"
+  let visible := mode == "int-child"
   let (events, status) :=
     if !admitted then ([], ["miss"])
     else if count == 0 then stagePatternAttrs keywords [] [] route
+    else if route.startsWith "owned-" then stageOwnedMatchArgs route keywords
     else
       match patternNames shape with
       | none => ([], ["type", "tuple"])
       | some names =>
-        if shape == "absent" && mode == "int-child" then
+        if matchSelfWhenMissing physical visible shape then
           if count == 1 then
             let (trace, action) := stagePatternAttrs keywords [] [] route
             (trace, if action == ["match"] then ["self"] else action)
           else ([], ["type", "arity"])
         else if count > names.length then ([], ["type", "arity"])
         else stagePatternAttrs (names.take count ++ keywords) [] [] route
-  let result := if literal && (status == ["match"] || status == ["self"]) then ["miss"] else status
-  return Lean.toJson [events, result]
+  let (trace, result) :=
+    if route.startsWith "owned-" && literal && status == ["match"] then
+      (events ++ ["compare"], if route == "owned-accept" then ["match"] else ["miss"])
+    else finishPatternAttrs events status literal route
+  return Lean.toJson [trace, result]
 
 def classPatternOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM classPatternProbe
