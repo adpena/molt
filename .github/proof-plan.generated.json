@@ -7836,6 +7836,8 @@
         "-p",
         "molt-codegen-abi",
         "-p",
+        "molt-build-record",
+        "-p",
         "molt-lang-obj-model",
         "-p",
         "molt-lang-cpython-abi",
@@ -9694,6 +9696,7 @@
       "local.browser-simd.pytest": "shared",
       "local.build-early-cutoff.pytest-select-0": "shared",
       "local.build-output-identity.pytest": "shared",
+      "local.build-record-reader.0": "shared",
       "local.builtin-binding-guard-authority.0": "shared",
       "local.builtin-binding-guard-authority.pytest": "shared",
       "local.cargo-source-closure.pytest": "none",
@@ -9856,6 +9859,7 @@
       "local.browser-simd.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/tools/test_build_browser_simd.py tests/e2e/test_simd_differential.py tests/test_browser_compute_backend_semantics.py",
       "local.build-early-cutoff.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=6.25 tests/test_build_record.py tests/cli/test_build_early_cutoff.py tests/cli/test_compiler_source_root.py tests/test_tool_releases.py tests/cli/test_cli_import_collection.py::test_source_content_sha256_reuses_persistent_hash_after_process_cache_clear tests/cli/test_cli_import_collection.py::test_source_content_sha256_rehashes_preserved_mtime_content_change tests/cli/test_cli_import_collection.py::test_source_hash_cache_ignores_device_renumbering tests/cli/test_cli_import_collection.py::test_source_hash_cache_rehashes_suspicious_or_changed_metadata tests/cli/test_cli_import_collection.py::test_new_source_hash_namespace_starts_cold",
       "local.build-output-identity.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_cli_build_identity.py tests/cli/test_cli_build_output_layout_authority.py tests/cli/test_cli_frontend_pipeline_authority.py",
+      "local.build-record-reader.0": "cargo test --locked --profile dev-fast -p molt-build-record -p molt-launcher --lib --bins --test entrypoint --no-fail-fast",
       "local.builtin-binding-guard-authority.0": "cargo test --locked --profile dev-fast -p molt-runtime --lib binding_guards",
       "local.builtin-binding-guard-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/test_gen_builtin_binding_guards.py tests/test_frontend_builtin_binding_guards.py",
       "local.cargo-source-closure.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_runtime_source_closure.py tests/cli/test_cli_cache_fingerprint.py::test_backend_source_fingerprint_tracks_selected_leaf_sources tests/cli/test_cli_cache_fingerprint.py::test_jit_runner_fingerprint_tracks_the_runner_crate_and_its_codegen tests/cli/test_cli_cache_fingerprint.py::test_compiler_fingerprints_track_the_build_inputs_their_crates_declare tests/cli/test_cli_cache_fingerprint.py::test_a_cached_launch_misses_when_an_input_of_its_tier_changes tests/cli/test_cli_cache_fingerprint.py::test_the_real_closures_key_what_their_crates_read_outside_themselves tests/cli/test_cli_cache_fingerprint.py::test_source_graphs_follow_preserved_stat_transitive_manifest_replacements tests/cli/test_cli_cache_fingerprint.py::test_backend_lock_identity_tracks_only_reachable_dependency_content tests/cli/test_cli_cache_fingerprint.py::test_compiler_lock_dependency_identity_fails_closed tests/cli/test_cli_cache_fingerprint.py::test_compiler_lock_dependency_identity_resolves_same_name_version_by_source tests/cli/test_cli_cache_fingerprint.py::test_cargo_document_capture_bounds_actual_growth_before_parse tests/cli/test_compiler_identity.py::test_lock_projection_is_mandatory_without_raw_lock_in_source_paths tests/cli/test_compiler_identity.py::test_unreachable_bad_rows_do_not_become_a_second_lock_validator tests/cli/test_compiler_identity.py::test_cargo_git_reference_and_path_precedence",
@@ -12391,6 +12395,23 @@
       },
       {
         "command_ids": [
+          "local.build-record-reader.0"
+        ],
+        "description": "Build-record admission and its native launcher consumer without codegen dependencies.",
+        "gates": [
+          "cargo test --locked --profile dev-fast -p molt-build-record -p molt-launcher --lib --bins --test entrypoint --no-fail-fast"
+        ],
+        "globs": [
+          "runtime/molt-build-record/**"
+        ],
+        "name": "build-record-reader",
+        "toolchains": [
+          "rustc",
+          "cargo"
+        ]
+      },
+      {
+        "command_ids": [
           "local.backend-native.0"
         ],
         "description": "Host backend driver and native generation: owning release-fast library and binary tests.",
@@ -13409,6 +13430,12 @@
         "kache",
         "ld.lld",
         "llvm-strip"
+      ],
+      "local.build-record-reader.0": [
+        "rustc",
+        "cargo",
+        "git",
+        "kache"
       ],
       "local.builtin-binding-guard-authority.0": [
         "python",

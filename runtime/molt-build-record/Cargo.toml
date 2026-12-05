@@ -1,0 +1,21 @@
+[package]
+name = "molt-build-record"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Molt's build-record schema and host input admission"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_bytes = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rmp-serde = "1"
+serde_json = { workspace = true }
+sha2 = "0.11"
+
+[lints]
+workspace = true

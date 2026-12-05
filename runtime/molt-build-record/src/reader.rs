@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::realpath::{LstatMemo, ProbeOutcome, resolved_probe};
-use crate::schema_generated::{
+use super::realpath::{LstatMemo, ProbeOutcome, resolved_probe};
+use super::schema_generated::{
     BuildRecord, EntryKind, FileValidation, ListingEntry, MAINTENANCE_INTERVAL_NS,
     MAX_BUILD_RECORD_BYTES, MissKind, NO_PATH, ProbeKind, ProbeRow, RECORD_REFRESH_INTERVAL_NS,
     SCHEMA_DIGEST, StatToken,
@@ -162,7 +162,7 @@ fn publication_residue(directory: &Path) -> io::Result<Option<PathBuf>> {
     let mut first = None;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
-        if crate::publication::is_residue_name(entry.file_name().as_bytes()) {
+        if super::publication::is_residue_name(entry.file_name().as_bytes()) {
             let path = entry.path();
             if first.as_ref().is_none_or(|previous| &path < previous) {
                 first = Some(path);
@@ -219,10 +219,10 @@ fn probe_outcome(row: &ProbeRow, paths: &[PathBuf]) -> Option<ProbeOutcome> {
 
 /// One row of the record, in row-index order.
 enum Row<'a> {
-    File(&'a crate::schema_generated::FileRow),
-    Directory(&'a crate::schema_generated::DirectoryRow),
+    File(&'a super::schema_generated::FileRow),
+    Directory(&'a super::schema_generated::DirectoryRow),
     Probe(&'a ProbeRow),
-    Listing(&'a crate::schema_generated::ListingRow),
+    Listing(&'a super::schema_generated::ListingRow),
 }
 
 impl Row<'_> {
@@ -655,15 +655,15 @@ fn render_build_result(
 
 #[cfg(test)]
 mod tests {
+    use super::super::schema_generated::{DirectoryRow, FileRow, PathNode, ProductRow};
     use super::*;
-    use crate::schema_generated::{DirectoryRow, FileRow, PathNode, ProductRow};
     use serde_bytes::{ByteArray, ByteBuf};
 
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let artifacts = crate::cargo_test_artifacts::CargoTestArtifacts::new(&format!(
+            let artifacts = super::super::cargo_test_artifacts::CargoTestArtifacts::new(&format!(
                 "molt-launcher-record-{name}"
             ))
             .expect("Cargo-owned scratch");

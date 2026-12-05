@@ -1,6 +1,6 @@
 //! Publication custody names (`molt.artifact_publication`), from the schema.
 
-use crate::schema_generated::{
+use super::schema_generated::{
     PUBLICATION_JOURNAL_PREFIX, PUBLICATION_JOURNAL_STAGE, PUBLICATION_JOURNAL_SUFFIX,
     PUBLICATION_JOURNAL_VERSION, PUBLICATION_STAGE_SUFFIX,
 };

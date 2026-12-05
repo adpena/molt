@@ -21,6 +21,7 @@ path = "src/lib.rs"
 
 [dependencies]
 dunce = "=1.0.5"
+molt-build-record = { path = "../molt-build-record" }
 rmp-serde = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_bytes = "0.11"

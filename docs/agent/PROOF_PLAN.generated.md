@@ -17,8 +17,8 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 454 |
-| Local path rules | 35 | 85 |
-| Unique local commands | 73 | 83 |
+| Local path rules | 35 | 86 |
+| Unique local commands | 73 | 84 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -421,6 +421,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `browser-simd` | 14 | 0 |
 | `rust-clippy-changed` | 8 | 1 |
 | `rust-test-changed` | 6 | 1 |
+| `build-record-reader` | 1 | 1 |
 | `backend-native` | 10 | 1 |
 | `wasm-facts-host-tool` | 7 | 2 |
 | `backend-daemon-cache` | 12 | 2 |

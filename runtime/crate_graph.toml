@@ -82,10 +82,10 @@ layer = 0
 role = "maintained upstream compression primitive; workspace membership supplies upstream counter-wrap tests"
 
 [[crate]]
-name = "molt-launcher"
+name = "molt-build-record"
 runtime_layer = "outside"
 layer = 0
-role = "native molt launcher and build-record reader over the embedded Python bootstrap; no workspace dependencies"
+role = "build-record schema and host input admission; no workspace dependencies"
 
 [[crate]]
 name = "molt-ir"
@@ -157,6 +157,12 @@ role = "platform and OS ABI primitive shared by CPython ABI and the runtime fan-
 # ---------------------------------------------------------------------------
 # Layer 1 -- direct consumers of the layer-0 fixpoints.
 # ---------------------------------------------------------------------------
+
+[[crate]]
+name = "molt-launcher"
+runtime_layer = "outside"
+layer = 1
+role = "native molt launcher over the embedded Python bootstrap and build-record admission"
 
 [[crate]]
 name = "molt-wasm-facts"

@@ -9,14 +9,10 @@
 mod key;
 pub mod launch;
 #[cfg(unix)]
-mod publication;
-#[cfg(unix)]
-mod realpath;
-#[cfg(unix)]
-pub mod record;
+pub use molt_build_record::reader as record;
 #[cfg(unix)]
 pub mod root;
-pub mod schema_generated;
+pub use molt_build_record::schema_generated;
 #[cfg(unix)]
 mod selection_generated;
 

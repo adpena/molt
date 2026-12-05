@@ -55,7 +55,7 @@ OUT_RECORD_PYTHON = ROOT / "src" / "molt" / "build_record_schema_generated.py"
 OUT_PUBLICATION_NAMES = (
     ROOT / "src" / "molt" / "artifact_publication_names_generated.py"
 )
-OUT_RECORD_RUST = ROOT / "runtime" / "molt-launcher" / "src" / "schema_generated.rs"
+OUT_RECORD_RUST = ROOT / "runtime" / "molt-build-record" / "src" / "schema_generated.rs"
 
 type Encoding = Literal["json", "msgpack-array"]
 

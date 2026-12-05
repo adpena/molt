@@ -30,6 +30,7 @@ members = [
     "runtime/molt-obj-model",
     "runtime/molt-backend",
     "runtime/molt-artifact-publish",
+    "runtime/molt-build-record",
     "runtime/molt-host-process",
     "runtime/molt-backend-native",
     "runtime/molt-llvm-link",

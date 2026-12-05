@@ -4,6 +4,7 @@
     "molt-artifact-publish": 6,
     "molt-backend": 0,
     "molt-backend-native": 2,
+    "molt-build-record": 1,
     "molt-cext-discovery": 0,
     "molt-codegen-abi": 30,
     "molt-db": 3,

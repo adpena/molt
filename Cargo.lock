@@ -2630,6 +2630,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "molt-build-record"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rmp-serde",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "molt-codegen-abi"
 version = "0.1.0"
 
@@ -2776,6 +2788,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "libc",
+ "molt-build-record",
  "rmp-serde",
  "serde",
  "serde_bytes",
