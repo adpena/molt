@@ -19952,32 +19952,6 @@ def test_spawn_entry_override_not_required_for_plain_script(tmp_path: Path) -> N
     )
 
 
-# 346 s on macOS arm64 at -n 8 (2026-11-20; 325 s before HF-926 step 3, so its cost is not discovery; unattributed).
-@pytest.mark.slow
-def test_spawn_entry_override_required_for_multiprocessing(tmp_path: Path) -> None:
-    entry = tmp_path / "main.py"
-    entry.write_text("import multiprocessing\nprint('ok')\n", encoding="utf-8")
-    stdlib_root = cli_module_resolution._stdlib_root_path()
-    module_roots = [ROOT.resolve(), (ROOT / "src").resolve(), entry.parent.resolve()]
-    roots = module_roots + [stdlib_root]
-    stdlib_allowlist = cli_module_stdlib_policy._stdlib_allowlist()
-    discovery_result = cli_module_graph_discovery._discover_module_graph(
-        entry,
-        roots,
-        module_roots,
-        stdlib_root,
-        ROOT,
-        stdlib_allowlist,
-        stub_parents=cli_module_graph.STUB_PARENT_MODULES,
-    )
-    module_graph = discovery_result.graph
-    explicit_imports = discovery_result.explicit_imports
-    assert "multiprocessing" in module_graph
-    assert cli_module_graph._requires_spawn_entry_override(
-        module_graph, explicit_imports
-    )
-
-
 def test_spawn_entry_override_required_for_spawn_import() -> None:
     graph = {"__main__": ROOT / "script.py"}
     explicit_imports = {"multiprocessing.spawn"}
@@ -20239,7 +20213,7 @@ def test_augmentation_preserves_initializer_closure_without_eager_import_seeds(
 ) -> None:
     monkeypatch.setenv("MOLT_STDLIB_PROFILE", "edge")
     sources = {
-        "demo": "print(1)\n",
+        "demo": "import multiprocessing\nprint(1)\n" if with_spawn else "print(1)\n",
         "builtins": "import bootstrap_dep\n",
         "sys": "",
         "_io": "import provider_dep\n",
@@ -20265,8 +20239,6 @@ def test_augmentation_preserves_initializer_closure_without_eager_import_seeds(
         path.write_text(text, encoding="utf-8")
         paths[name] = path
     seeds = {"demo", "builtins", "sys", "_io", "unrelated"}
-    if with_spawn:
-        seeds.add("multiprocessing")
     resolution_cache = cli_module_resolution._ModuleResolutionCache()
     discovery = cli_module_graph_discovery._ModuleGraphDiscovery(
         resolution_cache, TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION
@@ -20283,6 +20255,12 @@ def test_augmentation_preserves_initializer_closure_without_eager_import_seeds(
         full_scan_roots=False,
     )
     graph = initial.graph
+    assert ("multiprocessing" in initial.explicit_imports) == with_spawn
+    assert ("multiprocessing" in graph) == with_spawn
+    assert (
+        cli_module_graph._requires_spawn_entry_override(graph, initial.explicit_imports)
+        == with_spawn
+    )
     augmentation, error = cli_module_graph._augment_module_graph_for_entry_and_runtime(
         discovery=discovery,
         source_path=paths["demo"],
@@ -20292,8 +20270,7 @@ def test_augmentation_preserves_initializer_closure_without_eager_import_seeds(
         roots=[tmp_path],
         project_root=tmp_path,
         stdlib_allowlist=set(sources),
-        entry_imports=initial.explicit_imports
-        | ({"multiprocessing"} if with_spawn else set()),
+        entry_imports=initial.explicit_imports,
         module_resolution_cache=resolution_cache,
         scan_authorities=dict(initial.scan_authority.by_module),
         module_graph=graph,
