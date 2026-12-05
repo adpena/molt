@@ -3049,3 +3049,24 @@ practical checks, not a Python or Molt language limit. Default arguments,
 `__index__`, truth conversion, arbitrary exporters/iterables, subclasses,
 identity, other argument exceptions and actual compiled Molt output are
 separate concerns.
+
+### Exact integer combinations and permutations
+
+`number.combinatorial_selection` covers exact built-in integers for
+`math.comb(n, k)` and `math.perm(n, k)`, including explicit `None`
+for the permutation count. The replay wire accepts n and k from -4
+through 40, and full high rows for n = 67 and 100. The reference keeps
+arbitrary-precision integer results. With a supplied count, negative n
+takes precedence over negative k; with `None`, negative n takes the
+factorial domain-error path. A valid nonnegative k greater than n yields
+zero.
+
+Lean proves the split law for falling products, positivity, the
+factorial decomposition for permutations, the combination diagonal,
+and the selected dispatch rules. The executable checker compares the
+results and error messages with each pinned CPython. The model does not
+cover arbitrary index callbacks, resource limits, or compiled Molt
+behavior. The current Molt runtime diagnostic for negative n and None
+is a separate regression candidate. See the CPython implementations
+in [3.14's math module](https://github.com/python/cpython/blob/v3.14.10/Modules/mathmodule.c)
+and [3.15's integer math module](https://github.com/python/cpython/blob/v3.15.2/Modules/mathintegermodule.c).

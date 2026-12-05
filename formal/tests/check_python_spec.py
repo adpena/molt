@@ -35,6 +35,7 @@ def main() -> None:
     if args.build:
         for filename in ("check_python_expr_spec.py", "check_python_finally_spec.py",
                          "check_python_character_protocol.py",
+                         "check_python_combinatorial_selection.py",
                          "check_python_bytes_hex_protocol.py",
                          "check_python_bytes_fromhex.py",
                          "check_python_binary_affix.py",
