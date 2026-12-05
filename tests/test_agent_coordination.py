@@ -1929,6 +1929,7 @@ def _evidence_harvest_fixture(repo: Path):
     return now, bases
 
 
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_daily_harvest_keeps_unique_evidence_and_batches_repository_blob_checks(
     tmp_path, monkeypatch
 ):
@@ -2003,6 +2004,7 @@ def test_daily_harvest_keeps_unique_evidence_and_batches_repository_blob_checks(
 @pytest.mark.parametrize(
     "mutation", ["active", "reference", "idle", "blob", "unique-text", "invalid"]
 )
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_harvest_rules_have_independent_mutation_oracles(
     tmp_path, monkeypatch, mutation
 ):
@@ -2080,6 +2082,7 @@ def test_harvest_dry_run_reports_bytes_and_never_writes(tmp_path):
     )
 
 
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_reactivated_task_cannot_be_harvested_from_a_stale_snapshot(
     tmp_path, monkeypatch
 ):
@@ -2113,6 +2116,7 @@ def test_reactivated_task_cannot_be_harvested_from_a_stale_snapshot(
     )
 
 
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_active_reference_in_another_checkout_protects_task_evidence(
     tmp_path, monkeypatch
 ):
@@ -2177,6 +2181,7 @@ def test_active_reference_in_another_checkout_protects_task_evidence(
     assert (tasks["idle"] / "coordination.json").is_file()
 
 
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_harvest_text_limit_is_inclusive_and_opaque_files_retire(tmp_path):
     from tools import disk_guard
 
@@ -2202,6 +2207,7 @@ def test_harvest_text_limit_is_inclusive_and_opaque_files_retire(tmp_path):
         assert _archive_payload(retired, "artifacts/" + name) == samples[name]
 
 
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_every_terminal_task_is_harvested_within_the_rotation_bound(
     tmp_path, monkeypatch
 ):
@@ -2270,6 +2276,7 @@ def test_every_terminal_task_is_harvested_within_the_rotation_bound(
 
 
 @pytest.mark.parametrize("interrupted", ["first", "later", "text", "recheck"])
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_an_incomplete_evidence_walk_never_harvests(tmp_path, monkeypatch, interrupted):
     """No partial walk or text check moves a task's payload (HF-528)."""
     from molt import checkout_state
@@ -2308,6 +2315,7 @@ def test_an_incomplete_evidence_walk_never_harvests(tmp_path, monkeypatch, inter
         assert str(first) in result.retirements, "the completed task is harvested"
 
 
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_read_observation_does_not_keep_terminal_payloads(tmp_path, monkeypatch):
     from tools import disk_guard
 
