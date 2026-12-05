@@ -37,6 +37,7 @@ def main() -> None:
                          "check_python_character_protocol.py",
                          "check_python_bytes_hex_protocol.py",
                          "check_python_bytes_fromhex.py",
+                         "check_python_binary_affix.py",
                          "check_python_repeated_raise.py",
                          "check_python_list_spec.py", "check_python_cell_spec.py",
                          "check_python_list_sort_custody.py",

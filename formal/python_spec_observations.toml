@@ -1997,3 +1997,15 @@ model = "formal/lean/MoltPython/Spec/StringPartition.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 reference_operation = "str.partition_custody"
 next = "Run compiled guests. This named projection covers values only, not aliases, allocation, Unicode encoding correspondence, or other fixture sections."
+
+[[fixtures]]
+path = "tests/differential/basic/bytes_ranges.py"
+sha256 = "15b3ef3e23cae917efd15d9ec376925cf216e21d787f09a9557b494356ca1016"
+
+[[fixtures.observations]]
+id = "bytes.affix-admitted-payload"
+reference_operation = "bytes.affix_identity"
+description = "For removeprefix and removesuffix, compare the returned payload after affix admission."
+model = "formal/lean/MoltPython/Spec/BinaryAffix.lean"
+checker = "formal/tests/check_python_binary_affix.py"
+next = "The associated fixture also observes exporter callbacks, which this model does not cover. Qualify separate exact receiver identity, subtype base-result, and lifetime witnesses in native and Wasm."

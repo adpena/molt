@@ -61,6 +61,7 @@ import MoltPython.Spec.SequenceMatch
 import MoltPython.Spec.BytesPercent
 import MoltPython.Spec.BytesHexProtocol
 import MoltPython.Spec.BytesFromHex
+import MoltPython.Spec.BinaryAffix
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.ImportAdmission
@@ -118,6 +119,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.character_protocol" => args.getObjValAs? (List Json) "inputs" >>= CharacterProtocol.outputs
     | "bytes.hex_protocol" => args.getObjValAs? (List Json) "inputs" >>= BytesHexProtocol.outputs
     | "bytes.fromhex_protocol" => args.getObjValAs? (List Json) "inputs" >>= BytesFromHex.outputs
+    | "bytes.affix_identity" => args.getObjValAs? (List Json) "inputs" >>= BinaryAffix.outputs
     | "str.partition_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringPartition.outputs
     | "str.translate_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringTranslate.outputs
     | "builtin.str_join_custody" => args.getObjValAs? (List Json) "inputs" >>= StringJoin.outputs
