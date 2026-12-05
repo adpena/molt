@@ -5248,13 +5248,13 @@ def _assert_rotation_bound(
     return retirements
 
 
+@pytest.mark.usefixtures("admitted_build_capacity")
 @pytest.mark.parametrize(
     "family", ["scratch", "retired-scratch", "integration-receipts"]
 )
 def test_every_legacy_scratch_walk_is_evaluated_within_the_rotation_bound(
-    tmp_path, monkeypatch, family
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str
 ):
-
     now = 2_000_000_000.0
     roots: dict[str, Path] = {}
     keys: dict[str, str] = {}
