@@ -146,6 +146,32 @@ pub(super) struct ProgramState {
     resolver: resolver::ResolverReads,
 }
 
+enum SourceInputError {
+    Unavailable(String),
+    Refused(ProgramSourceRefusal),
+}
+
+impl From<String> for SourceInputError {
+    fn from(message: String) -> Self {
+        Self::Unavailable(message)
+    }
+}
+
+impl From<&str> for SourceInputError {
+    fn from(message: &str) -> Self {
+        Self::Unavailable(message.into())
+    }
+}
+
+impl SourceInputError {
+    fn into_message(self, name: &str) -> String {
+        match self {
+            Self::Refused(error) => format!("source admission for {name}: {error:?}"),
+            Self::Unavailable(message) => message,
+        }
+    }
+}
+
 impl OwnerSession {
     fn program_input(
         &mut self,
@@ -154,6 +180,7 @@ impl OwnerSession {
         id: ModuleId,
     ) -> Result<Arc<Input>, String> {
         self.program_input_from_source(row, target, id, None)
+            .map_err(|error| error.into_message(&row.name))
     }
 
     fn program_input_from_source(
@@ -162,7 +189,7 @@ impl OwnerSession {
         target: TargetMinor,
         id: ModuleId,
         file: Option<&CapturedSource>,
-    ) -> Result<Arc<Input>, String> {
+    ) -> Result<Arc<Input>, SourceInputError> {
         let input = &row.source;
         if row.name.is_empty()
             || !is_sha256(&input.key)
@@ -182,7 +209,7 @@ impl OwnerSession {
             None => self.revisions.acquire(target, input),
         };
         let (revision, _) = acquired
-            .map_err(|e| format!("source admission for {}: {e:?}", row.name))?
+            .map_err(SourceInputError::Refused)?
             .ok_or_else(|| format!("source snapshot unavailable: {}", row.name))?;
         let namespace = revision
             .namespaces

@@ -327,25 +327,29 @@ impl CapturedSource {
         let mut bytes = Vec::new();
         molt_artifact_publish::open_regular_artifact(path)?.read_to_end(&mut bytes)?;
         let file_digest = Sha256::digest(&bytes).into();
-        Self::decode(bytes, &file_digest)
+        Self::decode(&mut bytes, &file_digest)
     }
 
-    pub(super) fn decode(bytes: Vec<u8>, file_digest: &[u8; 32]) -> io::Result<Self> {
+    pub(super) fn decode(bytes: &mut Vec<u8>, file_digest: &[u8; 32]) -> io::Result<Self> {
         #[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
         {
-            let (text, same_file_bytes) = molt_stdlib_text::tokenize::decode_source(bytes)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            let (text, same_file_bytes) = molt_stdlib_text::tokenize::decode_source(bytes)?;
             Ok(Self::normalized(text, same_file_bytes, file_digest))
         }
         #[cfg(not(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32"))))]
         {
-            let mut bytes = bytes;
             let has_bom = bytes.starts_with(b"\xef\xbb\xbf");
+            let mut decoded = match String::from_utf8(std::mem::take(bytes)) {
+                Ok(text) => text,
+                Err(error) => {
+                    let cause = io::Error::new(io::ErrorKind::InvalidData, error.utf8_error());
+                    *bytes = error.into_bytes();
+                    return Err(cause);
+                }
+            };
             if has_bom {
-                bytes.drain(..3);
+                decoded.drain(..3);
             }
-            let decoded = String::from_utf8(bytes)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             Ok(Self::normalized(decoded, !has_bom, file_digest))
         }
     }

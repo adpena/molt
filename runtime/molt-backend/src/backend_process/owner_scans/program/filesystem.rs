@@ -15,7 +15,7 @@ use molt_discovery::filesystem::{
 };
 use molt_ir::content_digest::CompilationCacheKey;
 
-use super::{CapturedSource, Input, OwnerSession, wire};
+use super::{CapturedSource, Input, OwnerSession, ProgramSourceRefusal, SourceInputError, wire};
 
 /// The provider reads and byte observations that gave the settled program
 /// its imports. Keep this staged until the build-input owner admits them.
@@ -30,6 +30,7 @@ pub(super) struct DiscoveredSources {
     resolved: BTreeMap<Box<str>, SourceAdmission>,
     cwd: PathBuf,
     target: TargetMinor,
+    diagnostic_authority: [u8; 32],
     search: SearchPlan,
     entry_modules: Vec<(ModuleName, ModuleEntry)>,
     context: String,
@@ -66,14 +67,7 @@ impl DiscoveredSources {
         let search = fresh
             .search_plan(&self.search)
             .map_err(|error| error.to_string())?;
-        for (request, admitted) in &self.entry_modules {
-            let current = search
-                .module_entry(request)
-                .map_err(|error| error.to_string())?;
-            if current.as_ref() != Some(admitted) {
-                return Err(format!("entry module changed during build: {request}"));
-            }
-        }
+        validate_module_entries(&search, &self.entry_modules)?;
         for (name, before) in &self.resolved {
             if matches!(
                 before,
@@ -116,39 +110,101 @@ impl DiscoveredSources {
     }
 }
 
+fn validate_module_entries(
+    search: &PlannedSearch<'_>,
+    entries: &[(ModuleName, ModuleEntry)],
+) -> Result<(), String> {
+    for (request, admitted) in entries {
+        let current = search
+            .module_entry(request)
+            .map_err(|error| error.to_string())?;
+        if current.as_ref() != Some(admitted) {
+            return Err(format!("entry module changed during build: {request}"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
 struct RefusedProvider {
     id: ModuleId,
     is_package: bool,
     capture: Arc<SourceCapture>,
-    evidence: RefusedSourceGeneration,
+    logical_filename: PathBuf,
+    support_roots: Vec<String>,
+    diagnostic: Arc<SyntaxDiagnostic>,
 }
 
-#[derive(PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone, Debug))]
-struct RefusedSourceGeneration {
-    path: PathBuf,
-    source_sha256: [u8; 32],
-    /// Identity of the exact import-time exception from the source authority.
-    diagnostic_sha256: [u8; 32],
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum SyntaxErrorKind {
+    Syntax,
+    Indentation,
+    Tab,
 }
 
-impl RefusedSourceGeneration {
-    fn verify(&self, path: &Path, capture: &SourceCapture) -> Result<(), String> {
-        if self.path != path || &self.source_sha256 != capture.sha256() {
-            return Err(format!(
-                "refused source changed during build: {}",
-                path.display()
-            ));
-        }
-        Ok(())
-    }
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct SyntaxLocation {
+    pub(super) filename: Option<String>,
+    pub(super) lineno: Option<i64>,
+    pub(super) offset: Option<i64>,
+    pub(super) text: Option<String>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum SyntaxErrorArgs {
+    Message(Box<str>),
+    Located {
+        message: Box<str>,
+        location: SyntaxLocation,
+        /// None denotes a four-item location tuple. Some retains both
+        /// positional values, including explicit Python None.
+        end: Option<(Option<i64>, Option<i64>)>,
+    },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum SyntaxOverride {
+    Message(Option<String>),
+    Filename(Option<String>),
+    Line(Option<i64>),
+    Offset(Option<i64>),
+    Text(Option<String>),
+    EndLine(Option<i64>),
+    EndOffset(Option<i64>),
+    PrintFileAndLine(Option<i64>),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct SyntaxDiagnostic {
+    pub(super) kind: SyntaxErrorKind,
+    pub(super) args: SyntaxErrorArgs,
+    pub(super) overrides: Box<[SyntaxOverride]>,
+}
+
+pub(super) enum SyntaxRejection<'a> {
+    Decode {
+        bytes: &'a [u8],
+        cause: &'a std::io::Error,
+    },
+    Parse {
+        text: &'a str,
+        cause: &'a ProgramSourceRefusal,
+    },
+}
+
+/// Invoked only after verifying the physical generation and detecting a
+/// source rejection. An unsupported codec or an uncertain parser result can
+/// be declined. Neither an I/O error nor a failed premise can enter here.
+pub(super) struct RejectedSource<'a> {
+    pub(super) capture: &'a SourceCapture,
+    pub(super) logical_filename: &'a Path,
+    pub(super) target: TargetMinor,
+    pub(super) rejection: SyntaxRejection<'a>,
 }
 
 pub(super) struct SourceBinding {
     input: wire::ProgramSourceInput,
-    /// A source authority has already supplied the exact import-time exception
-    /// for these bytes. A bare parser or decoder error cannot attest to it.
-    refusal: Option<RefusedSourceGeneration>,
+    logical_filename: Option<PathBuf>,
     /// Upstream source members have an expected digest from the admitted
     /// toolchain inventory. A project source acquires its digest at capture.
     expected_sha256: Option<[u8; 32]>,
@@ -192,6 +248,8 @@ struct DiscoveryStage<'prior> {
     next_slot: usize,
     prior: Option<&'prior DiscoveredSources>,
     fixed: &'prior BTreeMap<String, FixedProvider>,
+    diagnostic_authority: [u8; 32],
+    diagnose: &'prior mut dyn FnMut(RejectedSource<'_>) -> Option<SyntaxDiagnostic>,
 }
 
 impl DiscoveryStage<'_> {
@@ -211,21 +269,44 @@ impl DiscoveryStage<'_> {
         mut binding: SourceBinding,
     ) -> Result<SourceAdmission, String> {
         let row = &binding.input;
+        let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
+        let logical_filename = binding.logical_filename.as_deref().unwrap_or(&path);
         if self.namespaces.contains_key(&row.name) || self.fixed.contains_key(&row.name) {
             return Err(format!("conflicting provider kinds for {}", row.name));
         }
-        if let Some(evidence) = binding.refusal.take() {
-            return self.admit_refused(path, binding, evidence);
-        }
-        if self.refused.contains_key(&row.name) {
-            return Err(format!("conflicting providers for {}", row.name));
+        let conflict = || format!("conflicting providers for {}", row.name);
+        if let Some(provider) = self.refused.get(&row.name) {
+            if provider.capture.path() != path
+                || provider.is_package != row.is_package
+                || provider.logical_filename != logical_filename
+                || provider.support_roots != row.source.support_roots
+            {
+                return Err(conflict());
+            }
+            binding.verify(&provider.capture)?;
+            return Ok(leaf(provider.id));
         }
         if let Some((prior, observation)) = self.sources.get(&row.name) {
             if observation.path() == path && prior.package == row.is_package {
                 binding.verify(observation)?;
                 return Ok(SourceAdmission::Admitted(prior.id));
             }
-            return Err(format!("conflicting providers for {}", row.name));
+            return Err(conflict());
+        }
+        let prior_refusal = self
+            .prior
+            .filter(|prior| prior.diagnostic_authority == self.diagnostic_authority)
+            .and_then(|prior| prior.refused.get(&row.name));
+        if let Some(prior) = prior_refusal
+            && prior.is_package == row.is_package
+            && prior.logical_filename == logical_filename
+            && prior.support_roots == row.source.support_roots
+            && prior.capture.path() == path
+            && prior.capture.is_current()
+        {
+            binding.verify(&prior.capture)?;
+            self.refused.insert(row.name.clone(), prior.clone());
+            return Ok(leaf(prior.id));
         }
         binding.input.source.path = Some(
             path.to_str()
@@ -236,85 +317,86 @@ impl DiscoveryStage<'_> {
         let prior = self
             .prior
             .and_then(|prior| prior.sources.get(&binding.input.name));
+        if let Some((input, capture)) = prior
+            && capture.path() == path
+            && capture.is_current()
+        {
+            binding.verify(capture)?;
+            binding.input.source.key.clone_from(&input.key);
+            let id = input.id;
+            let input = session.program_input(&binding.input, target, id)?;
+            self.sources
+                .insert(binding.input.name, (input, Arc::clone(capture)));
+            return Ok(SourceAdmission::Admitted(id));
+        }
+
+        let (capture, mut bytes) = SourceCapture::read(&path)
+            .map_err(|error| format!("cannot capture source {}: {error}", path.display()))?;
+        binding.verify(&capture)?;
         let id = match prior {
             Some((input, _)) => input.id,
             None => self.slot()?,
         };
-        let (input, physical) = match prior {
-            Some((input, capture)) if capture.path() == path && capture.is_current() => {
-                binding.verify(capture)?;
-                binding.input.source.key.clone_from(&input.key);
-                (
-                    session.program_input(&binding.input, target, id)?,
-                    Arc::clone(capture),
-                )
-            }
-            _ => {
-                let (capture, bytes) = SourceCapture::read(&path).map_err(|error| {
-                    format!("cannot capture source {}: {error}", path.display())
-                })?;
-                binding.verify(&capture)?;
-                let captured = CapturedSource::decode(bytes, capture.sha256())
-                    .map_err(|error| format!("{}:1: {error}", path.display()))?;
+        let decoded = CapturedSource::decode(&mut bytes, capture.sha256());
+        let rejection = match &decoded {
+            Ok(captured) => {
                 binding.input.source.key.clone_from(&captured.syntax_key);
-                let input = session.program_input_from_source(
-                    &binding.input,
-                    target,
-                    id,
-                    Some(&captured),
-                )?;
-                (input, Arc::new(capture))
+                match session.program_input_from_source(&binding.input, target, id, Some(captured))
+                {
+                    Ok(input) => {
+                        self.sources
+                            .insert(binding.input.name, (input, Arc::new(capture)));
+                        return Ok(SourceAdmission::Admitted(id));
+                    }
+                    Err(SourceInputError::Refused(
+                        cause @ (ProgramSourceRefusal::Parse(_)
+                        | ProgramSourceRefusal::SymbolTable(_)),
+                    )) => {
+                        let diagnostic = (self.diagnose)(RejectedSource {
+                            capture: &capture,
+                            logical_filename,
+                            target,
+                            rejection: SyntaxRejection::Parse {
+                                text: &captured.text,
+                                cause: &cause,
+                            },
+                        });
+                        diagnostic.ok_or_else(|| {
+                            SourceInputError::Refused(cause).into_message(&binding.input.name)
+                        })
+                    }
+                    Err(error) => return Err(error.into_message(&binding.input.name)),
+                }
             }
+            Err(cause) => (self.diagnose)(RejectedSource {
+                capture: &capture,
+                logical_filename,
+                target,
+                rejection: SyntaxRejection::Decode {
+                    bytes: &bytes,
+                    cause,
+                },
+            })
+            .ok_or_else(|| format!("{}:1: {cause}", path.display())),
         };
-        self.sources.insert(binding.input.name, (input, physical));
-        Ok(SourceAdmission::Admitted(id))
-    }
-
-    fn admit_refused(
-        &mut self,
-        path: PathBuf,
-        binding: SourceBinding,
-        evidence: RefusedSourceGeneration,
-    ) -> Result<SourceAdmission, String> {
-        let row = &binding.input;
-        let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
-        if self.sources.contains_key(&row.name) {
-            return Err(format!("conflicting providers for {}", row.name));
+        let diagnostic = rejection?;
+        if !capture.is_current() {
+            return Err(format!(
+                "source changed during diagnosis: {}",
+                path.display()
+            ));
         }
-        if let Some(provider) = self.refused.get(&row.name) {
-            if provider.evidence != evidence || provider.is_package != row.is_package {
-                return Err(format!("conflicting providers for {}", row.name));
-            }
-            binding.verify(&provider.capture)?;
-            evidence.verify(&path, &provider.capture)?;
-            return Ok(leaf(provider.id));
-        }
-        let (id, capture) = match self.prior.and_then(|prior| prior.refused.get(&row.name)) {
-            Some(prior)
-                if prior.is_package == row.is_package
-                    && prior.evidence == evidence
-                    && prior.capture.path() == path
-                    && prior.capture.is_current() =>
-            {
-                (prior.id, Arc::clone(&prior.capture))
-            }
-            _ => {
-                let (capture, _) = SourceCapture::read(&path).map_err(|error| {
-                    format!("cannot capture refused source {}: {error}", path.display())
-                })?;
-                (self.slot()?, Arc::new(capture))
-            }
-        };
-        binding.verify(&capture)?;
-        evidence.verify(&path, &capture)?;
-        let is_package = row.is_package;
+        // A refused provider is a different fact from an admitted source.
+        let id = if prior.is_some() { self.slot()? } else { id };
         self.refused.insert(
             binding.input.name,
             RefusedProvider {
                 id,
-                is_package,
-                capture,
-                evidence,
+                is_package: binding.input.is_package,
+                logical_filename: logical_filename.to_path_buf(),
+                capture: Arc::new(capture),
+                support_roots: binding.input.source.support_roots,
+                diagnostic: Arc::new(diagnostic),
             },
         );
         Ok(leaf(id))
@@ -371,9 +453,26 @@ impl DiscoveryStage<'_> {
         importer: ModuleId,
         name: &str,
     ) -> Result<SourceAdmission, String> {
+        let answer = self.resolve_provider(session, search, target, source_policy, name)?;
+        self.providers
+            .entry(importer)
+            .or_default()
+            .entry(name.into())
+            .or_insert(answer);
+        Ok(answer)
+    }
+
+    fn resolve_provider(
+        &mut self,
+        session: &mut OwnerSession,
+        search: &PlannedSearch<'_>,
+        target: TargetMinor,
+        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        name: &str,
+    ) -> Result<SourceAdmission, String> {
         // The filesystem search has one immutable ordered context for this
         // stage. Retain the outcome once, but record each importer's read.
-        let answer = match self.resolved.get(name) {
+        Ok(match self.resolved.get(name) {
             Some(&answer) => answer,
             None => {
                 let answer = if let Some(&provider) = self.fixed.get(name) {
@@ -404,13 +503,7 @@ impl DiscoveryStage<'_> {
                 self.resolved.insert(name.into(), answer);
                 answer
             }
-        };
-        self.providers
-            .entry(importer)
-            .or_default()
-            .entry(name.into())
-            .or_insert(answer);
-        Ok(answer)
+        })
     }
 
     fn schedule_initializer(&mut self, name: &str, id: ModuleId) {
@@ -476,6 +569,108 @@ pub(super) struct DiscoveryRequest<'a> {
     prior: Option<&'a DiscoveredSources>,
     fixed: &'a BTreeMap<String, FixedProvider>,
     plan_lowering: bool,
+    /// Semantic identity of the diagnostic producer, including its grammar and
+    /// codec policy. An authority change invalidates refusals, not parsed bodies.
+    diagnostic_authority: [u8; 32],
+}
+
+/// An entry rejection belongs to the input that does not produce a program.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum DiscoveryError {
+    Input(String),
+    RejectedEntry {
+        name: String,
+        filename: PathBuf,
+        diagnostic: Arc<SyntaxDiagnostic>,
+    },
+}
+
+impl From<String> for DiscoveryError {
+    fn from(message: String) -> Self {
+        Self::Input(message)
+    }
+}
+
+impl From<&str> for DiscoveryError {
+    fn from(message: &str) -> Self {
+        Self::Input(message.into())
+    }
+}
+
+impl std::fmt::Display for DiscoveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(message) => f.write_str(message),
+            Self::RejectedEntry {
+                name,
+                filename,
+                diagnostic,
+            } => {
+                let message = match &diagnostic.args {
+                    SyntaxErrorArgs::Message(message)
+                    | SyntaxErrorArgs::Located { message, .. } => message,
+                };
+                let exception = match diagnostic.kind {
+                    SyntaxErrorKind::Syntax => "SyntaxError",
+                    SyntaxErrorKind::Indentation => "IndentationError",
+                    SyntaxErrorKind::Tab => "TabError",
+                };
+                write!(
+                    f,
+                    "{}: {exception}: {message} (module {name})",
+                    filename.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for DiscoveryError {}
+
+impl DiscoveryStage<'_> {
+    fn rejected_entry(
+        &self,
+        name: String,
+        cwd: &Path,
+        target: TargetMinor,
+        plan: &SearchPlan,
+        module_entry: bool,
+        entries: &[(ModuleName, ModuleEntry)],
+    ) -> DiscoveryError {
+        let rejected = &self.refused[name.as_str()];
+        if let Err(error) = (|| -> Result<(), String> {
+            if module_entry {
+                let mut resolver =
+                    FilesystemResolver::new(cwd, target).map_err(|error| error.to_string())?;
+                let search = resolver
+                    .search_plan(plan)
+                    .map_err(|error| error.to_string())?;
+                validate_module_entries(&search, entries)?;
+                let current = search.resolve(&name).map_err(|error| error.to_string())?;
+                if !matches!(current, FilesystemProvider::Source { file, is_package }
+                    if file == rejected.capture.path() && is_package == rejected.is_package)
+                {
+                    return Err(format!(
+                        "entry source provider changed during diagnosis: {name}"
+                    ));
+                }
+            }
+            if !rejected.capture.is_current() {
+                return Err(format!(
+                    "source changed during diagnosis: {}",
+                    rejected.capture.path().display()
+                ));
+            }
+            Ok(())
+        })() {
+            return error.into();
+        }
+        DiscoveryError::RejectedEntry {
+            name,
+            filename: rejected.logical_filename.clone(),
+            diagnostic: Arc::clone(&rejected.diagnostic),
+        }
+    }
 }
 
 pub(super) fn discover(
@@ -483,7 +678,8 @@ pub(super) fn discover(
     resolver: &mut FilesystemResolver,
     request: DiscoveryRequest<'_>,
     mut source_policy: impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
-) -> Result<DiscoveredSources, String> {
+    mut diagnose: impl FnMut(RejectedSource<'_>) -> Option<SyntaxDiagnostic>,
+) -> Result<DiscoveredSources, DiscoveryError> {
     let DiscoveryRequest {
         plan,
         entries,
@@ -492,6 +688,7 @@ pub(super) fn discover(
         prior,
         fixed,
         plan_lowering,
+        diagnostic_authority,
     } = request;
     if resolver.target() != target {
         return Err("filesystem resolver and compiler target disagree".into());
@@ -541,6 +738,8 @@ pub(super) fn discover(
         next_slot,
         prior,
         fixed,
+        diagnostic_authority,
+        diagnose: &mut diagnose,
     };
     let search = resolver
         .search_plan(plan)
@@ -548,17 +747,76 @@ pub(super) fn discover(
     let mut root_slots = Vec::with_capacity(entries.len());
     let mut entry_modules = Vec::new();
     for entry in entries {
+        let previous_entries = entry_modules.len();
+        let mut parents = Vec::new();
         let (path, mut entry, module_entry) = match entry {
             DiscoveryEntry::File(path, binding) => (path, binding, false),
             DiscoveryEntry::Module(request) => {
+                for parent in import_ancestors(request.as_str()) {
+                    let answer = stage.resolve_provider(
+                        session,
+                        &search,
+                        target,
+                        &mut source_policy,
+                        parent,
+                    )?;
+                    match answer {
+                        SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
+                            return Err(stage.rejected_entry(
+                                parent.to_owned(),
+                                &cwd,
+                                target,
+                                plan,
+                                true,
+                                &[],
+                            ));
+                        }
+                        SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
+                            return Err(format!(
+                                "Entry module {request} has no provider for {parent}"
+                            )
+                            .into());
+                        }
+                        _ => parents.push((parent.to_owned(), answer)),
+                    }
+                }
                 let admitted = search
                     .module_entry(&request)
                     .map_err(|error| error.to_string())?
                     .ok_or_else(|| format!("Entry module not found: {request}"))?;
                 let name = admitted.name.as_str();
+                if name != request.as_str() {
+                    let parent = request.as_str();
+                    let answer = stage.resolve_provider(
+                        session,
+                        &search,
+                        target,
+                        &mut source_policy,
+                        parent,
+                    )?;
+                    match answer {
+                        SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
+                            return Err(stage.rejected_entry(
+                                parent.to_owned(),
+                                &cwd,
+                                target,
+                                plan,
+                                true,
+                                &[(request, admitted)],
+                            ));
+                        }
+                        SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
+                            return Err(format!(
+                                "Entry module {name} has no provider for {parent}"
+                            )
+                            .into());
+                        }
+                        _ => parents.push((parent.to_owned(), answer)),
+                    }
+                }
                 let binding = source_policy(name, &admitted.file, admitted.is_package)?;
                 if binding.input.name != name || binding.input.is_package != admitted.is_package {
-                    return Err(format!("provider policy changed the identity of {name}"));
+                    return Err(format!("provider policy changed the identity of {name}").into());
                 }
                 let path = admitted.file.clone();
                 entry_modules.push((request, admitted));
@@ -567,23 +825,28 @@ pub(super) fn discover(
         };
         entry.input.resolver_context = Some(stage.context.clone());
         let name = entry.input.name.clone();
+        let current_entry = &entry_modules[previous_entries..];
         let SourceAdmission::Admitted(id) = stage.admit_source(session, target, path, entry)?
         else {
-            return Err(format!("entry source was refused: {name}"));
+            return Err(stage.rejected_entry(
+                name,
+                &cwd,
+                target,
+                plan,
+                module_entry,
+                current_entry,
+            ));
         };
-        if module_entry {
-            for parent in import_ancestors(&name) {
-                match stage.resolve(session, &search, target, &mut source_policy, id, parent)? {
-                    SourceAdmission::Admitted(parent_id) => {
-                        root_slots.push(parent_id);
-                        stage.schedule_initializer(parent, parent_id);
-                    }
-                    SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
-                        return Err(format!("entry source parent was refused: {parent}"));
-                    }
-                    SourceAdmission::Leaf(..) | SourceAdmission::RuntimeOnly => {}
-                    _ => return Err(format!("Entry module {name} has no provider for {parent}")),
-                }
+        for (parent, answer) in parents {
+            stage
+                .providers
+                .entry(id)
+                .or_default()
+                .entry(parent.as_str().into())
+                .or_insert(answer);
+            if let SourceAdmission::Admitted(parent_id) = answer {
+                root_slots.push(parent_id);
+                stage.schedule_initializer(&parent, parent_id);
             }
         }
         root_slots.push(id);
@@ -684,6 +947,7 @@ pub(super) fn discover(
                 resolved: stage.resolved,
                 cwd,
                 target,
+                diagnostic_authority,
                 search: plan.clone(),
                 entry_modules,
                 context: stage.context,
@@ -727,7 +991,7 @@ mod tests {
         input.is_package = is_package;
         SourceBinding {
             input,
-            refusal: None,
+            logical_filename: None,
             expected_sha256: None,
         }
     }
@@ -757,18 +1021,36 @@ mod tests {
         fs::create_dir(&package).unwrap();
         fs::write(&init, invalid).unwrap();
         fs::write(&child, "value = 19\n").unwrap();
-        let evidence = RefusedSourceGeneration {
-            path: init.clone(),
-            source_sha256: Sha256::digest(invalid).into(),
-            diagnostic_sha256: Sha256::digest(b"diagnostic for the captured bytes").into(),
+        let logical_filename = PathBuf::from("logical/__init__.py");
+        let diagnostic = || {
+            SyntaxDiagnostic {
+            kind: SyntaxErrorKind::Syntax,
+            args: SyntaxErrorArgs::Located {
+                message: "Non-UTF-8 code starting with '\\xff' on line 1, but no encoding declared; see https://peps.python.org/pep-0263/ for details".into(),
+                location: SyntaxLocation {
+                    filename: None,
+                    lineno: Some(1),
+                    offset: Some(10),
+                    text: Some("value = '�'".into()),
+                },
+                end: Some((Some(1), Some(10))),
+            },
+            overrides: Box::new([SyntaxOverride::Filename(Some(
+                logical_filename.to_str().unwrap().into(),
+            ))]),
+        }
         };
+        let classifications = std::cell::Cell::new(0);
+        let authority = [1; 32];
         let target = TargetMinor::Py315;
         let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
         let mut session = OwnerSession::default();
         let run = |session: &mut OwnerSession,
                    resolver: &mut FilesystemResolver,
                    prior,
-                   attach_refusal| {
+                   diagnose: bool,
+                   expected_sha256,
+                   diagnostic_authority| {
             discover(
                 session,
                 resolver,
@@ -780,18 +1062,52 @@ mod tests {
                     prior,
                     fixed: &BTreeMap::new(),
                     plan_lowering,
+                    diagnostic_authority,
                 },
                 |name, _, is_package| {
                     let mut source = unsealed(name, is_package);
-                    if name == "broken" && attach_refusal {
-                        source.refusal = Some(evidence.clone());
+                    if name == "broken" {
+                        source.logical_filename = Some(logical_filename.clone());
+                        source.expected_sha256 = expected_sha256;
                     }
                     Ok(source)
                 },
+                |rejected| {
+                    classifications.set(classifications.get() + 1);
+                    assert_eq!(rejected.capture.path(), init);
+                    assert_eq!(rejected.logical_filename, logical_filename);
+                    assert_eq!(rejected.target, target);
+                    match rejected.rejection {
+                        SyntaxRejection::Decode { bytes, cause } => {
+                            assert_eq!(bytes, invalid);
+                            assert_eq!(cause.kind(), std::io::ErrorKind::InvalidData);
+                        }
+                        SyntaxRejection::Parse { .. } => panic!("invalid bytes reached the parser"),
+                    }
+                    diagnose.then(diagnostic)
+                },
             )
         };
-        assert!(run(&mut session, &mut resolver, None, false).is_err());
-        let first = run(&mut session, &mut resolver, None, true).unwrap();
+        assert!(run(&mut session, &mut resolver, None, false, None, authority).is_err());
+        assert_eq!(classifications.get(), 1);
+        let mismatched = run(
+            &mut session,
+            &mut resolver,
+            None,
+            true,
+            Some([0; 32]),
+            authority,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            mismatched
+                .to_string()
+                .contains("SDK source differs from its manifest")
+        );
+        assert_eq!(classifications.get(), 1);
+        let first = run(&mut session, &mut resolver, None, true, None, authority).unwrap();
+        assert_eq!(classifications.get(), 2);
         first.validate().unwrap();
         let app = first.sources["app"].0.id;
         let refused = first.refused["broken"].id;
@@ -799,7 +1115,11 @@ mod tests {
             first.providers[&app]["broken"],
             SourceAdmission::Leaf(refused, ProgramLeafKind::RefusedSource)
         );
-        assert_eq!(first.refused["broken"].evidence, evidence);
+        assert_eq!(
+            first.refused["broken"].capture.sha256(),
+            &<[u8; 32]>::from(Sha256::digest(invalid))
+        );
+        assert_eq!(*first.refused["broken"].diagnostic, diagnostic());
         assert!(!first.resolved.contains_key("broken.child"));
         assert_eq!(first.program.pending_providers().count(), 0);
         if plan_lowering {
@@ -809,17 +1129,51 @@ mod tests {
             assert_eq!(first.program.demand().modules.len(), 1);
         }
 
-        let unchanged = run(&mut session, &mut resolver, Some(&first), true).unwrap();
+        let unchanged = run(
+            &mut session,
+            &mut resolver,
+            Some(&first),
+            false,
+            None,
+            authority,
+        )
+        .unwrap();
+        assert_eq!(classifications.get(), 2);
+        assert!(Arc::ptr_eq(
+            &first.refused["broken"].diagnostic,
+            &unchanged.refused["broken"].diagnostic
+        ));
         assert!(Arc::ptr_eq(&first.program, &unchanged.program));
         assert!(Arc::ptr_eq(
             &first.refused["broken"].capture,
             &unchanged.refused["broken"].capture
         ));
+        assert!(
+            run(
+                &mut session,
+                &mut resolver,
+                Some(&unchanged),
+                false,
+                None,
+                [2; 32]
+            )
+            .is_err()
+        );
+        assert_eq!(classifications.get(), 3);
+
         fs::write(&init, "value = 17\n").unwrap();
         resolver.synchronize(std::slice::from_ref(&init)).unwrap();
         assert!(unchanged.validate().is_err());
-        assert!(run(&mut session, &mut resolver, Some(&unchanged), true).is_err());
-        let repaired = run(&mut session, &mut resolver, Some(&unchanged), false).unwrap();
+        let repaired = run(
+            &mut session,
+            &mut resolver,
+            Some(&unchanged),
+            false,
+            None,
+            authority,
+        )
+        .unwrap();
+        assert_eq!(classifications.get(), 3);
         repaired.validate().unwrap();
         assert!(repaired.refused.is_empty());
         assert_eq!(
@@ -833,6 +1187,173 @@ mod tests {
             assert!(lowering.provider_queries.is_empty());
             assert_eq!(lowering.dependencies[&app], BTreeSet::from([parent, child]));
             assert_eq!(repaired.program.demand().modules.len(), 1);
+        }
+    }
+
+    #[test]
+    fn entry_diagnostic_keeps_target_and_logical_filename() {
+        assert_entry_diagnostic(false);
+    }
+
+    #[test]
+    fn entry_diagnostic_refuses_a_changed_physical_generation() {
+        assert_entry_diagnostic(true);
+    }
+
+    fn assert_entry_diagnostic(change_during_diagnosis: bool) {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let path = cwd.join("entry.py");
+        let logical = PathBuf::from("logical/__init__.py");
+        let code = "def f():\r\npass\r\n";
+        fs::write(&path, code).unwrap();
+        let target = TargetMinor::Py315;
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        let mut session = OwnerSession::default();
+        let mut entry = unsealed("app", false);
+        entry.logical_filename = Some(logical.clone());
+        let result = discover(
+            &mut session,
+            &mut resolver,
+            DiscoveryRequest {
+                plan: &SearchPlan::new(vec![cwd]),
+                entries: vec![DiscoveryEntry::File(path.clone(), entry)],
+                target,
+                platform: None,
+                prior: None,
+                fixed: &BTreeMap::new(),
+                plan_lowering: true,
+                diagnostic_authority: [0; 32],
+            },
+            |_, _, _| panic!("an invalid entry cannot begin import discovery"),
+            |request| {
+                assert_eq!(request.capture.path(), path);
+                assert_eq!(
+                    request.capture.sha256(),
+                    &<[u8; 32]>::from(Sha256::digest(code))
+                );
+                assert_eq!(request.logical_filename, logical);
+                assert_eq!(request.target, target);
+                let SyntaxRejection::Parse {
+                    text,
+                    cause: ProgramSourceRefusal::Parse(_),
+                } = request.rejection
+                else {
+                    panic!("expected a grammar rejection");
+                };
+                assert_eq!(text, "def f():\npass\n");
+                if change_during_diagnosis {
+                    fs::write(&path, "pass\n").unwrap();
+                }
+                Some(SyntaxDiagnostic {
+                    kind: SyntaxErrorKind::Indentation,
+                    args: SyntaxErrorArgs::Located {
+                        message: "expected an indented block after function definition on line 1"
+                            .into(),
+                        location: SyntaxLocation {
+                            filename: Some(logical.display().to_string()),
+                            lineno: Some(2),
+                            offset: Some(1),
+                            text: Some("pass\n".into()),
+                        },
+                        end: Some((Some(2), Some(5))),
+                    },
+                    overrides: Box::new([]),
+                })
+            },
+        );
+        if change_during_diagnosis {
+            assert!(matches!(result, Err(DiscoveryError::Input(message))
+                if message.contains("source changed during diagnosis")));
+            return;
+        }
+        let Some(error @ DiscoveryError::RejectedEntry { .. }) = result.err() else {
+            panic!("the entry must return a typed syntax diagnostic");
+        };
+        assert_eq!(
+            error.to_string(),
+            "logical/__init__.py: IndentationError: expected an indented block after function definition on line 1 (module app)"
+        );
+        let DiscoveryError::RejectedEntry {
+            name,
+            filename,
+            diagnostic,
+        } = error
+        else {
+            unreachable!();
+        };
+        assert_eq!(name, "app");
+        assert_eq!(filename, logical);
+        assert_eq!(diagnostic.kind, SyntaxErrorKind::Indentation);
+        assert!(diagnostic.overrides.is_empty());
+        assert!(matches!(diagnostic.args, SyntaxErrorArgs::Located {
+            ref location, end: Some((Some(2), Some(5))), ..
+        } if location.text.as_deref() == Some("pass\n")));
+    }
+
+    #[test]
+    fn module_entry_refuses_its_parent_before_admitting_the_child() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let package = cwd.join("package");
+        fs::create_dir(&package).unwrap();
+        let init = package.join("__init__.py");
+        let child = package.join("child.py");
+        fs::write(&init, "):\n").unwrap();
+        let target = TargetMinor::Py315;
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        let mut session = OwnerSession::default();
+        let plan = SearchPlan::new(vec![cwd]);
+        for child_present in [false, true] {
+            if child_present {
+                fs::write(&child, "def f():\npass\n").unwrap();
+                resolver.synchronize(std::slice::from_ref(&child)).unwrap();
+            }
+            let result = discover(
+                &mut session,
+                &mut resolver,
+                DiscoveryRequest {
+                    plan: &plan,
+                    entries: vec![DiscoveryEntry::Module(
+                        ModuleName::new_static("package.child").unwrap(),
+                    )],
+                    target,
+                    platform: None,
+                    prior: None,
+                    fixed: &BTreeMap::new(),
+                    plan_lowering: true,
+                    diagnostic_authority: [0; 32],
+                },
+                |name, _, is_package| {
+                    assert_eq!(name, "package", "the child must not be admitted");
+                    Ok(unsealed(name, is_package))
+                },
+                |rejected| {
+                    assert_eq!(rejected.capture.path(), init);
+                    assert!(matches!(
+                        rejected.rejection,
+                        SyntaxRejection::Parse { text: "):\n", .. }
+                    ));
+                    Some(SyntaxDiagnostic {
+                        kind: SyntaxErrorKind::Syntax,
+                        args: SyntaxErrorArgs::Located {
+                            message: "unmatched ')'".into(),
+                            location: SyntaxLocation {
+                                filename: Some(init.display().to_string()),
+                                lineno: Some(1),
+                                offset: Some(1),
+                                text: Some("):".into()),
+                            },
+                            end: Some((Some(1), Some(1))),
+                        },
+                        overrides: Box::new([]),
+                    })
+                },
+            );
+            assert!(
+                matches!(result, Err(DiscoveryError::RejectedEntry { name, filename, .. })
+                if name == "package" && filename == init)
+            );
         }
     }
 
@@ -867,8 +1388,10 @@ mod tests {
                     prior,
                     fixed: &fixed,
                     plan_lowering: true,
+                    diagnostic_authority: [0; 32],
                 },
                 |name, _, is_package| Ok(unsealed(name, is_package)),
+                |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
         };
@@ -926,8 +1449,10 @@ mod tests {
                     prior,
                     fixed: &BTreeMap::new(),
                     plan_lowering: true,
+                    diagnostic_authority: [0; 32],
                 },
                 |name, _, is_package| Ok(unsealed(name, is_package)),
+                |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
         };
@@ -1069,8 +1594,10 @@ mod tests {
                     prior,
                     fixed: &BTreeMap::new(),
                     plan_lowering: false,
+                    diagnostic_authority: [0; 32],
                 },
                 |name, _, is_package| Ok(unsealed(name, is_package)),
+                |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
         };
@@ -1155,6 +1682,7 @@ mod tests {
                         prior,
                         fixed: &fixed,
                         plan_lowering: true,
+                        diagnostic_authority: [0; 32],
                     },
                     |name, path, is_package| {
                         let mut binding = unsealed(name, is_package);
@@ -1170,6 +1698,7 @@ mod tests {
                         binding.expected_sha256 = expected_sha256;
                         Ok(binding)
                     },
+                    |_| panic!("valid sources must never need a diagnostic"),
                 )
             };
         let answer = run(&mut session, &mut resolver, None, expected).unwrap();
@@ -1225,12 +1754,12 @@ mod tests {
         );
         assert_eq!(
             run(&mut session, &mut resolver, Some(&answer), wrong_digest).err(),
-            Some(expected_error.clone())
+            Some(DiscoveryError::Input(expected_error.clone()))
         );
         fs::write(&available, "value = 18\n").unwrap();
         assert_eq!(
             run(&mut session, &mut resolver, Some(&answer), expected).err(),
-            Some(expected_error)
+            Some(DiscoveryError::Input(expected_error))
         );
     }
 }

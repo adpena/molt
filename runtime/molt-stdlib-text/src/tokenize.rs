@@ -296,12 +296,18 @@ pub fn detect_source_encoding(first_bytes: &[u8], second_bytes: &[u8]) -> Encodi
 }
 
 /// Decode an admitted source buffer using the CPython-style source cookie
-/// and the same codec registry as text I/O. The bool records byte identity
-/// so the compiler can reuse the file checksum for an unchanged UTF-8 string.
-pub fn decode_source(contents: Vec<u8>) -> std::io::Result<(String, bool)> {
+/// and the same codec registry as text I/O. Errors preserve the original bytes
+/// for diagnostics. The bool records whether the text matches those bytes.
+pub fn decode_source(contents: &mut Vec<u8>) -> std::io::Result<(String, bool)> {
     use std::io::{Error, ErrorKind};
 
     let invalid = |message| Error::new(ErrorKind::InvalidData, message);
+    let unsupported = |name| {
+        Error::new(
+            ErrorKind::Unsupported,
+            format!("unsupported source encoding {name}"),
+        )
+    };
     let bom = contents.starts_with(UTF8_BOM);
     let mut lines =
         contents[usize::from(bom) * UTF8_BOM.len()..].split_inclusive(|&byte| byte == b'\n');
@@ -317,41 +323,45 @@ pub fn decode_source(contents: Vec<u8>) -> std::io::Result<(String, bool)> {
     }
     let encoding = match cookie {
         None | Some("utf-8") => EncodingKind::Utf8,
-        Some(label) => normalize_encoding(label)
-            .ok_or_else(|| invalid(format!("unsupported source encoding {label}")))?,
+        Some(label) => normalize_encoding(label).ok_or_else(|| unsupported(label))?,
     };
-    let mut bytes = contents;
-    if bom {
-        bytes.drain(..UTF8_BOM.len());
-    }
     let unchanged = !bom
         && (matches!(encoding, EncodingKind::Utf8 | EncodingKind::Utf8Sig)
-            || matches!(encoding, EncodingKind::Ascii | EncodingKind::Latin1) && bytes.is_ascii());
-    let decoded = if unchanged || matches!(encoding, EncodingKind::Utf8 | EncodingKind::Utf8Sig) {
-        bytes
+            || matches!(encoding, EncodingKind::Ascii | EncodingKind::Latin1)
+                && contents.is_ascii());
+    let mut text = if unchanged || matches!(encoding, EncodingKind::Utf8 | EncodingKind::Utf8Sig) {
+        match String::from_utf8(std::mem::take(contents)) {
+            Ok(text) => text,
+            Err(error) => {
+                let cause = invalid(error.utf8_error().to_string());
+                *contents = error.into_bytes();
+                return Err(cause);
+            }
+        }
     } else {
         match encoding {
             EncodingKind::Ascii => return Err(invalid("source is not ASCII".to_owned())),
             EncodingKind::Latin1 => {
-                return Ok((bytes.into_iter().map(char::from).collect(), false));
+                return Ok((contents.iter().copied().map(char::from).collect(), false));
             }
             kind if single_byte_charmap(kind).is_some() => {
-                decode_single_byte_charmap_with_errors(&bytes, kind, "strict").map_err(|error| {
-                    invalid(format!(
-                        "cannot decode source as {}: {error:?}",
-                        kind.name()
-                    ))
-                })?
+                let decoded = decode_single_byte_charmap_with_errors(contents, kind, "strict")
+                    .map_err(|error| {
+                        invalid(format!(
+                            "cannot decode source as {}: {error:?}",
+                            kind.name()
+                        ))
+                    })?;
+                String::from_utf8(decoded).map_err(|error| invalid(error.to_string()))?
             }
             _ => {
-                return Err(invalid(format!(
-                    "unsupported source encoding {}",
-                    encoding.name()
-                )));
+                return Err(unsupported(encoding.name()));
             }
         }
     };
-    let text = String::from_utf8(decoded).map_err(|error| invalid(error.to_string()))?;
+    if bom {
+        text.drain(..UTF8_BOM.len());
+    }
     Ok((text, unchanged))
 }
 
@@ -449,28 +459,39 @@ mod tests {
     #[test]
     fn source_decoding_checks_cookie_position_bom_and_byte_identity() {
         let plain = b"print('ok')\n# coding: latin-1\n";
-        let decoded = decode_source(plain.to_vec()).unwrap();
+        let decoded = decode_source(&mut plain.to_vec()).unwrap();
         assert_eq!(decoded.0.as_bytes(), plain);
         assert!(decoded.1);
 
         let source = b"#!/bin/python\n# coding: cp1252\nprint('\x80')\n";
-        let decoded = decode_source(source.to_vec()).unwrap();
+        let decoded = decode_source(&mut source.to_vec()).unwrap();
         assert_eq!(decoded.0, "#!/bin/python\n# coding: cp1252\nprint('€')\n");
         assert!(!decoded.1);
 
         let source = b"# coding: latin-1\r\nprint('\x80')\r\n";
-        let decoded = decode_source(source.to_vec()).unwrap();
+        let decoded = decode_source(&mut source.to_vec()).unwrap();
         assert_eq!(decoded.0, "# coding: latin-1\r\nprint('\u{80}')\r\n");
         assert!(!decoded.1);
 
         for rejected in [
             b"\xef\xbb\xbf# coding: latin-1\n".as_slice(),
             b"\xef\xbb\xbf# coding: utf8\n",
+            b"\xef\xbb\xbfvalue = '\xff'\n",
             b"# coding: cp1252\nvalue = '\x81'\n",
             b"# coding: missing-encoding\n",
             b"value = 0\n# coding: latin-1\nvalue = '\x80'\n",
         ] {
-            assert!(decode_source(rejected.to_vec()).is_err(), "{rejected:?}");
+            let mut bytes = rejected.to_vec();
+            assert!(decode_source(&mut bytes).is_err(), "{rejected:?}");
+            assert_eq!(bytes, rejected);
         }
+
+        // CPython accepts this source. The Rust registry lacks the codec, so
+        // the source authority must resolve it before treating it as invalid.
+        let utf7 = b"# coding: utf-7\nvalue = '+AOk-'\n";
+        let mut bytes = utf7.to_vec();
+        let error = decode_source(&mut bytes).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(bytes, utf7);
     }
 }

@@ -888,11 +888,17 @@ queries avoid component analysis.
 The ordinary build now asks that Rust owner for the dependency schedule and
 closures and passes those closures to lowering and backend IR assembly. It
 removes the separate Python inventory, SCC scheduler and transitive closure
-solver from that path. The staged route currently expects its caller to supply
-the refusal identity. The production source owner must classify the held bytes
-and bind the diagnostic class, constructor arguments and attribute overrides
-to the raw generation, logical filename and Python target. An invalid entry
-returns a diagnostic before emission toolchain admission. A refused import
+solver from that path. The staged route opens and verifies the source before
+offering a decode or parse rejection to its diagnostic producer. A decode
+failure preserves the raw bytes, while the parser supplies the text it consumed.
+The retained diagnostic binds its class, arguments and attribute overrides to
+the physical generation, logical filename, target and diagnostic authority.
+An entry refusal is fenced before it can be reported. A dotted module entry
+admits its package ancestors before selecting the child. A codec unavailable
+in Rust is an admission gap. It does not establish a Python syntax error.
+The ordinary driver must supply the exact diagnostic producer, admit valid
+source in an unsupported codec from the held bytes, and use the entry error
+before admitting the emission toolchain. A refused import
 supplies the existing guest error stub and stops lookups of children beneath a
 refused package. I/O failures, replaced captures and SDK digest mismatches
 fail the build input check. Ordinary builds still admit the
