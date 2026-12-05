@@ -3008,3 +3008,19 @@ sign extraction or compiler lane selection. Subclasses, reflected methods,
 non-binary64 floats, conversions, hashes and compiled backend parity are outside
 this observation. The reference is CPython's `float_richcompare` in
 `Objects/floatobject.c` at each pinned version.
+
+### Exact integer gcd and lcm
+
+`math.gcd_lcm_exact_ints` describes both variadic operations on exact
+built-in integers. Each operation ignores the sign of its inputs. The
+empty results are gcd zero and lcm one; a zero input makes lcm zero.
+The model uses unbounded integer magnitude. Lean proves the universal
+divisibility characterizations of each result across the whole list,
+rather than requiring the runtime and spec to use the same reduction
+order or algorithm.
+
+The Python references are the pinned CPython definitions in
+`Modules/mathmodule.c` (3.12 through 3.14) and
+`Modules/mathintegermodule.c` (3.15). This exact integer slice does
+not cover `__index__` admission and callback behavior, subclasses,
+bool, noninteger Python exceptions, or produced native/Wasm guest behavior.

@@ -2297,3 +2297,15 @@ description = "Pop removes its chosen resident exact integer and no other value,
 model = "formal/lean/MoltPython/Spec/SetPop.lean"
 checker = "formal/tests/check_python_set_pop.py"
 next = "Run the exact order-independent fixture on native and Wasm; object identity and subclass behavior are separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_gcd_lcm_exact_ints.py"
+sha256 = "6f995f84fc9f279f9f5850ed63b2aed0891cb507149f5d8d8d087168108feed8"
+
+[[fixtures.observations]]
+id = "math.gcd-lcm-exact-ints"
+reference_operation = "math.gcd_lcm_exact_ints"
+description = "Signed exact integer arguments reduce to nonnegative gcd and lcm with empty identities, zero handling and arbitrary-precision results."
+model = "formal/lean/MoltPython/Spec/GcdLcm.lean"
+checker = "formal/tests/check_python_math_gcd_lcm.py"
+next = "Run the exact fixture on product native and Wasm, and model Python __index__ admission and callbacks separately."

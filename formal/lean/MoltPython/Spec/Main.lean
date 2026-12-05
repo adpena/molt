@@ -3,6 +3,7 @@ import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.MathRemainder
 import MoltPython.Spec.SetPop
 import MoltPython.Spec.IntBitMeasures
+import MoltPython.Spec.GcdLcm
 import MoltPython.Spec.FloatIntCompare
 import MoltPython.Spec.ModularPower
 import MoltPython.Spec.IntDivMod
@@ -277,6 +278,7 @@ private def response (args : Json) : Except String Json := do
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "math.frexp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatFrexp.outputs
+    | "math.gcd_lcm_exact_ints" => args.getObjValAs? (List Json) "inputs" >>= GcdLcm.outputs
     | "math.remainder" => args.getObjValAs? (List Json) "inputs" >>= MathRemainder.outputs
     | "set.pop_observation" => args.getObjValAs? (List Json) "inputs" >>= SetPop.outputs
     | "number.int_bit_measures" => args.getObjValAs? (List Json) "inputs" >>= IntBitMeasures.outputs
