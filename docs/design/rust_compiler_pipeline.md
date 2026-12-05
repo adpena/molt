@@ -589,7 +589,16 @@ symbols, selected runtime requirements, and the linked program.
 Carry the mechanism into application groups from the same revision. Current
 group keys are produced after terminal work and depend on finalized body
 digests, checked providers, imported ABI, literal ownership and release
-observers. Retain the answers that established those keys and the typed
+observers. The native archive can now retain a finalized wire alongside its
+symbolic dependencies, using the existing preterminal identity and current
+call and effect facts. Missing symbols or changed facts require the normal
+path. For each ordinary batch after the metadata owner, ordered body digests,
+declarations, provider commitments, linkage and the target environment can
+admit the verified object before constructing the worker job. The metadata
+owner and literal-cell partitions continue through the normal planner. This
+retains terminal wires after the current module passes have run.
+
+Retain the answers that established those keys and the typed
 dependencies each group used. Validate those answers before opening the
 group's bodies. A group whose provider changes must recheck from the
 affected dependency, and an unchanged group's verified object must stay

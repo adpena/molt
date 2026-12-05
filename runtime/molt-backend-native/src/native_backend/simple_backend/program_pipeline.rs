@@ -139,13 +139,13 @@ impl SimpleBackend {
         );
         mark("module pipeline", ir.functions.len());
         typed.append_clone_rows(&mut ir.functions);
-        let mut finalized = NativeFinalFunctions::from_final_tir_with_archive_leaves(
+        let mut finalized = NativeFinalFunctions::from_final_tir_with_archive_bodies(
             SimpleIR {
                 functions: std::mem::take(&mut ir.functions),
                 profile: ir.profile.take(),
             },
             typed.functions,
-            typed.archive_leaves,
+            typed.archive_bodies,
         );
         finalized.admit_checked_clone_returns(&typed.clones);
         finalized

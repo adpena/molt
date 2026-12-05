@@ -157,6 +157,8 @@ fn prepare_native_application_recording<'a>(
     }
 
     Ok(NativeApplicationArtifactOptions {
+        #[cfg(molt_backend_daemon)]
+        terminal_batch_cache: None,
         object_cache,
         native_output_kind: request.native_output_kind,
         target_triple: request.target_triple,

@@ -57,12 +57,12 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
         .expect("application code slot bindings");
     options.module_registry = backend.module_registry.take();
     drop(backend);
-    let total_batches = plan.total_batches();
+    let total_batches = plan.batches.len();
     options.app_callable_manifest = Some(std::mem::take(&mut plan.archive.callables));
 
     let tmp_dir = super::super::create_native_batch_temp_dir()?;
-    let compile_result = (|| -> io::Result<(crate::backend_process::input::ContentIdentity, Vec<super::super::NativeWorkerOrigin>)> {
-        let batch_specs = jobs::materialize_native_application_batch_jobs(
+    let compile_result = (|| {
+        let prepared = jobs::materialize_native_application_batch_jobs(
             &tmp_dir,
             plan,
             options,
@@ -71,13 +71,30 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
         )?;
         let cache = options.object_cache.as_ref();
         let keys = plan_record.as_ref().map(|_| {
-            batch_specs.iter().map(|spec| spec.input_key.expect("keyed application plan")).collect::<Vec<_>>()
+            prepared
+                .batches
+                .iter()
+                .map(|spec| spec.input_key().expect("keyed application plan"))
+                .collect::<Vec<_>>()
         });
-        let output = run::run_native_application_batches(output_path, batch_specs, options.log_prefix, cache)?;
-        if let (Some(record), Some(keys), Some(cache)) = (plan_record.as_mut(), keys, cache)
+        let output = run::run_native_application_batches(
+            output_path,
+            prepared.batches,
+            options.log_prefix,
+            cache,
+        )?;
+        if let Some(cache) = cache
             && cache.executable_unchanged()?
         {
-            record.publish(&keys)?;
+            if let (Some(record), Some(keys)) = (plan_record.as_mut(), keys) {
+                record.publish(&keys)?;
+            }
+            #[cfg(molt_backend_daemon)]
+            if let Some(resident) = options.terminal_batch_cache {
+                for (certificate, input_key) in prepared.terminal_publications {
+                    resident.insert_native_terminal_batch(certificate, input_key);
+                }
+            }
         }
         Ok(output)
     })();

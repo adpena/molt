@@ -6,9 +6,29 @@ use super::super::super::{
     run_native_batch_worker_with_failure_artifacts, write_native_archive_objects,
 };
 
+pub(super) enum ApplicationBatchJob {
+    Build(Box<NativeBatchJobSpec>),
+    #[cfg(molt_backend_daemon)]
+    Retained {
+        key: [u8; 32],
+        object: MappedObject,
+        origin: super::super::super::NativeWorkerOrigin,
+    },
+}
+
+impl ApplicationBatchJob {
+    pub(super) fn input_key(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Build(spec) => spec.input_key,
+            #[cfg(molt_backend_daemon)]
+            Self::Retained { key, .. } => Some(*key),
+        }
+    }
+}
+
 pub(super) fn run_native_application_batches(
     output_path: &Path,
-    batch_specs: Vec<NativeBatchJobSpec>,
+    batch_specs: Vec<ApplicationBatchJob>,
     log_prefix: &str,
     cache: Option<&crate::backend_process::shared_stdlib_cache::NativeObjectCache>,
 ) -> io::Result<(
@@ -23,6 +43,13 @@ pub(super) fn run_native_application_batches(
     let jobs: Vec<_> = batch_specs.into_iter().enumerate().collect();
     let constituents =
         molt_backend::tir::pipeline_cache::request_parallel_map(jobs, |(batch_idx, spec)| {
+            let spec = match spec {
+                ApplicationBatchJob::Build(spec) => *spec,
+                #[cfg(molt_backend_daemon)]
+                ApplicationBatchJob::Retained { object, origin, .. } => {
+                    return Ok((object, origin, true));
+                }
+            };
             if let (Some(cache), Some(key)) = (cache, spec.input_key.as_ref())
                 && let Some((object, origin)) = cache.admit(key)?
             {
@@ -73,28 +100,30 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let specs = || {
             (0..8)
-                .map(|index| NativeBatchJobSpec {
-                    input_key: None,
-                    job_name: format!("invalid-job-{index}.msgpack"),
-                    job: crate::NativeBatchObjectJob {
-                        ir: molt_backend::SimpleIR {
-                            functions: Vec::new(),
-                            profile: None,
-                        }
-                        .into(),
-                        // A reusable object cannot own the application's slots.
-                        code_slots: Some(Default::default()),
-                        module_context: Default::default(),
-                        codegen_environment:
-                            molt_ir::backend_environment::NativeCodegenEnvironment::capture()
-                                .unwrap(),
-                        target_triple: None,
-                        emit_app_callable_resolver: false,
-                        app_callable_manifest: None,
-                        external_function_names: Default::default(),
-                        module_registry: None,
-                    },
-                    object_path: dir.join(format!("object-{index}.o")),
+                .map(|index| {
+                    ApplicationBatchJob::Build(Box::new(NativeBatchJobSpec {
+                        input_key: None,
+                        job_name: format!("invalid-job-{index}.msgpack"),
+                        job: crate::NativeBatchObjectJob {
+                            ir: molt_backend::SimpleIR {
+                                functions: Vec::new(),
+                                profile: None,
+                            }
+                            .into(),
+                            // A reusable object cannot own the application's slots.
+                            code_slots: Some(Default::default()),
+                            module_context: Default::default(),
+                            codegen_environment:
+                                molt_ir::backend_environment::NativeCodegenEnvironment::capture()
+                                    .unwrap(),
+                            target_triple: None,
+                            emit_app_callable_resolver: false,
+                            app_callable_manifest: None,
+                            external_function_names: Default::default(),
+                            module_registry: None,
+                        },
+                        object_path: dir.join(format!("object-{index}.o")),
+                    }))
                 })
                 .collect()
         };

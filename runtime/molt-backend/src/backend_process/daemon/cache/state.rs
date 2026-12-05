@@ -36,12 +36,14 @@ enum ResidentKey {
     Artifact(ArtifactGeneration),
     Function(FunctionDigest),
     Stdlib([u8; 32]),
+    NativeTerminalBatch([u8; 32]),
 }
 
 enum ResidentValue {
     Artifact(Box<ResidentArtifact>),
     Function(AdmittedWireBody),
     Stdlib(Arc<RetainedStdlibPartition>),
+    NativeTerminalBatch([u8; 32]),
 }
 
 pub(crate) struct DaemonLru {
@@ -182,7 +184,7 @@ impl DaemonLru {
                         .expect("live stdlib archive");
                     debug_assert_eq!(index.as_ptr(), Arc::as_ptr(&plan));
                 }
-                ResidentValue::Function(_) => {}
+                ResidentValue::Function(_) | ResidentValue::NativeTerminalBatch(_) => {}
             });
         self.reclaim_sparse_artifact_index();
     }
@@ -207,6 +209,23 @@ impl DaemonLru {
             ResidentKey::Function(digest),
             ResidentValue::Function(wire),
             allocation_bytes,
+        );
+    }
+
+    pub(crate) fn native_terminal_batch(&mut self, key: [u8; 32]) -> Option<[u8; 32]> {
+        let ResidentValue::NativeTerminalBatch(object) =
+            self.resident.get(&ResidentKey::NativeTerminalBatch(key))?
+        else {
+            unreachable!("native terminal batch keys hold object commitments");
+        };
+        Some(*object)
+    }
+
+    pub(crate) fn insert_native_terminal_batch(&mut self, key: [u8; 32], object: [u8; 32]) {
+        self.insert_resident(
+            ResidentKey::NativeTerminalBatch(key),
+            ResidentValue::NativeTerminalBatch(object),
+            std::mem::size_of_val(&object),
         );
     }
 
@@ -254,16 +273,18 @@ impl DaemonLru {
 
     /// Health counts lookup keys, preserving their original reporting unit.
     pub(crate) fn health_usage(&self) -> (usize, usize, usize) {
-        let (functions, stdlib) =
+        let (functions, plans) =
             self.resident
                 .values()
-                .fold((0, 0), |(functions, stdlib), value| match value {
-                    ResidentValue::Function(_) => (functions + 1, stdlib),
-                    ResidentValue::Stdlib(_) => (functions, stdlib + 1),
-                    ResidentValue::Artifact(_) => (functions, stdlib),
+                .fold((0, 0), |(functions, plans), value| match value {
+                    ResidentValue::Function(_) => (functions + 1, plans),
+                    ResidentValue::Stdlib(_) | ResidentValue::NativeTerminalBatch(_) => {
+                        (functions, plans + 1)
+                    }
+                    ResidentValue::Artifact(_) => (functions, plans),
                 });
         (
-            functions + stdlib + self.artifacts.len(),
+            functions + plans + self.artifacts.len(),
             self.resident.bytes(),
             functions,
         )

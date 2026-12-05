@@ -91,6 +91,14 @@ impl DaemonCache {
         lock(&self.lru).get_entry(key)
     }
 
+    pub(crate) fn native_terminal_batch(&self, key: [u8; 32]) -> Option<[u8; 32]> {
+        lock(&self.lru).native_terminal_batch(key)
+    }
+
+    pub(crate) fn insert_native_terminal_batch(&self, key: [u8; 32], object: [u8; 32]) {
+        lock(&self.lru).insert_native_terminal_batch(key, object);
+    }
+
     pub(crate) fn insert_artifact(
         &self,
         module: Option<&Arc<DaemonCacheKey>>,

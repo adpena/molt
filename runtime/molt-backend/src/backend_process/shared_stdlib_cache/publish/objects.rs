@@ -292,14 +292,31 @@ impl NativeObjectCache {
     /// The preterminal application action can outlive a change to the stdlib
     /// archive. Its record names existing objects and never owns object bytes.
     pub(crate) fn application_plan_key(&self, input: &impl Serialize) -> io::Result<String> {
+        self.application_action_key(b"native-application-archive-plan-v2\0", input)
+            .map(|key| bytes_to_lower_hex(&key))
+    }
+
+    #[cfg(molt_backend_daemon)]
+    pub(crate) fn terminal_application_batch_key(
+        &self,
+        input: &impl Serialize,
+    ) -> io::Result<[u8; 32]> {
+        self.application_action_key(b"native-application-terminal-batch-v1\0", input)
+    }
+
+    fn application_action_key(
+        &self,
+        domain: &[u8],
+        input: &impl Serialize,
+    ) -> io::Result<[u8; 32]> {
         let mut digest = Sha256::new();
-        digest.update(b"native-application-archive-plan-v2\0");
+        digest.update(domain);
         let mut serializer =
             rmp_serde::Serializer::new(DigestWriter(&mut digest)).with_struct_map();
         (&self.authority, input)
             .serialize(&mut serializer)
             .map_err(io::Error::other)?;
-        Ok(bytes_to_lower_hex(&digest.finalize()))
+        Ok(digest.finalize().into())
     }
 
     pub(crate) fn application_plan_store(&self) -> molt_backend::tir::cache::CompilationCache {

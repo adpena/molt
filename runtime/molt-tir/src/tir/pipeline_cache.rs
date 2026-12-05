@@ -19,7 +19,7 @@ use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::ResolvedFunctionIrContract;
 
 use super::cache::{CompilationCache, CompilationCacheWriteError};
-use super::drop_phase::{ArchiveTerminalLeaf, LocalTirAnswer};
+use super::drop_phase::{ArchiveTerminalBody, LocalTirAnswer};
 use super::function::{TirFunction, TirModule};
 use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
@@ -1046,7 +1046,7 @@ pub struct TirOwnedModule {
     pub clones: Vec<super::passes::type_flow::SpecializedClone>,
     /// A row here owns its terminal body. Its parallel `functions` entry
     /// supplies the admitted header only and must not be lowered.
-    pub archive_leaves: BTreeMap<molt_ir::FunctionId, ArchiveTerminalLeaf>,
+    pub archive_bodies: BTreeMap<molt_ir::FunctionId, ArchiveTerminalBody>,
 }
 
 impl TirOwnedModule {
@@ -1097,6 +1097,7 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
             &cached_tir.target_contract,
             archive_inputs,
         );
+        cache.set_archive_source_rows(tir_functions.len());
         cache.record_preterminal_writes(
             captured_writes
                 .iter()
@@ -1159,9 +1160,9 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     TirOwnedModule {
         functions: tir_functions,
         clones,
-        archive_leaves: finalization_cache
+        archive_bodies: finalization_cache
             .as_mut()
-            .map_or_else(BTreeMap::new, |cache| cache.take_archive_leaves()),
+            .map_or_else(BTreeMap::new, |cache| cache.take_archive_bodies()),
     }
 }
 
@@ -1555,7 +1556,7 @@ mod tests {
             );
             assert!(run.cached_tir.archive_local_inputs.is_none());
             let table = molt_ir::FunctionTable::of(source);
-            let reused = typed.archive_leaves.len();
+            let reused = typed.archive_bodies.len();
             let bodies = typed
                 .functions
                 .into_iter()
@@ -1563,14 +1564,14 @@ mod tests {
                 .filter(|(_, (external, _))| !external)
                 .map(|(index, (_, body))| {
                     let id = molt_ir::FunctionId::from_index(index);
-                    if let Some(leaf) = typed.archive_leaves.remove(&id) {
+                    if let Some(leaf) = typed.archive_bodies.remove(&id) {
                         leaf.wire().to_vec()
                     } else {
                         super::super::serialize::serialize_tir_function(&body, &table).unwrap()
                     }
                 })
                 .collect::<Vec<_>>();
-            assert!(typed.archive_leaves.is_empty());
+            assert!(typed.archive_bodies.is_empty());
             (run.uncached_count, reused, bodies)
         };
         let (cold_misses, cold_reused, cold) = finish(&source, true);
