@@ -29,9 +29,11 @@ The canonical checkout is a Git object donor: a run never resets or moves it.
 Only provision moves it, to the commit it provisions, and never over tracked
 edits ([Provision before testing](#provision-before-testing)). A new detached
 worktree is allocated under its custody root for each run. A controller-created
-bundle carries the commits the host lacks, with bounded Git-transfer semantics.
-When the checkout already contains the subject and the controller, no bundle is
-made; git refuses an empty one. Staging and
+bundle carries the commits the host lacks. The host's object store can already
+hold the controller from a previous run even when its canonical checkout is
+older. Such a run needs no bundle. For an edit, a resident first parent or
+qualified main ancestor provides a closer bundle prerequisite when available.
+Staging and
 worktree identities are retained in a local run record before launch. No source,
 toolchain, environment or seal is placed on bat00's exFAT volume. Existing
 `E:\\Molt\\trunk` and the hand-written scratch runner are donors for evidence only;
@@ -263,9 +265,12 @@ declare their actual product dependencies in the proof plan before selection.
 
 Non-bootstrap tools use **controller-seeded pinned archives** where the earlier
 farm runs established incomplete host certificate chains. uv is installed by
-its official host installer and is never seeded. The controller caches each selected
-host asset by pinned SHA-256 and size, transfers it, and the host imports it
-through the same size/digest/publication boundary as an HTTPS download. No
+its official host installer and is never seeded. The host describes each
+selected asset and verifies whether its exact installation is available. The
+worker verifies resident installations again before executing any gate. The
+controller seeds missing tools by pinned SHA-256 and size through the same
+size/digest/publication boundary as an HTTPS download. An installation that
+changes between description and admission yields an infrastructure refusal. No
 certificate checks are disabled or system settings changed. This removes the
 farm's dependency on its incomplete OpenSSL chain construction for github.com.
 An explicit host download remains available through the existing verified HTTPS

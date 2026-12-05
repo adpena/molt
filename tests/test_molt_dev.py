@@ -986,17 +986,31 @@ def test_postsubmit_attributes_failures_in_its_farm_share(tmp_path: Path) -> Non
     assert queue._postsubmit_failures(tmp_path) == (real,)
 
 
-@pytest.mark.parametrize("farm_failure", [None, "gate 1 failed"])
+@pytest.mark.parametrize(
+    "farm_failure, local_stop",
+    [
+        (None, None),
+        ("gate 1 failed", None),
+        ("gate 1 failed", "unclean"),
+        ("gate 1 failed", "cancelled"),
+    ],
+)
 def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, farm_failure: str | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    farm_failure: str | None,
+    local_stop: str | None,
 ) -> None:
     from threading import Event
     from types import SimpleNamespace
 
     from tools import molt_dev_policy, molt_dev_queue as queue, trunk_landing
-    from tools.driver_errors import CandidateFailure
+    from tools.driver_errors import CandidateFailure, GateFailure
     from tools.molt_dev_gates import (
+        CancelReason,
         FARM_EVIDENCE_DIRECTORY,
+        GateCancellation,
         POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
     )
 
@@ -1069,12 +1083,24 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         if directory == output:
             local_started.set()
             assert remote_started.wait(3)
+            if local_stop == "unclean":
+                raise GateFailure("Primary cleanup unresolved")
+        elif local_stop == "cancelled":
+            raise GateCancellation(CancelReason.PENDING_LANDING)
         return ()
 
     monkeypatch.setattr(queue, "_run_postsubmit_local_share", run_local)
     monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
     git = SimpleNamespace(repo=tmp_path)
-    if farm_failure:
+    if local_stop == "unclean":
+        with pytest.raises(GateFailure, match="Primary cleanup unresolved") as caught:
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+        assert not caught.value.clean_closure
+    elif local_stop == "cancelled":
+        with pytest.raises(GateCancellation) as stopped:
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+        assert stopped.value.reason is CancelReason.PENDING_LANDING
+    elif farm_failure:
         with pytest.raises(CandidateFailure, match="farm postsubmit gates failed"):
             queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
     else:
@@ -1083,10 +1109,14 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
             == ()
         )
     assert sent == [("c" * 40, ["echo neutral", "echo needs-tool"], "molt-gate")]
-    assert local_runs == [
-        ((mac_only,), output),
-        ((needs_tool,), output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY),
-    ]
+    expected = [((mac_only,), output)]
+    if local_stop != "unclean":
+        expected.append(
+            ((needs_tool,), output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY)
+        )
+    assert local_runs == expected
+    if farm_failure:
+        assert farm_failure in capsys.readouterr().err
     assert (output / FARM_EVIDENCE_DIRECTORY / "gate-001.stdout.log").is_file()
 
 

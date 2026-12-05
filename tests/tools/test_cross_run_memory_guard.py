@@ -327,8 +327,9 @@ def test_trunk_seed_inputs_reuses_content_addressed_archives(tmp_path, monkeypat
     seeds = trunk_loop.seed_inputs(
         {
             "releases": {
-                "first": {"asset": asset},
-                "second": {"asset": asset},
+                "first": {"asset": asset, "installed": False},
+                "second": {"asset": asset, "installed": False},
+                "resident": {"asset": {**asset, "sha256": "0" * 64}, "installed": True},
                 # uv must never reach the archive provisioner, even when the
                 # selected proof policy includes it in the toolchain closure.
                 "uv": {},
@@ -338,7 +339,11 @@ def test_trunk_seed_inputs_reuses_content_addressed_archives(tmp_path, monkeypat
         local,
     )
     assert copied == [(sha + ".archive", payload)]
-    assert len(seeds) == 2
+    assert [item["file"] for item in seeds] == [
+        sha + ".archive",
+        sha + ".archive",
+        None,
+    ]
     assert (
         tmp_path
         / "cache/toolchains/downloads/sha256"

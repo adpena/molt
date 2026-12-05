@@ -656,6 +656,8 @@ def _run_postsubmit_gates(
             farm = _run_postsubmit_farm_share(
                 repo, head, remote, config, output, host=host
             )
+            if farm.failure is not None:
+                _warn(f"farm postsubmit gates failed: {farm.failure}")
             try:
                 deferred = local_result.result() if local_result is not None else ()
             except GateFailure as exc:
@@ -667,22 +669,20 @@ def _run_postsubmit_gates(
             stop_local.set()
 
     fallback = [gate for gate in remote if gate not in farm.routed]
-    try:
-        if fallback and (local_failure is None or local_failure.clean_closure):
-            deferred += _run_postsubmit_local_share(
-                git,
-                head,
-                fallback,
-                policy,
-                config,
-                cancelled,
-                output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
-            )
-    finally:
-        if farm.failure is not None:
-            raise CandidateFailure(f"farm postsubmit gates failed: {farm.failure}")
+    if fallback and (local_failure is None or local_failure.clean_closure):
+        deferred += _run_postsubmit_local_share(
+            git,
+            head,
+            fallback,
+            policy,
+            config,
+            cancelled,
+            output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
+        )
     if local_failure is not None:
         raise local_failure
+    if farm.failure is not None:
+        raise CandidateFailure(f"farm postsubmit gates failed: {farm.failure}")
     return deferred
 
 
