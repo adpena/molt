@@ -186,7 +186,15 @@ def _verifier_environment() -> ProcessEnvironment:
     return development_artifact_env(ROOT)
 
 
-_BUILD_COMMAND = ("cargo", "build", "-p", "molt-ir", "--bin", "molt-ir-verify")
+_BUILD_COMMAND = (
+    "cargo",
+    "build",
+    "--locked",
+    "-p",
+    "molt-ir",
+    "--bin",
+    "molt-ir-verify",
+)
 
 
 def verifier_binary(*, env: Mapping[str, str] | None = None) -> Path:
