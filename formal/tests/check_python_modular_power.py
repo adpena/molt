@@ -1,6 +1,7 @@
 import itertools
 import json
 from pathlib import Path
+from random import Random
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,16 @@ def rows():
         (-M, -14, -7, -2, -1, 0, 1, 2, 7, 14, M),
     )
     yield (7, 10, 0)
+    max_wire = 2**256 - 1
+    yield from ((x, e, m) for x in (max_wire, -max_wire)
+                for e in (max_wire, -max_wire)
+                for m in (-17, -1, 0, 1, 17, max_wire - 2))
+    rng = Random(62871)
+    for i in range(2048):
+        a = rng.getrandbits(2 + i % 255)
+        b = rng.getrandbits(1 + i % 125)
+        m = rng.getrandbits(1 + i % 171)
+        yield (a if i & 1 else -a, b if i & 2 else -b, m if i & 4 else -m)
 
 
 def observe(row):
@@ -60,8 +71,12 @@ def main():
             request.write_text(json.dumps({"version": 1, "operation": OP, "inputs": records}))
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=20)
 
-        reply = read_reply(checker, OP, run(inputs), len(inputs))
-        compare_rows(checker, OP, inputs, expected, reply)
+        reply = []
+        for start in range(0, len(inputs), 256):
+            batch = inputs[start:start + 256]
+            observed = read_reply(checker, OP, run(batch), len(batch))
+            compare_rows(checker, OP, batch, expected[start:start + len(batch)], observed)
+            reply.extend(observed)
         fixture_rows = read_reply(checker, OP, run(fixture_inputs), len(fixture_inputs))
         for i, (case, row) in enumerate(zip(fixture_inputs, fixture_rows, strict=True)):
             # Reject output shapes that might otherwise stringify to a matching line.
@@ -72,8 +87,11 @@ def main():
             require_equal(checker, OP, case, True, success if i < 6 else error, index=i)
         fixture_reply = [str(row[1]) for row in fixture_rows]
         compare_rows(checker, OP, fixture_inputs, fixture_expected, fixture_reply)
-        for invalid in (dict(inputs[0], exponent="bad"), dict(inputs[0], base=2**150)):
-            require_equal(checker, OP, invalid, 2, run([invalid]).returncode, kind="protocol_error")
+        for invalid in (dict(inputs[0], exponent="bad"), dict(inputs[0], base=2**256),
+                        dict(inputs[0], modulus=-(2**256)), dict(inputs[0], exponent=True)):
+            error = run([invalid])
+            require_equal(checker, OP, invalid, 2, error.returncode, kind="protocol_error")
+            require_equal(checker, OP, invalid, "", error.stdout, kind="protocol_output")
     spec = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, OP, inputs, expected, reply, [
         script, script.with_name("conformance_evidence.py"),
@@ -84,7 +102,7 @@ def main():
         spec / "Main.lean", spec / "ModularPower.lean", spec / "IntDivMod.lean",
     ], executed_fixture=fixture, executed_fixture_sha256=snapshot.digest)
     print(f"{len(inputs)} grid and {len(fixture_inputs)} exact fixture ternary modular power observations matched CPython "
-          f"{sys.version.split()[0]}; 2 invalid requests rejected")
+          f"{sys.version.split()[0]}; 4 invalid requests rejected")
 
 
 if __name__ == "__main__":

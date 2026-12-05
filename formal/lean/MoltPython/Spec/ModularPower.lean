@@ -9,42 +9,47 @@ open Lean
 private inductive Fault where
   | zeroModulus
   | notInvertible
-  | witnessFuel
   deriving DecidableEq
 
-/-- Euclid on positive modulus/remainders; retain only the coefficient of
-    the original base. The caller provides fuel proportional to bit length. -/
-private def inverseLoop (m : Int) : Nat → Int → Int → Int → Int → Except Fault Int
-  | 0, _, _, _, _ => .error .witnessFuel
-  | fuel+1, a, b, x, y =>
-    if b == 0 then
-      if a == 1 then .ok (intFloorRemainder x m) else .error .notInvertible
-    else
-      let q := intFloorQuotient a b
-      let r := intFloorRemainder a b
-      inverseLoop m fuel b r y (x - q*y)
+/-- Euclid over nonnegative remainders, keeping only the coefficient of
+    the original base. Termination follows from the decreasing remainder. -/
+private def inverseLoop (a b : Nat) (x y : Int) : Nat × Int :=
+  if _h : b = 0 then (a, x)
+  else inverseLoop b (a % b) y (x - (↑(a / b) : Int) * y)
+termination_by b
+decreasing_by exact Nat.mod_lt a (Nat.pos_of_ne_zero _h)
 
-private def powerLoop (m : Int) : Nat → Nat → Int → Int → Except Fault Int
-  | 0, _, _, _ => .error .witnessFuel
-  | fuel+1, exp, base, acc =>
-    if exp == 0 then .ok acc else
-      let next := if exp % 2 == 0 then acc else intFloorRemainder (acc * base) m
-      powerLoop m fuel (exp / 2) (intFloorRemainder (base * base) m) next
+/-- The exponent is a natural, not an ABI-width integer or a fuel estimate. -/
+private def powerLoop (exp : Nat) (base acc m : Int) : Int :=
+  if _h : exp = 0 then acc
+  else
+    let next := if exp % 2 = 0 then acc else intFloorRemainder (acc * base) m
+    powerLoop (exp / 2) (intFloorRemainder (base * base) m) next m
+termination_by exp
+decreasing_by omega
 
 private def power (base exponent modulus : Int) : Except Fault Int := do
-  if modulus == 0 then throw .zeroModulus
+  if modulus = 0 then throw .zeroModulus
+  if modulus.natAbs = 1 then return 0
   let m := (Int.ofNat modulus.natAbs)
-  if m == 1 then return 0
   let base := intFloorRemainder base m
   let base ← if exponent < 0 then
-      inverseLoop m (2 * (modulus.natAbs.log2 + 2)) m base 0 1
+      let (g, coefficient) := inverseLoop modulus.natAbs base.toNat 0 1
+      if g = 1 then .ok (intFloorRemainder coefficient m) else .error .notInvertible
     else .ok base
-  let n := exponent.natAbs
-  let r ← powerLoop m (n.log2 + 3) n base (intFloorRemainder 1 m)
+  let r := powerLoop exponent.natAbs base (intFloorRemainder 1 m) m
   return intFloorRemainder r modulus
 
 private theorem zero_modulus_precedes_conversion (b e : Int) :
     power b e 0 = .error .zeroModulus := rfl
+
+private theorem unit_modulus_absorbs (b e m : Int) (h : m.natAbs = 1) :
+    power b e m = .ok 0 := by
+  have hn : m ≠ 0 := by
+    intro hm
+    subst m
+    contradiction
+  simp [power, hn, h] <;> rfl
 
 private theorem signed_projection (a m : Int) (h : m ≠ 0) :
     (0 < m ∧ 0 ≤ intFloorRemainder a m ∧ intFloorRemainder a m < m) ∨
@@ -57,7 +62,9 @@ private def probe (row : Json) : Except String Json := do
   let b ← row.getObjValAs? Int "base"
   let e ← row.getObjValAs? Int "exponent"
   let m ← row.getObjValAs? Int "modulus"
-  if [b,e,m].any (fun n => n.natAbs.log2 > 128) then throw "unmodeled modular power input"
+  -- Bound a single JSON observation, not the executable core or Python's integers.
+  if [b, e, m].any (fun n => n.natAbs ≥ 2^256) then
+    throw "modular power observation exceeds the 256-bit wire limit"
   match power b e m with
   | .ok r => return .arr #[toJson "returned", toJson r, toJson true]
   | .error .zeroModulus =>
@@ -65,7 +72,6 @@ private def probe (row : Json) : Except String Json := do
   | .error .notInvertible =>
     return .arr #[toJson "raised", toJson "ValueError",
       toJson "base is not invertible for the given modulus"]
-  | .error .witnessFuel => throw "modular power observer ran out of fuel"
 
 def outputs (rows : List Json) : Except String (List Json) :=
   rows.mapM probe
