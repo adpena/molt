@@ -41,6 +41,7 @@ pub(super) struct CallableExecutable {
 }
 
 /// The compiler-issued physical obligations of one direct or poll body.
+#[derive(Clone)]
 pub struct CallableFrameContract {
     pub symbol: String,
     pub parameters: Vec<String>,
@@ -50,6 +51,7 @@ pub struct CallableFrameContract {
     pub frame_locals_exposed: bool,
 }
 
+#[derive(Clone)]
 pub struct RequestedCallableBody {
     pub source: SourceKey,
     pub contract: CallableFrameContract,
