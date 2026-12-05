@@ -5029,11 +5029,12 @@ def test_runtime_gate_rust_operation_receiver_rejects_incomplete_or_mutated_plan
     elif mutation == "C-declaration":
         operation["native_required"] = {"target": ["c"]}
     elif mutation == "linker-image":
+        linker = custody_spelling(tools["rust-lld"])
+        original = len(changed["process_images"])
         changed["process_images"] = [
-            image
-            for image in changed["process_images"]
-            if image["path"] != str(tools["rust-lld"])
+            image for image in changed["process_images"] if image["path"] != linker
         ]
+        assert len(changed["process_images"]) < original
     elif mutation == "stale-scalar":
         changed["link_selection"] = operation["selection"]
         changed["link_selection"].update(
