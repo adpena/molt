@@ -284,6 +284,7 @@ private def response (args : Json) : Except String Json := do
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "math.frexp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatFrexp.outputs
     | "math.gcd_lcm_exact_ints" => args.getObjValAs? (List Json) "inputs" >>= GcdLcm.outputs
+    | "math.gcd_lcm_index_protocol" => args.getObjValAs? (List Json) "inputs" >>= GcdLcm.indexOutputs
     | "math.remainder" => args.getObjValAs? (List Json) "inputs" >>= MathRemainder.outputs
     | "set.pop_observation" => args.getObjValAs? (List Json) "inputs" >>= SetPop.outputs
     | "bytes.expandtabs_columns" => args.getObjValAs? (List Json) "inputs" >>= BinaryExpandTabs.outputs

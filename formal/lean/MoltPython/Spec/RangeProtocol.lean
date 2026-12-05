@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.IndexConversion
 import MoltPython.Spec.SliceGeometry
 
 namespace MoltPython.Spec.RangeProtocol
@@ -26,27 +27,18 @@ private def observe (row : Json) : Except String Json := do
   let maxLen ← row.getObjValAs? Int "maxLen"
   if args.length > 4 || ![2147483647, 9223372036854775807].contains maxLen then
     throw "unsupported range observation"
-  let input ← args.mapM fun arg => do
-    let mode ← arg.getObjValAs? String "mode"
-    let value ← arg.getObjValAs? Int "value"
-    if !["int", "bool", "index", "bad-return", "raise", "none"].contains mode ||
-        (mode == "bool" && value != 0 && value != 1) then
-      throw "unsupported range argument"
-    return (mode, value)
+  let input ← args.mapM IndexConversion.decode
   let evaluated := input.zipIdx.map fun (_, i) => Json.arr #[toJson "arg", toJson i]
   let failed (events : List Json) (kind : String) (same : Bool := false) :=
     Json.arr #[toJson events, .arr #[toJson "raise", toJson kind, toJson same, toJson true]]
   if keyword || input.isEmpty || input.length > 3 then
     return failed evaluated "TypeError"
-  let mut trace := evaluated
-  for ((mode, _), i) in input.zipIdx do
-    if ["index", "bad-return", "raise"].contains mode then
-      trace := trace ++ [.arr #[toJson "index", toJson i]]
-    if mode == "raise" then
-      return failed trace "LookupError" true
-    if mode == "none" || mode == "bad-return" then
-      return failed trace "TypeError"
-  let values := input.map Prod.snd
+  let (indexed, converted) := IndexConversion.project input 0
+  let trace := evaluated ++ indexed.map (fun i => .arr #[toJson "index", toJson i])
+  let .ok values := converted |
+    match converted with
+    | .error .raises => return failed trace "LookupError" true
+    | _ => return failed trace "TypeError"
   let (start, stop, step) := match values with
     | [stop] => (0, stop, 1)
     | [start, stop] => (start, stop, 1)

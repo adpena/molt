@@ -101,7 +101,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.CombinatorialSelection,
              `MoltPython.Spec.FloatFrexp,
              `MoltPython.Spec.FloatIntCompare,
-             `MoltPython.Spec.GcdLcm,
+             `MoltPython.Spec.GcdLcm, `MoltPython.Spec.IndexConversion,
              `MoltPython.Spec.IntBitMeasures,
              `MoltPython.Spec.IntByteConversion,
              `MoltPython.Spec.IntegerSqrt,

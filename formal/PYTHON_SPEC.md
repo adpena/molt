@@ -3030,6 +3030,19 @@ The Python references are the pinned CPython definitions in
 not cover `__index__` admission and callback behavior, subclasses,
 bool, noninteger Python exceptions, or produced native/Wasm guest behavior.
 
+### Bounded gcd and lcm index conversion
+
+`math.gcd_lcm_index_protocol` applies the same typed index conversion
+observer as `builtin.range_index` before the existing gcd or lcm fold.
+It records left-to-right callback positions on up to sixteen arguments,
+propagates an observed callback exception with its identity, and stops
+without observing the suffix on failure. A known absorbing result may
+skip arithmetic, but not later index conversion. This observer also
+records missing index and non-integer callback returns, including the
+different CPython 3.15 diagnostic for the fixed top-level witness.
+This does not model arbitrary callable names, argument-evaluation side
+effects, subclass identity, object ownership, or compiled guest behavior.
+
 ### Exact integer byte conversion
 
 `number.int_byte_conversion` specifies explicit-width `int.to_bytes` for

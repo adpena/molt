@@ -35,7 +35,7 @@ def main():
     record_reference_pass(checker, op, rows, expected, reply, [
         script, script.with_name("range_index_reference.py"),
         script.with_name("conformance_evidence.py"), spec_sources / "Main.lean",
-        spec_sources / "RangeProtocol.lean",
+        spec_sources / "RangeProtocol.lean", spec_sources / "IndexConversion.lean",
     ])
     print(f"{len(rows)} range index traces matched CPython {sys.version.split()[0]}; "
           "3 invalid requests rejected")

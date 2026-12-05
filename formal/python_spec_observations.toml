@@ -2334,7 +2334,19 @@ reference_operation = "math.gcd_lcm_exact_ints"
 description = "Signed exact integer arguments reduce to nonnegative gcd and lcm with empty identities, zero handling and arbitrary-precision results."
 model = "formal/lean/MoltPython/Spec/GcdLcm.lean"
 checker = "formal/tests/check_python_math_gcd_lcm.py"
-next = "Run the exact fixture on product native and Wasm, and model Python __index__ admission and callbacks separately."
+next = "Run the exact fixture on product native and Wasm; a linked bounded callback observer is separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_gcd_lcm_index_protocol.py"
+sha256 = "419d7db33fb1fe582064b1d05c6ef884b981028bc468f0622e23ba858efcd7a6"
+
+[[fixtures.observations]]
+id = "math.gcd-lcm-index-protocol"
+reference_operation = "math.gcd_lcm_index_protocol"
+description = "Left-to-right index callbacks, first failure and exception identity remain observable on bounded gcd and lcm inputs even after their arithmetic result is known."
+model = "formal/lean/MoltPython/Spec/GcdLcm.lean"
+checker = "formal/tests/check_python_math_gcd_lcm_index.py"
+next = "Replay the exact fixture on product native and Wasm; arbitrary callback diagnostics and reference lifetime have no proof here."
 
 [[fixtures]]
 path = "tests/differential/basic/binary_expandtabs_columns.py"
