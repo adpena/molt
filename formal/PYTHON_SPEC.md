@@ -2962,3 +2962,27 @@ exception identity and destination changes. See
 [CPython's bytearray implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/bytearrayobject.c)
 and the [exact witness](../tests/differential/basic/bytearray_extend_hint.py).
 This is not allocator, buffer-source, native ABI, or compiled guest parity.
+
+### File-free loader transaction
+
+`import.loader_transaction` is a bounded observation attached to the existing
+import admission module. It takes one finder, one custom loader and one key.
+The inputs distinguish fresh import from reload and independently vary
+presence of `create_module` and `exec_module`. The fixture always provides a
+callable legacy `load_module` that installs a replacement. The observation
+records `exec_module` and `load_module` lookups and whether the key was
+present at each lookup, method calls, error class, final registry state, and
+retention of the preexisting reload object.
+
+CPython 3.12 through 3.14 still probe for `exec_module` as part of legacy
+loader admission. CPython 3.15 removes that probe and the `load_module`
+fallback, but `module_from_spec` **still** checks for `exec_module` before
+publication when `create_module` is absent. With neither modern method, 3.15
+publishes provisionally, fails on the required execution lookup, and rolls
+back a fresh entry. A reload with no execution method preserves its entry.
+The contract basis is CPython's `Lib/importlib/_bootstrap.py`
+(`module_from_spec`, `_load_unlocked`, `_exec`) at each pinned version and
+the import protocol in PEP 451. This does not model arbitrary registry
+changes, concurrent imports, custom descriptor failure or callback reentry, noncallable methods, missing
+legacy methods, a non-None create result, cached built-in loader types,
+standard loader method availability, or native/Wasm parity.

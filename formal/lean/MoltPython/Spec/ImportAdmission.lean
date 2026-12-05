@@ -206,4 +206,109 @@ def busyOutputs (rows : List Json) : Except String (List Json) :=
       ("registered", toJson (busyRegistered result)),
       ("acquires", toJson ((busyAcquireViews epoch api failed).map renderAcquireView))])
 
+/- The public finder has already returned one spec for a file-free loader.
+   This is the loader transaction, not dotted-parent or lock admission.
+   Record each exec_module/load_module lookup, including a missing exec_module;
+   record the create_module call, not its internal capability check. -/
+namespace LoaderTransaction
+
+inductive Path where
+  | fresh | reload
+  deriving DecidableEq, Repr
+
+inductive Event where
+  | find | create | lookupExec (published : Bool) | lookupLegacy (published : Bool)
+  | callExec | callLegacy
+  deriving DecidableEq, Repr
+
+inductive Result where
+  | modern | legacy | missingCreate | missingExec
+  deriving DecidableEq, Repr
+
+inductive Registry where
+  | missing | original | legacyReplacement | modern
+  deriving DecidableEq, Repr
+
+structure Observation where
+  trace : List Event
+  result : Result
+  registry : Registry
+  retainsOriginal : Bool
+  deriving DecidableEq, Repr
+
+def observe (epoch : Epoch) (path : Path) (execMethods createMethod : Bool) : Observation :=
+  let reload := path == .reload
+  let legacyProbe := if epoch == .before315 then [Event.lookupExec reload] else []
+  let start := Event.find :: legacyProbe
+  if epoch == .before315 && !execMethods then
+    ⟨start ++ [.lookupLegacy reload, .callLegacy], .legacy, .legacyReplacement, false⟩
+  else
+    -- module_from_spec still probes exec_module when create_module is absent.
+    -- A modern loader then requires create_module; a legacy-only loader may
+    -- provisionally publish before hitting the final required exec lookup.
+    let setup := if reload then [] else
+      if createMethod then [Event.create] else [Event.lookupExec false]
+    let prepared := start ++ setup
+    if !reload && !createMethod && execMethods then
+      ⟨prepared, .missingCreate, .missing, false⟩
+    else if execMethods then
+      ⟨prepared ++ [.lookupExec true, .callExec], .modern, .modern, reload⟩
+    else
+      ⟨prepared ++ [.lookupExec true], .missingExec,
+        if reload then .original else .missing, reload⟩
+
+theorem modern_no_create_never_publishes (epoch : Epoch) :
+    (observe epoch .fresh true false).registry = .missing ∧
+    Event.lookupExec true ∉ (observe epoch .fresh true false).trace := by
+  cases epoch <;> decide
+
+theorem modern_epoch_never_invokes_legacy (path : Path) (execMethods createMethod : Bool) :
+    Event.callLegacy ∉ (observe .since315 path execMethods createMethod).trace := by
+  cases path <;> cases execMethods <;> cases createMethod <;> decide
+
+theorem missing_exec_cleanup (createMethod : Bool) :
+    (observe .since315 .fresh false createMethod).registry = .missing ∧
+    (observe .since315 .reload false createMethod).registry = .original ∧
+    (observe .since315 .reload false createMethod).retainsOriginal = true := by
+  cases createMethod <;> decide
+
+def placement (published : Bool) : String :=
+  if published then "published" else "not-published"
+
+def eventLabel : Event → String
+  | .find => "find"
+  | .create => "create"
+  | .lookupExec published => "exec_module:" ++ placement published
+  | .lookupLegacy published => "load_module:" ++ placement published
+  | .callExec => "exec"
+  | .callLegacy => "legacy"
+
+def resultLabel : Result → String
+  | .modern => "modern"
+  | .legacy => "legacy"
+  | .missingCreate => "ImportError"
+  | .missingExec => "AttributeError"
+
+def registryLabel : Registry → String
+  | .missing => "missing"
+  | .original => "preexisting"
+  | .legacyReplacement => "legacy"
+  | .modern => "modern"
+
+def outputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM fun row => do
+    let minor ← row.getObjValAs? Nat "minor"
+    let epoch ← match minor with
+      | 12 | 13 | 14 => pure Epoch.before315
+      | 15 => pure Epoch.since315
+      | _ => throw "unsupported loader transaction version"
+    let reload ← row.getObjValAs? Bool "reload"
+    let execMethods ← row.getObjValAs? Bool "exec_method"
+    let createMethod ← row.getObjValAs? Bool "create_method"
+    let observed := observe epoch (if reload then .reload else .fresh) execMethods createMethod
+    pure (Json.arr #[toJson (observed.trace.map eventLabel), toJson (resultLabel observed.result),
+      toJson (registryLabel observed.registry), toJson observed.retainsOriginal])
+
+end LoaderTransaction
+
 end MoltImportAdmission

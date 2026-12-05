@@ -244,6 +244,7 @@ private def response (args : Json) : Except String Json := do
     | "import.dotted_child_admission" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.outputs
     | "import.dotted_parent_reload" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.registryOutputs
     | "import.busy_child" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.busyOutputs
+    | "import.loader_transaction" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.LoaderTransaction.outputs
     | "import.registry_get" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.registryGetOutputs
     | "expression.bytes_percent_payload" => args.getObjValAs? (List (List String)) "inputs" >>= BytesPercent.outputs
     | "stdlib.weakref_proxy" => args.getObjValAs? (List (List String)) "inputs" >>= WeakrefObservation.proxyOutputs

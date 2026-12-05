@@ -2235,3 +2235,16 @@ description = "An ordinary iterable is acquired before its source hint; failed i
 model = "formal/lean/MoltPython/Spec/BytearrayExtend.lean"
 checker = "formal/tests/check_python_bytearray_extend.py"
 next = "Replay the exact case on compiled native and Wasm guests and separately validate allocator, buffer-source and native callbacks."
+
+[[fixtures]]
+path = "tests/differential/basic/import_loader_transaction.py"
+sha256 = "666ee9102f84b06ccac13370647a77d0e26016bfc4a4d55705bf563e30624283"
+
+[[fixtures.observations]]
+id = "import.loader-transaction.method-admission"
+reference_operation = "import.loader_transaction"
+reference_projection = true
+description = "Observe loader method lookups before and after publication, fresh import rollback, and reload registry identity."
+model = "formal/lean/MoltPython/Spec/ImportAdmission.lean"
+checker = "formal/tests/check_python_import_loader_transaction.py"
+next = "Replay in actual native and Wasm guests; arbitrary observer reentry, loader caches, and public method availability remain separate."
