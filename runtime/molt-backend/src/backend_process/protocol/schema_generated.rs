@@ -3,13 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// What the Rust producer could say about one source.
+/// Which target analysis refused a source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SyntaxFactsOutcome {
-    Facts,
+pub(crate) enum SyntaxRefusalKind {
     ParseRefused,
     SymtableRefused,
+    ModuleNonlocalRefused,
 }
 
 /// How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
@@ -273,6 +273,18 @@ pub(crate) struct NamespaceSummaryFacts {
     pub(crate) own_namespace_line: u32,
 }
 
+/// A source refusal issued by the same target analysis that produces declarations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SyntaxRefusal {
+    pub(crate) kind: SyntaxRefusalKind,
+    pub(crate) message: String,
+    /// One-based source line, or zero when not recorded.
+    pub(crate) lineno: u32,
+    /// Zero-based UTF-8 byte column.
+    pub(crate) col_offset: u32,
+}
+
 /// One source's module-local syntax facts for one target minor, package and selection: the stored table record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -280,15 +292,14 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) key: String,
     pub(crate) package: Option<String>,
     pub(crate) support_roots: Vec<String>,
-    pub(crate) outcome: SyntaxFactsOutcome,
-    /// Present exactly when the outcome is `facts`.
+    /// The declarations of an admitted source.
     pub(crate) names: Option<ModuleNamesFacts>,
     /// Callable declarations issued by the requested native support selection, if any.
     pub(crate) selected_functions: Option<Vec<ModuleFunctionFacts>>,
-    /// Present unless the outcome is `parse_refused` or a support root names no top-level binding.
+    /// Present unless parsing failed or a support root names no top-level binding.
     pub(crate) namespace: Option<NamespaceSummaryFacts>,
-    /// The parser or symbol-table message of a refused source.
-    pub(crate) refusal: Option<String>,
+    /// The parser or symbol-table reason for a refused source.
+    pub(crate) refusal: Option<SyntaxRefusal>,
 }
 
 /// One requested source's facts and where they came from.

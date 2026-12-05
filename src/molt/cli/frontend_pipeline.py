@@ -3,6 +3,12 @@ from __future__ import annotations
 from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
 
 from molt.cli.source_body_publication import SourceBodyPublication
+from molt.compat import CompatibilityError, CompatibilityReporter
+from molt.frontend.diagnostics import (
+    FrontendDiagnostic,
+    FrontendRejection,
+    raise_compatibility_error,
+)
 from molt.backend_protocol_generated import (
     ProgramLoweringProvider,
     ProgramSourceInput,
@@ -375,8 +381,7 @@ def _prepare_frontend_analysis(
             is_package = module_is_package[module_name]
             source_request = syntax_facts.source_request(
                 source_text,
-                snapshot.path,
-                utf8_file=snapshot.utf8_file,
+                snapshot.path if snapshot.utf8_file else None,
                 package=python_package_name(module_name, is_package=is_package),
                 support_roots=authority.body_selection.roots,
             )
@@ -450,7 +455,16 @@ def _prepare_frontend_analysis(
                     function.name: function for function in functions
                 }
             if names is None or authority.body_selection.roots and functions is None:
-                # Keep the existing source-located exception for a refused provider.
+                refused = syntax_facts.source_refusal(source_text, target_python)
+                if refused is not None and refused.kind == "module_nonlocal_refused":
+                    raise_compatibility_error(
+                        CompatibilityReporter(source_path=filename),
+                        refused,
+                        FrontendRejection(
+                            FrontendDiagnostic.SYNTAX_FORM,
+                            "nonlocal declarations at module scope",
+                        ),
+                    )
                 module_resolution_cache.parse_module_ast(
                     module_path,
                     source_text,
@@ -487,6 +501,8 @@ def _prepare_frontend_analysis(
             syntax_error_modules[module_name] = _syntax_error_info_from_exception(exc)
             module_functions.pop(module_name, None)
             continue
+        except CompatibilityError as exc:
+            return None, _fail(str(exc), json_output, command="build")
         except (OSError, PythonSourceChangedError, SyntaxFactsError) as exc:
             return None, _fail(
                 f"Failed to read module {module_path}: {exc}",

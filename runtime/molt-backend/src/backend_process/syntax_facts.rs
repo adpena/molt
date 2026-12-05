@@ -25,6 +25,7 @@ use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePubli
 use molt_discovery::namespace_summary::{
     NamespaceSummary, WriteConstruct, WriteRow, namespace_summary,
 };
+use molt_discovery::symtable::SymtableErrorKind;
 use molt_discovery::{ModuleNames, TargetMinor};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,9 +34,9 @@ use super::protocol::schema_generated::{
     BorrowRequirement, CallableCandidate, InitializerShape as WireInitializerShape,
     ModuleFunctionFacts, ModuleNamesFacts, ModulePublicationsFacts, ModuleSyntaxFacts,
     NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceImportAlias,
-    SourceKey, SourceQualifiedCall, StoredSourceBody, StringBound, SyntaxFactsOutcome,
-    SyntaxFactsRequest, SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource,
-    SyntaxFactsStoreRead,
+    SourceKey, SourceQualifiedCall, StoredSourceBody, StringBound, SyntaxFactsRequest,
+    SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal,
+    SyntaxRefusalKind,
 };
 
 /// The records one wave computed. The carrier sends the response first and
@@ -329,11 +330,10 @@ fn compute(
     text: &str,
     target: TargetMinor,
 ) -> (ModuleSyntaxFacts, Option<PreparedSource>) {
-    let record = |outcome, names, selected_functions, namespace, refusal| ModuleSyntaxFacts {
+    let record = |names, selected_functions, namespace, refusal| ModuleSyntaxFacts {
         key: source.key.clone(),
         package: source.package.clone(),
         support_roots: source.support_roots.clone(),
-        outcome,
         names,
         selected_functions,
         namespace,
@@ -344,24 +344,37 @@ fn compute(
         Err(refusal) => {
             return (
                 record(
-                    SyntaxFactsOutcome::ParseRefused,
                     None,
                     None,
                     None,
-                    Some(format!("{refusal:?}")),
+                    Some(SyntaxRefusal {
+                        kind: SyntaxRefusalKind::ParseRefused,
+                        message: format!("{refusal:?}"),
+                        lineno: 0,
+                        col_offset: 0,
+                    }),
                 ),
                 None,
             );
         }
     };
-    let names = syntax.declarations();
-    let (outcome, refusal) = if names.is_some() {
-        (SyntaxFactsOutcome::Facts, None)
-    } else {
-        (
-            SyntaxFactsOutcome::SymtableRefused,
-            Some(String::from("the symbol table refuses the module")),
-        )
+    let (names, refusal) = match syntax.declarations() {
+        Ok(names) => (Some(names), None),
+        Err(error) => {
+            let (kind, col_offset) = match error.kind {
+                SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymtableRefused, 0),
+                SymtableErrorKind::ModuleScopeNonlocal { column } => {
+                    (SyntaxRefusalKind::ModuleNonlocalRefused, column)
+                }
+            };
+            let refusal = SyntaxRefusal {
+                kind,
+                message: error.message.clone(),
+                lineno: error.line,
+                col_offset,
+            };
+            (None, Some(refusal))
+        }
     };
     let may_publish_callables = names
         .as_ref()
@@ -382,7 +395,7 @@ fn compute(
             .map(|root| root.as_str().into())
             .collect();
         let Ok(functions) = syntax.select_support(&roots) else {
-            return (record(outcome, names, None, None, refusal), None);
+            return (record(names, None, None, refusal), None);
         };
         let summary = namespace_summary(syntax.tree(), source.package.as_deref(), target);
         let program = syntax
@@ -390,7 +403,6 @@ fn compute(
             .ok()
             .map(|program| PreparedSource::new(program, &summary, false));
         let facts = record(
-            outcome,
             names,
             functions.map(function_facts),
             Some(namespace_facts(summary)),
@@ -403,13 +415,7 @@ fn compute(
             let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
             let prepared = PreparedSource::new(program, &summary, may_publish_callables);
             return (
-                record(
-                    outcome,
-                    names,
-                    None,
-                    Some(namespace_facts(summary)),
-                    refusal,
-                ),
+                record(names, None, Some(namespace_facts(summary)), refusal),
                 Some(prepared),
             );
         }
@@ -417,7 +423,7 @@ fn compute(
         Err(refusal) => refusal.0,
     };
     let summary = namespace_facts(namespace_summary(&tree, source.package.as_deref(), target));
-    (record(outcome, names, None, Some(summary), refusal), None)
+    (record(names, None, Some(summary), refusal), None)
 }
 
 pub(super) fn source_key(key: molt_discovery::SourceKey) -> SourceKey {

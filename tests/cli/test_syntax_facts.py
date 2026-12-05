@@ -224,7 +224,7 @@ def test_wire_top_level_package_spellings_describe_the_same_source() -> None:
     unspecified, top_level = facts
     assert unspecified is not None and top_level is not None
     assert unspecified.package is None and top_level.package == ""
-    assert unspecified.outcome == top_level.outcome
+    assert unspecified.refusal is None and top_level.refusal is None
     assert unspecified.names == top_level.names
     assert unspecified.namespace == top_level.namespace
 

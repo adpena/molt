@@ -73,6 +73,7 @@ from molt.backend_protocol_generated import (
     SyntaxFactsResponse,
     SyntaxFactsSource,
     SyntaxFactsStoreRead,
+    SyntaxRefusal,
 )
 from molt.compiler_analysis.python_namespace_graph import (
     SourceModuleNames,
@@ -539,12 +540,8 @@ class SyntaxFactsStats:
         }
 
 
-def _key(key: SourceKey | None) -> list[object] | None:
-    return (
-        None
-        if key is None
-        else [key.line, key.col, key.end_line, key.end_col, key.kind]
-    )
+def _source_key(site: SourceKey) -> PythonSourceKey:
+    return (site.line, site.col, site.end_line, site.end_col, site.kind)
 
 
 def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
@@ -558,8 +555,8 @@ def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
                     row.name,
                     row.construct,
                     row.line,
-                    _key(row.source_owner),
-                    _key(row.source_site),
+                    _source_key(row.source_owner) if row.source_owner else None,
+                    _source_key(row.source_site) if row.source_site else None,
                     None
                     if row.key_bound is None
                     else [
@@ -568,8 +565,11 @@ def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
                         row.key_bound.minimum,
                     ],
                     list(row.initialized),
-                    _key(row.key_source),
-                    [[_key(item.call), item.position] for item in row.borrowed_if],
+                    _source_key(row.key_source) if row.key_source else None,
+                    [
+                        [_source_key(item.call), item.position]
+                        for item in row.borrowed_if
+                    ],
                 ]
             )
             for row in facts.foreign_writes
@@ -580,14 +580,12 @@ def _decode_namespace(facts: NamespaceSummaryFacts) -> PythonNamespaceSummary:
 
 
 def _decode_publications(facts: ModulePublicationsFacts) -> SourceModulePublications:
-    def key(site: SourceKey) -> PythonSourceKey:
-        return (site.line, site.col, site.end_line, site.end_col, site.kind)
-
     return SourceModulePublications(
         leading_imports={row.binding: row.module for row in facts.leading_imports},
-        functions={row.name: key(row.key) for row in facts.functions},
+        functions={row.name: _source_key(row.key) for row in facts.functions},
         qualified_calls={
-            key(row.site): (row.binding, row.member) for row in facts.qualified_calls
+            _source_key(row.site): (row.binding, row.member)
+            for row in facts.qualified_calls
         },
         module_getattr=facts.module_getattr,
     )
@@ -599,16 +597,7 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
         frozenset(names.initializer_bindings),
         names.isolate_spawn_line,
         tuple(
-            (
-                (
-                    candidate.key.line,
-                    candidate.key.col,
-                    candidate.key.end_line,
-                    candidate.key.end_col,
-                    candidate.key.kind,
-                ),
-                candidate.name,
-            )
+            (_source_key(candidate.key), candidate.name)
             for candidate in names.callable_candidates
         ),
         names.has_star_import,
@@ -630,12 +619,8 @@ class SyntaxFactsProducer:
 
 @dataclass(frozen=True, slots=True)
 class _Pending:
-    key: str
+    source: SyntaxFactsSource
     text: str
-    path: Path | None
-    utf8_file: bool
-    package: str | None
-    support_roots: tuple[str, ...]
 
 
 # A record's identity within one target minor: text key, package and sorted
@@ -664,21 +649,15 @@ class SyntaxFactsTable:
         self._owner_candidates: dict[_TextSlot, frozenset[PythonSourceKey]] = {}
         self._resolved: SyntaxFactsProducer | None = None
         self._fingerprint: str | None = None
-        # Each answered record's wire value waits here until its first read,
-        # which decodes it and drops the wire value: an operation holds one
-        # copy of each fact, never the wire form beside the decoded one.
-        # Declarations do not depend on the package or selection: the first
-        # record of a text answers for all of them.
-        self._wire_names: dict[_TextSlot, ModuleNamesFacts | None] = {}
         self._selected_functions: dict[
             _Slot, tuple[ModuleFunctionFacts, ...] | None
         ] = {}
         self._source_body_records: dict[_TextSlot, StoredSourceBody] = {}
         self._wire_summaries: dict[_Slot, NamespaceSummaryFacts | None] = {}
-        # One decoded value per source: premises built from a universe keep
-        # this one frozenset (identity makes their equality checks cheap and
-        # their memory shared), never a fresh copy per caller.
-        self._names: dict[_TextSlot, SourceModuleNames | None] = {}
+        # Declarations belong to the text, independent of its package or slice.
+        self._names: dict[
+            _TextSlot, SourceModuleNames | ModuleNamesFacts | SyntaxRefusal | None
+        ] = {}
         self._summaries: dict[_Slot, PythonNamespaceSummary | None] = {}
         self._keys: dict[str, str] = {}
         self._pending: dict[int, dict[_Record, _Pending]] = {}
@@ -712,7 +691,13 @@ class SyntaxFactsTable:
         pending = self._pending.setdefault(minor, {})
         if not self._answered((minor, *record)) and record not in pending:
             pending[record] = _Pending(
-                key, text, path, utf8_file, package, support_roots
+                self.source_request(
+                    text,
+                    path if utf8_file else None,
+                    package=package,
+                    support_roots=support_roots,
+                ),
+                text,
             )
 
     def _answered(self, slot: _Slot) -> bool:
@@ -759,9 +744,7 @@ class SyntaxFactsTable:
     ) -> SourceModuleNames | None:
         """The source's declarations, or None when its target minor refuses it."""
         slot = (target_python.feature_version[1], self._key(text))
-        if slot in self._names:
-            return self._names[slot]
-        if slot not in self._wire_names:
+        if slot not in self._names:
             self._record(
                 text,
                 target_python,
@@ -770,10 +753,10 @@ class SyntaxFactsTable:
                 package=None,
                 support_roots=(),
             )
-        wire = self._wire_names.pop(slot)
-        decoded = None if wire is None else _decode_names(wire)
-        self._names[slot] = decoded
-        return decoded
+        names = self._names[slot]
+        if isinstance(names, ModuleNamesFacts):
+            names = self._names[slot] = _decode_names(names)
+        return names if isinstance(names, SourceModuleNames) else None
 
     def expect_names(
         self,
@@ -785,8 +768,14 @@ class SyntaxFactsTable:
     ) -> None:
         """Queue names when no package or support view has supplied them."""
         slot = (target_python.feature_version[1], self._key(text))
-        if slot not in self._names and slot not in self._wire_names:
+        if slot not in self._names:
             self.expect(text, target_python, path, utf8_file=utf8_file)
+
+    def source_refusal(
+        self, text: str, target_python: TargetPythonVersion
+    ) -> SyntaxRefusal | None:
+        answer = self._names.get((target_python.feature_version[1], self._key(text)))
+        return answer if isinstance(answer, SyntaxRefusal) else None
 
     def selected_functions(
         self,
@@ -900,19 +889,7 @@ class SyntaxFactsTable:
             pending = list(self._pending.pop(minor).values())
             if not pending:
                 continue
-            answered = self._request(
-                minor,
-                [
-                    SyntaxFactsSource(
-                        key=item.key,
-                        path=str(item.path) if item.utf8_file and item.path else None,
-                        text=None if item.utf8_file and item.path else item.text,
-                        package=item.package,
-                        support_roots=item.support_roots,
-                    )
-                    for item in pending
-                ],
-            )
+            answered = self._request(minor, [item.source for item in pending])
             # A file whose text changed since the caller read it is described
             # from the caller's text, which is what the build compiles.
             changed = [item for item, facts in zip(pending, answered) if facts is None]
@@ -921,13 +898,7 @@ class SyntaxFactsTable:
                 self._request(
                     minor,
                     [
-                        SyntaxFactsSource(
-                            key=item.key,
-                            path=None,
-                            text=item.text,
-                            package=item.package,
-                            support_roots=item.support_roots,
-                        )
+                        msgspec.structs.replace(item.source, path=None, text=item.text)
                         for item in changed
                     ],
                 )
@@ -1106,17 +1077,16 @@ class SyntaxFactsTable:
     def source_request(
         self,
         text: str,
-        path: Path,
+        path: Path | None,
         *,
-        utf8_file: bool,
         package: str | None,
         support_roots: tuple[str, ...] = (),
     ) -> SyntaxFactsSource:
-        """An already admitted snapshot, by the syntax owner's text key."""
+        """Describe captured text or the UTF-8 file that holds its generation."""
         return SyntaxFactsSource(
             key=self._key(text),
-            path=str(path) if utf8_file else None,
-            text=None if utf8_file else text,
+            path=None if path is None else str(path),
+            text=text if path is None else None,
             package=package,
             support_roots=support_roots,
         )
@@ -1325,9 +1295,10 @@ class SyntaxFactsTable:
                     facts.key != source.key
                     or facts.package != source.package
                     or facts.support_roots != source.support_roots
+                    or (facts.names is None) == (facts.refusal is None)
                 ):
                     raise SyntaxFactsError(
-                        "the syntax facts producer answered another source"
+                        "the syntax facts producer misidentified or contradicted a source"
                     )
                 slot = (minor, source.key, source.package, source.support_roots)
                 if not self._answered(slot):
@@ -1337,15 +1308,11 @@ class SyntaxFactsTable:
                 text_slot = (minor, source.key)
                 if text_slot not in self._owner_candidates:
                     self._owner_candidates[text_slot] = (
-                        frozenset(
-                            (k.line, k.col, k.end_line, k.end_col, k.kind)
-                            for k in facts.names.transfer_owners
-                        )
+                        frozenset(map(_source_key, facts.names.transfer_owners))
                         if facts.names is not None
                         else frozenset()
                     )
-                if text_slot not in self._names:
-                    self._wire_names.setdefault(text_slot, facts.names)
+                self._names.setdefault(text_slot, facts.refusal or facts.names)
             out.append(result.facts)
         return out
 

@@ -139,8 +139,8 @@ impl ProgramSyntax {
         })
     }
 
-    pub fn declarations(&self) -> Option<crate::ModuleNames> {
-        self.symbols.as_ref().ok().map(|symbols| {
+    pub fn declarations(&self) -> Result<crate::ModuleNames, &symtable::SymtableError> {
+        self.symbols.as_ref().map(|symbols| {
             let shape = *self
                 .initializer_shape
                 .get_or_init(|| initializer_shape(&self.tree));

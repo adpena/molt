@@ -323,7 +323,7 @@ mod tests {
         let result = &response["syntax_facts"]["results"][0];
         assert_eq!(result["store"], "disabled");
         assert_eq!(result["facts"]["key"], syntax.sources[0].key.as_str());
-        assert_eq!(result["facts"]["outcome"], "facts");
+        assert!(result["facts"]["refusal"].is_null());
         let bindings = &result["facts"]["names"]["initializer_bindings"];
         assert_eq!(bindings, &serde_json::json!(["X", "os"]));
     }

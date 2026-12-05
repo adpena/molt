@@ -390,7 +390,7 @@ check_command = "tools/gen_backend_protocol.py --check"
 toolchains = ["rustfmt"]
 idempotent = true
 sync_test = "tests/test_gen_backend_protocol.py"
-closed_domains = ["SyntaxFactsOutcome", "SyntaxFactsStoreRead"]
+closed_domains = ["SyntaxRefusalKind", "SyntaxFactsStoreRead"]
 discovery_only = false
 
 [[generator]]

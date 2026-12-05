@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::TargetMinor;
 use crate::closed_world::scan::{FunctionKind, NamedDeclaration};
-use crate::tree::{Constant, Ctx, Node, NodeId, Tree};
+use crate::tree::{Constant, Ctx, Node, NodeId, Position, Tree};
 
 pub(crate) const DEF_GLOBAL: u32 = 1;
 pub(crate) const DEF_LOCAL: u32 = 2;
@@ -61,6 +61,13 @@ enum Block {
 pub struct SymtableError {
     pub message: String,
     pub line: u32,
+    pub kind: SymtableErrorKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymtableErrorKind {
+    Syntax,
+    ModuleScopeNonlocal { column: u32 },
 }
 
 type Result<T> = std::result::Result<T, SymtableError>;
@@ -327,6 +334,7 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         private: None,
         future_annotations: tree.future_annotations(),
         future_end: None,
+        first_module_nonlocal: None,
     };
     builder.future(Tree::ROOT)?;
     builder.enter_block(Block::Module, "top", 0)?;
@@ -350,7 +358,18 @@ pub fn build(tree: &Tree, target: TargetMinor) -> Result<SymbolTable> {
         &mut global,
         &mut type_params,
         None,
-    )?;
+    )
+    .map_err(|mut error| {
+        if let (SymtableErrorKind::ModuleScopeNonlocal { .. }, Some(position)) =
+            (error.kind, builder.first_module_nonlocal)
+        {
+            error.line = position.line;
+            error.kind = SymtableErrorKind::ModuleScopeNonlocal {
+                column: position.col,
+            };
+        }
+        error
+    })?;
     Ok(SymbolTable {
         entries,
         classes: builder.classes,
@@ -373,12 +392,14 @@ struct Builder<'a> {
     future_annotations: bool,
     /// The last leading `from __future__` import's end (`ff_location`).
     future_end: Option<(u32, u32, u32)>,
+    first_module_nonlocal: Option<Position>,
 }
 
 fn error<T>(message: impl Into<String>, line: u32) -> Result<T> {
     Err(SymtableError {
         message: message.into(),
         line,
+        kind: SymtableErrorKind::Syntax,
     })
 }
 
@@ -1029,6 +1050,9 @@ impl<'a> Builder<'a> {
                 }
             }
             Node::Nonlocal { names } => {
+                if self.cur() == SymbolTable::TOP && self.first_module_nonlocal.is_none() {
+                    self.first_module_nonlocal = self.tree.position(id);
+                }
                 for name in names {
                     let cur = self.lookup(name);
                     if cur & (DEF_PARAM | DEF_LOCAL | USE | DEF_ANNOT) != 0 {
@@ -1707,7 +1731,11 @@ fn analyze_name(
     }
     if flags & DEF_NONLOCAL != 0 {
         let Some(bound) = bound else {
-            return error("nonlocal declaration not allowed at module level", 0);
+            return Err(SymtableError {
+                message: "nonlocal declaration not allowed at module level".into(),
+                line: 0,
+                kind: SymtableErrorKind::ModuleScopeNonlocal { column: 0 },
+            });
         };
         if !bound.contains(name) {
             return error(format!("no binding for nonlocal '{name}' found"), 0);

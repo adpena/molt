@@ -7,8 +7,10 @@ from typing import Literal
 
 import msgspec
 
-# What the Rust producer could say about one source.
-type SyntaxFactsOutcome = Literal["facts", "parse_refused", "symtable_refused"]
+# Which target analysis refused a source.
+type SyntaxRefusalKind = Literal[
+    "parse_refused", "symtable_refused", "module_nonlocal_refused"
+]
 
 # How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
 type NamespaceWriteConstruct = Literal[
@@ -238,6 +240,19 @@ class NamespaceSummaryFacts(
     own_namespace_line: int
 
 
+class SyntaxRefusal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source refusal issued by the same target analysis that produces declarations."""
+
+    kind: SyntaxRefusalKind
+    message: str
+    # One-based source line, or zero when not recorded.
+    lineno: int
+    # Zero-based UTF-8 byte column.
+    col_offset: int
+
+
 class ModuleSyntaxFacts(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -246,15 +261,14 @@ class ModuleSyntaxFacts(
     key: str
     package: str | None
     support_roots: tuple[str, ...]
-    outcome: SyntaxFactsOutcome
-    # Present exactly when the outcome is `facts`.
+    # The declarations of an admitted source.
     names: ModuleNamesFacts | None
     # Callable declarations issued by the requested native support selection, if any.
     selected_functions: tuple[ModuleFunctionFacts, ...] | None
-    # Present unless the outcome is `parse_refused` or a support root names no top-level binding.
+    # Present unless parsing failed or a support root names no top-level binding.
     namespace: NamespaceSummaryFacts | None
-    # The parser or symbol-table message of a refused source.
-    refusal: str | None
+    # The parser or symbol-table reason for a refused source.
+    refusal: SyntaxRefusal | None
 
 
 class SyntaxFactsResult(

@@ -360,7 +360,7 @@ def test_native_and_wasm_cli_share_the_frontend_diagnostic(
         unexpected_validator_probe,
     )
     source = tmp_path / "unsupported_nonlocal.py"
-    source.write_text("nonlocal value\n", encoding="utf-8")
+    source.write_text("if True:\n    nonlocal value\n", encoding="utf-8")
     # The build's project is the working directory, which gets dist/; keep it
     # out of the checkout.
     monkeypatch.chdir(tmp_path)
@@ -393,4 +393,4 @@ def test_native_and_wasm_cli_share_the_frontend_diagnostic(
     assert errors[0] == errors[1]
     assert "MOLT-FE005" in errors[0][0]
     assert "feature: nonlocal declarations at module scope" in errors[0][0]
-    assert f"location: {source}:1:0" in errors[0][0]
+    assert f"location: {source}:2:4" in errors[0][0]
