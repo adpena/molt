@@ -2115,7 +2115,7 @@ mod tests {
         plan.restrict_package("sealed".into(), vec![sdk.clone()])
             .unwrap();
         assert!(
-            plan.restrict_package("sealed.unavailable".into(), vec![legacy.clone()])
+            plan.restrict_package("sealed..unavailable".into(), vec![legacy.clone()])
                 .is_err()
         );
         let target = TargetMinor::Py315;

@@ -87,13 +87,13 @@ impl fmt::Display for LookupError {
     }
 }
 
-/// Authorized ordered roots for one build. An override applies to the entire
-/// top-level package, including its missing children. This prevents a package
-/// admitted from the SDK from selecting a child in a different source tree.
+/// Authorized ordered roots for one build. The most specific package scope
+/// applies to a name and its descendants, including missing children. An
+/// absent provider cannot escape its scope by falling back to a broader rule.
 #[derive(Clone, Debug)]
 pub struct SearchPlan {
     default: Vec<PathBuf>,
-    packages: BTreeMap<String, Vec<PathBuf>>,
+    packages: BTreeMap<ModuleName, Vec<PathBuf>>,
     aliases: BTreeMap<ModuleName, PathBuf>,
 }
 
@@ -137,14 +137,17 @@ impl SearchPlan {
         name: String,
         roots: Vec<PathBuf>,
     ) -> Result<(), LookupError> {
-        if name.contains('.')
-            || ModuleName::new(&name).is_none()
-            || self.packages.contains_key(&name)
-        {
-            return Err(LookupError::InvalidPackageRule(name));
+        let scope =
+            ModuleName::new(&name).ok_or_else(|| LookupError::InvalidPackageRule(name.clone()))?;
+        match self.packages.entry(scope) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(roots);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {
+                Err(LookupError::InvalidPackageRule(name))
+            }
         }
-        self.packages.insert(name, roots);
-        Ok(())
     }
 }
 
@@ -287,10 +290,8 @@ impl PlannedSearch<'_> {
         if matches!(alias, FilesystemProvider::Source { .. }) {
             return Ok(alias);
         }
-        let root = name.split_once('.').map_or(name, |(root, _)| root);
-        let standard = self
-            .packages
-            .get(root)
+        let standard = package_prefixes(name)
+            .find_map(|scope| self.packages.get(scope))
             .unwrap_or(&self.default)
             .resolve(name)?;
         Ok(
@@ -305,8 +306,7 @@ impl PlannedSearch<'_> {
     }
 
     fn resolve_alias(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
-        let mut prefix = name;
-        loop {
+        for prefix in package_prefixes(name) {
             if let Some((root, search)) = self.aliases.get(prefix) {
                 return if prefix == name {
                     search.resolve_alias_root(root)
@@ -314,12 +314,15 @@ impl PlannedSearch<'_> {
                     search.resolve(&name[prefix.len() + 1..])
                 };
             }
-            let Some((parent, _)) = prefix.rsplit_once('.') else {
-                return Ok(FilesystemProvider::Absent);
-            };
-            prefix = parent;
         }
+        Ok(FilesystemProvider::Absent)
     }
+}
+
+fn package_prefixes(name: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(name), |prefix| {
+        prefix.rsplit_once('.').map(|(parent, _)| parent)
+    })
 }
 
 struct FilesystemSearch<'db> {
@@ -459,6 +462,53 @@ mod tests {
                 file: implementation,
                 is_package: false
             },
+        );
+    }
+
+    #[test]
+    fn restricted_roots_follow_the_most_specific_package_scope() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let installed = cwd.join("installed");
+        let checkout = cwd.join("checkout");
+        for root in [&installed, &checkout] {
+            fs::create_dir_all(root.join("test/tokenizedata")).unwrap();
+            for relative in ["test/__init__.py", "test/tokenizedata/__init__.py"] {
+                fs::write(root.join(relative), "pass\n").unwrap();
+            }
+        }
+        for relative in ["test/tokenizedata/local.py", "test/tokenizedata_sibling.py"] {
+            fs::write(checkout.join(relative), "pass\n").unwrap();
+        }
+        let mut plan = SearchPlan::new(vec![checkout.clone()]);
+        plan.restrict_package("test".into(), vec![installed.clone()])
+            .unwrap();
+        plan.restrict_package(
+            "test.tokenizedata".into(),
+            vec![checkout.clone(), installed.clone()],
+        )
+        .unwrap();
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let resolve = |resolver: &mut FilesystemResolver, name: &str| {
+            resolver.search_plan(&plan).unwrap().resolve(name).unwrap()
+        };
+        assert_eq!(
+            resolve(&mut resolver, "test"),
+            FilesystemProvider::Source {
+                file: installed.join("test/__init__.py"),
+                is_package: true,
+            }
+        );
+        assert_eq!(
+            resolve(&mut resolver, "test.tokenizedata.local"),
+            FilesystemProvider::Source {
+                file: checkout.join("test/tokenizedata/local.py"),
+                is_package: false,
+            }
+        );
+        assert_eq!(
+            resolve(&mut resolver, "test.tokenizedata_sibling"),
+            FilesystemProvider::Absent
         );
     }
 

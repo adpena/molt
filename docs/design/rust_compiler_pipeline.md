@@ -814,10 +814,14 @@ observations. Use the existing `validate_inputs` publication callback before
 committing native and linked Wasm outputs. A failed or superseded revision
 keeps the previous admitted result and any published product. The staged owner
 keeps its filesystem database and accepted graph across requests in one
-workspace. An incomplete change set starts a fresh database. A publication
-fence that detects a missed change discards the database and retains the last
-accepted graph for the recovery build. Record success against the committed
-output identities.
+workspace in a single session. Normal commands open new connections. Before
+retiring persistent Python graph replay, retain the accepted compiler inputs
+and query state in the resident compiler across connections and qualify them
+against the current workspace, compiler identity, target and search policy.
+Request-local publication state stays with the request. An incomplete change
+set starts a fresh database. A publication fence that detects a missed change
+discards the database and retains the last accepted graph for the recovery
+build. Record success against the committed output identities.
 
 The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
 lookup under explicit search roots. Its sibling `resolve_real_module` can
@@ -897,6 +901,9 @@ offering a decode or parse rejection to its diagnostic producer. A decode
 failure preserves the raw bytes, while the parser supplies the text it consumed.
 The retained diagnostic binds its class, arguments and attribute overrides to
 the physical generation, logical filename, target and diagnostic authority.
+Text admitted by that authority also binds its reuse to the authority and
+logical filename. A request for a different parsed view uses the captured-source
+path to acquire it.
 An entry refusal is fenced before it can be reported. A dotted module entry
 admits its package ancestors before selecting the child. A codec unavailable
 in Rust is an admission gap. It does not establish a Python syntax error.
