@@ -31,6 +31,7 @@ pub(super) struct DiscoveredSources {
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
     providers: ProgramProviderReads,
     resolved: BTreeMap<Box<str>, SourceAdmission>,
+    sdk_root: Option<PathBuf>,
     cwd: PathBuf,
     target: TargetMinor,
     diagnostic_authority: [u8; 32],
@@ -48,6 +49,13 @@ impl DiscoveredSources {
     /// reusable input and cannot validate a changed source as current.
     pub(super) fn validate(&self) -> Result<(), String> {
         self.validate_providers()?;
+        if let Some(root) = &self.sdk_root {
+            for (_, portions) in self.namespaces.values() {
+                for path in portions.iter().filter(|path| path.starts_with(root)) {
+                    validate_sdk_directory(root, path)?;
+                }
+            }
+        }
         for source in self
             .sources
             .values()
@@ -269,6 +277,13 @@ pub(super) enum SdkSources<'a> {
 }
 
 impl SdkSources<'_> {
+    fn root(&self) -> Option<&Path> {
+        match self {
+            Self::Checkout => None,
+            Self::Installed { root, .. } => Some(root),
+        }
+    }
+
     fn expected_digest(&self, path: &Path) -> Result<Option<&[u8; 32]>, String> {
         let Self::Installed { root, members } = self else {
             return Ok(None);
@@ -281,6 +296,27 @@ impl SdkSources<'_> {
             .map(Some)
             .ok_or_else(|| format!("unlisted SDK source: {}", path.display()))
     }
+
+    fn admit_namespace(&self, path: &Path) -> Result<(), String> {
+        if let Self::Installed { root, members } = self
+            && let Ok(member) = path.strip_prefix(root)
+        {
+            let listed = members
+                .range(member.to_path_buf()..)
+                .next()
+                .is_some_and(|(file, _)| file != member && file.starts_with(member));
+            if !listed {
+                return Err(format!("unlisted SDK namespace: {}", path.display()));
+            }
+            validate_sdk_directory(root, path)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_sdk_directory(root: &Path, path: &Path) -> Result<(), String> {
+    SourceCapture::rooted_directory(root, path)
+        .map_err(|error| format!("cannot capture SDK namespace {}: {error}", path.display()))
 }
 
 fn verify_source_digest(
@@ -341,6 +377,7 @@ impl DiscoveryStage<'_> {
     ) -> Result<SourceAdmission, String> {
         let row = &binding.input;
         let expected = self.sdk_sources.expected_digest(&path)?;
+        let sdk_root = expected.and(self.sdk_sources.root());
         let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
         let logical_filename = binding.logical_filename.as_deref().unwrap_or(&path);
         if self.namespaces.contains_key(&row.name) || self.fixed.contains_key(&row.name) {
@@ -380,6 +417,7 @@ impl DiscoveryStage<'_> {
             && prior.logical_filename == logical_filename
             && prior.support_roots == row.source.support_roots
             && prior.capture.path() == path
+            && prior.capture.root() == sdk_root
             && prior.capture.is_current()
         {
             verify_source_digest(&prior.capture, expected)?;
@@ -397,6 +435,7 @@ impl DiscoveryStage<'_> {
             .and_then(|prior| prior.sources.get(&binding.input.name));
         if let Some(prior) = prior
             && prior.capture.path() == path
+            && prior.capture.root() == sdk_root
             && prior.capture.is_current()
             && prior.codec.as_ref().is_none_or(|codec| {
                 codec.authority == self.diagnostic_authority
@@ -427,8 +466,11 @@ impl DiscoveryStage<'_> {
             }
         }
 
-        let (capture, mut bytes) = SourceCapture::read(&path)
-            .map_err(|error| format!("cannot capture source {}: {error}", path.display()))?;
+        let (capture, mut bytes) = match sdk_root {
+            Some(root) => SourceCapture::read_rooted(root, &path),
+            None => SourceCapture::read(&path),
+        }
+        .map_err(|error| format!("cannot capture source {}: {error}", path.display()))?;
         verify_source_digest(&capture, expected)?;
         let id = match prior {
             Some(prior) => prior.input.id,
@@ -535,6 +577,9 @@ impl DiscoveryStage<'_> {
     }
 
     fn admit_namespace(&mut self, name: &str, paths: Vec<PathBuf>) -> Result<ModuleId, String> {
+        for path in &paths {
+            self.sdk_sources.admit_namespace(path)?;
+        }
         if let Some((id, old)) = self.namespaces.get(name)
             && *old == paths
         {
@@ -1209,6 +1254,7 @@ pub(super) fn discover(
                 native_artifacts: stage.native_artifacts,
                 providers: stage.providers,
                 resolved: stage.resolved,
+                sdk_root: stage.sdk_sources.root().map(Path::to_path_buf),
                 cwd,
                 target,
                 diagnostic_authority,
@@ -2253,6 +2299,20 @@ mod tests {
         );
         fs::remove_file(&absent).unwrap();
         resolver.synchronize(&[absent]).unwrap();
+        let unlisted_namespace = sdk.join("sealed/unavailable");
+        fs::create_dir(&unlisted_namespace).unwrap();
+        resolver
+            .synchronize(std::slice::from_ref(&unlisted_namespace))
+            .unwrap();
+        assert_eq!(
+            run(&mut session, &mut resolver, Some(&answer), expected).err(),
+            Some(DiscoveryError::Input(format!(
+                "unlisted SDK namespace: {}",
+                unlisted_namespace.display()
+            )))
+        );
+        fs::remove_dir(&unlisted_namespace).unwrap();
+        resolver.synchronize(&[unlisted_namespace]).unwrap();
 
         let wrong_digest = Sha256::digest(b"value = 18\n").into();
         let expected_error = format!(
@@ -2263,6 +2323,18 @@ mod tests {
             run(&mut session, &mut resolver, Some(&answer), wrong_digest).err(),
             Some(DiscoveryError::Input(expected_error.clone()))
         );
+        let outside = cwd.join("outside.py");
+        fs::copy(&available, &outside).unwrap();
+        fs::remove_file(&available).unwrap();
+        std::os::unix::fs::symlink(&outside, &available).unwrap();
+        resolver
+            .synchronize(std::slice::from_ref(&available))
+            .unwrap();
+        assert!(matches!(
+            run(&mut session, &mut resolver, Some(&answer), expected),
+            Err(DiscoveryError::Input(message)) if message.starts_with("cannot capture source ")
+        ));
+        fs::remove_file(&available).unwrap();
         fs::write(&available, "value = 18\n").unwrap();
         assert_eq!(
             run(&mut session, &mut resolver, Some(&answer), expected).err(),

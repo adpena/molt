@@ -10,7 +10,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -99,11 +99,54 @@ fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+fn open_rooted(root: &Path, path: &Path, directory: bool) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
+    let invalid_path = || io::Error::new(io::ErrorKind::InvalidInput, "source is outside its root");
+    if !root.is_absolute() {
+        return Err(invalid_path());
+    }
+    let mut components = path
+        .strip_prefix(root)
+        .map_err(|_| invalid_path())?
+        .components()
+        .peekable();
+    let access = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let subdirectory = access | OFlags::DIRECTORY;
+    let mut parent = open(root, subdirectory, Mode::empty())?;
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(invalid_path());
+        };
+        if !directory && components.peek().is_none() {
+            let file = File::from(openat(
+                &parent,
+                name,
+                access | OFlags::NONBLOCK,
+                Mode::empty(),
+            )?);
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "not a regular source file",
+                ));
+            }
+            return Ok(file);
+        }
+        parent = openat(&parent, name, subdirectory, Mode::empty())?;
+    }
+    if !directory {
+        return Err(invalid_path());
+    }
+    Ok(File::from(parent))
+}
+
 /// The physical generation supplying one compiler source. Only a stable read
 /// of the opened descriptor and its pathname can construct this witness.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SourceCapture {
     path: PathBuf,
+    root: Option<PathBuf>,
     token: StatToken,
     device: u64,
     sha256: [u8; 32],
@@ -111,8 +154,35 @@ pub struct SourceCapture {
 
 impl SourceCapture {
     pub fn read(path: &Path) -> io::Result<(Self, Vec<u8>)> {
+        Self::read_source(path, None)
+    }
+
+    pub fn read_rooted(root: &Path, path: &Path) -> io::Result<(Self, Vec<u8>)> {
+        Self::read_source(path, Some(root))
+    }
+
+    /// Require an installed namespace portion to still be a direct directory.
+    pub fn rooted_directory(root: &Path, path: &Path) -> io::Result<()> {
+        open_rooted(root, path, true).map(drop)
+    }
+
+    fn open_source(path: &Path, root: Option<&Path>) -> io::Result<File> {
+        match root {
+            Some(root) => open_rooted(root, path, false),
+            None => open_regular(path),
+        }
+    }
+
+    fn path_metadata(path: &Path, root: Option<&Path>) -> io::Result<Metadata> {
+        match root {
+            Some(root) => open_rooted(root, path, false)?.metadata(),
+            None => fs::metadata(path),
+        }
+    }
+
+    fn read_source(path: &Path, root: Option<&Path>) -> io::Result<(Self, Vec<u8>)> {
         let changed = || io::Error::other("source changed during capture");
-        let file = open_regular(path)?;
+        let file = Self::open_source(path, root)?;
         let initial = file.metadata()?;
         let token = metadata_token(&initial).ok_or_else(changed)?;
         let mut bytes = Vec::new();
@@ -124,7 +194,7 @@ impl SourceCapture {
         };
         if bytes.len() as u64 != token.size
             || !same(reader.get_ref().metadata()?)
-            || !same(fs::metadata(path)?)
+            || !same(Self::path_metadata(path, root)?)
         {
             return Err(changed());
         }
@@ -132,6 +202,7 @@ impl SourceCapture {
         Ok((
             Self {
                 path: path.into(),
+                root: root.map(Path::to_path_buf),
                 token,
                 device,
                 sha256,
@@ -144,6 +215,10 @@ impl SourceCapture {
         &self.path
     }
 
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     pub fn sha256(&self) -> &[u8; 32] {
         &self.sha256
     }
@@ -154,7 +229,7 @@ impl SourceCapture {
     }
 
     fn current(&self, path: &Path) -> bool {
-        fs::metadata(path).is_ok_and(|metadata| {
+        Self::path_metadata(path, self.root()).is_ok_and(|metadata| {
             metadata.dev() == self.device && metadata_token(&metadata).as_ref() == Some(&self.token)
         })
     }
@@ -1010,6 +1085,31 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn rooted_source_lease_refuses_file_and_directory_links() {
+        let scratch = Scratch::new("rooted-source");
+        let root = scratch.0.join("sdk");
+        let directory = root.join("package");
+        let source = directory.join("module.py");
+        fs::create_dir_all(&directory).expect("source directory");
+        fs::write(&source, b"value = 17\n").expect("source");
+        let (capture, bytes) = SourceCapture::read_rooted(&root, &source).expect("capture");
+        assert_eq!(bytes, b"value = 17\n");
+        assert!(capture.is_current());
+
+        let relocated = scratch.0.join("relocated");
+        fs::rename(&directory, &relocated).expect("relocate directory");
+        std::os::unix::fs::symlink(&relocated, &directory).expect("directory link");
+        assert!(!capture.is_current());
+        assert!(SourceCapture::rooted_directory(&root, &directory).is_err());
+        assert!(SourceCapture::read_rooted(&root, &source).is_err());
+        assert!(SourceCapture::read(&source).is_ok());
+        fs::remove_file(&directory).expect("remove link");
+        fs::create_dir(&directory).expect("restore direct directory");
+        std::os::unix::fs::symlink(relocated.join("module.py"), &source).expect("file link");
+        assert!(SourceCapture::read_rooted(&root, &source).is_err());
     }
 
     #[test]
