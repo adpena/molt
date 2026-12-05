@@ -1086,15 +1086,10 @@ def test_graph_import_plan_and_full_frontend_share_runtime_custody(
         scan_authority=plan.scan_authority,
         module_graph_metadata=plan.module_graph_metadata,
         module_resolution_cache=plan.module_resolution_cache,
-        roots=plan.roots,
-        stdlib_root=stdlib,
-        stdlib_allowlist=set(plan.stdlib_allowlist),
-        project_root=tmp_path,
         entry_module="demo",
         json_output=False,
         target_python=graph.target_python,
         dependency_known_modules=plan.known_modules,
-        runtime_import_scan_custody=custody,
     )
     assert error is None and analysis is not None
     assert "demo" in analysis.module_order

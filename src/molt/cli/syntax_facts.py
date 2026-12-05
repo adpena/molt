@@ -53,6 +53,10 @@ from molt.backend_protocol_generated import (
     ProgramInitializerBody,
     ProgramInitializerResult,
     ProgramInitializers,
+    ProgramLoweringPlan,
+    ProgramLoweringProvider,
+    ProgramLoweringRequest,
+    ProgramSourceInput,
     ProgramSourceLayout,
     ProgramProjections,
     LinkPrepareRequest,
@@ -1008,6 +1012,8 @@ class SyntaxFactsTable:
         target: TargetPythonVersion,
         platform: str | None,
         *,
+        sources: tuple[ProgramSourceInput, ...] = (),
+        lowering: ProgramLoweringRequest | None = None,
         projections: ProgramProjections | None = None,
         splices: ProgramSpliceInputs | None = None,
         initializers: ProgramInitializers | None = None,
@@ -1029,22 +1035,51 @@ class SyntaxFactsTable:
             request = ProgramRevisionRequest(
                 operation=operation,
                 previous=previous,
-                revision=previous or 1,
+                revision=1 if previous is None else previous + bool(sources),
                 target_minor=policy[0],
                 target_sys_platform=platform,
-                changed=(),
+                changed=sources,
                 withdrawn=(),
+                resolver=None,
                 entries=(),
                 projections=projections,
                 splices=splices,
                 initializers=initializers,
                 application_entries=application_entries,
+                lowering=lowering,
             )
             response, sent, received = host.program(request)
         self.stats.program_waves += 1
         self.stats.program_request_bytes += sent
         self.stats.program_response_bytes += received
         return response
+
+    def lowering_plan(
+        self,
+        target: TargetPythonVersion,
+        platform: str | None,
+        sources: tuple[ProgramSourceInput, ...],
+        leaves: tuple[ProgramLoweringProvider, ...],
+    ) -> ProgramLoweringPlan:
+        result = self._program_step(
+            target,
+            platform,
+            sources=sources,
+            lowering=ProgramLoweringRequest(
+                modules=tuple(source.name for source in sources),
+                leaves=leaves,
+                with_closures=True,
+                since=None,
+            ),
+        ).lowering
+        if result is None or result.plan is None:
+            raise SyntaxFactsError("the compiler omitted the requested lowering plan")
+        sources_by_name = {row.name: row.source.key for row in sources}
+        if {row.name: row.source_key for row in result.plan.modules} != sources_by_name:
+            raise SyntaxFactsError(
+                "the lowering plan describes different source generations"
+            )
+        return result.plan
 
     def publish_application_entries(
         self,
@@ -1068,13 +1103,14 @@ class SyntaxFactsTable:
             )
         return store, response.application_entries
 
-    def initializer_source(
+    def source_request(
         self,
         text: str,
         path: Path,
         *,
         utf8_file: bool,
         package: str | None,
+        support_roots: tuple[str, ...] = (),
     ) -> SyntaxFactsSource:
         """An already admitted snapshot, by the syntax owner's text key."""
         return SyntaxFactsSource(
@@ -1082,7 +1118,7 @@ class SyntaxFactsTable:
             path=str(path) if utf8_file else None,
             text=None if utf8_file else text,
             package=package,
-            support_roots=(),
+            support_roots=support_roots,
         )
 
     def publish_initializers(

@@ -495,11 +495,8 @@ mod tests {
                 .unwrap();
             assert!(original.decorated);
             assert!(!original.unambiguous_symbol);
-            let (_, selected) = syntax
-                .into_canonical()
-                .into_support_slice(&["keep".into()])
-                .unwrap();
-            let selected = selected.unwrap();
+            let mut syntax = syntax.into_canonical();
+            let selected = syntax.select_support(&["keep".into()]).unwrap().unwrap();
             assert_eq!(selected.len(), 1);
             let function = &selected[0];
             assert_eq!(&*function.name, "keep");

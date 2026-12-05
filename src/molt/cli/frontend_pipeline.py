@@ -3,7 +3,11 @@ from __future__ import annotations
 from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
 
 from molt.cli.source_body_publication import SourceBodyPublication
-from molt.backend_protocol_generated import SyntaxFactsSource
+from molt.backend_protocol_generated import (
+    ProgramLoweringProvider,
+    ProgramSourceInput,
+    SyntaxFactsSource,
+)
 from molt.compilation_target import (
     Target,
     TargetKind,
@@ -12,6 +16,7 @@ from molt.compilation_target import (
     resolve_artifact_target,
 )
 from molt.cli.syntax_facts import (
+    SyntaxFactsError,
     SyntaxFactsTable,
     build_syntax_facts_table,
     close_producer_host,
@@ -64,17 +69,13 @@ from molt.cli.external_native import (
 )
 from molt.cli.models import ModuleSyntaxErrorInfo
 from molt.cli.module_cache import _build_scoped_lowering_inputs
-from molt.cli.module_graph_discovery import _load_module_import_scan
-from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.cli.module_graph import (
     _build_module_graph_metadata,
     _materialize_import_plan,
     _prepare_entry_module_graph,
 )
-from molt.cli.module_dependencies import (
-    _analyze_module_schedule,
-    _module_dependencies_from_imports,
-)
+from molt.cli.module_dependencies import _reverse_module_dependencies
+from molt.cli.owner_scans import wire_owner_scan_premise
 from molt.cli.module_resolution import _ImportScanDiagnostics, _ModuleResolutionCache
 from molt.cli.module_source import (
     PythonSourceChangedError,
@@ -88,6 +89,7 @@ from molt.compiler_analysis.python_namespace_writes import (
     python_package_name,
 )
 from molt.compiler_analysis.python_namespace_graph import (
+    PythonNamespacePremise,
     SourceModuleNames,
 )
 from molt.cli.frontend_integration import module_global_layout
@@ -99,7 +101,6 @@ from molt.cli.build_request import (
 from molt.cli.models import (
     ModuleReason,
     RuntimeImportMachinery,
-    _RuntimeImportScanCustody,
     _BuildDiagnosticsContext,
     _BinaryImageScope,
     _ExternalPackageNativeArtifactPlan,
@@ -316,19 +317,15 @@ def _prepare_frontend_analysis(
     scan_authority: _ModuleGraphScanAuthority,
     module_graph_metadata: _ModuleGraphMetadata,
     module_resolution_cache: "_ModuleResolutionCache",
-    roots: Sequence[Path],
-    stdlib_root: Path,
-    stdlib_allowlist: set[str],
-    project_root: Path,
     entry_module: str,
     json_output: bool,
     target_python: TargetPythonVersion,
     dependency_known_modules: Collection[str] = (),
-    runtime_import_scan_custody: _RuntimeImportScanCustody | None = None,
+    dependency_native_modules: Collection[str] = (),
 ) -> tuple[_PreparedFrontendAnalysis | None, _CliFailure | None]:
     scan_authority.validate_graph(module_graph)
     source_authorities = scan_authority.by_module
-    module_deps: dict[str, set[str]] = {}
+    program_sources: list[ProgramSourceInput] = []
     module_source_leases: dict[str, _ModuleSourceLease] = {}
     namespace_declarations: dict[str, SourceModuleNames] = {}
     namespace_own_writes: dict[str, PythonOwnNamespaceWrites] = {}
@@ -368,13 +365,23 @@ def _prepare_frontend_analysis(
             snapshot = snapshots.get(module_name) or PythonSourceSnapshot.capture(
                 module_path
             )
+            filename = module_graph_metadata.logical_source_path_by_module[module_name]
+            source_text = snapshot.text_for_filename(filename)
             source_authorities[module_name].validate_generation(snapshot.sha256)
             module_source_leases[module_name] = _ModuleSourceLease.path_backed(
                 module_path, snapshot=snapshot
             )
             authority = source_authorities[module_name]
+            is_package = module_is_package[module_name]
+            source_request = syntax_facts.source_request(
+                source_text,
+                snapshot.path,
+                utf8_file=snapshot.utf8_file,
+                package=python_package_name(module_name, is_package=is_package),
+                support_roots=authority.body_selection.roots,
+            )
             if names := syntax_facts.names(
-                snapshot.text,
+                source_text,
                 target_python,
                 snapshot.path,
                 utf8_file=snapshot.utf8_file,
@@ -386,19 +393,9 @@ def _prepare_frontend_analysis(
                     ):
                         if names.initializer == "literal":
                             literal_initializers.add(module_name)
-                        initializer_sources[module_name] = (
-                            syntax_facts.initializer_source(
-                                snapshot.text,
-                                snapshot.path,
-                                utf8_file=snapshot.utf8_file,
-                                package=python_package_name(
-                                    module_name,
-                                    is_package=module_is_package[module_name],
-                                ),
-                            )
-                        )
+                        initializer_sources[module_name] = source_request
                     companion = syntax_facts.stored_source_body(
-                        snapshot.text, target_python
+                        source_text, target_python
                     )
                     if companion is not None:
                         store, producer_fingerprint, record = companion
@@ -420,14 +417,12 @@ def _prepare_frontend_analysis(
                 )
             else:
                 own_summary = syntax_facts.namespace_summary(
-                    snapshot.text,
+                    source_text,
                     target_python,
                     snapshot.path,
                     utf8_file=snapshot.utf8_file,
-                    package=python_package_name(
-                        module_name, is_package=module_is_package[module_name]
-                    ),
-                    support_roots=authority.body_selection.roots,
+                    package=source_request.package,
+                    support_roots=source_request.support_roots,
                 )
                 if own_summary is not None:
                     namespace_own_writes[module_name] = PythonOwnNamespaceWrites.of(
@@ -435,14 +430,12 @@ def _prepare_frontend_analysis(
                     )
             if authority.body_selection.roots:
                 functions = syntax_facts.selected_functions(
-                    snapshot.text,
+                    source_text,
                     target_python,
                     snapshot.path,
                     utf8_file=snapshot.utf8_file,
-                    package=python_package_name(
-                        module_name, is_package=module_is_package[module_name]
-                    ),
-                    support_roots=authority.body_selection.roots,
+                    package=source_request.package,
+                    support_roots=source_request.support_roots,
                 )
                 refusal = "native_support_selection_refused"
             else:
@@ -456,32 +449,33 @@ def _prepare_frontend_analysis(
                 module_functions[module_name] = {
                     function.name: function for function in functions
                 }
-            if module_name in literal_initializers:
-                # The admitted Rust source fact proves this complete module
-                # has no imports or callable declarations to inventory.
-                module_deps[module_name] = set()
-                continue
-            inventory = _load_module_import_scan(
-                module_path,
-                module_name=module_name,
-                is_package=module_is_package[module_name],
-                import_scan_mode="full",
-                purpose=SourceImportPurpose.INVENTORY,
-                namespace_premise=authority.namespace_premise,
-                runtime_import_custody=runtime_import_scan_custody,
-                native_support_function_roots=authority.body_selection.roots,
-                source_snapshot=snapshot,
-                source_filename=module_graph_metadata.logical_source_path_by_module[
-                    module_name
-                ],
-                resolution_cache=module_resolution_cache,
-                project_root=project_root,
-                retain_source=False,
-                retain_tree=False,
-                roots=roots,
-                stdlib_root=stdlib_root,
-                stdlib_allowlist=stdlib_allowlist,
-                target_python=target_python,
+            if names is None or authority.body_selection.roots and functions is None:
+                # Keep the existing source-located exception for a refused provider.
+                module_resolution_cache.parse_module_ast(
+                    module_path,
+                    source_text,
+                    filename=filename,
+                    retain=False,
+                    target_python=target_python,
+                )
+                raise SyntaxFactsError(
+                    f"the compiler refused the source inventory for {module_path}"
+                )
+            premise = authority.namespace_premise or PythonNamespacePremise(
+                None, 0, 0, ()
+            )
+            program_sources.append(
+                ProgramSourceInput(
+                    name=module_name,
+                    context_name=module_name,
+                    resolver_context=None,
+                    source=source_request,
+                    is_package=is_package,
+                    canonical_imports=True,
+                    namespace_reflected=premise.namespace_reflected,
+                    native_class_preparation=True,
+                    premise=wire_owner_scan_premise(premise.scan_view(names.universe)),
+                )
             )
         except SyntaxError as exc:
             if module_name == entry_module:
@@ -491,29 +485,56 @@ def _prepare_frontend_analysis(
                     command="build",
                 )
             syntax_error_modules[module_name] = _syntax_error_info_from_exception(exc)
-            module_deps[module_name] = set()
             module_functions.pop(module_name, None)
             continue
-        except (OSError, PythonSourceChangedError) as exc:
+        except (OSError, PythonSourceChangedError, SyntaxFactsError) as exc:
             return None, _fail(
                 f"Failed to read module {module_path}: {exc}",
                 json_output,
                 command="build",
             )
-        module_deps[module_name] = _module_dependencies_from_imports(
-            module_name,
-            module_graph,
-            inventory.scan.imports,
-            known_modules=dependency_known_modules,
+    native = frozenset(dependency_native_modules)
+    try:
+        plan = syntax_facts.lowering_plan(
+            target_python,
+            module_resolution_cache.target_sys_platform,
+            tuple(program_sources),
+            tuple(
+                ProgramLoweringProvider(
+                    name=module,
+                    kind="refused_source"
+                    if module in syntax_error_modules
+                    else "native_artifact"
+                    if module in native
+                    else "namespace",
+                )
+                for module in sorted(
+                    (set(dependency_known_modules) - module_graph.keys())
+                    | syntax_error_modules.keys()
+                )
+            ),
         )
-    (
-        module_order,
-        reverse_module_deps,
-        has_back_edges,
-        module_layers,
-        module_dep_closures,
-        scc_serial_modules,
-    ) = _analyze_module_schedule(module_graph, module_deps)
+    except SyntaxFactsError as exc:
+        return None, _fail(str(exc), json_output, command="build")
+    closures = tuple(
+        frozenset(plan.closure_names[slot] for slot in row.modules)
+        for row in plan.closures
+    )
+    module_deps = {row.name: set(row.dependencies) for row in plan.modules}
+    module_dep_closures: dict[str, frozenset[str]] = {}
+    for row in plan.modules:
+        assert row.closure is not None
+        module_dep_closures[row.name] = closures[row.closure]
+    for module in syntax_error_modules:
+        module_deps[module] = set()
+        module_dep_closures[module] = frozenset({module})
+    module_layers = [list(stage.modules) for stage in plan.stages]
+    if syntax_error_modules:
+        module_layers.insert(0, sorted(syntax_error_modules))
+    scc_serial_modules = frozenset(
+        module for stage in plan.stages if stage.cycle for module in stage.modules
+    )
+    module_order = [module for layer in module_layers for module in layer]
     module_source_catalog = _ModuleSourceCatalog(
         leases=module_source_leases,
         source_body_publications=source_body_publications,
@@ -529,8 +550,8 @@ def _prepare_frontend_analysis(
         module_functions=module_functions,
         syntax_error_modules=syntax_error_modules,
         module_order=module_order,
-        reverse_module_deps=reverse_module_deps,
-        has_back_edges=has_back_edges,
+        reverse_module_deps=_reverse_module_dependencies(module_deps, module_graph),
+        has_back_edges=bool(scc_serial_modules),
         module_layers=module_layers,
         module_dep_closures=module_dep_closures,
         scc_serial_modules=scc_serial_modules,
@@ -1119,15 +1140,11 @@ def _prepare_frontend_stage_state(
             scan_authority=import_plan.scan_authority,
             module_graph_metadata=import_plan.module_graph_metadata,
             module_resolution_cache=import_plan.module_resolution_cache,
-            roots=import_plan.roots,
-            stdlib_root=import_plan.stdlib_root,
-            stdlib_allowlist=set(import_plan.stdlib_allowlist),
-            project_root=project_root,
             entry_module=entry_module,
             json_output=json_output,
             target_python=prepared_build_config.target_python,
             dependency_known_modules=set(import_plan.known_modules),
-            runtime_import_scan_custody=import_plan.runtime_import_scan_custody,
+            dependency_native_modules=import_plan.native_artifact_plan.native_module_names(),
         )
     )
     frontend_parallel_details["syntax_facts"] = syntax_facts.stats.payload()

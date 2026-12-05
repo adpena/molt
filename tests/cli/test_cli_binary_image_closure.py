@@ -160,15 +160,10 @@ def _prepare_analysis_for_plan(project_root: Path, import_plan):
         scan_authority=import_plan.scan_authority,
         module_graph_metadata=import_plan.module_graph_metadata,
         module_resolution_cache=import_plan.module_resolution_cache,
-        roots=list(import_plan.roots),
-        stdlib_root=import_plan.stdlib_root,
-        stdlib_allowlist=set(import_plan.stdlib_allowlist),
-        project_root=project_root,
         entry_module=import_plan.image_scope.entry_module,
         json_output=False,
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         dependency_known_modules=import_plan.known_modules,
-        runtime_import_scan_custody=import_plan.runtime_import_scan_custody,
     )
     assert error is None
     assert analysis is not None

@@ -51,8 +51,60 @@ pub(super) fn execution_regions_with_truth(
     roots: &[NodeId],
     module_unit: bool,
     annotation_execution: AnnotationExecution,
-    mut truth: impl FnMut(NodeId) -> Option<bool>,
+    truth: impl FnMut(NodeId) -> Option<bool>,
 ) -> Vec<(NodeId, RegionPhase)> {
+    let mut regions = Vec::new();
+    visit_regions(
+        tree,
+        roots,
+        module_unit,
+        annotation_execution,
+        RegionExtent::ExecutedUnit,
+        truth,
+        |node, phase| regions.push((node, phase)),
+    );
+    regions
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RegionExtent {
+    ExecutedUnit,
+    LoweringInventory,
+}
+
+/// Lowering needs the definitions it may publish, including dormant bodies.
+/// This projection reads their lexical regions without claiming activation.
+pub(super) fn visit_lowering_regions(
+    tree: &Tree,
+    evaluation: &mut ModuleEvaluation<'_>,
+    roots: &[NodeId],
+    annotation_execution: AnnotationExecution,
+    mut visit: impl FnMut(NodeId),
+) {
+    visit_regions(
+        tree,
+        roots,
+        true,
+        annotation_execution,
+        RegionExtent::LoweringInventory,
+        |node| evaluation.truth(node),
+        |node, phase| {
+            if phase == RegionPhase::Evaluate {
+                visit(node);
+            }
+        },
+    );
+}
+
+fn visit_regions(
+    tree: &Tree,
+    roots: &[NodeId],
+    module_unit: bool,
+    annotation_execution: AnnotationExecution,
+    extent: RegionExtent,
+    mut truth: impl FnMut(NodeId) -> Option<bool>,
+    mut visit: impl FnMut(NodeId, RegionPhase),
+) {
     let scope = if module_unit {
         RegionScope::Namespace
     } else {
@@ -63,19 +115,11 @@ pub(super) fn execution_regions_with_truth(
         .rev()
         .map(|&node| (node, scope, RegionPhase::Evaluate))
         .collect();
-    let mut regions = Vec::new();
     while let Some((node, scope, phase)) = pending.pop() {
-        regions.push((node, phase));
+        visit(node, phase);
         if phase != RegionPhase::Evaluate {
             continue;
         }
-        let evaluate = |children: &[NodeId], scope| {
-            children
-                .iter()
-                .rev()
-                .map(move |&child| (child, scope, RegionPhase::Evaluate))
-                .collect::<Vec<_>>()
-        };
         let children: Vec<NodeId> = match tree.node(node) {
             Node::FunctionDef { .. }
             | Node::Lambda { .. }
@@ -85,8 +129,16 @@ pub(super) fn execution_regions_with_truth(
             | Node::SetComp { .. }
             | Node::DictComp { .. }
             | Node::GeneratorExp { .. } => {
-                let (immediate, _) =
+                let (immediate, deferred) =
                     crate::lexical::evaluation_regions(tree, node, annotation_execution);
+                if extent == RegionExtent::LoweringInventory {
+                    pending.extend(
+                        deferred
+                            .into_iter()
+                            .rev()
+                            .map(|child| (child, RegionScope::Function, RegionPhase::Evaluate)),
+                    );
+                }
                 let body: std::collections::HashSet<NodeId> =
                     if matches!(tree.node(node), Node::ClassDef { .. }) {
                         crate::lexical::regions(tree, node, annotation_execution)
@@ -214,9 +266,18 @@ pub(super) fn execution_regions_with_truth(
                 }
                 continue;
             }
-            _ => tree.children(node),
+            ast => {
+                let start = pending.len();
+                ast.for_each_child(|child| pending.push((child, scope, RegionPhase::Evaluate)));
+                pending[start..].reverse();
+                continue;
+            }
         };
-        pending.extend(evaluate(&children, scope));
+        pending.extend(
+            children
+                .into_iter()
+                .rev()
+                .map(|child| (child, scope, RegionPhase::Evaluate)),
+        );
     }
-    regions
 }

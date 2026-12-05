@@ -1,14 +1,16 @@
 //! One source revision, all requested outputs, and a held native graph for
 //! each consumer. The external resolver provides admitted sources and names.
 mod projections;
+mod resolver;
 mod splices;
 use super::*;
 use crate::backend_process::syntax_facts::source_key;
 use molt_discovery::closed_world::program::{
-    DemandOwner, ModuleId, ProgramCatalog, ProgramModule, ProgramScanCache, SettledProgram,
-    SourceAdmission,
+    DemandOwner, LoweringPlan, LoweringStage, ModuleId, ProgramCatalog, ProgramLeafKind,
+    ProgramModule, ProgramScanCache, SettledProgram, SourceAdmission,
 };
-use sha2::{Digest, Sha256};
+use molt_discovery::closed_world::scan::LoweringImportRequirement;
+use molt_ir::content_digest::CompilationCacheKey;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -18,6 +20,7 @@ struct Input {
     key: String,
     source: Arc<ProgramSource>,
     context: Option<String>,
+    resolver_context: Option<String>,
     package: bool,
     canonical: bool,
     native_class: bool,
@@ -55,6 +58,14 @@ impl Input {
             },
         }
     }
+}
+
+struct LoweringSelection {
+    modules: Vec<String>,
+    leaves: Vec<wire::ProgramLoweringProvider>,
+    with_closures: bool,
+    leaf_slots: BTreeMap<String, ModuleId>,
+    queries: BTreeMap<String, BTreeSet<String>>,
 }
 
 type Rows = BTreeMap<String, Arc<wire::ProgramModuleResult>>;
@@ -115,6 +126,8 @@ pub(super) struct ProgramState {
     cache: ProgramScanCache,
     projections: projections::SourceProjections,
     answers: BTreeMap<String, Answer>,
+    lowering: Option<LoweringSelection>,
+    resolver: resolver::ResolverReads,
 }
 
 impl OwnerSession {
@@ -127,7 +140,10 @@ impl OwnerSession {
         let input = &row.source;
         if row.name.is_empty()
             || !is_sha256(&input.key)
-            || !input.support_roots.is_empty()
+            || row
+                .resolver_context
+                .as_deref()
+                .is_some_and(|key| !is_sha256(key))
             || input
                 .text
                 .as_ref()
@@ -186,6 +202,7 @@ impl OwnerSession {
             key: input.key.clone(),
             source: Arc::clone(&revision.source),
             context: row.context_name.clone(),
+            resolver_context: row.resolver_context.clone(),
             package: row.is_package,
             canonical: row.canonical_imports,
             native_class: row.native_class_preparation,
@@ -225,15 +242,28 @@ impl OwnerSession {
             return Err("target changed within a program operation".into());
         }
         let current = self.program.revision;
-        let updating =
-            !request.changed.is_empty() || !request.withdrawn.is_empty() || current.is_none();
-        let update = updating.then(|| -> [u8; 32] {
-            Sha256::digest(
-                serde_json::to_vec(&(request.previous, &request.changed, &request.withdrawn))
-                    .expect("typed source delta"),
-            )
-            .into()
-        });
+        let updating = !request.changed.is_empty()
+            || !request.withdrawn.is_empty()
+            || request.resolver.is_some()
+            || current.is_none();
+        let update = updating
+            .then(|| -> Result<_, String> {
+                let mut key = CompilationCacheKey::new(b"resident-program-source-update");
+                key.digest_field(b"delta", |mut writer| {
+                    rmp_serde::encode::write(
+                        &mut writer,
+                        &(
+                            request.previous,
+                            &request.changed,
+                            &request.withdrawn,
+                            &request.resolver,
+                        ),
+                    )
+                    .map_err(|error| error.to_string())
+                })?;
+                Ok(key.finish_bytes())
+            })
+            .transpose()?;
         let same = current == Some(request.revision);
         if same {
             if updating && update != self.program.update || !updating && request.previous != current
@@ -258,7 +288,17 @@ impl OwnerSession {
                 "application entries require the completed source initializer request".into(),
             );
         }
+        let retained_lowering = same
+            && request.lowering.as_ref().is_some_and(|lowering| {
+                lowering.since == current
+                    && self.program.lowering.as_ref().is_some_and(|prior| {
+                        prior.modules == lowering.modules
+                            && prior.leaves == lowering.leaves
+                            && prior.with_closures == lowering.with_closures
+                    })
+            });
         if same
+            && (request.lowering.is_none() || retained_lowering)
             && request.entries.iter().all(|e| {
                 self.program
                     .answers
@@ -281,6 +321,10 @@ impl OwnerSession {
                 splices: splices::admit(request, target),
                 initializers,
                 application_entries,
+                lowering: retained_lowering.then_some(wire::ProgramLoweringResult {
+                    revision: request.revision,
+                    plan: None,
+                }),
                 entries: request
                     .entries
                     .iter()
@@ -319,6 +363,34 @@ impl OwnerSession {
             }
         }
         let sources = &self.program.sources;
+        let find_input = |name: &str| match changes.get(name) {
+            Some(change) => change.as_deref(),
+            None => sources.get(name).map(Arc::as_ref),
+        };
+        let resolver = self.program.resolver.advance(
+            find_input,
+            !changes.is_empty(),
+            |query| {
+                let current_scope = sources.get(&query.importer).is_some_and(|source| {
+                    source.key == query.source_key
+                        && source.resolver_context == query.resolver_context
+                });
+                current_scope
+                    && (self
+                        .program
+                        .lowering
+                        .as_ref()
+                        .and_then(|lowering| lowering.queries.get(&query.importer))
+                        .is_some_and(|names| names.contains(&query.name))
+                        || self.program.answers.values().any(|answer| {
+                            Some(answer.revision) == current
+                                && answer.rows.get(&query.importer).is_some_and(|row| {
+                                    row.requires_resolver.binary_search(&query.name).is_ok()
+                                })
+                        }))
+            },
+            request.resolver.as_ref().filter(|_| !same),
+        )?;
         let policies = sources
             .iter()
             .filter_map(|(name, input)| (!changes.contains_key(name.as_str())).then_some(input))
@@ -349,7 +421,13 @@ impl OwnerSession {
             })
             .collect::<Vec<_>>();
         let catalog = ProgramCatalog::with_slots(modules.iter().map(|(id, module)| (*id, module)))
+            .and_then(|catalog| catalog.with_provider_reads(resolver.catalog(find_input)))
             .map_err(|e| format!("invalid source catalog: {e:?}"))?;
+        let staged_resolver = match resolver {
+            std::borrow::Cow::Owned(resolver) => Some(resolver),
+            std::borrow::Cow::Borrowed(_) => None,
+        };
+        let input_for = |name: &str| find_input(name).expect("admitted source cannot be withdrawn");
         let mut solved = Vec::with_capacity(request.entries.len());
         for entry in &request.entries {
             let id = catalog
@@ -363,22 +441,95 @@ impl OwnerSession {
             let prior = self.program.answers.get(&entry.name);
             let rows = if let Some(a) = prior
                 && Arc::ptr_eq(&a.program, &answer)
-            {
+                && a.rows.values().all(|row| {
+                    let source = input_for(&row.name);
+                    row.source_key == source.key && row.resolver_context == source.resolver_context
+                }) {
                 Arc::clone(&a.rows)
             } else {
-                Arc::new(project(&answer, |name| {
-                    changes.get(name).map_or_else(
-                        || &*sources[name],
-                        |input| {
-                            input
-                                .as_deref()
-                                .expect("reached source cannot be withdrawn")
-                        },
-                    )
-                }))
+                Arc::new(project(&answer, input_for))
             };
             solved.push((entry.name.clone(), answer, rows));
         }
+        let mut staged_lowering = None;
+        let lowering = if let Some(lowering) = &request.lowering {
+            let plan = if retained_lowering {
+                None
+            } else {
+                let mut selected = BTreeSet::new();
+                for name in &lowering.modules {
+                    let id = catalog.module_id(name).ok_or("unadmitted lowering unit")?;
+                    if !selected.insert(id) {
+                        return Err("duplicate lowering unit".into());
+                    }
+                }
+                let mut leaf_slots = BTreeMap::new();
+                let mut leaves = Vec::with_capacity(lowering.leaves.len());
+                for leaf in &lowering.leaves {
+                    let id = if let Some(&id) = self
+                        .program
+                        .lowering
+                        .as_ref()
+                        .and_then(|prior| prior.leaf_slots.get(&leaf.name))
+                    {
+                        id
+                    } else {
+                        let id = ModuleId(next_source_slot);
+                        next_source_slot = next_source_slot
+                            .checked_add(1)
+                            .ok_or("module slot capacity exhausted")?;
+                        id
+                    };
+                    if leaf_slots.insert(leaf.name.clone(), id).is_some() {
+                        return Err("duplicate non-source provider".into());
+                    }
+                    let kind = match leaf.kind {
+                        wire::ProgramLoweringProviderKind::NativeArtifact => {
+                            ProgramLeafKind::NativeArtifact
+                        }
+                        wire::ProgramLoweringProviderKind::Namespace => ProgramLeafKind::Namespace,
+                        wire::ProgramLoweringProviderKind::RefusedSource => {
+                            ProgramLeafKind::RefusedSource
+                        }
+                    };
+                    leaves.push((id, leaf.name.as_str(), kind));
+                }
+                let catalog = catalog
+                    .with_leaves(leaves.into_iter())
+                    .map_err(|e| format!("invalid lowering providers: {e:?}"))?;
+                let plan = self
+                    .program
+                    .cache
+                    .plan_lowering(&catalog, &selected)
+                    .map_err(|e| format!("lowering plan failure: {e:?}"))?;
+                let plan = project_lowering(&plan, &catalog, input_for, lowering.with_closures);
+                let queries = plan
+                    .modules
+                    .iter()
+                    .filter(|row| !row.provider_queries.is_empty())
+                    .map(|row| {
+                        (
+                            row.name.clone(),
+                            row.provider_queries.iter().cloned().collect(),
+                        )
+                    })
+                    .collect();
+                staged_lowering = Some(LoweringSelection {
+                    modules: lowering.modules.clone(),
+                    leaves: lowering.leaves.clone(),
+                    with_closures: lowering.with_closures,
+                    leaf_slots,
+                    queries,
+                });
+                Some(plan)
+            };
+            Some(wire::ProgramLoweringResult {
+                revision: request.revision,
+                plan,
+            })
+        } else {
+            None
+        };
         let initializers = self.publish_initializers(
             target,
             request.target_sys_platform.as_deref(),
@@ -387,6 +538,9 @@ impl OwnerSession {
         let application_entries =
             self.publish_application_entries(request.application_entries.as_ref(), target)?;
         // Publish the revision only after every root and initializer is ready.
+        if let Some(resolver) = staged_resolver {
+            self.program.resolver = resolver;
+        }
         for (name, change) in changes {
             if let Some(input) = change {
                 self.program.sources.insert(name.into(), input);
@@ -400,6 +554,9 @@ impl OwnerSession {
         self.program.target = Some(policy);
         if !same {
             self.program.update = update;
+        }
+        if !same || request.lowering.is_some() && !retained_lowering {
+            self.program.lowering = staged_lowering;
         }
         for (name, program, rows) in solved {
             let previous = self.program.answers.remove(&name).and_then(|a| {
@@ -427,12 +584,130 @@ impl OwnerSession {
             splices: splices::admit(request, target),
             initializers,
             application_entries,
+            lowering,
             entries: request
                 .entries
                 .iter()
                 .map(|e| self.program.answers[&e.name].delta(e))
                 .collect(),
         })
+    }
+}
+
+fn project_lowering<'a>(
+    plan: &LoweringPlan,
+    catalog: &ProgramCatalog<'_, '_, '_>,
+    input_for: impl Fn(&str) -> &'a Input,
+    with_closures: bool,
+) -> wire::ProgramLoweringPlan {
+    let name = |id| {
+        catalog
+            .module_name(id)
+            .expect("planned source belongs to its catalog")
+    };
+    let mut closure_names = Vec::new();
+    let mut closures = Vec::new();
+    let mut closure_of = BTreeMap::new();
+    if with_closures {
+        let mut slots = BTreeMap::new();
+        for stage in plan.schedule.stages() {
+            let (members, width) = match stage {
+                LoweringStage::Independent(members) => (members, 1),
+                LoweringStage::Cycle(members) => (members, members.len()),
+            };
+            for component in members.chunks(width) {
+                let slot = u32::try_from(closures.len()).expect("wire closure capacity");
+                closure_of.extend(component.iter().map(|&id| (id, slot)));
+                let modules = plan
+                    .schedule
+                    .closure(component[0])
+                    .expect("scheduled component")
+                    .iter()
+                    .map(|&id| {
+                        *slots.entry(id).or_insert_with(|| {
+                            let slot =
+                                u32::try_from(closure_names.len()).expect("wire module capacity");
+                            closure_names.push(name(id).to_owned());
+                            slot
+                        })
+                    })
+                    .collect();
+                closures.push(wire::ProgramLoweringClosure { modules });
+            }
+        }
+    }
+    let mut modules: Vec<_> = plan
+        .dependencies
+        .iter()
+        .map(|(&id, providers)| {
+            let module = name(id);
+            let source = input_for(module);
+            let mut dependencies: Vec<_> = providers
+                .iter()
+                .map(|&provider| name(provider).to_owned())
+                .collect();
+            dependencies.sort_unstable();
+            wire::ProgramLoweringModule {
+                name: module.into(),
+                source_key: source.key.clone(),
+                resolver_context: source.resolver_context.clone(),
+                dependencies,
+                closure: closure_of.get(&id).copied(),
+                open_imports: plan
+                    .open_imports
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|obligation| wire::ProgramLoweringImport {
+                        source: source_key(obligation.source),
+                        requirement: match obligation.requirement {
+                            LoweringImportRequirement::ResolveAtRuntime => {
+                                wire::ProgramLoweringImportRequirement::ResolveAtRuntime
+                            }
+                            LoweringImportRequirement::ExecuteRuntimeProtocol => {
+                                wire::ProgramLoweringImportRequirement::ExecuteRuntimeProtocol
+                            }
+                            LoweringImportRequirement::ReadStarExports => {
+                                wire::ProgramLoweringImportRequirement::ReadStarExports
+                            }
+                        },
+                        candidates: obligation.candidates.clone(),
+                    })
+                    .collect(),
+                provider_queries: plan
+                    .provider_queries
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|candidate| candidate.to_string())
+                    .collect(),
+            }
+        })
+        .collect();
+    modules.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let stages = plan
+        .schedule
+        .stages()
+        .iter()
+        .map(|stage| {
+            let (members, cycle) = match stage {
+                LoweringStage::Cycle(members) => (members, true),
+                LoweringStage::Independent(members) => (members, false),
+            };
+            wire::ProgramLoweringStage {
+                modules: members
+                    .iter()
+                    .map(|&module| name(module).to_owned())
+                    .collect(),
+                cycle,
+            }
+        })
+        .collect();
+    wire::ProgramLoweringPlan {
+        modules,
+        stages,
+        closure_names,
+        closures,
     }
 }
 
@@ -468,6 +743,7 @@ fn project<'a>(program: &SettledProgram, input_for: impl Fn(&str) -> &'a Input) 
             Arc::new(wire::ProgramModuleResult {
                 name: input.name.clone(),
                 source_key: input.key.clone(),
+                resolver_context: input.resolver_context.clone(),
                 bodies: bodies
                     .into_iter()
                     .map(|o| wire::DeferredOwnerQuery {
@@ -510,6 +786,7 @@ mod tests {
                 support_roots: Vec::new(),
             },
             context_name: Some(name.into()),
+            resolver_context: Some(text_key("test ordered roots")),
             is_package: false,
             canonical_imports: true,
             namespace_reflected: false,
@@ -528,6 +805,322 @@ mod tests {
     }
 
     #[test]
+    fn lowering_plan_uses_the_same_admitted_revision_as_execution() {
+        let mut owners = OwnerSession::default();
+        let mut request = wire::ProgramRevisionRequest {
+            operation: 1,
+            revision: 1,
+            previous: None,
+            target_minor: 15,
+            target_sys_platform: None,
+            changed: vec![source(
+                "entry",
+                "def dormant():\n    import provider\n    if False:\n        import ignored\n",
+            )],
+            withdrawn: Vec::new(),
+            resolver: None,
+            entries: vec![wire::ProgramEntryRequest {
+                name: "entry".into(),
+                since: None,
+            }],
+            projections: None,
+            splices: None,
+            initializers: None,
+            application_entries: None,
+            lowering: Some(wire::ProgramLoweringRequest {
+                modules: vec!["entry".into()],
+                leaves: Vec::new(),
+                with_closures: false,
+                since: None,
+            }),
+        };
+        let baseline = owners.settle_program(&request).unwrap();
+        let lowering = baseline.lowering.unwrap().plan.unwrap();
+        assert!(lowering.modules[0].dependencies.is_empty());
+        assert!(lowering.modules[0].open_imports.is_empty());
+        assert_eq!(lowering.modules[0].provider_queries, ["provider"]);
+        assert_eq!(
+            lowering.modules[0].source_key,
+            request.changed[0].source.key
+        );
+
+        request.previous = Some(1);
+        request.revision = 2;
+        request.entries[0].since = request.previous;
+        request.changed = vec![source("provider", "value = 17\n"), source("ignored", "")];
+        request
+            .lowering
+            .as_mut()
+            .unwrap()
+            .modules
+            .push("missing".into());
+        assert!(
+            matches!(owners.settle_program(&request), Err(error) if error == "unadmitted lowering unit")
+        );
+        assert_eq!(owners.program.revision, Some(1));
+        assert!(!owners.program.sources.contains_key("provider"));
+
+        request.lowering.as_mut().unwrap().modules[1] = "provider".into();
+        let response = owners.settle_program(&request).unwrap();
+        assert!(
+            response.entries[0].changed.is_empty(),
+            "dormant import scheduled no execution"
+        );
+        let admitted = response.lowering.unwrap().plan.unwrap();
+        assert_eq!(admitted.modules[0].dependencies, ["provider"]);
+        assert!(admitted.modules[0].provider_queries.is_empty());
+        assert_eq!(admitted.stages[0].modules, ["provider"]);
+        assert_eq!(admitted.stages[1].modules, ["entry"]);
+        assert_eq!(
+            owners
+                .settle_program(&request)
+                .unwrap()
+                .lowering
+                .unwrap()
+                .plan,
+            Some(admitted)
+        );
+        request.lowering.as_mut().unwrap().since = Some(2);
+        let retained = owners.settle_program(&request).unwrap().lowering.unwrap();
+        assert_eq!(retained.revision, 2);
+        assert!(retained.plan.is_none());
+        request.lowering.as_mut().unwrap().modules.pop();
+        assert_eq!(
+            owners
+                .settle_program(&request)
+                .unwrap()
+                .lowering
+                .unwrap()
+                .plan
+                .unwrap()
+                .modules
+                .len(),
+            1,
+            "a retained revision alone cannot qualify another selection"
+        );
+
+        request.previous = Some(2);
+        request.revision = 3;
+        request.entries[0].since = request.previous;
+        request.changed.clear();
+        request.withdrawn = vec!["provider".into()];
+        assert_eq!(
+            owners
+                .settle_program(&request)
+                .unwrap()
+                .lowering
+                .unwrap()
+                .plan,
+            Some(lowering)
+        );
+    }
+
+    #[test]
+    fn resolver_answers_are_scoped_to_the_issued_source_and_commit_with_the_revision() {
+        let mut owners = OwnerSession::default();
+        let mut request = wire::ProgramRevisionRequest {
+            operation: 1,
+            revision: 1,
+            previous: None,
+            target_minor: 15,
+            target_sys_platform: None,
+            changed: vec![source(
+                "entry",
+                "import alias\nimport native\nimport optional\n",
+            )],
+            withdrawn: Vec::new(),
+            resolver: None,
+            entries: vec![wire::ProgramEntryRequest {
+                name: "entry".into(),
+                since: None,
+            }],
+            projections: None,
+            splices: None,
+            initializers: None,
+            application_entries: None,
+            lowering: Some(wire::ProgramLoweringRequest {
+                modules: vec!["entry".into()],
+                leaves: Vec::new(),
+                with_closures: false,
+                since: None,
+            }),
+        };
+        let first = owners.settle_program(&request).unwrap();
+        let lowering = first.lowering.unwrap().plan.unwrap();
+        let queries = &lowering.modules[0].provider_queries;
+        assert_eq!(&first.entries[0].changed[0].requires_resolver, queries);
+        let [alias, native, optional] = queries.as_slice() else {
+            panic!("expected three issued lookups");
+        };
+        let query = |name: &str| wire::ProgramProviderQuery {
+            importer: "entry".into(),
+            source_key: lowering.modules[0].source_key.clone(),
+            resolver_context: lowering.modules[0].resolver_context.clone(),
+            name: name.into(),
+        };
+        let provider = source("real_provider", "value = 17\n");
+        let source_answer = wire::ProgramProviderAnswer {
+            query: query(alias),
+            status: wire::ProgramProviderStatus::Source,
+            provider: Some(provider.name.clone()),
+            provider_source_key: Some(provider.source.key.clone()),
+            provider_context: provider.resolver_context.clone(),
+        };
+        let no_source = |name: &str, status| wire::ProgramProviderAnswer {
+            query: query(name),
+            status,
+            provider: None,
+            provider_source_key: None,
+            provider_context: None,
+        };
+        request.previous = Some(1);
+        request.revision = 2;
+        request.changed = vec![provider, source("independent", "value = 42\n")];
+        let mut wrong = source_answer.clone();
+        wrong.query.resolver_context = Some(text_key("different ordered roots"));
+        request.resolver = Some(wire::ProgramResolverDelta {
+            answers: vec![
+                no_source(native, wire::ProgramProviderStatus::RuntimeOnly),
+                no_source(optional, wire::ProgramProviderStatus::ObservedAbsent),
+                wrong,
+            ],
+            withdrawn: Vec::new(),
+        });
+        assert!(owners.settle_program(&request).is_err());
+        assert_eq!(owners.program.revision, Some(1));
+        assert!(!owners.program.sources.contains_key("real_provider"));
+        request.resolver.as_mut().unwrap().answers[2] = source_answer;
+        let accepted = owners.settle_program(&request).unwrap();
+        let lowering = accepted.lowering.unwrap().plan.unwrap();
+        assert_eq!(lowering.modules[0].dependencies, ["real_provider"]);
+        assert!(lowering.modules[0].provider_queries.is_empty());
+        assert_eq!(accepted.entries[0].changed[1].name, "real_provider");
+        assert!(accepted.entries[0].changed[0].requires_resolver.is_empty());
+
+        let mut rebound = source("entry", "import alias\nimport native\nimport optional\n");
+        rebound.resolver_context = Some(text_key("different ordered roots"));
+        request.previous = Some(2);
+        request.revision = 3;
+        request.entries[0].since = request.previous;
+        request.changed = vec![rebound];
+        request.resolver = None;
+        let rebound = owners.settle_program(&request).unwrap();
+        let lowering = rebound.lowering.unwrap().plan.unwrap();
+        assert!(lowering.modules[0].dependencies.is_empty());
+        assert_eq!(rebound.entries[0].withdrawn, ["real_provider"]);
+        assert_eq!(
+            rebound.entries[0].changed[0].requires_resolver,
+            lowering.modules[0].provider_queries
+        );
+        assert_eq!(lowering.modules[0].provider_queries[0], *alias);
+        assert_ne!(
+            lowering.modules[0].resolver_context,
+            query(alias).resolver_context
+        );
+    }
+
+    #[test]
+    fn syntax_admission_keeps_native_support_separate_from_the_full_source() {
+        let mut owners = OwnerSession::default();
+        let full = source(
+            "entry",
+            concat!(
+                "import kept\nimport dropped\nimport ns.extension\n",
+                "def keep(): return kept.value, ns.extension.value\n",
+                "def discard(): return dropped.value\n",
+            ),
+        );
+        let mut sliced = full.clone();
+        sliced.source.support_roots = vec!["keep".into()];
+        crate::backend_process::syntax_facts::serve_syntax_facts(
+            &wire::SyntaxFactsRequest {
+                operation: Some(1),
+                target_minor: 15,
+                store: None,
+                sources: vec![sliced.source.clone()],
+            },
+            &mut owners,
+        )
+        .unwrap();
+        let (resident, parsed) = owners
+            .revisions
+            .acquire(TargetMinor::Py315, &sliced.source)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !parsed,
+            "the syntax wave already admitted this support selection"
+        );
+        let sliced_program = Arc::clone(&resident.source);
+        let (resident, parsed) = owners
+            .revisions
+            .acquire(TargetMinor::Py315, &full.source)
+            .unwrap()
+            .unwrap();
+        assert!(
+            parsed,
+            "a support selection cannot answer for the complete module"
+        );
+        assert!(!Arc::ptr_eq(&sliced_program, &resident.source));
+
+        let mut request = wire::ProgramRevisionRequest {
+            operation: 1,
+            revision: 1,
+            previous: None,
+            target_minor: 15,
+            target_sys_platform: None,
+            changed: vec![
+                sliced,
+                source("kept", "value = 17\n"),
+                source("dropped", "value = 19\n"),
+            ],
+            withdrawn: Vec::new(),
+            resolver: None,
+            entries: Vec::new(),
+            projections: None,
+            splices: None,
+            initializers: None,
+            application_entries: None,
+            lowering: Some(wire::ProgramLoweringRequest {
+                modules: vec!["entry".into()],
+                with_closures: true,
+                leaves: vec![
+                    wire::ProgramLoweringProvider {
+                        name: "ns".into(),
+                        kind: wire::ProgramLoweringProviderKind::Namespace,
+                    },
+                    wire::ProgramLoweringProvider {
+                        name: "ns.extension".into(),
+                        kind: wire::ProgramLoweringProviderKind::NativeArtifact,
+                    },
+                ],
+                since: None,
+            }),
+        };
+        let accepted = owners.settle_program(&request).unwrap();
+        let plan = accepted.lowering.unwrap().plan.unwrap();
+        assert_eq!(plan.modules[0].dependencies, ["kept", "ns", "ns.extension"]);
+        assert_eq!(plan.stages[0].modules, ["entry"]);
+        let closure = &plan.closures[plan.modules[0].closure.unwrap() as usize];
+        assert_eq!(
+            closure
+                .modules
+                .iter()
+                .map(|&slot| plan.closure_names[slot as usize].as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["entry", "kept", "ns", "ns.extension"])
+        );
+        request.previous = Some(1);
+        request.revision = 2;
+        request.changed = vec![full];
+        let accepted = owners.settle_program(&request).unwrap();
+        assert_eq!(
+            accepted.lowering.unwrap().plan.unwrap().modules[0].dependencies,
+            ["dropped", "kept", "ns", "ns.extension"]
+        );
+    }
+
+    #[test]
     fn resident_roots_reuse_answers_across_unrelated_catalog_insertion() {
         let mut owners = OwnerSession::default();
         let mut request = wire::ProgramRevisionRequest {
@@ -538,6 +1131,7 @@ mod tests {
             target_sys_platform: None,
             changed: vec![source("entry", "import provider\n")],
             withdrawn: Vec::new(),
+            resolver: None,
             entries: vec![wire::ProgramEntryRequest {
                 name: "entry".into(),
                 since: None,
@@ -546,11 +1140,12 @@ mod tests {
             splices: None,
             initializers: None,
             application_entries: None,
+            lowering: None,
         };
         let baseline = owners.settle_program(&request).unwrap();
         assert_eq!(
-            baseline.entries[0].changed[0].requires_resolver,
-            ["provider"]
+            baseline.entries[0].changed[0].requires_resolver[0],
+            "provider"
         );
         let initial = &owners.program.answers["entry"];
         let initial_program = Arc::clone(&initial.program);

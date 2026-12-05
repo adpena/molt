@@ -296,7 +296,7 @@ impl super::OwnerSession {
         if input.hold_for_link && !cfg!(feature = "native-backend") {
             return Err("this compiler cannot hold application entries for linking".into());
         }
-        let mut document = BackendIrDocument {
+        let document = BackendIrDocument {
             ir: SimpleIR {
                 functions: build(input, minor)?,
                 profile: None,
@@ -304,16 +304,17 @@ impl super::OwnerSession {
             module_registry: None,
             code_slots: Default::default(),
         };
-        let mut headers = if input.hold_for_link {
-            initializers::function_headers(&mut document)?
-        } else {
-            Vec::new()
-        }
-        .into_iter();
-        let (program, mut bodies) =
-            AddressedProgram::from_compiler_document_projected(document, |function, digest, _| {
-                initializers::project_body(function, digest, None, headers.next())
-            })?;
+        let (program, mut bodies) = AddressedProgram::from_compiler_document_projected(
+            document,
+            |function, header, digest, _| {
+                initializers::project_body(
+                    function,
+                    digest,
+                    None,
+                    input.hold_for_link.then_some(header),
+                )
+            },
+        )?;
         if input.hold_for_link
             && program
                 .digests()
@@ -381,6 +382,18 @@ mod tests {
             .publish_application_entries(Some(&baseline.request), minor)
             .unwrap()
             .unwrap();
+        for (published, mut original) in old.iter().zip(baseline.functions) {
+            let (pairs, remainder) = published.assembly.as_bytes().as_chunks::<2>();
+            assert!(remainder.is_empty());
+            let encoded: Vec<_> = pairs
+                .iter()
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect();
+            let (_, header): (serde::de::IgnoredAny, serde_json::Value) =
+                rmp_serde::from_slice(&encoded).unwrap();
+            original.ops.clear();
+            assert_eq!(header, serde_json::to_value(original).unwrap());
+        }
         let digest = |body: &wire::ProgramInitializerBody| {
             molt_ir::addressed_program::FunctionDigest::parse_concatenated_hex(&body.digest)
                 .unwrap()[0]

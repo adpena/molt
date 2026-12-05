@@ -2,7 +2,7 @@
 //! generations needed to interpret its module IDs, source keys and obligations.
 use super::{
     CatalogReads, DemandDiscovery, DemandError, LocalScans, ModuleId, ProgramCatalog,
-    ProgramModule, ProgramScanCache, ProgramSource,
+    ProgramModule, ProgramScanCache, ProgramSource, SourceAdmission,
 };
 use crate::closed_world::cfg::NameId;
 use crate::closed_world::premise::CallbackWritable;
@@ -68,9 +68,7 @@ impl SettledProgram {
     }
 
     fn admissible(&self, catalog: &ProgramCatalog<'_, '_, '_>) -> bool {
-        self.catalog_reads
-            .iter()
-            .all(|(name, answer)| catalog.names.get(name.as_ref()).copied() == *answer)
+        catalog.holds_reads(&self.catalog_reads)
             && self.sources.iter().all(|(id, generation)| {
                 catalog
                     .modules
@@ -195,7 +193,13 @@ impl ProgramScanCache {
             .modules
             .keys()
             .copied()
-            .chain(catalog_reads.values().flatten().copied())
+            .chain(
+                catalog_reads
+                    .values()
+                    .flat_map(BTreeMap::values)
+                    .copied()
+                    .filter_map(SourceAdmission::source),
+            )
             .collect();
         let sources = touched
             .into_iter()

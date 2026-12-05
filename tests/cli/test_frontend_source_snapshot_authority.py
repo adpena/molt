@@ -17,7 +17,12 @@ from pathlib import Path
 
 from molt.cli.module_graph_discovery import _DiscoveredModuleGraph
 from typing import Any, Mapping, NoReturn, TypedDict
-from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
+from molt.backend_protocol_generated import (
+    ProgramLoweringPlan,
+    ProgramLoweringProvider,
+    ProgramSourceInput,
+)
+from molt.target_python import TargetPythonVersion, _DEFAULT_TARGET_PYTHON_VERSION
 
 import pytest
 
@@ -1042,9 +1047,10 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
     syntax_stub: bool,
 ) -> None:
     from molt.cli import frontend_pipeline
+    from molt.cli.syntax_facts import SyntaxFactsTable
 
     source = tmp_path / "dependency.py"
-    content = b"if True:\n    VALUE = 1\n"
+    content = b"VALUE = (1\n" if syntax_stub else b"if True:\n    VALUE = 1\n"
     source.write_bytes(content)
     snapshot = PythonSourceSnapshot.capture(source)
     graph = {"dependency": source}
@@ -1067,45 +1073,36 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
         stdlib_root=tmp_path / "stdlib",
         scan_authority=None,
     )
-    seen: list[PythonSourceSnapshot] = []
+    observed: list[str] = []
+    lowering_plan = SyntaxFactsTable.lowering_plan
 
-    def inventory(
-        path: Path, *, source_snapshot: PythonSourceSnapshot, **_kwargs: object
-    ) -> discovery._LoadedModuleImportScan:
-        captured = source_snapshot
-        assert captured.content == content
-        seen.append(captured)
-        before = path.stat()
-        path.write_bytes(b"if True:\n    VALUE = 2\n")
-        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-        if syntax_stub:
-            raise SyntaxError("invalid captured source")
-        return discovery._LoadedModuleImportScan(
-            scan=_CompleteImportScan(_ImportScanRequests((), ()), (), ()),
-            cache_hit=False,
-            source_parsed=False,
-            source=None,
-            tree=None,
-            snapshot=captured,
-        )
+    def replace_after_admission(
+        self: SyntaxFactsTable,
+        target: TargetPythonVersion,
+        platform: str | None,
+        sources: tuple[ProgramSourceInput, ...],
+        leaves: tuple[ProgramLoweringProvider, ...],
+    ) -> ProgramLoweringPlan:
+        plan = lowering_plan(self, target, platform, sources, leaves)
+        observed.extend(row.name for row in plan.modules)
+        before = source.stat()
+        source.write_bytes(content.replace(b"1", b"2"))
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return plan
 
-    monkeypatch.setattr(frontend_pipeline, "_load_module_import_scan", inventory)
+    monkeypatch.setattr(SyntaxFactsTable, "lowering_plan", replace_after_admission)
     resolver = module_resolution._ModuleResolutionCache()
     analysis, error = frontend_pipeline._prepare_frontend_analysis(
         module_graph=graph,
         scan_authority=authority,
         module_graph_metadata=metadata,
         module_resolution_cache=resolver,
-        roots=[tmp_path],
-        stdlib_root=tmp_path / "stdlib",
-        stdlib_allowlist=set(),
-        project_root=tmp_path,
         entry_module="entry",
         json_output=False,
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
     assert error is None and analysis is not None
-    assert len(seen) == 1
+    assert observed == ([] if syntax_stub else ["dependency"])
     lease = analysis.module_source_catalog.lease_for("dependency", source)
     assert lease.source_sha256 == snapshot.sha256
     assert analysis.module_source_catalog.import_topology is resolver.import_topology

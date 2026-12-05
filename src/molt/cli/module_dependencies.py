@@ -3,7 +3,7 @@ from __future__ import annotations
 from molt.typed_cache import typed_cache
 
 from collections import deque
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 
 from molt.compiler_analysis.python_imports import normalize_stdlib_module_name
@@ -49,66 +49,6 @@ def _module_dependencies_from_imports(
                 ) and stdlib_candidate != module_name:
                     deps.add(stdlib_candidate)
     return deps
-
-
-def _module_dependency_layers(
-    module_order: list[str],
-    module_deps: dict[str, set[str]],
-) -> list[list[str]]:
-    if not module_order:
-        return []
-    depth_by_module: dict[str, int] = {}
-    for name in module_order:
-        deps = [
-            dep
-            for dep in module_deps.get(name, set())
-            if dep in depth_by_module and dep != name
-        ]
-        if not deps:
-            depth_by_module[name] = 0
-            continue
-        depth_by_module[name] = max(depth_by_module[dep] for dep in deps) + 1
-    grouped: dict[int, list[str]] = {}
-    for name in module_order:
-        grouped.setdefault(depth_by_module.get(name, 0), []).append(name)
-    return [grouped[level] for level in sorted(grouped)]
-
-
-def _module_order_has_back_edges(
-    module_order: list[str],
-    module_deps: dict[str, set[str]],
-) -> bool:
-    seen: set[str] = set()
-    module_set = set(module_order)
-    for name in module_order:
-        deps = {dep for dep in module_deps.get(name, set()) if dep in module_set}
-        if not deps.issubset(seen):
-            return True
-        seen.add(name)
-    return False
-
-
-def _topo_sort_modules(
-    module_graph: dict[str, Path], module_deps: dict[str, set[str]]
-) -> list[str]:
-    in_degree = {name: 0 for name in module_graph}
-    dependents = _reverse_module_dependencies(module_deps, module_graph)
-    for name, deps in module_deps.items():
-        for dep in deps:
-            in_degree[name] += 1
-    ready = deque(sorted(name for name, degree in in_degree.items() if degree == 0))
-    order: list[str] = []
-    while ready:
-        name = ready.popleft()
-        order.append(name)
-        for child in sorted(dependents[name]):
-            in_degree[child] -= 1
-            if in_degree[child] == 0:
-                ready.append(child)
-    if len(order) != len(module_graph):
-        remaining = sorted(name for name in module_graph if name not in order)
-        order.extend(remaining)
-    return order
 
 
 def _module_strongly_connected_components(
@@ -197,117 +137,6 @@ def _module_strongly_connected_components(
     return sccs_topo
 
 
-def _condense_module_layers(
-    sccs: Sequence[tuple[str, ...]],
-    module_deps: Mapping[str, set[str]],
-) -> list[list[str]]:
-    """Layer the SCC condensation DAG (Kahn) and expand back to module layers.
-
-    Independent SCCs in the same condensed layer become one parallel-eligible
-    module layer. A multi-module SCC (a genuine import cycle) is emitted as its
-    own dedicated layer so it is lowered as a single ordered scheduling unit and
-    never split across parallel workers. No module is ever dropped: every SCC of
-    the condensation DAG reaches in-degree zero because the condensation is
-    acyclic by construction.
-    """
-
-    if not sccs:
-        return []
-
-    scc_index_of: dict[str, int] = {}
-    for scc_id, component in enumerate(sccs):
-        for member in component:
-            scc_index_of[member] = scc_id
-
-    scc_count = len(sccs)
-    scc_successors: list[set[int]] = [set() for _ in range(scc_count)]
-    in_degree = [0] * scc_count
-    for scc_id, component in enumerate(sccs):
-        for member in component:
-            for dep in module_deps.get(member, ()):
-                dep_scc = scc_index_of.get(dep)
-                if dep_scc is None or dep_scc == scc_id:
-                    continue
-                # Edge dep_scc -> scc_id: scc_id depends on dep_scc, so dep_scc
-                # must be lowered first.
-                if scc_id not in scc_successors[dep_scc]:
-                    scc_successors[dep_scc].add(scc_id)
-                    in_degree[scc_id] += 1
-
-    ready = deque(
-        sorted(scc_id for scc_id in range(scc_count) if in_degree[scc_id] == 0)
-    )
-    condensed_layers: list[list[int]] = []
-    while ready:
-        current_layer = sorted(ready)
-        ready.clear()
-        condensed_layers.append(current_layer)
-        for scc_id in current_layer:
-            for successor in sorted(scc_successors[scc_id]):
-                in_degree[successor] -= 1
-                if in_degree[successor] == 0:
-                    ready.append(successor)
-
-    module_layers: list[list[str]] = []
-    for condensed_layer in condensed_layers:
-        singleton_modules: list[str] = []
-        for scc_id in condensed_layer:
-            component = sccs[scc_id]
-            if len(component) == 1:
-                singleton_modules.append(component[0])
-            else:
-                # A genuine cycle is its own serial unit/layer, keeping the
-                # stable internal order so mutually-recursive modules are
-                # lowered with the same live-integration semantics the serial
-                # path guarantees.
-                module_layers.append(list(component))
-        if singleton_modules:
-            module_layers.append(sorted(singleton_modules))
-    return module_layers
-
-
-def _multi_module_scc_members(
-    sccs: Sequence[tuple[str, ...]],
-) -> frozenset[str]:
-    return frozenset(
-        member for component in sccs if len(component) > 1 for member in component
-    )
-
-
-def _analyze_module_schedule(
-    module_graph: Mapping[str, Path],
-    module_deps: Mapping[str, set[str]],
-) -> tuple[
-    list[str],
-    dict[str, set[str]],
-    bool,
-    list[list[str]],
-    dict[str, frozenset[str]],
-    frozenset[str],
-]:
-    module_names = set(module_graph)
-    reverse_module_deps = _reverse_module_dependencies(dict(module_deps), module_names)
-    sccs = _module_strongly_connected_components(module_names, module_deps)
-    has_back_edges = any(len(component) > 1 for component in sccs)
-    layers = _condense_module_layers(sccs, module_deps)
-    order: list[str] = [name for layer in layers for name in layer]
-    scc_serial_modules = _multi_module_scc_members(sccs)
-    module_dep_closures = _module_dependency_closures(
-        dict(module_deps),
-        module_names,
-        module_order=order,
-        has_back_edges=has_back_edges,
-    )
-    return (
-        order,
-        reverse_module_deps,
-        has_back_edges,
-        layers,
-        module_dep_closures,
-        scc_serial_modules,
-    )
-
-
 def _reverse_module_dependencies(
     module_deps: dict[str, set[str]],
     module_names: Collection[str],
@@ -334,28 +163,3 @@ def _module_dependency_closure(
                 closure.add(dep)
                 queue.append(dep)
     return closure
-
-
-def _module_dependency_closures(
-    module_deps: dict[str, set[str]],
-    module_names: Collection[str],
-    *,
-    module_order: Sequence[str] | None = None,
-    has_back_edges: bool = False,
-) -> dict[str, frozenset[str]]:
-    if module_order is not None and not has_back_edges:
-        closures: dict[str, frozenset[str]] = {}
-        for module_name in tuple(module_order):
-            closure: set[str] = {module_name}
-            for dep in module_deps.get(module_name, ()):
-                closure.update(closures.get(dep, frozenset({dep})))
-            closures[module_name] = frozenset(closure)
-        for module_name in module_names:
-            closures.setdefault(module_name, frozenset({module_name}))
-        return closures
-    closures: dict[str, frozenset[str]] = {}
-    for module_name in sorted(module_names):
-        closures[module_name] = frozenset(
-            _module_dependency_closure(module_name, module_deps)
-        )
-    return closures

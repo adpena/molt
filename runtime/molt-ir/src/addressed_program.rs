@@ -606,16 +606,17 @@ impl AddressedProgram {
     /// same as a native lease, while assembly takes ownership of the original
     /// typed value. Compilers that persist bodies use `encode_lease` separately.
     pub fn from_compiler_document(document: BackendIrDocument) -> Result<Self, String> {
-        Self::from_compiler_document_projected(document, |_, _, _| Ok(()))
+        Self::from_compiler_document_projected(document, |_, _, _, _| Ok(()))
             .map(|(program, _)| program)
     }
 
     /// Publish consumer facts while the original compiler body and its
-    /// transport validation are both available. The observation never needs
-    /// to open encoded operations or repeat execution validation.
+    /// transport validation are both available. Its declaration is the same
+    /// one retained by linkage, so a projection need not construct it again.
     pub fn from_compiler_document_projected<R>(
         document: BackendIrDocument,
         mut project: impl FnMut(
+            &FunctionIR,
             &FunctionIR,
             FunctionDigest,
             Option<&crate::tir::dominators::SimpleExecutionDominance>,
@@ -634,8 +635,13 @@ impl AddressedProgram {
             let execution = validate_function_transport_execution(&function)
                 .map_err(|error| format!("invalid SimpleIR contract: {error}"))?;
             let digest = FunctionDigest::of_function(&function)?;
-            observations.push(project(&function, digest, execution.as_ref())?);
             let facts = Arc::new(FunctionAdmissionFacts::of(&function, execution.as_ref()));
+            observations.push(project(
+                &function,
+                &facts.declaration,
+                digest,
+                execution.as_ref(),
+            )?);
             if shipped
                 .insert(
                     digest,

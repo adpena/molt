@@ -136,18 +136,21 @@ pub fn prune_support_slice(tree: &mut Tree, roots: &[Box<str>]) -> Result<(), Ve
     }
     let mut reachable = root_set.clone();
     let mut queue: Vec<Box<str>> = root_set.into_iter().collect();
+    let mut needed_imports = BTreeSet::new();
+    let mut visited = BTreeSet::new();
     while let Some(current) = queue.pop() {
+        let definition = bindings[&current];
+        if !visited.insert(definition) {
+            continue;
+        }
         let mut names = BTreeSet::new();
-        used_names(tree, bindings[&current], &mut names);
-        for reference in names {
-            if bindings.contains_key(&reference) && reachable.insert(reference.clone()) {
-                queue.push(reference);
+        used_names(tree, definition, &mut names);
+        for reference in &names {
+            if bindings.contains_key(reference) && reachable.insert(reference.clone()) {
+                queue.push(reference.clone());
             }
         }
-    }
-    let mut needed_imports = BTreeSet::new();
-    for name in &reachable {
-        used_names(tree, bindings[name], &mut needed_imports);
+        needed_imports.append(&mut names);
     }
     let mut body = Vec::new();
     for statement in module_body(tree) {

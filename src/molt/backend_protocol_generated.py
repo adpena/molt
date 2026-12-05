@@ -45,6 +45,21 @@ type ProgramInitializerMode = Literal[
 # Compiler-issued execution kind of the requested body.
 type ProgramInitializerCallableExecution = Literal["sync", "gen", "async", "asyncgen"]
 
+# The authority for a provider without an admitted source body.
+type ProgramLoweringProviderKind = Literal[
+    "native_artifact", "namespace", "refused_source"
+]
+
+# A lexical provider answer. Runtime admission and execution are separate obligations.
+type ProgramProviderStatus = Literal[
+    "source", "observed_absent", "runtime_only", "policy_excluded"
+]
+
+# The remaining evidence or runtime protocol required at a lowering site.
+type ProgramLoweringImportRequirement = Literal[
+    "resolve_at_runtime", "execute_runtime_protocol", "read_star_exports"
+]
+
 
 class SyntaxFactsSource(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
@@ -529,6 +544,8 @@ class ProgramSourceInput(
     name: str
     source: SyntaxFactsSource
     context_name: str | None
+    # The admitted ordered roots and resolver policy digest for this importer.
+    resolver_context: str | None
     is_package: bool
     canonical_imports: bool
     namespace_reflected: bool
@@ -808,6 +825,59 @@ class ProgramInitializerReceipt(
     target_sys_platform: str | None
 
 
+class ProgramLoweringProvider(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An admitted provider that constrains lowering dependencies and has no source job."""
+
+    name: str
+    kind: ProgramLoweringProviderKind
+
+
+class ProgramLoweringRequest(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The units to schedule and the source revision of the caller's retained plan for this selection."""
+
+    modules: tuple[str, ...]
+    leaves: tuple[ProgramLoweringProvider, ...]
+    # Project dependency closures for a consumer that uses transitive premises.
+    with_closures: bool
+    since: int | None
+
+
+class ProgramProviderQuery(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A name lookup qualified by the importer's immutable syntax and ordered resolver inputs."""
+
+    importer: str
+    source_key: str
+    resolver_context: str | None
+    name: str
+
+
+class ProgramProviderAnswer(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An exact provider answer. A source result also authenticates the selected source and its resolver scope."""
+
+    query: ProgramProviderQuery
+    status: ProgramProviderStatus
+    provider: str | None
+    provider_source_key: str | None
+    provider_context: str | None
+
+
+class ProgramResolverDelta(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Answers to issued provider queries and withdrawn observations, applied with the source revision."""
+
+    answers: tuple[ProgramProviderAnswer, ...]
+    withdrawn: tuple[ProgramProviderQuery, ...]
+
+
 class ProgramRevisionRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -820,11 +890,13 @@ class ProgramRevisionRequest(
     target_sys_platform: str | None
     changed: tuple[ProgramSourceInput, ...]
     withdrawn: tuple[str, ...]
+    resolver: ProgramResolverDelta | None
     entries: tuple[ProgramEntryRequest, ...]
     projections: ProgramProjections | None
     splices: ProgramSpliceInputs | None
     initializers: ProgramInitializers | None
     application_entries: ProgramApplicationEntries | None
+    lowering: ProgramLoweringRequest | None
 
 
 class ProgramModuleResult(
@@ -834,8 +906,10 @@ class ProgramModuleResult(
 
     name: str
     source_key: str
+    resolver_context: str | None
     bodies: tuple[DeferredOwnerQuery, ...]
     reads: tuple[SourceKey, ...]
+    # Unanswered names in this row's source and resolver context.
     requires_resolver: tuple[str, ...]
 
 
@@ -851,6 +925,70 @@ class ProgramEntryResult(
     open_demands: int
 
 
+class ProgramLoweringImport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence."""
+
+    source: SourceKey
+    requirement: ProgramLoweringImportRequirement
+    candidates: tuple[str, ...]
+
+
+class ProgramLoweringModule(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."""
+
+    name: str
+    source_key: str
+    resolver_context: str | None
+    dependencies: tuple[str, ...]
+    # The shared premise closure of the module's component.
+    closure: int | None
+    open_imports: tuple[ProgramLoweringImport, ...]
+    # Unanswered names in this row's source and resolver context.
+    provider_queries: tuple[str, ...]
+
+
+class ProgramLoweringStage(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A dependency-ordered wave of independent units or one serial import cycle."""
+
+    modules: tuple[str, ...]
+    cycle: bool
+
+
+class ProgramLoweringClosure(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The module slots in one shared transitive premise closure, including its owners."""
+
+    modules: tuple[int, ...]
+
+
+class ProgramLoweringPlan(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A selected lowering inventory and schedule over the same admitted program revision."""
+
+    modules: tuple[ProgramLoweringModule, ...]
+    stages: tuple[ProgramLoweringStage, ...]
+    # The names at this plan's wire-local module slots.
+    closure_names: tuple[str, ...]
+    closures: tuple[ProgramLoweringClosure, ...]
+
+
+class ProgramLoweringResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A plan for this source revision, omitted only when the requested selection is already retained by the caller."""
+
+    revision: int
+    plan: ProgramLoweringPlan | None
+
+
 class ProgramRevisionResponse(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -863,6 +1001,7 @@ class ProgramRevisionResponse(
     splices: tuple[ProgramSplice, ...]
     initializers: tuple[ProgramInitializerResult, ...]
     application_entries: tuple[ProgramInitializerBody, ...] | None
+    lowering: ProgramLoweringResult | None
 
 
 class LinkPrepareRequest(

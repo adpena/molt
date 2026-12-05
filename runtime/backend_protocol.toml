@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 23
+version = 24
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -493,6 +493,7 @@ fields = [
   { name = "name", type = "str" },
   { name = "source", type = "SyntaxFactsSource" },
   { name = "context_name", type = "str?" },
+  { name = "resolver_context", type = "str?", doc = "The admitted ordered roots and resolver policy digest for this importer." },
   { name = "is_package", type = "bool" },
   { name = "canonical_imports", type = "bool" },
   { name = "namespace_reflected", type = "bool" },
@@ -750,6 +751,63 @@ fields = [
 ]
 
 [[struct]]
+name = "ProgramLoweringProvider"
+doc = "An admitted provider that constrains lowering dependencies and has no source job."
+fields = [
+  { name = "name", type = "str" },
+  { name = "kind", type = "ProgramLoweringProviderKind" },
+]
+
+[[enum]]
+name = "ProgramLoweringProviderKind"
+doc = "The authority for a provider without an admitted source body."
+variants = ["native_artifact", "namespace", "refused_source"]
+
+[[struct]]
+name = "ProgramLoweringRequest"
+doc = "The units to schedule and the source revision of the caller's retained plan for this selection."
+fields = [
+  { name = "modules", type = "[str]" },
+  { name = "leaves", type = "[ProgramLoweringProvider]" },
+  { name = "with_closures", type = "bool", doc = "Project dependency closures for a consumer that uses transitive premises." },
+  { name = "since", type = "u64?" },
+]
+
+[[struct]]
+name = "ProgramProviderQuery"
+doc = "A name lookup qualified by the importer's immutable syntax and ordered resolver inputs."
+fields = [
+  { name = "importer", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "resolver_context", type = "str?" },
+  { name = "name", type = "str" },
+]
+
+[[enum]]
+name = "ProgramProviderStatus"
+doc = "A lexical provider answer. Runtime admission and execution are separate obligations."
+variants = ["source", "observed_absent", "runtime_only", "policy_excluded"]
+
+[[struct]]
+name = "ProgramProviderAnswer"
+doc = "An exact provider answer. A source result also authenticates the selected source and its resolver scope."
+fields = [
+  { name = "query", type = "ProgramProviderQuery" },
+  { name = "status", type = "ProgramProviderStatus" },
+  { name = "provider", type = "str?" },
+  { name = "provider_source_key", type = "str?" },
+  { name = "provider_context", type = "str?" },
+]
+
+[[struct]]
+name = "ProgramResolverDelta"
+doc = "Answers to issued provider queries and withdrawn observations, applied with the source revision."
+fields = [
+  { name = "answers", type = "[ProgramProviderAnswer]" },
+  { name = "withdrawn", type = "[ProgramProviderQuery]" },
+]
+
+[[struct]]
 name = "ProgramRevisionRequest"
 doc = "One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."
 fields = [
@@ -760,11 +818,13 @@ fields = [
   { name = "target_sys_platform", type = "str?" },
   { name = "changed", type = "[ProgramSourceInput]" },
   { name = "withdrawn", type = "[str]" },
+  { name = "resolver", type = "ProgramResolverDelta?" },
   { name = "entries", type = "[ProgramEntryRequest]" },
   { name = "projections", type = "ProgramProjections?" },
   { name = "splices", type = "ProgramSpliceInputs?" },
   { name = "initializers", type = "ProgramInitializers?" },
   { name = "application_entries", type = "ProgramApplicationEntries?" },
+  { name = "lowering", type = "ProgramLoweringRequest?" },
 ]
 
 [[struct]]
@@ -773,9 +833,10 @@ doc = "The reached source revision and its positive callable observations. Runti
 fields = [
   { name = "name", type = "str" },
   { name = "source_key", type = "str" },
+  { name = "resolver_context", type = "str?" },
   { name = "bodies", type = "[DeferredOwnerQuery]" },
   { name = "reads", type = "[SourceKey]" },
-  { name = "requires_resolver", type = "[str]" },
+  { name = "requires_resolver", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
 ]
 
 [[struct]]
@@ -790,6 +851,64 @@ fields = [
 ]
 
 [[struct]]
+name = "ProgramLoweringImport"
+doc = "An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence."
+fields = [
+  { name = "source", type = "SourceKey" },
+  { name = "requirement", type = "ProgramLoweringImportRequirement" },
+  { name = "candidates", type = "[str]" },
+]
+
+[[enum]]
+name = "ProgramLoweringImportRequirement"
+doc = "The remaining evidence or runtime protocol required at a lowering site."
+variants = ["resolve_at_runtime", "execute_runtime_protocol", "read_star_exports"]
+
+[[struct]]
+name = "ProgramLoweringModule"
+doc = "The source and direct providers of one selected lowering unit, with pending import and admission questions in its context."
+fields = [
+  { name = "name", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "resolver_context", type = "str?" },
+  { name = "dependencies", type = "[str]" },
+  { name = "closure", type = "u32?", doc = "The shared premise closure of the module's component." },
+  { name = "open_imports", type = "[ProgramLoweringImport]" },
+  { name = "provider_queries", type = "[str]", doc = "Unanswered names in this row's source and resolver context." },
+]
+
+[[struct]]
+name = "ProgramLoweringStage"
+doc = "A dependency-ordered wave of independent units or one serial import cycle."
+fields = [
+  { name = "modules", type = "[str]" },
+  { name = "cycle", type = "bool" },
+]
+
+[[struct]]
+name = "ProgramLoweringClosure"
+doc = "The module slots in one shared transitive premise closure, including its owners."
+fields = [{ name = "modules", type = "[u32]" }]
+
+[[struct]]
+name = "ProgramLoweringPlan"
+doc = "A selected lowering inventory and schedule over the same admitted program revision."
+fields = [
+  { name = "modules", type = "[ProgramLoweringModule]" },
+  { name = "stages", type = "[ProgramLoweringStage]" },
+  { name = "closure_names", type = "[str]", doc = "The names at this plan's wire-local module slots." },
+  { name = "closures", type = "[ProgramLoweringClosure]" },
+]
+
+[[struct]]
+name = "ProgramLoweringResult"
+doc = "A plan for this source revision, omitted only when the requested selection is already retained by the caller."
+fields = [
+  { name = "revision", type = "u64" },
+  { name = "plan", type = "ProgramLoweringPlan?" },
+]
+
+[[struct]]
 name = "ProgramRevisionResponse"
 doc = "The resident program holds complete source coordinates and unresolved observations for each reported entry."
 fields = [
@@ -800,6 +919,7 @@ fields = [
   { name = "splices", type = "[ProgramSplice]" },
   { name = "initializers", type = "[ProgramInitializerResult]" },
   { name = "application_entries", type = "[ProgramInitializerBody]?" },
+  { name = "lowering", type = "ProgramLoweringResult?" },
 ]
 
 [[struct]]

@@ -77,6 +77,23 @@ def identity_words(mask: int) -> tuple[int, ...]:
     return tuple((mask >> shift) & word for shift in (0, 64, 128, 192))
 
 
+def wire_owner_scan_premise(premise: PythonNamespacePremise) -> OwnerScanPremise:
+    return OwnerScanPremise(
+        foreign_writes=premise.foreign_writes,
+        foreign_universe=None
+        if premise.foreign_universe is None
+        else tuple(sorted(premise.foreign_universe)),
+        normal_none_intrinsics=identity_words(premise.normal_none_intrinsics),
+        member_writes=_member_words(premise.member_writes),
+        entry_member_writes=_member_words(premise.entry_member_writes),
+        noncanonical_imports=premise.noncanonical_imports,
+        code_rebinding=premise.code_rebinding,
+        opaque_activation_sources=None
+        if premise.opaque_activation_sources is None
+        else tuple(map(_wire_key, premise.opaque_activation_sources)),
+    )
+
+
 def _identity(words: tuple[int, ...]) -> int:
     if len(words) != 4 or any(w < 0 or w.bit_length() > 64 for w in words):
         raise ValueError("invalid canonical identity mask")
@@ -359,20 +376,7 @@ class ResidentOwnerScans:
                 if len(jobs) == 64:
                     break
         if wave.wire_premise is None:
-            wave.wire_premise = OwnerScanPremise(
-                foreign_writes=premise.foreign_writes,
-                foreign_universe=None
-                if premise.foreign_universe is None
-                else tuple(sorted(premise.foreign_universe)),
-                normal_none_intrinsics=identity_words(premise.normal_none_intrinsics),
-                member_writes=_member_words(premise.member_writes),
-                entry_member_writes=_member_words(premise.entry_member_writes),
-                noncanonical_imports=premise.noncanonical_imports,
-                code_rebinding=False,
-                opaque_activation_sources=None
-                if premise.opaque_activation_sources is None
-                else tuple(map(_wire_key, premise.opaque_activation_sources)),
-            )
+            wave.wire_premise = wire_owner_scan_premise(premise)
         response = table.scan_owners(
             text,
             path,

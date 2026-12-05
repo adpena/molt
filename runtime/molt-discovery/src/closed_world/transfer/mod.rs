@@ -139,6 +139,35 @@ impl UnitPolicyInputs {
         inputs.normal_none_intrinsics &= reads.normal_results();
         inputs
     }
+
+    pub(super) fn holds_under(
+        &self,
+        policy: &UnitPolicy<'_>,
+        reads: &crate::closed_world::premise::PolicyReads,
+    ) -> bool {
+        let code_rebinding_holds = match (&self.code_rebinding, policy.code_rebinding) {
+            (CodeRebindingInputs::Closed, CodeRebinding::Closed) => true,
+            (
+                CodeRebindingInputs::Possible(prior),
+                CodeRebinding::Possible {
+                    opaque_activation_sources,
+                },
+            ) => prior.as_deref() == opaque_activation_sources,
+            _ => false,
+        };
+        self.canonical_imports == policy.canonical_imports
+            && self.noncanonical_imports == policy.noncanonical_imports
+            && self.callback_member_writes == policy.callback_member_writes
+            && self.entry_invalid_members == policy.entry_invalid_members
+            && self.normal_none_intrinsics
+                == (policy.normal_none_intrinsics & reads.normal_results())
+            && self.foreign_writes_builtins == policy.foreign_writes_builtins
+            && self.target_minor == policy.target_minor
+            && self.target_sys_platform.as_deref() == policy.target_sys_platform
+            && self.native_class_preparation == policy.native_class_preparation
+            && self.activation_arguments == policy.activation_arguments
+            && code_rebinding_holds
+    }
 }
 
 impl From<&UnitPolicy<'_>> for UnitPolicyInputs {

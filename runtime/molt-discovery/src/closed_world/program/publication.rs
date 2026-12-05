@@ -244,7 +244,7 @@ pub(super) fn project_calls(
                             PublicationObligation::ModuleGetattr,
                         ],
                     };
-                    if let Some(provider) = catalog.resolve(base)
+                    if let Some(provider) = catalog.resolve(importer, base).source()
                         && let Some(publication) = publications.get(&provider)
                     {
                         let member_name = qualify_provider(
@@ -329,7 +329,7 @@ fn propagate_origins(
                     let name: Box<str> =
                         alias.member.as_deref().expect("from-import member").into();
                     for base in &alias.bases {
-                        if let Some(provider) = catalog.resolve(base)
+                        if let Some(provider) = catalog.resolve(member.module, base).source()
                             && let Some(name) = modules[&provider].source.table().names.find(&name)
                         {
                             row.publish(Origin::Provider(Member {
@@ -447,10 +447,7 @@ fn import_components(
 
 fn admitted_providers(unit: &UnitDiscovery) -> impl Iterator<Item = ModuleId> + '_ {
     unit.candidates()
-        .filter_map(|(_, admission)| match admission {
-            SourceAdmission::Admitted(provider) => Some(provider),
-            SourceAdmission::RequiresResolver => None,
-        })
+        .filter_map(|(_, admission)| admission.source())
 }
 
 fn qualify_provider(

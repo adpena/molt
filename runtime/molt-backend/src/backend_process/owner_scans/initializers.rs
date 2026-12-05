@@ -130,7 +130,7 @@ pub(super) fn project_body(
         &SimpleExecutionDominance,
         &BTreeMap<String, ModuleCallableDeclaration>,
     )>,
-    header: Option<serde_json::Value>,
+    header: Option<&FunctionIR>,
 ) -> Result<wire::ProgramInitializerBody, String> {
     let count = function.ops.len();
     let encoded = if let Some((namespace, dominance, declarations)) = initializer {
@@ -152,22 +152,6 @@ pub(super) fn project_body(
         assembly: bytes_to_lower_hex(&encoded),
         wire_size: None,
     })
-}
-
-pub(super) fn function_headers(
-    document: &mut molt_ir::ir::BackendIrDocument,
-) -> Result<Vec<serde_json::Value>, String> {
-    document
-        .ir
-        .functions
-        .iter_mut()
-        .map(|function| {
-            let ops = std::mem::take(&mut function.ops);
-            let header = serde_json::to_value(&*function);
-            function.ops = ops;
-            header.map_err(|error| error.to_string())
-        })
-        .collect()
 }
 
 pub(super) struct PendingInitializer {
@@ -463,21 +447,15 @@ impl OwnerSession {
             };
             let namespace = initializer.namespace.clone();
             let declarations = std::mem::take(&mut initializer.callable_declarations);
-            let mut document = initializer
+            let document = initializer
                 .into_document(imports, &module.global_layout, frame_locals_may_be_written)
                 .map_err(|error| {
                     format!("initializer publication for {}: {error:?}", module.module)
                 })?;
-            let mut headers = if request.hold_for_link {
-                function_headers(&mut document)?
-            } else {
-                Vec::new()
-            }
-            .into_iter();
             let project = |function: &FunctionIR,
                            digest: FunctionDigest,
                            dominance: Option<&SimpleExecutionDominance>,
-                           header| {
+                           header: Option<&FunctionIR>| {
                 let initializer = if function.name == module.symbol {
                     Some((
                         namespace.as_str(),
@@ -490,10 +468,12 @@ impl OwnerSession {
                 project_body(function, digest, initializer, header)
             };
             let (program, bodies) = if request.hold_for_link {
-                let (program, bodies) =
-                    AddressedProgram::from_compiler_document_projected(document, |f, d, dom| {
-                        project(f, d, dom, headers.next())
-                    })?;
+                let (program, bodies) = AddressedProgram::from_compiler_document_projected(
+                    document,
+                    |function, header, digest, dominance| {
+                        project(function, digest, dominance, Some(header))
+                    },
+                )?;
                 (Some(program), bodies)
             } else {
                 let mut bodies = Vec::with_capacity(document.ir.functions.len());
@@ -677,8 +657,10 @@ mod tests {
             target_sys_platform: None,
             changed: Vec::new(),
             withdrawn: Vec::new(),
+            resolver: None,
             entries: Vec::new(),
             application_entries: None,
+            lowering: None,
             projections: None,
             splices: None,
             initializers: Some(wire::ProgramInitializers {
