@@ -198,8 +198,8 @@ pub(crate) fn from_symbols(
             Node::Constant {
                 value: Constant::Str(text),
             } => {
-                identifiers(text, &mut universe);
-                if &**text == ISOLATE_SPAWN_INTRINSIC {
+                identifiers(text.as_surrogatepass_bytes(), &mut universe);
+                if text == ISOLATE_SPAWN_INTRINSIC {
                     let line = tree.line(node);
                     isolate_spawn_line =
                         Some(isolate_spawn_line.map_or(line, |seen| seen.min(line)));
@@ -312,8 +312,7 @@ pub fn initializer_shape(tree: &Tree) -> InitializerShape {
 }
 
 /// `re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)`.
-fn identifiers(text: &str, out: &mut BTreeSet<Box<str>>) {
-    let bytes = text.as_bytes();
+fn identifiers(bytes: &[u8], out: &mut BTreeSet<Box<str>>) {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' {
@@ -323,7 +322,11 @@ fn identifiers(text: &str, out: &mut BTreeSet<Box<str>>) {
             {
                 index += 1;
             }
-            out.insert(text[start..index].into());
+            out.insert(
+                std::str::from_utf8(&bytes[start..index])
+                    .expect("ASCII identifier")
+                    .into(),
+            );
         } else {
             index += 1;
         }

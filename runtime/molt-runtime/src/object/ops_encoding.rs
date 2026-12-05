@@ -747,41 +747,6 @@ pub(crate) fn decode_utf8_incremental(
         .map_err(|failure| DecodeTextError::Failure(failure, "utf-8".to_string(), 0, initial_error))
 }
 
-fn hex_value(byte: u8) -> Option<u32> {
-    match byte {
-        b'0'..=b'9' => Some((byte - b'0') as u32),
-        b'a'..=b'f' => Some((byte - b'a' + 10) as u32),
-        b'A'..=b'F' => Some((byte - b'A' + 10) as u32),
-        _ => None,
-    }
-}
-
-fn parse_hex_prefix(bytes: &[u8], max: usize) -> (u32, usize) {
-    let mut value = 0u32;
-    let mut count = 0usize;
-    for &byte in bytes.iter().take(max) {
-        let Some(digit) = hex_value(byte) else {
-            break;
-        };
-        value = (value << 4) | digit;
-        count += 1;
-    }
-    (value, count)
-}
-
-fn parse_octal_prefix(bytes: &[u8], max: usize) -> (u32, usize) {
-    let mut value = 0u32;
-    let mut count = 0usize;
-    for &byte in bytes.iter().take(max) {
-        if !(b'0'..=b'7').contains(&byte) {
-            break;
-        }
-        value = (value << 3) | (byte - b'0') as u32;
-        count += 1;
-    }
-    (value, count)
-}
-
 fn handle_unicode_escape_failure(
     errors: &str,
     out: &mut Vec<u8>,
@@ -808,189 +773,44 @@ fn handle_unicode_escape_failure(
 }
 
 fn decode_unicode_escape_with_errors(bytes: &[u8], errors: &str) -> Result<Vec<u8>, DecodeFailure> {
-    const TRUNC_X: &str = "truncated \\xXX escape";
-    const TRUNC_U: &str = "truncated \\uXXXX escape";
-    const TRUNC_U8: &str = "truncated \\UXXXXXXXX escape";
-    const MALFORMED_N: &str = "malformed \\N character escape";
-    const UNKNOWN_NAME: &str = "unknown Unicode character name";
-    const ILLEGAL_UNICODE: &str = "illegal Unicode character";
-    const TRAILING_SLASH: &str = "\\ at end of string";
+    use molt_obj_model::text_storage::push_code_point;
+    use molt_obj_model::unicode_escape::{EscapeError, decode_escape};
 
     let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        let byte = bytes[idx];
+    let mut idx = 0;
+    while let Some(&byte) = bytes.get(idx) {
         if byte != b'\\' {
-            molt_obj_model::text_storage::push_code_point(&mut out, byte as u32);
+            push_code_point(&mut out, u32::from(byte));
             idx += 1;
             continue;
         }
-        if idx + 1 >= bytes.len() {
-            let failure = DecodeFailure::Byte {
-                pos: idx,
-                byte,
-                message: TRAILING_SLASH,
-            };
-            idx = handle_unicode_escape_failure(errors, &mut out, bytes, idx, idx, failure)?;
-            continue;
-        }
-        let esc = bytes[idx + 1];
-        match esc {
-            b'\\' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, b'\\' as u32);
-                idx += 2;
-            }
-            b'\'' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, b'\'' as u32);
-                idx += 2;
-            }
-            b'"' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, b'"' as u32);
-                idx += 2;
-            }
-            b'a' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0x07);
-                idx += 2;
-            }
-            b'b' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0x08);
-                idx += 2;
-            }
-            b't' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0x09);
-                idx += 2;
-            }
-            b'n' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0x0A);
-                idx += 2;
-            }
-            b'v' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0x0B);
-                idx += 2;
-            }
-            b'f' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0x0C);
-                idx += 2;
-            }
-            b'r' => {
-                molt_obj_model::text_storage::push_code_point(&mut out, 0x0D);
-                idx += 2;
-            }
-            b'\n' => {
-                idx += 2;
-            }
-            b'x' => {
-                let (value, count) = parse_hex_prefix(&bytes[idx + 2..], 2);
-                if count < 2 {
-                    let end = idx + 1 + count;
-                    let failure = DecodeFailure::Range {
-                        start: idx,
-                        end,
-                        message: TRUNC_X,
-                    };
-                    idx =
-                        handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
-                    continue;
+        match decode_escape(bytes, idx, unicode_names2::character) {
+            Ok((length, point)) => {
+                if let Some(point) = point {
+                    push_code_point(&mut out, point);
                 }
-                molt_obj_model::text_storage::push_code_point(&mut out, value);
-                idx += 4;
+                idx += length;
             }
-            b'u' => {
-                let (value, count) = parse_hex_prefix(&bytes[idx + 2..], 4);
-                if count < 4 {
-                    let end = idx + 1 + count;
-                    let failure = DecodeFailure::Range {
-                        start: idx,
+            Err(error) => {
+                let (end, failure) = match error {
+                    EscapeError::TrailingBackslash => (
+                        idx,
+                        DecodeFailure::Byte {
+                            pos: idx,
+                            byte,
+                            message: "\\ at end of string",
+                        },
+                    ),
+                    EscapeError::Invalid { end, message } => (
                         end,
-                        message: TRUNC_U,
-                    };
-                    idx =
-                        handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
-                    continue;
-                }
-                molt_obj_model::text_storage::push_code_point(&mut out, value);
-                idx += 6;
-            }
-            b'U' => {
-                let (value, count) = parse_hex_prefix(&bytes[idx + 2..], 8);
-                if count < 8 {
-                    let end = idx + 1 + count;
-                    let failure = DecodeFailure::Range {
-                        start: idx,
-                        end,
-                        message: TRUNC_U8,
-                    };
-                    idx =
-                        handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
-                    continue;
-                }
-                if value > 0x10FFFF {
-                    let end = idx + 9;
-                    let failure = DecodeFailure::Range {
-                        start: idx,
-                        end,
-                        message: ILLEGAL_UNICODE,
-                    };
-                    idx =
-                        handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
-                    continue;
-                }
-                molt_obj_model::text_storage::push_code_point(&mut out, value);
-                idx += 10;
-            }
-            b'N' => {
-                if idx + 2 >= bytes.len() || bytes[idx + 2] != b'{' {
-                    let end = usize::min(idx + 1, bytes.len() - 1);
-                    let failure = DecodeFailure::Range {
-                        start: idx,
-                        end,
-                        message: MALFORMED_N,
-                    };
-                    idx =
-                        handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
-                    continue;
-                }
-                let close = bytes[idx + 3..]
-                    .iter()
-                    .position(|&ch| ch == b'}')
-                    .map(|offset| idx + 3 + offset);
-                let Some(close_idx) = close else {
-                    let end = bytes.len() - 1;
-                    let failure = DecodeFailure::Range {
-                        start: idx,
-                        end,
-                        message: MALFORMED_N,
-                    };
-                    idx =
-                        handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
-                    continue;
+                        DecodeFailure::Range {
+                            start: idx,
+                            end,
+                            message,
+                        },
+                    ),
                 };
-                let name_bytes = &bytes[idx + 3..close_idx];
-                let name = std::str::from_utf8(name_bytes).unwrap_or("");
-                let resolved = unicode_names2::character(name);
-                if let Some(ch) = resolved {
-                    molt_obj_model::text_storage::push_code_point(&mut out, ch as u32);
-                    idx = close_idx + 1;
-                } else {
-                    let failure = DecodeFailure::Range {
-                        start: idx,
-                        end: close_idx,
-                        message: UNKNOWN_NAME,
-                    };
-                    idx = handle_unicode_escape_failure(
-                        errors, &mut out, bytes, idx, close_idx, failure,
-                    )?;
-                }
-            }
-            b'0'..=b'7' => {
-                let (value, count) = parse_octal_prefix(&bytes[idx + 1..], 3);
-                molt_obj_model::text_storage::push_code_point(&mut out, value);
-                idx += 1 + count;
-            }
-            _ => {
-                molt_obj_model::text_storage::push_code_point(&mut out, b'\\' as u32);
-                molt_obj_model::text_storage::push_code_point(&mut out, esc as u32);
-                idx += 2;
+                idx = handle_unicode_escape_failure(errors, &mut out, bytes, idx, end, failure)?;
             }
         }
     }

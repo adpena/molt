@@ -126,9 +126,8 @@ impl Results {
         {
             let folded = match (&lv.0, &rv.0) {
                 (Scalar::Str(a), Scalar::Str(b)) => {
-                    let length = a.chars().count() as u64 + b.chars().count() as u64;
-                    (length <= BINARY_FOLD_MAX_SEQUENCE_LENGTH)
-                        .then(|| Scalar::Str(format!("{a}{b}").into()))
+                    let length = a.len() as u64 + b.len() as u64;
+                    (length <= BINARY_FOLD_MAX_SEQUENCE_LENGTH).then(|| Scalar::Str(a.concat(b)))
                 }
                 (Scalar::Bytes(a), Scalar::Bytes(b)) => ((a.len() + b.len()) as u64
                     <= BINARY_FOLD_MAX_SEQUENCE_LENGTH)
@@ -622,9 +621,9 @@ impl Results {
                 && matches!(data.kind, Kind::Str | Kind::Bytes)
             {
                 let selected = match &value.0 {
-                    Scalar::Str(text) => {
-                        Scalar::Str(text.chars().nth(index as usize)?.to_string().into())
-                    }
+                    Scalar::Str(text) => Scalar::Str(crate::PythonString::from_code_point(
+                        text.code_points().nth(index as usize)?,
+                    )),
                     Scalar::Bytes(bytes) => {
                         Scalar::Int(PyInt::Small(i64::from(*bytes.get(index as usize)?)))
                     }
@@ -999,9 +998,7 @@ impl Results {
                     present
                 } else if l.kind == r.kind && matches!(l.kind, Kind::Str | Kind::Bytes) {
                     match (&lv, &r.value.as_ref()?.0) {
-                        (Scalar::Str(needle), Scalar::Str(haystack)) => {
-                            haystack.contains(needle.as_ref())
-                        }
+                        (Scalar::Str(needle), Scalar::Str(haystack)) => haystack.contains(needle),
                         (Scalar::Bytes(needle), Scalar::Bytes(haystack)) => {
                             contains_bytes(haystack, needle)
                         }
@@ -1076,7 +1073,13 @@ impl Results {
                         && p.kind == Kind::Str
                         && let (Scalar::Str(ov), Scalar::Str(pv)) = (&ov.0, &pv.0)
                     {
-                        return self.scalar(Scalar::Bool(ov.starts_with(pv.as_ref())), true);
+                        return self.scalar(
+                            Scalar::Bool(
+                                ov.as_surrogatepass_bytes()
+                                    .starts_with(pv.as_surrogatepass_bytes()),
+                            ),
+                            true,
+                        );
                     }
                 }
                 self.unknown
@@ -1628,13 +1631,12 @@ fn slice_scalar(
 ) -> Scalar {
     match value {
         Scalar::Str(text) => {
-            let chars: Vec<char> = text.chars().collect();
-            Scalar::Str(
-                slice_indices(chars.len(), start, stop, step)
-                    .map(|i| chars[i])
-                    .collect::<String>()
-                    .into(),
-            )
+            let points: Vec<u32> = text.code_points().collect();
+            let mut result = crate::PythonString::new();
+            for index in slice_indices(points.len(), start, stop, step) {
+                result.push_code_point(points[index]);
+            }
+            Scalar::Str(result)
         }
         Scalar::Bytes(bytes) => Scalar::Bytes(
             slice_indices(bytes.len(), start, stop, step)

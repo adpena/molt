@@ -11,29 +11,42 @@ impl PythonString {
     }
 
     pub fn from_code_points(points: &[u32]) -> Self {
-        let mut bytes = Vec::new();
+        let mut text = Self::new();
         for &point in points {
-            assert!(point <= 0x10ffff);
-            match point {
-                0..=0x7f => bytes.push(point as u8),
-                0x80..=0x7ff => {
-                    bytes.push(0xc0 | (point >> 6) as u8);
-                    bytes.push(0x80 | (point & 0x3f) as u8);
-                }
-                0x800..=0xffff => {
-                    bytes.push(0xe0 | (point >> 12) as u8);
-                    bytes.push(0x80 | ((point >> 6) & 0x3f) as u8);
-                    bytes.push(0x80 | (point & 0x3f) as u8);
-                }
-                _ => {
-                    bytes.push(0xf0 | (point >> 18) as u8);
-                    bytes.push(0x80 | ((point >> 12) & 0x3f) as u8);
-                    bytes.push(0x80 | ((point >> 6) & 0x3f) as u8);
-                    bytes.push(0x80 | (point & 0x3f) as u8);
-                }
+            text.push_code_point(point);
+        }
+        text
+    }
+
+    pub fn push_code_point(&mut self, point: u32) {
+        assert!(point <= 0x10ffff);
+        let bytes = &mut self.0;
+        match point {
+            0..=0x7f => bytes.push(point as u8),
+            0x80..=0x7ff => {
+                bytes.push(0xc0 | (point >> 6) as u8);
+                bytes.push(0x80 | (point & 0x3f) as u8);
+            }
+            0x800..=0xffff => {
+                bytes.push(0xe0 | (point >> 12) as u8);
+                bytes.push(0x80 | ((point >> 6) & 0x3f) as u8);
+                bytes.push(0x80 | (point & 0x3f) as u8);
+            }
+            _ => {
+                bytes.push(0xf0 | (point >> 18) as u8);
+                bytes.push(0x80 | ((point >> 12) & 0x3f) as u8);
+                bytes.push(0x80 | ((point >> 6) & 0x3f) as u8);
+                bytes.push(0x80 | (point & 0x3f) as u8);
             }
         }
-        Self(bytes)
+    }
+
+    pub fn push_str(&mut self, text: &str) {
+        self.0.extend_from_slice(text.as_bytes());
+    }
+
+    pub fn push_python_string(&mut self, text: &Self) {
+        self.0.extend_from_slice(&text.0);
     }
 
     pub fn from_code_point(point: u32) -> Self {
@@ -57,8 +70,26 @@ impl PythonString {
         &self.0
     }
 
+    pub fn as_utf8(&self) -> Option<&str> {
+        std::str::from_utf8(&self.0).ok()
+    }
+
     pub fn code_points(&self) -> impl DoubleEndedIterator<Item = u32> + '_ {
         PythonCodePoints { bytes: &self.0 }
+    }
+
+    pub fn code_point_ranges(&self) -> impl Iterator<Item = (std::ops::Range<usize>, u32)> + '_ {
+        let mut start = 0;
+        std::iter::from_fn(move || {
+            if start == self.0.len() {
+                return None;
+            }
+            let (point, end) =
+                decode_python_code_point(&self.0, start).expect("validated Python text");
+            let range = start..end;
+            start = end;
+            Some((range, point))
+        })
     }
 
     pub fn len(&self) -> usize {

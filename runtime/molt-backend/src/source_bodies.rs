@@ -1156,11 +1156,13 @@ impl<'t> Emitter<'t> {
                 op.value = Some(n);
                 op
             }
-            // Ruff replaces escaped unpaired surrogates with U+FFFD. The
-            // canonical tree cannot distinguish that from a genuine U+FFFD.
-            Constant::Str(s) if !s.contains(char::REPLACEMENT_CHARACTER) => {
+            Constant::Str(text) => {
                 let mut op = OpIR::new(OpKind::ConstStr);
-                op.s_value = Some(s.to_string());
+                if let Some(text) = text.as_utf8() {
+                    op.s_value = Some(text.to_owned());
+                } else {
+                    op.bytes = Some(text.as_surrogatepass_bytes().to_vec());
+                }
                 op
             }
             Constant::Bytes(bytes) => {
@@ -1323,10 +1325,40 @@ mod tests {
         );
         assert!(unsupported.admitted.is_empty());
         assert_eq!(unsupported.refused.get(&BodyRefusal::Statement), Some(&1));
-        assert!(
-            bodies("def f(): return '\\ud800'\n", 15)
-                .admitted
-                .is_empty()
+    }
+
+    #[test]
+    fn source_literal_code_points_reach_the_validated_string_wire() {
+        let lowered = bodies(
+            r#"def f(): return ("\ud800", "�", "\ud83d\ude00", "\U0001f600", r"\ud800", f"\udfff{1}\ufffd")"#,
+            15,
+        );
+        let [body] = lowered.admitted.as_slice() else {
+            panic!("literal body was refused: {:?}", lowered.refused);
+        };
+        let bytes: Vec<&[u8]> = body
+            .ops
+            .iter()
+            .filter(|site| site.op.kind == OpKind::ConstStr)
+            .map(|site| {
+                molt_ir::literal_payload::LiteralPayload::from_simple(&site.op)
+                    .unwrap()
+                    .as_bytes()
+            })
+            .collect();
+        assert_eq!(
+            bytes,
+            [
+                b"\xed\xa0\x80".as_slice(),
+                "�".as_bytes(),
+                b"\xed\xa0\xbd\xed\xb8\x80",
+                "😀".as_bytes(),
+                br"\ud800",
+                b"\xed\xbf\xbf",
+                b"",
+                "�".as_bytes(),
+                b"",
+            ]
         );
     }
 

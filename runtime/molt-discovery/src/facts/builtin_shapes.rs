@@ -694,7 +694,7 @@ fn builtin_open_shape(results: &mut Results, arguments: &[Argument<'_>]) -> Call
         Some(result) => {
             let data = results.get(result);
             match (&data.kind, data.value.as_ref().map(|key| &key.0)) {
-                (Kind::Str, Some(Scalar::Str(mode))) => Some(mode.to_string()),
+                (Kind::Str, Some(Scalar::Str(mode))) => mode.as_utf8().map(str::to_owned),
                 _ => None,
             }
         }
@@ -897,21 +897,31 @@ fn split_items(
     };
     let parts: Vec<Scalar> = match (&text, &delimiter) {
         (Scalar::Str(text), None) => {
-            if text.chars().count() > MAX_TEXT_FACT_LENGTH {
+            if text.len() > MAX_TEXT_FACT_LENGTH {
                 return None;
             }
             python_whitespace_split(text, bounded)
                 .into_iter()
-                .map(|part| Scalar::Str(part.into()))
+                .map(Scalar::Str)
                 .collect()
         }
         (Scalar::Str(text), Some(Scalar::Str(delimiter))) => {
-            if text.chars().count() > MAX_TEXT_FACT_LENGTH || delimiter.is_empty() {
+            if text.len() > MAX_TEXT_FACT_LENGTH || delimiter.is_empty() {
                 return None;
             }
-            text.splitn(bounded + 1, &**delimiter)
-                .map(|part| Scalar::Str(part.into()))
-                .collect()
+            bytes_split(
+                text.as_surrogatepass_bytes(),
+                delimiter.as_surrogatepass_bytes(),
+                bounded,
+            )
+            .into_iter()
+            .map(|part| {
+                Scalar::Str(
+                    crate::PythonString::from_utf8_surrogatepass(part)
+                        .expect("a complete encoded delimiter bounds Python code points"),
+                )
+            })
+            .collect()
         }
         (Scalar::Bytes(text), None) => {
             if text.len() > MAX_TEXT_FACT_LENGTH {
@@ -948,28 +958,37 @@ fn split_items(
 
 /// `str.isspace` for one character: Unicode whitespace plus the four
 /// information separators U+001C..U+001F that Python also counts.
-fn python_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+fn python_space(point: u32) -> bool {
+    char::from_u32(point).is_some_and(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
 /// `str.split(None, maxsplit)`: runs of Unicode whitespace separate parts.
-fn python_whitespace_split(text: &str, maxsplit: usize) -> Vec<String> {
+fn python_whitespace_split(
+    text: &crate::PythonString,
+    maxsplit: usize,
+) -> Vec<crate::PythonString> {
+    let bytes = text.as_surrogatepass_bytes();
+    let mut points = text.code_point_ranges().peekable();
     let mut parts = Vec::new();
-    let mut rest = text.trim_start_matches(python_space);
-    while !rest.is_empty() {
-        if parts.len() == maxsplit {
-            parts.push(rest.to_owned());
-            return parts;
-        }
-        match rest.find(python_space) {
-            Some(end) => {
-                parts.push(rest[..end].to_owned());
-                rest = rest[end..].trim_start_matches(python_space);
-            }
-            None => {
-                parts.push(rest.to_owned());
-                break;
-            }
+    loop {
+        while points.next_if(|&(_, point)| python_space(point)).is_some() {}
+        let Some((first, _)) = points.peek() else {
+            break;
+        };
+        let start = first.start;
+        let end = if parts.len() == maxsplit {
+            bytes.len()
+        } else {
+            points
+                .find(|&(_, point)| python_space(point))
+                .map_or(bytes.len(), |(range, _)| range.start)
+        };
+        parts.push(
+            crate::PythonString::from_utf8_surrogatepass(&bytes[start..end])
+                .expect("whitespace bounds Python code points"),
+        );
+        if end == bytes.len() {
+            break;
         }
     }
     parts
@@ -1002,21 +1021,80 @@ fn bytes_whitespace_split(text: &[u8], maxsplit: usize) -> Vec<Vec<u8>> {
 }
 
 /// `bytes.split(sep, maxsplit)`.
-fn bytes_split(text: &[u8], delimiter: &[u8], maxsplit: usize) -> Vec<Vec<u8>> {
+fn bytes_split<'a>(text: &'a [u8], delimiter: &[u8], maxsplit: usize) -> Vec<&'a [u8]> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut index = 0;
     while index + delimiter.len() <= text.len() && parts.len() < maxsplit {
         if &text[index..index + delimiter.len()] == delimiter {
-            parts.push(text[start..index].to_vec());
+            parts.push(&text[start..index]);
             index += delimiter.len();
             start = index;
         } else {
             index += 1;
         }
     }
-    parts.push(text[start..].to_vec());
+    parts.push(&text[start..]);
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PythonString;
+
+    #[test]
+    fn surrogate_strings_fold_split_and_strip_by_python_code_point() {
+        let text = |points| Scalar::Str(PythonString::from_code_points(points));
+        let points = |value: &Scalar| match value {
+            Scalar::Str(text) => text.code_points().collect::<Vec<_>>(),
+            _ => panic!("expected a known string, got {value:?}"),
+        };
+        let mut results = Results::new();
+        let source = results.scalar(text(&[0xd800, 0x7c, 0xfffd]), false);
+        let separator = results.scalar(Scalar::Str("|".into()), false);
+        let parts = split_items(&mut results, source, Some(separator), None).unwrap();
+        let values: Vec<_> = results
+            .item_list(parts)
+            .iter()
+            .map(|part| points(&results.get(part.result).value.as_ref().unwrap().0))
+            .collect();
+        assert_eq!(values, [vec![0xd800], vec![0xfffd]]);
+
+        let source = results.scalar(text(&[0x20, 0xd800, 0x1e, 0xfffd, 0x20]), false);
+        let maxsplit = results.scalar(Scalar::Int(PyInt::Small(1)), false);
+        let parts = split_items(&mut results, source, None, Some(maxsplit)).unwrap();
+        let values: Vec<_> = results
+            .item_list(parts)
+            .iter()
+            .map(|part| points(&results.get(part.result).value.as_ref().unwrap().0))
+            .collect();
+        assert_eq!(values, [vec![0xd800], vec![0xfffd, 0x20]]);
+
+        let source = results.scalar(text(&[0xd800, 0xfffd, 0xdfff]), false);
+        let remove = results.scalar(text(&[0xd800, 0xdfff]), false);
+        for (method, expected) in [
+            ("strip", &[0xfffd][..]),
+            ("lstrip", &[0xfffd, 0xdfff]),
+            ("rstrip", &[0xd800, 0xfffd]),
+        ] {
+            let shape = builtin_method_call_shape(
+                &mut results,
+                source,
+                method,
+                &[Argument {
+                    keyword: None,
+                    starred: false,
+                    result: remove,
+                }],
+            )
+            .unwrap();
+            assert_eq!(
+                points(&results.get(shape.result).value.as_ref().unwrap().0),
+                expected
+            );
+        }
+    }
 }
 
 /// `builtin_method_call_shape`: classify a call of an exact builtin method
@@ -1435,15 +1513,13 @@ pub fn builtin_method_call_shape(
                     };
                     if valid
                         && let Some(Scalar::Str(text)) = text
-                        && text.chars().count() <= MAX_TEXT_FACT_LENGTH
+                        && text.len() <= MAX_TEXT_FACT_LENGTH
                         && let Some(characters) = characters
                     {
-                        let set: Option<Vec<char>> = match &characters {
+                        let set: Option<Vec<u32>> = match &characters {
                             None => None,
-                            Some(Scalar::Str(chars))
-                                if chars.chars().count() <= MAX_TEXT_FACT_LENGTH =>
-                            {
-                                Some(chars.chars().collect())
+                            Some(Scalar::Str(chars)) if chars.len() <= MAX_TEXT_FACT_LENGTH => {
+                                Some(chars.code_points().collect())
                             }
                             Some(Scalar::None) => None,
                             Some(_) => {
@@ -1457,16 +1533,26 @@ pub fn builtin_method_call_shape(
                                 ));
                             }
                         };
-                        let matches = |c: char| match &set {
-                            None => python_space(c),
-                            Some(set) => set.contains(&c),
-                        };
-                        let trimmed = match method {
-                            "strip" => text.trim_matches(matches),
-                            "lstrip" => text.trim_start_matches(matches),
-                            _ => text.trim_end_matches(matches),
-                        };
-                        result = results.scalar(Scalar::Str(trimmed.into()), true);
+                        let mut retained = text.code_point_ranges().filter_map(|(range, point)| {
+                            let remove = match &set {
+                                None => python_space(point),
+                                Some(set) => set.contains(&point),
+                            };
+                            (!remove).then_some(range)
+                        });
+                        let bytes = text.as_surrogatepass_bytes();
+                        let trimmed = retained.next().map_or(&[][..], |first| {
+                            let start = if method == "rstrip" { 0 } else { first.start };
+                            let end = if method == "lstrip" {
+                                bytes.len()
+                            } else {
+                                retained.last().unwrap_or(first).end
+                            };
+                            &bytes[start..end]
+                        });
+                        let trimmed = crate::PythonString::from_utf8_surrogatepass(trimmed)
+                            .expect("trim boundaries are Python code points");
+                        result = results.scalar(Scalar::Str(trimmed), true);
                     }
                     return Some(shape(
                         results,

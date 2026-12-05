@@ -1144,6 +1144,18 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
   3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
   CPython's `ast` until the R4 switch deletes it.
+- Rust text literals use Ruff's admitted token ranges and Molt's shared Unicode escape decoder.
+  The syntax tree and scalar facts carry `PythonString`, preserving each Python code point across
+  ordinary strings, implicit concatenation, f-strings and t-strings. Ordinary values use Ruff's
+  cooked text. When the source span needs decoding, literals share the `unicode_escape` codec's
+  escape step. The source path handles raw flags, escaped braces
+  and physical newlines. CPython 3.12 decodes escapes in raw f-string format specifiers. Later
+  targets use the tokenizer's raw flag. Spelling-only projections require scalar UTF-8 and retain
+  runtime obligations when an exact name cannot cross that boundary. Literal ops and declaration
+  docstrings use the existing surrogatepass byte representation. [Ruff's representation](https://github.com/astral-sh/ruff/issues/13666)
+  · [RustPython's use of Ruff's ranges](https://github.com/RustPython/RustPython/pull/5629)
+  · [CPython 3.12](https://github.com/python/cpython/blob/v3.12.16/Parser/action_helpers.c#L1193-L1208)
+  · [CPython 3.13](https://github.com/python/cpython/blob/v3.13.18/Parser/action_helpers.c#L1292-L1315)
 - R2a, the crate's first product consumer (HF-938, 2026-11-29): `molt-discovery` lowers Ruff's AST
   into a CPython-shaped arena tree (`src/tree.rs`, `src/lower.rs`) and ports `Python/symtable.c`
   per target minor (`src/symtable.rs`). Discovery, frontend analysis, import-graph replay and

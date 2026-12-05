@@ -2795,6 +2795,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "indexmap",
+ "molt-ir",
  "molt-lang-obj-model",
  "num-bigint 0.5.1",
  "num-traits",

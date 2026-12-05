@@ -16,6 +16,7 @@ pub mod facts;
 #[cfg(all(feature = "filesystem", not(target_arch = "wasm32")))]
 pub mod filesystem;
 pub mod lexical;
+mod literal;
 pub mod lower;
 pub mod mask;
 pub mod module_names;
@@ -29,6 +30,7 @@ pub mod tree;
 pub mod value;
 
 pub use module_names::{ModuleNames, module_names};
+pub use molt_ir::python_string::PythonString;
 pub use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
 pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, Tree};

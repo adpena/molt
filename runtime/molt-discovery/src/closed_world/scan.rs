@@ -137,7 +137,10 @@ impl ImportGlobals {
             let Scalar::Str(key) = key else {
                 continue;
             };
-            match &*key {
+            let Some(key) = key.as_utf8() else {
+                continue;
+            };
+            match key {
                 "__package__" => state.package = Some(evaluation.metadata_value(value)),
                 "__name__" => state.name = Some(evaluation.metadata_value(value)),
                 "__spec__" => {
@@ -1463,12 +1466,12 @@ fn import_name_value(
     evaluation.value(node).or_else(|| {
         let spelling = string_spelling_with_facts(tree, NameArg::Expr(node), |operand| {
             match evaluation.value(operand) {
-                Some(Scalar::Str(text)) => Some(text),
+                Some(Scalar::Str(text)) => text.as_utf8().map(Box::from),
                 _ => None,
             }
         });
         match spelling {
-            Spelling::Exact(text) => Some(Scalar::Str(text)),
+            Spelling::Exact(text) => Some(Scalar::Str((&*text).into())),
             Spelling::Bound(_) | Spelling::Unknown => None,
         }
     })
@@ -1505,22 +1508,25 @@ fn absolute_import_name_witnesses(
                 }
                 FormatPiece::Opaque => return Vec::new(),
             };
+            let Some(text) = text.as_utf8() else {
+                return Vec::new();
+            };
             if alternatives.is_some() {
-                suffix.push_str(&text);
+                suffix.push_str(text);
             } else {
-                prefix.push_str(&text);
+                prefix.push_str(text);
             }
         }
         alternatives
             .into_iter()
             .flatten()
-            .map(|spelling| format!("{prefix}{spelling}{suffix}"))
+            .filter_map(|spelling| Some(format!("{prefix}{}{suffix}", spelling.as_utf8()?)))
             .collect()
     } else {
         evaluation
             .string_witnesses(node)
             .into_iter()
-            .map(String::from)
+            .filter_map(|text| text.as_utf8().map(str::to_owned))
             .collect()
     };
     names.retain(|name| !name.is_empty() && !name.starts_with('.'));
@@ -1557,7 +1563,10 @@ fn call_import_transfers(
     returned_sources.sort();
     returned_exposed.sort();
     let source = tree.source_key(call);
-    let Some(Scalar::Str(name)) = name_value else {
+    let Some(name) = name_value.as_ref().and_then(|value| match value {
+        Scalar::Str(name) => name.as_utf8(),
+        _ => None,
+    }) else {
         return vec![CallImport {
             identities,
             site: ImportSite::runtime(source),
@@ -1567,11 +1576,12 @@ fn call_import_transfers(
         }];
     };
     let fromlist_node = bound.role(ImportArgumentRole::Fromlist);
-    let fromlist: Vec<String> = fromlist_node
+    let members = fromlist_node
         .and_then(|node| evaluation.strings(node))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let fromlist: Vec<String> = members
         .iter()
-        .map(|item| item.to_string())
+        .filter_map(|item| item.as_utf8().map(str::to_owned))
         .collect();
     let fromlist_truth = match fromlist_node {
         Some(node) => evaluation.truth(node),
@@ -1610,6 +1620,7 @@ fn call_import_transfers(
         return Vec::new();
     }
     let dunder = callable.behavior == ImportBehavior::Dunder;
+    let runtime_members = dunder && fromlist.len() != members.len();
     let package_argument = match bound.role(ImportArgumentRole::Package).filter(|_| !dunder) {
         None => None,
         Some(node) => {
@@ -1633,9 +1644,11 @@ fn call_import_transfers(
         package_argument,
         level_is_invalid: false,
     };
-    let Some(plan) = plan_call_request(&request) else {
+    let Some(mut plan) = plan_call_request(&request) else {
         return Vec::new();
     };
+    plan.requires_runtime |= runtime_members;
+    plan.requires_runtime_execution |= runtime_members;
     let owner_plan = plan_call_request(&ImportRequest {
         fromlist: Vec::new(),
         ..request.clone()
@@ -1645,7 +1658,7 @@ fn call_import_transfers(
         source,
         plan,
         owner_plan,
-        request: Some(request),
+        request: (!runtime_members).then_some(request),
         bindings: Vec::new(),
     };
     // `static_import_call_result_modules`.
@@ -1754,7 +1767,7 @@ fn attribute_writes(
                     continue;
                 }
                 let names = match evaluation.value(args[1]) {
-                    Some(Scalar::Str(name)) => Some(vec![name]),
+                    Some(Scalar::Str(name)) => name.as_utf8().map(|name| vec![name.into()]),
                     _ => None,
                 };
                 (args[0], names)
@@ -2324,10 +2337,13 @@ impl Projector<'_, '_, '_> {
             self.out.sites.push(ImportSite::runtime(source));
             return;
         };
-        let Some(Scalar::Str(name)) = bound
+        let name = bound
             .role(ImportArgumentRole::Name)
-            .and_then(|node| import_name_value(tree, self.evaluation, node))
-        else {
+            .and_then(|node| import_name_value(tree, self.evaluation, node));
+        let Some(name) = name.as_ref().and_then(|value| match value {
+            Scalar::Str(name) => name.as_utf8(),
+            _ => None,
+        }) else {
             if callable.behavior == ImportBehavior::Leaf
                 && self.evaluation.binds_activation_arguments()
                 && let Some(name) = bound.role(ImportArgumentRole::Name)
@@ -2361,7 +2377,7 @@ impl Projector<'_, '_, '_> {
                     package_argument: None,
                     level_is_invalid: false,
                 },
-                &name,
+                name,
             ));
             self.out.imports.push(name.to_string());
             if callable.behavior != ImportBehavior::Finder {
@@ -2402,28 +2418,32 @@ impl Projector<'_, '_, '_> {
             }
         };
         if let Some(fromlist) = fromlist {
-            let request = ImportRequest {
-                kind: ImportRequestKind::DunderImport,
-                name: name.to_string(),
-                level: 0,
-                fromlist: fromlist.iter().map(|item| item.to_string()).collect(),
-                globals: ImportGlobals::from_operand(
-                    tree,
-                    self.evaluation,
-                    bound.role(ImportArgumentRole::Globals),
-                ),
-                package_argument: None,
-                level_is_invalid: false,
-            };
-            self.out
-                .sites
-                .push(ImportSite::proven(source, request, &name));
-            if fromlist.iter().any(|item| &**item == "*") {
+            let members: Vec<&str> = fromlist.iter().filter_map(|item| item.as_utf8()).collect();
+            if members.len() != fromlist.len() {
+                self.out.sites.push(ImportSite::runtime(source));
+            } else {
+                let request = ImportRequest {
+                    kind: ImportRequestKind::DunderImport,
+                    name: name.to_string(),
+                    level: 0,
+                    fromlist: members.iter().map(|item| (*item).to_owned()).collect(),
+                    globals: ImportGlobals::from_operand(
+                        tree,
+                        self.evaluation,
+                        bound.role(ImportArgumentRole::Globals),
+                    ),
+                    package_argument: None,
+                    level_is_invalid: false,
+                };
+                self.out
+                    .sites
+                    .push(ImportSite::proven(source, request, name));
+            }
+            if members.contains(&"*") {
                 // A star fromlist expands the module's exports at run time.
                 return;
             }
-            let members: Vec<&str> = fromlist.iter().map(|item| &**item).collect();
-            self.out.imports.extend(candidates(&name, &members));
+            self.out.imports.extend(candidates(name, &members));
         } else {
             // A fromlist no fact proves leaves the children to run time.
             self.out.sites.push(ImportSite::runtime(source));

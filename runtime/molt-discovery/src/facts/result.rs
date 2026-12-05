@@ -210,7 +210,7 @@ pub type ResultId = Id<ResultData>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum StringWitnesses {
     Unobserved,
-    Observed(Id<Box<[Box<str>]>>),
+    Observed(Id<Box<[crate::PythonString]>>),
     Saturated,
 }
 
@@ -311,7 +311,7 @@ pub struct Results {
     key_sets: Interner<Box<[SourceKey]>>,
     deferred_sets: Interner<Box<[Deferred]>>,
     items: Interner<Rc<[Item]>>,
-    string_sets: Interner<Box<[Box<str>]>>,
+    string_sets: Interner<Box<[crate::PythonString]>>,
     contextual_string_witnesses: bool,
     pub empty_keys: KeySet,
     pub empty_deferred: DeferredSet,
@@ -411,7 +411,7 @@ impl Results {
         self.contextual_string_witnesses = true;
     }
 
-    pub(crate) fn string_witnesses(&self, result: ResultId) -> &[Box<str>] {
+    pub(crate) fn string_witnesses(&self, result: ResultId) -> &[crate::PythonString] {
         let data = self.get(result);
         if let Some(LiteralKey(Scalar::Str(text))) = &data.value {
             return std::slice::from_ref(text);

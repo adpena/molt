@@ -19,6 +19,7 @@ pub mod sequence_compare;
 pub mod text_storage;
 pub mod timsort;
 pub mod unicode;
+pub mod unicode_escape;
 
 pub use exception_layout::{
     BuiltinExc, BuiltinExceptionSpec, ExcKind, ExceptionAttributeDeclaration,

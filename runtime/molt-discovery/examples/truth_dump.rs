@@ -31,7 +31,7 @@ fn scalar(value: &Scalar) -> String {
         Scalar::Complex(real, imag) => {
             format!("complex:{:016x}:{:016x}", real.to_bits(), imag.to_bits())
         }
-        Scalar::Str(value) => format!("str:{}", hex(value.as_bytes())),
+        Scalar::Str(value) => format!("str:{}", hex(value.as_surrogatepass_bytes())),
         Scalar::Bytes(value) => format!("bytes:{}", hex(value)),
     }
 }
