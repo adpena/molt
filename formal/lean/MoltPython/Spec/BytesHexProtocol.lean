@@ -72,6 +72,23 @@ def checkedWidth (minor ssizeBits : Nat) (width : Int) : Bool :=
   let limit : Int := Int.ofNat (2 ^ (bits - 1))
   decide (-limit ≤ width ∧ width < limit)
 
+/-- Before the 3.15 Argument Clinic change, target pointer width does not affect
+    admission of `bytes_per_sep`. -/
+theorem legacy_width_independent (minor narrow wide : Nat) (h : minor < 15)
+    (width : Int) : checkedWidth minor narrow width = checkedWidth minor wide width := by
+  simp [checkedWidth, h]
+
+/-- The 3.15 64-bit boundary may admit values rejected by the 32-bit boundary,
+    but narrowing the target never admits a width that 64-bit rejects. -/
+theorem modern_32_width_refines_64 (minor : Nat) (h : 15 ≤ minor) (width : Int)
+    (admitted : checkedWidth minor 32 width = true) :
+    checkedWidth minor 64 width = true := by
+  have old : ¬ minor < 15 := by omega
+  simp only [checkedWidth, ite_eq_right old, decide_eq_true_eq] at admitted ⊢
+  change -(2147483648 : Int) ≤ width ∧ width < 2147483648 at admitted
+  change -(9223372036854775808 : Int) ≤ width ∧ width < 9223372036854775808
+  omega
+
 private def err (trace : List String) (kind : String) (same := false) : Outcome :=
   ⟨trace, some kind, none, same⟩
 
@@ -106,6 +123,16 @@ def observe (minor ssizeBits : Nat) (bytes : List Octet) (group : Group) (sep : 
 
 theorem failing_group_never_calls_separator (minor ssizeBits : Nat) (bytes : List Octet)
     (sep : Separator) : (observe minor ssizeBits bytes .raises sep).trace = ["index"] := rfl
+
+/-- An out-of-range index terminates immediately and does not observe the
+    separator's length or other callbacks, regardless of receiver bytes. -/
+theorem overflowing_index_never_observes_separator (minor ssizeBits : Nat)
+    (bytes : List Octet) (width : Int) (sep : Separator)
+    (rejected : checkedWidth minor ssizeBits width = false) :
+    observe minor ssizeBits bytes (.index width) sep =
+      ⟨["index"], some (if minor < 15 then "OverflowError:c_int" else "OverflowError:ssize"),
+        none, false⟩ := by
+  simp [observe, rejected, err]
 
 private def octet (n : Nat) : Except String Octet :=
   if valid : n < 256 then .ok ⟨n, valid⟩ else .error "invalid octet"
