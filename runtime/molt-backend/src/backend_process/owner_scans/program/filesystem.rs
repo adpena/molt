@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use molt_build_record::reader::{BuildInputCertificate, SourceCapture};
+use molt_build_record::reader::SourceCapture;
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
     LoweringPlan, ModuleId, ProgramCatalog, ProgramLeafKind, ProgramProviderReads, SettledProgram,
     SourceAdmission, import_ancestors,
 };
 use molt_discovery::filesystem::{
-    FilesystemProvider, FilesystemResolver, PlannedSearch, SearchPlan,
+    FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch, SearchPlan,
 };
 use molt_ir::content_digest::CompilationCacheKey;
 
@@ -30,6 +30,7 @@ pub(super) struct DiscoveredSources {
     cwd: PathBuf,
     target: TargetMinor,
     search: SearchPlan,
+    entry_modules: Vec<(ModuleName, ModuleEntry)>,
     context: String,
     next_slot: usize,
     #[cfg(test)]
@@ -37,24 +38,11 @@ pub(super) struct DiscoveredSources {
 }
 
 impl DiscoveredSources {
-    /// A cold build has no previously issued topology certificate. Recheck
-    /// its observed provider names with a fresh resolver and fence the raw
-    /// source captures. This does not reopen any syntax or callable scan.
-    pub(super) fn validate(
-        &self,
-        certificate: Option<&BuildInputCertificate>,
-    ) -> Result<(), String> {
+    /// Fence this generation's sources and providers before publication, for
+    /// cold and edited builds alike. A previous build record only proves a
+    /// reusable input and cannot validate a changed source as current.
+    pub(super) fn validate(&self) -> Result<(), String> {
         self.validate_providers()?;
-        // The record path validates every held capture with its existing input
-        // fence. Source-only evaluation can instead fence the physical bytes.
-        if let Some(certificate) = certificate {
-            return certificate
-                .validate_source_captures(
-                    &self.cwd,
-                    self.sources.values().map(|(_, file)| file.as_ref()),
-                )
-                .map_err(|error| format!("build input changed during discovery: {error:?}"));
-        }
         for (_, source) in self.sources.values() {
             if !source.is_current() {
                 return Err(format!(
@@ -72,6 +60,14 @@ impl DiscoveredSources {
         let search = fresh
             .search_plan(&self.search)
             .map_err(|error| error.to_string())?;
+        for (request, admitted) in &self.entry_modules {
+            let current = search
+                .module_entry(request)
+                .map_err(|error| error.to_string())?;
+            if current.as_ref() != Some(admitted) {
+                return Err(format!("entry module changed during build: {request}"));
+            }
+        }
         for (name, before) in &self.resolved {
             if matches!(
                 before,
@@ -365,9 +361,14 @@ impl DiscoveryStage<'_> {
 
 /// The compiler sets the program's target, search policy and each source's
 /// execution premises. The lookup engine issues no assumptions about them.
+pub(super) enum DiscoveryEntry {
+    File(PathBuf, SourceBinding),
+    Module(ModuleName),
+}
+
 pub(super) struct DiscoveryRequest<'a> {
     plan: &'a SearchPlan,
-    entries: Vec<(PathBuf, SourceBinding)>,
+    entries: Vec<DiscoveryEntry>,
     target: TargetMinor,
     platform: Option<&'a str>,
     prior: Option<&'a DiscoveredSources>,
@@ -415,6 +416,13 @@ pub(super) fn discover(
             key.field(b"root", root.as_bytes());
         }
     }
+    for (name, root) in plan.package_aliases() {
+        let root = root
+            .to_str()
+            .ok_or_else(|| format!("non-UTF-8 resolver alias root {}", root.display()))?;
+        key.field(b"alias-name", name.as_str().as_bytes());
+        key.field(b"alias-root", root.as_bytes());
+    }
     let context = key.finish_hex();
     let next_slot = prior.map_or(0, |prior| prior.next_slot);
     let prior = prior.filter(|prior| prior.context == context);
@@ -431,17 +439,47 @@ pub(super) fn discover(
         prior,
         fixed,
     };
-    let mut root_slots = Vec::with_capacity(entries.len());
-    for (path, mut entry) in entries {
-        entry.input.resolver_context = Some(stage.context.clone());
-        let name = entry.input.name.clone();
-        let id = stage.admit_source(session, target, path, entry)?;
-        root_slots.push(id);
-        stage.schedule_initializer(&name, id);
-    }
     let search = resolver
         .search_plan(plan)
         .map_err(|error| error.to_string())?;
+    let mut root_slots = Vec::with_capacity(entries.len());
+    let mut entry_modules = Vec::new();
+    for entry in entries {
+        let (path, mut entry, module_entry) = match entry {
+            DiscoveryEntry::File(path, binding) => (path, binding, false),
+            DiscoveryEntry::Module(request) => {
+                let admitted = search
+                    .module_entry(&request)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| format!("Entry module not found: {request}"))?;
+                let name = admitted.name.as_str();
+                let binding = source_policy(name, &admitted.file, admitted.is_package)?;
+                if binding.input.name != name || binding.input.is_package != admitted.is_package {
+                    return Err(format!("provider policy changed the identity of {name}"));
+                }
+                let path = admitted.file.clone();
+                entry_modules.push((request, admitted));
+                (path, binding, true)
+            }
+        };
+        entry.input.resolver_context = Some(stage.context.clone());
+        let name = entry.input.name.clone();
+        let id = stage.admit_source(session, target, path, entry)?;
+        if module_entry {
+            for parent in import_ancestors(&name) {
+                match stage.resolve(session, &search, target, &mut source_policy, id, parent)? {
+                    SourceAdmission::Admitted(parent_id) => {
+                        root_slots.push(parent_id);
+                        stage.schedule_initializer(parent, parent_id);
+                    }
+                    SourceAdmission::Leaf(..) | SourceAdmission::RuntimeOnly => {}
+                    _ => return Err(format!("Entry module {name} has no provider for {parent}")),
+                }
+            }
+        }
+        root_slots.push(id);
+        stage.schedule_initializer(&name, id);
+    }
     #[cfg(test)]
     let mut settling_passes = 0;
     loop {
@@ -497,6 +535,25 @@ pub(super) fn discover(
         let mut pending = answer.pending_providers().peekable();
         if pending.peek().is_none() {
             drop(pending);
+            if let Some(plan) = &lowering
+                && !plan.provider_queries.is_empty()
+            {
+                // Lowering also reads providers from dormant definitions.
+                // Admit their facts without scheduling an initializer.
+                for (&importer, names) in &plan.provider_queries {
+                    for name in names {
+                        stage.resolve(
+                            session,
+                            &search,
+                            target,
+                            &mut source_policy,
+                            importer,
+                            name,
+                        )?;
+                    }
+                }
+                continue;
+            }
             return Ok(DiscoveredSources {
                 program: answer,
                 lowering,
@@ -508,6 +565,7 @@ pub(super) fn discover(
                 cwd,
                 target,
                 search: plan.clone(),
+                entry_modules,
                 context: stage.context,
                 next_slot: stage.next_slot,
                 #[cfg(test)]
@@ -554,6 +612,64 @@ mod tests {
     }
 
     #[test]
+    fn module_entry_admission_and_publication_share_the_import_resolver() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let source = cwd.join("vendor");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(cwd.join("logical")).unwrap();
+        fs::write(cwd.join("logical/__init__.py"), "root = True\n").unwrap();
+        let init = source.join("__init__.py");
+        let main = source.join("__main__.py");
+        fs::write(&init, "value = 1\n").unwrap();
+        let mut plan = SearchPlan::new(vec![cwd.clone()]);
+        plan.alias_package("logical.vendor", source).unwrap();
+        let target = TargetMinor::Py315;
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        let mut session = OwnerSession::default();
+        let fixed = BTreeMap::new();
+        let run = |session: &mut OwnerSession, resolver: &mut FilesystemResolver, prior| {
+            discover(
+                session,
+                resolver,
+                DiscoveryRequest {
+                    plan: &plan,
+                    entries: vec![DiscoveryEntry::Module(
+                        ModuleName::new_static("logical.vendor").unwrap(),
+                    )],
+                    target,
+                    platform: None,
+                    prior,
+                    fixed: &fixed,
+                    plan_lowering: true,
+                },
+                |name, _, is_package| Ok(unsealed(name, is_package)),
+            )
+            .unwrap()
+        };
+        let first = run(&mut session, &mut resolver, None);
+        assert_eq!(first.sources["logical.vendor"].1.path(), init);
+        first.validate().unwrap();
+
+        fs::write(&main, "value = 2\n").unwrap();
+        assert_eq!(
+            first.validate().unwrap_err(),
+            "entry module changed during build: logical.vendor"
+        );
+        resolver.synchronize(std::slice::from_ref(&main)).unwrap();
+        let next = run(&mut session, &mut resolver, Some(&first));
+        assert_eq!(next.sources["logical.vendor.__main__"].1.path(), main);
+        assert_eq!(next.sources["logical.vendor"].1.path(), init);
+        assert!(
+            next.program
+                .demand()
+                .modules
+                .contains_key(&next.sources["logical"].0.id)
+        );
+        next.validate().unwrap();
+    }
+
+    #[test]
     fn a_root_owns_source_admission_and_reuses_syntax_across_byte_generations() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
@@ -563,7 +679,7 @@ mod tests {
         fs::create_dir_all(&plugins).unwrap();
         fs::write(
             &entry,
-            "from plugins.support import value\ndef dormant():\n    import unused\n",
+            "from plugins.support import value\ndef dormant():\n    import unused\n    import optional\n",
         )
         .unwrap();
         fs::write(cwd.join("unused.py"), "raise RuntimeError\n").unwrap();
@@ -579,7 +695,7 @@ mod tests {
                 resolver,
                 DiscoveryRequest {
                     plan: &SearchPlan::new(vec![cwd.clone()]),
-                    entries: vec![(entry.clone(), unsealed("app", false))],
+                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
                     target,
                     platform: None,
                     prior,
@@ -591,14 +707,24 @@ mod tests {
             .unwrap()
         };
         let first = run(&mut session, &mut resolver, None);
-        first.validate(None).unwrap();
+        first.validate().unwrap();
         assert_eq!(first.program.pending_providers().count(), 0);
-        assert_eq!(first.settling_passes, 1);
+        assert_eq!(first.settling_passes, 2);
         assert_eq!(
             first.sources.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["app", "plugins.support"]
+            ["app", "plugins.support", "unused"]
         );
         let app = &first.sources["app"].0;
+        let unused = first.sources["unused"].0.id;
+        let plan = first.lowering.as_ref().unwrap();
+        assert!(plan.provider_queries.is_empty());
+        assert!(plan.dependencies[&app.id].contains(&unused));
+        assert!(!plan.dependencies.contains_key(&unused));
+        assert!(!first.program.demand().modules.contains_key(&unused));
+        assert_eq!(
+            first.providers[&app.id]["optional"],
+            SourceAdmission::ObservedAbsent
+        );
         let (source_before, physical_before) = &first.sources["plugins.support"];
         let (namespace, portions) = &first.namespaces["plugins"];
         assert_eq!(portions, std::slice::from_ref(&plugins));
@@ -618,7 +744,7 @@ mod tests {
         fs::write(&support, edited).unwrap();
         assert!(
             first
-                .validate(None)
+                .validate()
                 .unwrap_err()
                 .starts_with("source changed during build:")
         );
@@ -678,12 +804,12 @@ mod tests {
         );
         assert!(!third.sources.contains_key("plugins.support"));
         assert!(!third.namespaces.contains_key("plugins"));
-        third.validate(None).unwrap();
+        third.validate().unwrap();
         // No watcher event reached the resident database. Negative lookup
         // revalidation still rejects a newly available provider.
         fs::write(&support, original).unwrap();
         assert_eq!(
-            third.validate(None).unwrap_err(),
+            third.validate().unwrap_err(),
             "filesystem provider changed during build: plugins.support"
         );
     }
@@ -712,7 +838,7 @@ mod tests {
                 resolver,
                 DiscoveryRequest {
                     plan: &SearchPlan::new(vec![cwd.clone()]),
-                    entries: vec![(entry.clone(), unsealed("app", false))],
+                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
                     target,
                     platform: None,
                     prior,
@@ -798,7 +924,7 @@ mod tests {
                     resolver,
                     DiscoveryRequest {
                         plan: &plan,
-                        entries: vec![(entry.clone(), unsealed("app", false))],
+                        entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
                         target,
                         platform: None,
                         prior,
@@ -856,13 +982,13 @@ mod tests {
         let lowering = answer.lowering.as_ref().unwrap();
         assert!(lowering.dependencies[&root].contains(&native));
         assert!(!lowering.dependencies.contains_key(&native));
-        answer.validate(None).unwrap();
+        answer.validate().unwrap();
 
         fs::write(project.join("sealed/unavailable.py"), "value = 100\n").unwrap();
-        answer.validate(None).unwrap();
+        answer.validate().unwrap();
         fs::write(&absent, "value = 101\n").unwrap();
         assert_eq!(
-            answer.validate(None).unwrap_err(),
+            answer.validate().unwrap_err(),
             "filesystem provider changed during build: sealed.unavailable"
         );
         fs::remove_file(absent).unwrap();

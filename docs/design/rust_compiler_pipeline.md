@@ -581,10 +581,12 @@ unrelated earlier name, resolving a previously absent provider, withdrawing
 that provider and refusing an invalid successor without invalidating readers
 of the last successful revision.
 
-Use the warm native stdlib partition as the first product cut. Today
-`read_daemon_job_document` pins resident wire bodies and decodes them before
-`PreparedLinkSession` can compute link requirements. The stdlib partition
-then inspects those bodies even if its archive is already current. Publish
+Use the warm native stdlib partition as the first product cut.
+`read_daemon_job_document` reads the addressed lease and shipped bodies, then
+pins resident bodies. `PreparedLinkSession` obtains link requirements from
+admitted declarations and symbolic dependencies while the resident wire stays
+unopened. Downstream partition and terminal planning may still inspect bodies
+even when the object or archive is current. Publish
 symbolic declarations, reference and intrinsic contributions, and transport
 validation facts from the admitted body. Use the same producer for compiler
 fragments and shipped bodies. Re-resolve those contributions against current
@@ -792,16 +794,24 @@ invalidate publication while continuing to share the same syntax tree.
 A source request starts from the admitted target policy, entry and build
 record. The shared record reader checks the request key, source generations
 and positive and negative lookup observations. Source admission can reuse
-that proof after the prior executable disappears. The product still needs a
-closing fence because an importer may gain a higher-priority provider during
-lowering. Reuse the existing file validation and publication authority at both
-ends of the operation.
+that proof after the prior executable disappears. The settled request carries
+current source captures and positive and negative topology observations into
+the existing input ledger. Fence those observations before publishing the
+product, including for uncached builds. An edited source advances its current
+capture even when the previous record remains available for reusable inputs.
+If a higher-priority provider appears during lowering, reject publication and
+preserve the previous product. A subsequent build resolves the new provider.
 
 The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
 lookup under explicit search roots. Its sibling `resolve_real_module` can
 search ancestor directories after a miss. Use the confident query for the
 filesystem question where independent runtime controls agree. Molt's target
 policy supplies the compiled native providers and dynamic import obligations.
+The same resolver admits file, module and configured entries against the
+request's working directory, safe-path policy and ordered roots. A declared
+alias selects the longest matching logical prefix and resolves the remaining
+components beneath its declared directory. Include alias coordinates in the
+resolver identity even when two directories contain identical source bytes.
 Bind retained answers to the importer, source generation and ordered search
 context. Admit package ancestors in order and activate their source initializers
 even when the requested child is absent. Namespace portions supply the ancestor
@@ -816,9 +826,8 @@ source, check the admitted inventory digest against the same raw capture that
 feeds the parser. Stable physical generations keep their captures across edits.
 Keep logical module slots stable across byte changes and give a different
 native artifact or namespace-portions result its own generation. Check the
-observed providers and associate opened inputs with the same publication
-certificate used by the build record. The ordinary pipeline still needs to
-consume this staged arrangement.
+current observed providers and byte captures before issuing the build record.
+The ordinary pipeline still needs to consume this staged arrangement.
 
 Lowering inventory consumes the admitted graph and the same Rust source view
 used by syntax facts. It includes dormant definitions that can be lowered,
@@ -828,7 +837,19 @@ closure once per component. Consumers share a closure for the modules in a
 cycle. An admitted namespace or native artifact can satisfy a dependency
 without gaining a source-lowering job. Provider queries carry the source and
 resolver generation once per row. They preserve unresolved runtime execution
-and export requirements independently of the source dependency edges.
+and export requirements independently of the source dependency edges. The
+execution fixed point and emission readiness are separate conditions on the
+same revision. Before emission, settle the provider queries needed by the
+selected bodies against that revision. Keep inactive definitions and genuine
+runtime import obligations explicit so an inventory read does not activate a
+module initializer.
+
+The hosted filesystem route resolves those lowering queries without
+scheduling an initializer. The last completed plan keeps the import inventories
+that produced it. An unresolved successor can update the per-module inventory
+cache, but reuse checks the completed plan's own inventories and catalog reads.
+The first schedule consumer builds the components, so intermediate provider
+queries avoid component analysis.
 
 The ordinary build now asks that Rust owner for the dependency schedule and
 closures and passes those closures to lowering and backend IR assembly. It
@@ -839,12 +860,18 @@ graph through Python discovery or replay and still lower general source bodies
 in Python. Retiring those producers requires the cold and retained Rust graph
 routes to supply the same authoritative inputs to lowering and publication.
 
-The CLI cutover must run the ordinary cold and ready build with tripwires at
-the old Python graph, replay, IR assembly and body transport entrypoints.
+Verify the graph cutover on ordinary cold and edited builds with tripwires at
+Python entry selection, graph discovery and replay. Remaining body lowerers
+consume the settled result. Verify their cutover with tripwires at the replaced
+IR assembly and body transport entrypoints. Treat refused imports as provider
+identities carrying the original diagnostics. They have no source-lowering
+job and raise in the guest when imported. Resolve the entry before admitting
+the emission toolchain so that invalid source keeps its source diagnostic.
 Attribute startup, source refresh, changed semantic queries, codegen, link and
-publication to the owner that performed them. Require native and linked Wasm
-guest equivalence, a retained and fresh comparison, and a held-out application.
-The command can render additional output from the same compiler result.
+publication to the owner that performed them. Require Cranelift, LLVM and
+linked Wasm guest equivalence, a retained and fresh comparison, and a held-out
+application. The command can render additional output from the same compiler
+result.
 
 ### Whole-module lowering and code generation
 

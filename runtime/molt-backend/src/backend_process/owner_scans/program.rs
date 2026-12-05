@@ -622,9 +622,10 @@ fn project_lowering<'a>(
     let mut closure_names = Vec::new();
     let mut closures = Vec::new();
     let mut closure_of = BTreeMap::new();
+    let schedule = plan.schedule();
     if with_closures {
         let mut slots = BTreeMap::new();
-        for stage in plan.schedule.stages() {
+        for stage in schedule.stages() {
             let (members, width) = match stage {
                 LoweringStage::Independent(members) => (members, 1),
                 LoweringStage::Cycle(members) => (members, members.len()),
@@ -632,8 +633,7 @@ fn project_lowering<'a>(
             for component in members.chunks(width) {
                 let slot = u32::try_from(closures.len()).expect("wire closure capacity");
                 closure_of.extend(component.iter().map(|&id| (id, slot)));
-                let modules = plan
-                    .schedule
+                let modules = schedule
                     .closure(component[0])
                     .expect("scheduled component")
                     .iter()
@@ -699,8 +699,7 @@ fn project_lowering<'a>(
         })
         .collect();
     modules.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    let stages = plan
-        .schedule
+    let stages = schedule
         .stages()
         .iter()
         .map(|stage| {

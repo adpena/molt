@@ -1008,6 +1008,24 @@ def _prepare_build_inputs(
         return None, prepared_build_config_error
     assert prepared_build_config is not None
 
+    resolved_build_entry, resolved_build_entry_error = _resolve_build_entry(
+        file_path=file_path,
+        module=module,
+        project_root=prepared_build_roots.project_root,
+        cwd_root=prepared_build_roots.cwd_root,
+        stdlib_root=prepared_build_preamble.stdlib_root,
+        respect_pythonpath=respect_pythonpath,
+        json_output=json_output,
+        lib_paths=lib_paths or [],
+        target_python=prepared_build_config.target_python,
+        build_config=build_config,
+        target=target,
+        safe_path=safe_path,
+    )
+    if resolved_build_entry_error is not None:
+        return None, resolved_build_entry_error
+    assert resolved_build_entry is not None
+
     if requires_runtime and target is not TargetKind.MLIR and emit != "jit":
         from molt.cli.installed_runtime import admit_installed_runtime_coordinate
 
@@ -1032,24 +1050,6 @@ def _prepare_build_inputs(
             )
             if readiness_error is not None:
                 return None, _fail(readiness_error, json_output, command="build")
-
-    resolved_build_entry, resolved_build_entry_error = _resolve_build_entry(
-        file_path=file_path,
-        module=module,
-        project_root=prepared_build_roots.project_root,
-        cwd_root=prepared_build_roots.cwd_root,
-        stdlib_root=prepared_build_preamble.stdlib_root,
-        respect_pythonpath=respect_pythonpath,
-        json_output=json_output,
-        lib_paths=lib_paths or [],
-        target_python=prepared_build_config.target_python,
-        build_config=build_config,
-        target=target,
-        safe_path=safe_path,
-    )
-    if resolved_build_entry_error is not None:
-        return None, resolved_build_entry_error
-    assert resolved_build_entry is not None
 
     return (
         prepared_build_preamble,

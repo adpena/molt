@@ -1349,7 +1349,7 @@ mod tests {
         let before = cache.plan_lowering(&catalog(2), &selected).unwrap();
         assert_eq!(cache.lowering.evaluations, 2);
         assert!(before.open_imports.is_empty());
-        assert_eq!(before.schedule.closure(app).unwrap(), [package, app]);
+        assert_eq!(before.schedule().closure(app).unwrap(), [package, app]);
         assert!(before.catalog_reads_hold(&catalog(3)));
         assert!(!before.catalog_reads_hold(&catalog(4)));
         let after_unrelated = cache.plan_lowering(&catalog(3), &selected).unwrap();
@@ -1359,10 +1359,10 @@ mod tests {
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(cache.lowering.evaluations, 2);
         assert_eq!(
-            after.schedule.closure(app).unwrap(),
+            after.schedule().closure(app).unwrap(),
             [package, optional, app]
         );
-        assert!(after.schedule.closure(optional).is_none());
+        assert!(after.schedule().closure(optional).is_none());
         assert!(!after.catalog_reads_hold(&catalog(3)));
 
         let edited_source = Arc::new(
@@ -1389,7 +1389,7 @@ mod tests {
             .unwrap();
         let changed = cache.plan_lowering(&edited, &selected).unwrap();
         assert_eq!(cache.lowering.evaluations, 3);
-        assert_eq!(changed.schedule.closure(app).unwrap(), [unrelated, app]);
+        assert_eq!(changed.schedule().closure(app).unwrap(), [unrelated, app]);
         assert!(!Arc::ptr_eq(&after, &changed));
 
         let same_answer_source = Arc::new(
@@ -1414,6 +1414,66 @@ mod tests {
         let retained = cache.plan_lowering(&same_answer, &selected).unwrap();
         assert!(Arc::ptr_eq(&changed, &retained));
         assert_eq!(cache.lowering.evaluations, 4);
+    }
+
+    #[test]
+    fn pending_provider_revision_cannot_advance_a_completed_lowering_plans_inputs() {
+        let sources = ["", "def dormant():\n    import external\n"]
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let policy = premise_policy(&CallbackWritable::ALL);
+        let modules = sources.each_ref().map(|source| ProgramModule {
+            name: "app",
+            source,
+            context: ModuleContext {
+                module_name: Some("app"),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let app = ModuleId(0);
+        let external = ModuleId(1);
+        let entered = |index, resolved| {
+            let catalog =
+                ProgramCatalog::with_slots(std::iter::once((app, &modules[index]))).unwrap();
+            if resolved {
+                catalog
+                    .with_leaves(std::iter::once((
+                        external,
+                        "external",
+                        ProgramLeafKind::Namespace,
+                    )))
+                    .unwrap()
+                    .with_provider_reads(BTreeMap::from([(
+                        app,
+                        BTreeMap::from([(
+                            "external".into(),
+                            SourceAdmission::Leaf(external, ProgramLeafKind::Namespace),
+                        )]),
+                    )]))
+                    .unwrap()
+                    .require_provider_reads()
+            } else {
+                catalog.require_provider_reads()
+            }
+        };
+        let selected = BTreeSet::from([app]);
+        let mut cache = ProgramScanCache::default();
+        let original = cache.plan_lowering(&entered(0, false), &selected).unwrap();
+        assert!(original.dependencies[&app].is_empty());
+
+        let pending = cache.plan_lowering(&entered(1, false), &selected).unwrap();
+        assert!(pending.provider_queries[&app].contains("external"));
+        let settled = cache.plan_lowering(&entered(1, true), &selected).unwrap();
+        assert!(settled.provider_queries.is_empty());
+        assert_eq!(settled.dependencies[&app], BTreeSet::from([external]));
+        assert_eq!(settled.schedule().closure(app).unwrap(), [app, external]);
+
+        let previous = cache.plan_lowering(&entered(0, false), &selected).unwrap();
+        let pending = cache.plan_lowering(&entered(1, false), &selected).unwrap();
+        assert!(pending.provider_queries[&app].contains("external"));
+        let retry = cache.plan_lowering(&entered(0, false), &selected).unwrap();
+        assert!(Arc::ptr_eq(&previous, &retry));
     }
 
     fn premise_policy(callback: &CallbackWritable) -> UnitPolicy<'_> {
