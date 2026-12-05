@@ -1,7 +1,7 @@
 use crate::tir::function::TirFunction;
 
 use super::super::PassStats;
-use super::candidate::find_candidates;
+use super::candidate::{RangeBounds, find_candidates};
 use super::transform::{apply_transform, remove_if_unused};
 
 pub fn run(func: &mut TirFunction) -> PassStats {
@@ -32,11 +32,13 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             .ops
             .insert(0, increment);
     }
-    // An iterator only its step read, and then a range only that iterator
-    // read, are dead.
+    // Keep an indexed selection and its iterator admission at the original
+    // points. The source subscript can still raise, independently of bounds.
     for candidate in &candidates {
-        remove_if_unused(func, candidate.step.iterator, &mut stats);
-        remove_if_unused(func, candidate.range, &mut stats);
+        if let RangeBounds::Constructor { range, .. } = candidate.bounds {
+            remove_if_unused(func, candidate.step.iterator, &mut stats);
+            remove_if_unused(func, range, &mut stats);
+        }
     }
 
     stats
