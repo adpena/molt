@@ -109,7 +109,8 @@ private def probeMissing (row : Json) : Except String Json := do
   let op ← decodeMissingOperation (← row.getObjValAs? String "operation")
   let hook ← row.getObjValAs? String "hook"
   let present ← row.getObjValAs? Bool "present"
-  if !["absent", "bound", "raises", "inserts", "instance", "noncallable"].contains hook then
+  if !["absent", "bound", "raises", "inserts", "instance", "noncallable",
+      "descriptor-attribute-error", "descriptor-runtime-error"].contains hook then
     throw "unknown dictionary missing hook"
   let oneEntry (value : Nat) : List Entry := [⟨"key", value⟩]
   let entries := if present then oneEntry 5 else []
@@ -124,6 +125,8 @@ private def probeMissing (row : Json) : Except String Json := do
     | "raises" => answer called (methodError "RuntimeError" true) entries
     | "inserts" => answer called (returnValue (toJson (42 : Nat))) (oneEntry 81)
     | "noncallable" => answer [descriptor] (methodError "TypeError") entries
+    | "descriptor-attribute-error" => answer [descriptor] (methodError "AttributeError" true) entries
+    | "descriptor-runtime-error" => answer [descriptor] (methodError "RuntimeError" true) entries
     | _ => answer [] (methodError "KeyError") entries
   return match op with
   | .subscript => answerValue five
