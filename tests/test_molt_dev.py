@@ -15218,8 +15218,13 @@ class TestStorageAuthority:
         assert not (artifact / "new-private-cache").exists()
         from molt.exact_json import write_exact
 
+        # A scratch override over the real checkout is refused before any
+        # write (its durable kinds disagree with the binding), so the atomic
+        # writer is checked against the scratch repository.
         with pytest.raises(StorageWriteError, match="outside the storage authority"):
-            with storage_write_check(REPO_ROOT, {"MOLT_EXT_ROOT": str(artifact)}):
+            with storage_write_check(
+                repo, {"MOLT_EXT_ROOT": str(artifact)}, molt_only=False
+            ):
                 write_exact(
                     artifact / "new-private-cache" / "value.json", {"new": "state"}
                 )
@@ -15371,6 +15376,40 @@ class TestStorageAuthority:
             assert storage_path(repo, kind, env).is_relative_to(artifact)
             assert not storage_path(repo, kind, env).is_relative_to(repo)
         assert storage_path(repo, "coordination", env) == repo / "logs/agents"
+
+    def test_durable_state_ignores_no_binding_but_refuses_a_disagreeing_override(
+        self, tmp_path: Path
+    ) -> None:
+        # 2026-11-04: a sandbox's MOLT_EXT_ROOT moved 240 lane-evidence
+        # archives into a scratch tree that was later deleted.
+        from molt.dx import DxConfigError, set_artifact_root_binding
+
+        repo, bound, scratch = (
+            tmp_path / "molt-src",
+            tmp_path / "data",
+            tmp_path / "scratch-ext",
+        )
+        for directory in (repo, bound, scratch):
+            directory.mkdir()
+        _storage_git(repo, "init", "-q")
+        set_artifact_root_binding(repo, bound, {})
+        durable = (
+            "controllers",
+            "landing-sandbox",
+            "lane-evidence",
+            "integration-receipts",
+        )
+        for kind in durable:
+            assert storage_path(repo, kind, {}).is_relative_to(bound)
+            assert storage_path(
+                repo, kind, {"MOLT_EXT_ROOT": str(bound)}
+            ).is_relative_to(bound)
+            with pytest.raises(DxConfigError, match="disagrees with the repository's"):
+                storage_path(repo, kind, {"MOLT_EXT_ROOT": str(scratch)})
+        # Regenerable scratch still follows the process override.
+        assert storage_path(
+            repo, "scratch", {"MOLT_EXT_ROOT": str(scratch)}
+        ).is_relative_to(scratch)
 
     def test_controller_placement_uses_common_git_binding_with_separate_git_metadata(
         self,

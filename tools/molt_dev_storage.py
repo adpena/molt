@@ -1727,8 +1727,8 @@ def migrate(
                                     }
                                 )
                             ]
-                        row["archive"] = str(
-                            compact_evidence(
+                        try:
+                            archive = compact_evidence(
                                 item.source,
                                 item.destination,
                                 kind="lane-evidence"
@@ -1738,7 +1738,14 @@ def migrate(
                                 else "diagnostics",
                                 keep=keep,
                             )
-                        )
+                        except ValueError as exc:
+                            # `compact_evidence` validates before it removes
+                            # anything: this item is untouched. Report it and
+                            # let the rest of retention run.
+                            row.update(status="refused", error=str(exc))
+                            result.append(row)
+                            continue
+                        row["archive"] = str(archive)
                         row["status"] = "compacted"
                         if item.kind in {
                             "replaced-temporary",

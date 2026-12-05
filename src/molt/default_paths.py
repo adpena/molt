@@ -165,6 +165,8 @@ def _path_override(env: Mapping[str, str], key: str) -> str | None:
     return os.fspath(expand_user_path(raw, environment=env)) if raw else None
 
 
+# The operator's artifact root override. Every consumer resolves it through
+# `molt.dx.artifact_root` or `configured_artifact_root_text`.
 ARTIFACT_ROOT_ENV = "MOLT_EXT_ROOT"
 
 

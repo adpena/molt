@@ -36,6 +36,7 @@ from molt.disk_capacity import (
     probe_capacity,
 )
 from molt.default_paths import (
+    ARTIFACT_ROOT_ENV,  # the operator's artifact root; resolve through `artifact_root`
     DEFAULT_MOLT_CACHE_MAX_AGE_DAYS,
     DEFAULT_MOLT_CACHE_MAX_GB,
     _default_molt_home,
@@ -80,9 +81,6 @@ GITHUB_ACTIONS_CUSTODY_ENV_KEYS = (
     "RUNNER_OS",
     "RUNNER_ARCH",
 )
-# The operator's artifact root. Only this module reads it: every other
-# consumer asks `configured_artifact_root` or `artifact_root`.
-ARTIFACT_ROOT_ENV = "MOLT_EXT_ROOT"
 # Left in an external artifact root that accepted a child directory.
 _ARTIFACT_ROOT_MARKER = ".molt-artifact-root"
 # Run scratch storage: `disk` (the default, `<artifact root>/tmp`), `memory`
@@ -1864,6 +1862,29 @@ def _storage_path_selection(
             raise DxConfigError(
                 f"selected artifact root is unavailable: {selected}; restore the selected volume before writing {kind}"
             )
+        if (
+            kind != "scratch-evidence"
+            and bound is not None
+            and bound.source == "explicit-env"
+        ):
+            # Durable repository state has one home: the family binding. A
+            # process-scoped override (a differential or proof sandbox) must
+            # not move it; on 2026-11-04 one did, and 240 lane-evidence
+            # archives were written into a scratch tree that was later deleted.
+            record = (
+                artifact_root_binding_path(repo_root)
+                if common_dir is None
+                else artifact_root_binding_path(repo_root, common_dir=common_dir)
+            )
+            binding = None if record is None else _read_artifact_root_binding(record)
+            if isinstance(binding, str):
+                raise DxConfigError(binding)
+            if binding is not None and binding.root.resolve() != selected.resolve():
+                raise DxConfigError(
+                    f"{ARTIFACT_ROOT_ENV}={selected} disagrees with the repository's "
+                    f"artifact-root binding {binding.root}; {kind} is durable "
+                    "repository state and is written only under the binding"
+                )
         directories = custody_layout.git_directories(repo_root)
         common = common_dir or (
             directories[1] if directories is not None else repo_root

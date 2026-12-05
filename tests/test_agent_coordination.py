@@ -2182,6 +2182,65 @@ def test_active_reference_in_another_checkout_protects_task_evidence(
 
 
 @pytest.mark.usefixtures("admitted_build_capacity")
+def test_one_unreconciled_evidence_index_is_refused_while_retention_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 2026-11-04: 240 lane indexes named archives in a scratch tree that was
+    # later deleted; the first one aborted every daily retention since.
+    from tools import molt_dev_storage
+    from tests.process_guard_common import ModuleView
+    from tests.tools.test_disk_guard import _registered_worktree_scope
+
+    _, main, linked = _registered_worktree_scope(tmp_path)
+    now, tasks = _evidence_harvest_fixture(linked)
+    # Above the checkout budget, so the plan selects both tasks for compaction.
+    for name in ("idle", "second"):
+        payload = tasks[name] / "artifacts/payload.bin"
+        payload.write_bytes(b"terminal evidence" * 65536)
+        os.utime(payload, (now - 4 * 86400,) * 2)
+    monkeypatch.setattr(
+        molt_dev_storage, "time", ModuleView(molt_dev_storage.time, time=lambda: now)
+    )
+    stale = tasks["second"] / "storage-index.json"
+    stale.write_text(
+        json.dumps(
+            {
+                "schema": "molt.evidence-index.v1",
+                "class": "lane-evidence",
+                "source": str(tasks["second"]),
+                "archive": str(tmp_path / "deleted-scratch/archive/old.tar.gz"),
+                "archive_sha256": "0" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.utime(stale, (now - 4 * 86400,) * 2)
+    before = {
+        path.relative_to(tasks["second"]): path.read_bytes()
+        for path in tasks["second"].rglob("*")
+        if path.is_file()
+    }
+    artifact = tmp_path / "data"
+    artifact.mkdir()
+    environment = {
+        "MOLT_EXT_ROOT": str(artifact),
+        "MOLT_TARGET_ROOT": str(tmp_path / "target-root"),
+        "HOME": str(tmp_path / "home"),
+    }
+    rows = molt_dev_storage.migrate(main, environment, apply=True)
+    refused = next(row for row in rows if row["source"] == str(tasks["second"]))
+    assert refused["status"] == "refused"
+    assert "outside its evidence authority" in refused["error"]
+    assert {
+        path.relative_to(tasks["second"]): path.read_bytes()
+        for path in tasks["second"].rglob("*")
+        if path.is_file()
+    } == before
+    compacted = next(row for row in rows if row["source"] == str(tasks["idle"]))
+    assert compacted["status"] == "compacted"
+
+
+@pytest.mark.usefixtures("admitted_build_capacity")
 def test_harvest_text_limit_is_inclusive_and_opaque_files_retire(tmp_path):
     from tools import disk_guard
 
