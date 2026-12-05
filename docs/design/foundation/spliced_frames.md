@@ -147,10 +147,12 @@ spliced frames in `f_back` and in `sys._getframe()`; `unlink` pops exactly those
 splice time the generator's operands are untyped, so most of its operations qualify. After the
 merged caller is re-optimized, `prune_brackets` deletes each bracket whose operations the
 caller's typed facts now prove callback-free (the multiply and compare on the loop counter), and
-the caller is optimized again. What stays is once per call (a range bound's `operator.index` on
-an untyped argument) or cold. A bracket that stays on a hot operation costs one link per level,
-one bind per binding and one unlink, still far less than the heap task it replaces. The
-operation's own Origin check follows the unlink and takes 4.2.
+the caller is optimized again. A bracket that survives costs one link per level, one bind per
+binding and one unlink. A late numeric comparison or truth-test expansion can place a complete
+single-operation bracket in its generic arm. The immediate Boolean arms cannot run Python or
+allocate a result. Frame publication must precede generic operand conversion, and the unlink
+must complete before the original Origin check in the shared continuation (4.2). A bracket
+that crosses the operation's exception edge requires its original linked state.
 
 When a hot observer bracket survives, restore the caller and inlining statistics before
 trying a reduced set of call sites. A retry must remove at least one admitted site and

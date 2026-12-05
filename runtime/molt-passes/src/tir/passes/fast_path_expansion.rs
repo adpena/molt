@@ -113,6 +113,7 @@ use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::PassStats;
+use super::spliced_frame::OperationBracket;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
@@ -487,6 +488,19 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
         let mut tail = rest.into_iter().peekable();
         let mut current = block;
         loop {
+            // Comparisons and truth tests return immediate booleans. Their
+            // representation arms cannot allocate or observe a spliced frame.
+            let fast_arms_are_immediate = match &expansion {
+                Expansion::Numeric { arms, .. } => arms.iter().all(|arm| arm.raw == TirType::Bool),
+                Expansion::Truthiness => true,
+                _ => false,
+            };
+            let bracket = if fast_arms_are_immediate {
+                let prefix = &mut func.blocks.get_mut(&current).unwrap().ops;
+                OperationBracket::take(prefix, &mut tail, &vr)
+            } else {
+                None
+            };
             current = match expansion {
                 Expansion::Numeric {
                     arms,
@@ -508,9 +522,12 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
                         exact_operands,
                         &raise,
                     )
+                    .publish_frames(func, bracket)
                 }
                 Expansion::FloatSqrt { operand } => expand_float_sqrt(func, current, op, operand),
-                Expansion::Truthiness => expand_truthiness(func, current, op),
+                Expansion::Truthiness => {
+                    expand_truthiness(func, current, op).publish_frames(func, bracket)
+                }
                 Expansion::RenderedInt => expand_rendered_int(func, current, op),
                 Expansion::PackedAccess(access) => expand_packed_access(func, current, op, access),
                 Expansion::CapturedCall {
@@ -1924,6 +1941,21 @@ impl FastArm<'_> {
     }
 }
 
+struct ExpandedValue {
+    join: BlockId,
+    slow: BlockId,
+}
+
+impl ExpandedValue {
+    fn publish_frames(self, func: &mut TirFunction, bracket: Option<OperationBracket>) -> BlockId {
+        if let Some(bracket) = bracket {
+            let ops = &mut func.blocks.get_mut(&self.slow).expect("generic arm").ops;
+            *ops = bracket.surround(std::mem::take(ops));
+        }
+        self.join
+    }
+}
+
 fn expand_numeric(
     func: &mut TirFunction,
     block: BlockId,
@@ -1933,7 +1965,7 @@ fn expand_numeric(
     raw_result: bool,
     exact_operands: Option<Vec<TirType>>,
     raise: &super::check_exception_elim::classify::RaiseFacts,
-) -> BlockId {
+) -> ExpandedValue {
     let operands = [op.operands[0], op.operands[1]];
     let result = op.results[0];
     let span = op.source_span;
@@ -2190,7 +2222,7 @@ fn expand_numeric(
     func.blocks
         .insert(slow, new_block(slow, slow_ops, branch(join, slow_result)));
     finish(func, join, result, vec![], Terminator::Unwind);
-    join
+    ExpandedValue { join, slow }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2280,7 +2312,7 @@ fn expand_packed_access(
     join
 }
 
-fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> BlockId {
+fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> ExpandedValue {
     let value = op.operands[0];
     let result = op.results[0];
     let span = op.source_span;
@@ -2338,7 +2370,7 @@ fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> Block
         new_block(slow, vec![slow_op], branch(join, slow_truth)),
     );
     finish(func, join, result, vec![], Terminator::Unwind);
-    join
+    ExpandedValue { join, slow }
 }
 
 /// The `False` constants a fused `int(str(x))` may name as its "base given"

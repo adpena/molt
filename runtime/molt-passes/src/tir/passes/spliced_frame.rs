@@ -418,6 +418,62 @@ fn is_link_op(op: &TirOp) -> bool {
     ) || op.opcode == OpCode::ConstInt
 }
 
+/// Frame publication and its matching unlink for one operation. An expansion
+/// whose fast arms cannot observe frames can place the whole state around
+/// its generic arm instead of entering it before the representation tests.
+pub(super) struct OperationBracket {
+    enter: Vec<TirOp>,
+    exit: TirOp,
+}
+
+impl OperationBracket {
+    pub(super) fn take(
+        prefix: &mut Vec<TirOp>,
+        tail: &mut std::iter::Peekable<std::vec::IntoIter<TirOp>>,
+        constants: &crate::tir::value_range::ValueRangeResult,
+    ) -> Option<Self> {
+        let close = tail.peek()?;
+        if close.runtime != Some(RuntimeFn::SplicedFramePop) {
+            return None;
+        }
+        let count = usize::try_from(constants.const_int_of(*close.operands.first()?)?).ok()?;
+        let start = prefix
+            .iter()
+            .rposition(|op| !is_link_op(op))
+            .map_or(0, |i| i + 1);
+        let links = prefix[start..].iter().filter_map(|op| op.runtime);
+        if count == 0
+            || links.clone().next() != Some(RuntimeFn::SplicedFrameLink)
+            || links
+                .filter(|runtime| *runtime == RuntimeFn::SplicedFrameLink)
+                .count()
+                != count
+        {
+            return None;
+        }
+        let mut enter = Vec::new();
+        for op in prefix.split_off(start) {
+            if op.runtime.is_some() {
+                enter.push(op);
+            } else {
+                // The constants may also be used outside this bracket.
+                prefix.push(op);
+            }
+        }
+        Some(Self {
+            enter,
+            exit: tail.next().expect("the matching pop remains first"),
+        })
+    }
+
+    pub(super) fn surround(self, mut body: Vec<TirOp>) -> Vec<TirOp> {
+        let mut ops = self.enter;
+        ops.append(&mut body);
+        ops.push(self.exit);
+        ops
+    }
+}
+
 /// A pre-existing async-work poll in its published Python frame at a CFG
 /// boundary. Splicing and checked-loop versioning can put the back edge on
 /// either side of this bracket; the check still runs at its original source

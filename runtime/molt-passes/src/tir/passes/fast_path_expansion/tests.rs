@@ -66,6 +66,59 @@ fn block_opcodes(func: &TirFunction, block: BlockId) -> Vec<OpCode> {
 }
 
 #[test]
+fn publish_spliced_frames_only_on_observable_numeric_arms() {
+    use crate::tir::passes::spliced_frame::{Binding, KeySpace, Level, bracket_ops};
+
+    for opcode in [OpCode::Lt, OpCode::Add] {
+        let (mut func, _) = binary(opcode, [TirType::DynBox, TirType::DynBox]);
+        let identity = super::fresh_typed(&mut func, TirType::I64);
+        let present = super::fresh_typed(&mut func, TirType::Bool);
+        let level = Level {
+            function: ValueId(0),
+            identity,
+            location: Some(0),
+            key_space: KeySpace::CodeSlot,
+            bindings: vec![Binding {
+                key: 0,
+                value: ValueId(1),
+                present,
+            }],
+        };
+        let (enter, exit) = bracket_ops(&mut func, &[level], None);
+        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let original = block.ops.pop().unwrap();
+        block
+            .ops
+            .push(TirOp::new(OpCode::SplicedFrameSlot, vec![], vec![identity]));
+        let mut yes = TirOp::new(OpCode::ConstBool, vec![], vec![present]);
+        yes.attrs.insert("value".into(), AttrValue::Bool(true));
+        block.ops.push(yes);
+        block.ops.extend(enter);
+        block.ops.push(original);
+        block.ops.extend(exit);
+
+        assert!(run(&mut func).total_changes() > 0);
+        assert_valid(&func);
+        let slow = ops(&func, OpCode::CallRuntime)[0].0;
+        let found = |runtime| {
+            func.blocks
+                .values()
+                .find(|block| block.ops.iter().any(|op| op.runtime == Some(runtime)))
+                .expect("a spliced frame call remains")
+                .id
+        };
+        if opcode == OpCode::Lt {
+            assert_eq!(found(RuntimeFn::SplicedFrameLink), slow);
+            assert_eq!(found(RuntimeFn::SplicedFrameBindHome), slow);
+            assert_eq!(found(RuntimeFn::SplicedFramePop), slow);
+        } else {
+            assert_eq!(found(RuntimeFn::SplicedFrameLink), func.entry_block);
+            assert_ne!(found(RuntimeFn::SplicedFramePop), slow);
+        }
+    }
+}
+
+#[test]
 fn inline_payload_bypasses_the_boxed_continuation_after_its_observer() {
     use super::{branch, cond_branch, fresh_typed, new_block, thread_inline_int_edges};
 
