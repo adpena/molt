@@ -2923,3 +2923,17 @@ The supplied scenarios exercise clearly out-of-range products, not the exact
 version-specific allocation ceiling or allocation success near that ceiling.
 Only the named fixture and admitted CPython coordinates establish this
 reference evidence. Native and Wasm parity remain separate.
+
+`builtin.zip_step` observes successive calls after acquiring the child iterators.
+A strict short row does not read later arguments; if the first child ends, the
+tail check consumes just the first extra value or propagates the first non-stop
+error. Ordinary zip preserves a child stop; strict zip clears child stops during
+its length check. Later calls start from the current physical cursors, including
+when two arguments name the same iterator. The earlier map and zip projections
+and the new state-threaded zip reference share `Lockstep.round` for pull and
+tail-probe decisions. Existing projections retain their cursor representations.
+The scripted empty result checks public no-argument exhaustion rather than a
+native slot returning without an error. See [PEP 618](https://peps.python.org/pep-0618/)
+and CPython's `zip_next`. This slice does not model iterator acquisition,
+reentrant strictness changes, cache ownership, finalizer order, or compiled
+correspondence.

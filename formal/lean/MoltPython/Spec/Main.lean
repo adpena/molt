@@ -7,6 +7,7 @@ import MoltPython.Spec.RangeProtocol
 import MoltPython.Spec.CallableIterator
 import MoltPython.Spec.AsyncIterationBoundary
 import MoltPython.Spec.NextProtocol
+import MoltPython.Spec.ZipProtocol
 import MoltPython.Spec.SequenceRepeatAdmission
 import MoltPython.Spec.FilterProtocol
 import MoltPython.Spec.IntConversion
@@ -100,6 +101,7 @@ private def response (args : Json) : Except String Json := do
     | "sequence.list_repeat_storage" => args.getObjValAs? (List Json) "inputs" >>= SequenceRepeatAdmission.storageOutputs
     | "sequence.repeat_admission" => args.getObjValAs? (List Json) "inputs" >>= SequenceRepeatAdmission.outputs
     | "builtin.next_protocol" => args.getObjValAs? (List Json) "inputs" >>= NextProtocol.outputs
+    | "builtin.zip_step" => args.getObjValAs? (List Json) "inputs" >>= ZipProtocol.outputs
     | "builtin.filter_protocol" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.outputs
     | "builtin.filter_reduction" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.reductionOutputs
     | "builtin.callable_iterator" => args.getObjValAs? (List Json) "inputs" >>= CallableIterator.outputs

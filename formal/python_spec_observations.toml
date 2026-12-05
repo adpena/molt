@@ -2196,3 +2196,16 @@ description = "Observe CPython special lookup and exporter binding, exact error 
 model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
 checker = "formal/tests/check_python_buffer_acquire.py"
 next = "Run the exact canonical fixture in actual native and Wasm guests; CPython and Lean alone do not establish compiler or ABI behavior."
+
+[[fixtures]]
+path = "tests/differential/basic/zip_strict_step_observations.py"
+sha256 = "5852accb2ceecf85e6b45284afc10c6367ef5213896b08b7086a213ff5b93b2a"
+
+[[fixtures.observations]]
+id = "builtin.zip.step-and-resume"
+reference_operation = "builtin.zip_step"
+reference_projection = true
+description = "Trace strict and ordinary zip steps, shared iterator cursors, terminal outcomes and later calls."
+model = "formal/lean/MoltPython/Spec/ZipProtocol.lean"
+checker = "formal/tests/check_python_zip_step.py"
+next = "Check compiled native and Wasm; reentrant cache custody and finalizer order are separate."

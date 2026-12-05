@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import MoltPython.Semantics.EvalExpr
+import MoltPython.Spec.Lockstep
 
 namespace MoltPython.Spec
 
@@ -333,41 +334,27 @@ private def pull (source : Source) (step : Nat) (fault : Position) : Pull :=
 private inductive Round where
   | stop | fault | mismatch | row (items : List Position)
 
-private def probeTail (cursor : Nat → Nat) (fault : Position) :
-    List Source → List Position × Round
-  | [] => ([], .stop)
-  | source :: tail =>
+private def sourceStep (cursor : Nat → Nat) (fault : Position) :
+    Lockstep.Take Unit Source Position Position Unit :=
+  fun state source =>
     let step := cursor source.1
     let position := (source.1, step)
-    match pull source step fault with
-    | .exhausted =>
-      let (later, state) := probeTail cursor fault tail
-      (position :: later, state)
-    | .failure => ([position], .fault)
-    | .value _ => ([position], .mismatch)
+    let observed := match pull source step fault with
+      | .exhausted => Lockstep.Pull.end none
+      | .failure => Lockstep.Pull.failure ()
+      | .value item => Lockstep.Pull.item item
+    (state, position, observed)
 
--- Strictness belongs to the observation after an exhausting pull and any
--- retirement before policy sampling. Immutable policies supply a constant.
 private def roundAt (strictAfter : Position → Bool) (atStart : Bool)
-    (cursor : Nat → Nat) (fault : Position) :
-    List Source → List Position × Round
-  | [] => ([], .row [])
-  | source :: tail =>
-    let step := cursor source.1
-    let position := (source.1, step)
-    match pull source step fault with
-    | .failure => ([position], .fault)
-    | .exhausted =>
-      if !strictAfter position then ([position], .stop)
-      else if atStart then
-        let (probes, state) := probeTail cursor fault tail
-        (position :: probes, state)
-      else ([position], .mismatch)
-    | .value item =>
-      let (later, state) := roundAt strictAfter false cursor fault tail
-      (position :: later, match state with
-        | .row values => .row (item :: values)
-        | _ => state)
+    (cursor : Nat → Nat) (fault : Position) (sources : List Source) :
+    List Position × Round :=
+  let result := Lockstep.round (sourceStep cursor fault) strictAfter ()
+    (if atStart then 0 else 1) sources
+  (result.events, match result.outcome with
+    | .row values => .row values
+    | .stopped _ => .stop
+    | .fault _ => .fault
+    | .shorter _ | .longer _ => .mismatch)
 
 private def round (strict atStart : Bool) (step : Nat) (fault : Position)
     (sources : List Source) : List Position × Round :=
@@ -377,7 +364,7 @@ private theorem nonstrict_exhaustion_skips_tail (source : Source) (tail : List S
     (atStart : Bool) (step : Nat) (fault : Position)
     (stopped : pull source step fault = .exhausted) :
     (round false atStart step fault (source :: tail)).1 = [(source.1, step)] := by
-  simp [round, roundAt, stopped]
+  simp [round, roundAt, Lockstep.round, sourceStep, stopped]
 
 private def rounds (strict : Bool) (sources : List Source) (fault : Position) :
     Nat → Nat → List Position × List (List Position) × Round
