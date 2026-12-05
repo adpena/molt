@@ -2892,3 +2892,12 @@ checksums select the observations; they are not predictions of this
 encoding model. Strict errors, decoding, character singleton identity,
 and the production indexing and fused ordinal paths require separate
 evidence.
+
+`sequence.repeat_admission` observes exact list, tuple, str, bytes and
+bytearray multiplication by a single custom count. The operands are evaluated
+before numeric or reflected dispatch. A returned value or exception ends
+that path; only a declined numeric operation reaches the count's index hook.
+The source fixture checks the ordered callbacks and typed results in both
+operand orders. The model does not claim allocation, integer-width boundary,
+subclass, explicit descriptor, in-place, or compiled guest coverage.
+See [CPython's abstract numeric dispatch](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).

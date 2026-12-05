@@ -212,10 +212,19 @@ for sequence in ([7], (7,), "x", b"x", bytearray(b"x")):
                     result = repeat_operand("left", count) * repeat_operand("right", sequence)
                 else:
                     result = repeat_operand("left", sequence) * repeat_operand("right", count)
-                print("repeat protocol", type(sequence).__name__, mode, reverse, result, repeat_events)
+                expected_type = type(sequence) if mode == "index" else str
+                print(
+                    "repeat protocol", type(sequence).__name__, mode, reverse,
+                    "value", type(result).__name__, type(result) is expected_type,
+                    repr(result), repeat_events,
+                )
             except (RuntimeError, ValueError) as error:
-                print("repeat protocol", type(sequence).__name__, mode, reverse,
-                      type(error).__name__, str(error), repeat_events)
+                expected_type = RuntimeError if mode == "raise" else ValueError
+                print(
+                    "repeat protocol", type(sequence).__name__, mode, reverse,
+                    "error", type(error).__name__, type(error) is expected_type,
+                    str(error), repeat_events,
+                )
 
 
 for count in (False, True, -2, 0, RepeatInt(2), 2.0, 2**100, -(2**100)):

@@ -2148,3 +2148,16 @@ description = "Preserve recursive scalar and slice target order, failing-hook pa
 model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_nested_delete.py"
 next = "Run this exact fixture on native and Wasm; the bounded reference does not establish frontend or guest parity."
+
+[[fixtures]]
+path = "tests/differential/basic/container_dunders.py"
+sha256 = "4c755b5fd7fa624d3a0a6156f99528f2efcb530ede6c3c5d09c35e3fb41a247d"
+
+[[fixtures.observations]]
+id = "sequence.repeat-numeric-before-index"
+reference_operation = "sequence.repeat_admission"
+reference_projection = true
+description = "Observe numeric and reflected dispatch before count-side index and exact sequence repetition."
+model = "formal/lean/MoltPython/Spec/SequenceRepeatAdmission.lean"
+checker = "formal/tests/check_python_sequence_repeat.py"
+next = "Cover in-place and explicit descriptors, storage aliases and actual guest witnesses separately."
