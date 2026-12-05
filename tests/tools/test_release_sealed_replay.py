@@ -3338,7 +3338,9 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
         native_link_inputs={native.id: (tmp_path / "native-inputs.tar", {}, {})},
         environment={
             "MOLT_HOME": "/installed-home",
+            "MOLT_TARGET_ROOT": "/read-only-host-cache/target-root",
             "PATH": "/sdk/bin",
+            "WASI_SDK_PATH": "/sdk/wasi",
             "MOLT_MEMORY_GUARD_TOKEN": "foreign-token",
         },
         cells=cells,
@@ -3400,6 +3402,8 @@ def test_compilation_preparation_shares_input_bytes_and_keeps_cell_policies(
         assert len(policy["nonce"]) == 64
         assert config["environment"]["MOLT_WASM_CARGO_PROFILE"] == lane.runtime_profile
         assert config["environment"]["MOLT_HOME"] == "/installed-home"
+        assert config["environment"]["MOLT_TARGET_ROOT"] == "/work/state/target-root"
+        assert config["environment"]["WASI_SDK_PATH"] == "/sdk/wasi"
         assert (
             config["environment"]["MOLT_INSTALLED_RUNTIME_STORE"]
             == "/work/state/installed-runtime"

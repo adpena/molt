@@ -2290,6 +2290,9 @@ def prepare_compilation(
             "HOME": "/absent",
             "TMPDIR": "/work/tmp",
             "MOLT_EXT_ROOT": "/work/state",
+            # Keep mutable toolchain custody in the writable projection even
+            # when the selected SDK is a read-only captured input.
+            "MOLT_TARGET_ROOT": "/work/state/target-root",
             "MOLT_CACHE": "/work/cache",
             "MOLT_BUILD_STATE_DIR": "/work/build-state",
             "MOLT_INSTALLED_RUNTIME_STORE": _COMPILATION_RUNTIME_STORE,
