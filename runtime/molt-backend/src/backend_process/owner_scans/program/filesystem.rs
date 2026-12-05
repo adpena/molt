@@ -23,6 +23,7 @@ pub(super) struct DiscoveredSources {
     program: Arc<SettledProgram>,
     lowering: Option<Arc<LoweringPlan>>,
     sources: BTreeMap<String, (Arc<Input>, Arc<SourceCapture>)>,
+    refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
     providers: ProgramProviderReads,
@@ -43,7 +44,12 @@ impl DiscoveredSources {
     /// reusable input and cannot validate a changed source as current.
     pub(super) fn validate(&self) -> Result<(), String> {
         self.validate_providers()?;
-        for (_, source) in self.sources.values() {
+        for source in self
+            .sources
+            .values()
+            .map(|(_, source)| source)
+            .chain(self.refused.values().map(|provider| &provider.capture))
+        {
             if !source.is_current() {
                 return Err(format!(
                     "source changed during build: {}",
@@ -87,6 +93,12 @@ impl DiscoveredSources {
                     .namespaces
                     .get(name.as_ref())
                     .is_some_and(|(_, before)| *before == paths),
+                (
+                    SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource),
+                    FilesystemProvider::Source { file, is_package },
+                ) => self.refused.get(name.as_ref()).is_some_and(|provider| {
+                    provider.is_package == is_package && provider.capture.path() == file
+                }),
                 (SourceAdmission::Admitted(_), FilesystemProvider::Source { file, is_package }) => {
                     self.sources
                         .get(name.as_ref())
@@ -104,8 +116,39 @@ impl DiscoveredSources {
     }
 }
 
+struct RefusedProvider {
+    id: ModuleId,
+    is_package: bool,
+    capture: Arc<SourceCapture>,
+    evidence: RefusedSourceGeneration,
+}
+
+#[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone, Debug))]
+struct RefusedSourceGeneration {
+    path: PathBuf,
+    source_sha256: [u8; 32],
+    /// Identity of the exact import-time exception from the source authority.
+    diagnostic_sha256: [u8; 32],
+}
+
+impl RefusedSourceGeneration {
+    fn verify(&self, path: &Path, capture: &SourceCapture) -> Result<(), String> {
+        if self.path != path || &self.source_sha256 != capture.sha256() {
+            return Err(format!(
+                "refused source changed during build: {}",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct SourceBinding {
     input: wire::ProgramSourceInput,
+    /// A source authority has already supplied the exact import-time exception
+    /// for these bytes. A bare parser or decoder error cannot attest to it.
+    refusal: Option<RefusedSourceGeneration>,
     /// Upstream source members have an expected digest from the admitted
     /// toolchain inventory. A project source acquires its digest at capture.
     expected_sha256: Option<[u8; 32]>,
@@ -138,6 +181,7 @@ pub(super) enum FixedProvider {
 
 struct DiscoveryStage<'prior> {
     sources: BTreeMap<String, (Arc<Input>, Arc<SourceCapture>)>,
+    refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
     providers: ProgramProviderReads,
@@ -165,17 +209,23 @@ impl DiscoveryStage<'_> {
         target: TargetMinor,
         path: PathBuf,
         mut binding: SourceBinding,
-    ) -> Result<ModuleId, String> {
+    ) -> Result<SourceAdmission, String> {
         let row = &binding.input;
+        if self.namespaces.contains_key(&row.name) || self.fixed.contains_key(&row.name) {
+            return Err(format!("conflicting provider kinds for {}", row.name));
+        }
+        if let Some(evidence) = binding.refusal.take() {
+            return self.admit_refused(path, binding, evidence);
+        }
+        if self.refused.contains_key(&row.name) {
+            return Err(format!("conflicting providers for {}", row.name));
+        }
         if let Some((prior, observation)) = self.sources.get(&row.name) {
             if observation.path() == path && prior.package == row.is_package {
                 binding.verify(observation)?;
-                return Ok(prior.id);
+                return Ok(SourceAdmission::Admitted(prior.id));
             }
             return Err(format!("conflicting providers for {}", row.name));
-        }
-        if self.namespaces.contains_key(&row.name) || self.fixed.contains_key(&row.name) {
-            return Err(format!("conflicting provider kinds for {}", row.name));
         }
         binding.input.source.path = Some(
             path.to_str()
@@ -217,7 +267,57 @@ impl DiscoveryStage<'_> {
             }
         };
         self.sources.insert(binding.input.name, (input, physical));
-        Ok(id)
+        Ok(SourceAdmission::Admitted(id))
+    }
+
+    fn admit_refused(
+        &mut self,
+        path: PathBuf,
+        binding: SourceBinding,
+        evidence: RefusedSourceGeneration,
+    ) -> Result<SourceAdmission, String> {
+        let row = &binding.input;
+        let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
+        if self.sources.contains_key(&row.name) {
+            return Err(format!("conflicting providers for {}", row.name));
+        }
+        if let Some(provider) = self.refused.get(&row.name) {
+            if provider.evidence != evidence || provider.is_package != row.is_package {
+                return Err(format!("conflicting providers for {}", row.name));
+            }
+            binding.verify(&provider.capture)?;
+            evidence.verify(&path, &provider.capture)?;
+            return Ok(leaf(provider.id));
+        }
+        let (id, capture) = match self.prior.and_then(|prior| prior.refused.get(&row.name)) {
+            Some(prior)
+                if prior.is_package == row.is_package
+                    && prior.evidence == evidence
+                    && prior.capture.path() == path
+                    && prior.capture.is_current() =>
+            {
+                (prior.id, Arc::clone(&prior.capture))
+            }
+            _ => {
+                let (capture, _) = SourceCapture::read(&path).map_err(|error| {
+                    format!("cannot capture refused source {}: {error}", path.display())
+                })?;
+                (self.slot()?, Arc::new(capture))
+            }
+        };
+        binding.verify(&capture)?;
+        evidence.verify(&path, &capture)?;
+        let is_package = row.is_package;
+        self.refused.insert(
+            binding.input.name,
+            RefusedProvider {
+                id,
+                is_package,
+                capture,
+                evidence,
+            },
+        );
+        Ok(leaf(id))
     }
 
     fn admit_namespace(&mut self, name: &str, paths: Vec<PathBuf>) -> Result<ModuleId, String> {
@@ -226,7 +326,10 @@ impl DiscoveryStage<'_> {
         {
             return Ok(*id);
         }
-        if self.sources.contains_key(name) || self.namespaces.contains_key(name) {
+        if self.sources.contains_key(name)
+            || self.refused.contains_key(name)
+            || self.namespaces.contains_key(name)
+        {
             return Err(format!("conflicting providers for {name}"));
         }
         let id = match self.prior.and_then(|prior| prior.namespaces.get(name)) {
@@ -294,9 +397,7 @@ impl DiscoveryStage<'_> {
                                 ));
                             }
                             binding.input.resolver_context = Some(self.context.clone());
-                            SourceAdmission::Admitted(
-                                self.admit_source(session, target, file, binding)?,
-                            )
+                            self.admit_source(session, target, file, binding)?
                         }
                     }
                 };
@@ -348,6 +449,7 @@ impl DiscoveryStage<'_> {
                             SourceAdmission::Admitted(id) => {
                                 self.schedule_initializer(candidate, id)
                             }
+                            SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => break,
                             SourceAdmission::Leaf(..) => {}
                             _ => break,
                         }
@@ -428,6 +530,7 @@ pub(super) fn discover(
     let prior = prior.filter(|prior| prior.context == context);
     let mut stage = DiscoveryStage {
         sources: BTreeMap::new(),
+        refused: BTreeMap::new(),
         namespaces: BTreeMap::new(),
         native_artifacts: BTreeMap::new(),
         providers: BTreeMap::new(),
@@ -464,13 +567,19 @@ pub(super) fn discover(
         };
         entry.input.resolver_context = Some(stage.context.clone());
         let name = entry.input.name.clone();
-        let id = stage.admit_source(session, target, path, entry)?;
+        let SourceAdmission::Admitted(id) = stage.admit_source(session, target, path, entry)?
+        else {
+            return Err(format!("entry source was refused: {name}"));
+        };
         if module_entry {
             for parent in import_ancestors(&name) {
                 match stage.resolve(session, &search, target, &mut source_policy, id, parent)? {
                     SourceAdmission::Admitted(parent_id) => {
                         root_slots.push(parent_id);
                         stage.schedule_initializer(parent, parent_id);
+                    }
+                    SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource) => {
+                        return Err(format!("entry source parent was refused: {parent}"));
                     }
                     SourceAdmission::Leaf(..) | SourceAdmission::RuntimeOnly => {}
                     _ => return Err(format!("Entry module {name} has no provider for {parent}")),
@@ -504,6 +613,9 @@ pub(super) fn discover(
                 .map(|(name, (slot, _))| (*slot, name.as_str(), ProgramLeafKind::Namespace))
                 .chain(stage.native_artifacts.iter().map(|(name, (slot, _))| {
                     (*slot, name.as_str(), ProgramLeafKind::NativeArtifact)
+                }))
+                .chain(stage.refused.iter().map(|(name, provider)| {
+                    (provider.id, name.as_str(), ProgramLeafKind::RefusedSource)
                 }));
             let catalog = ProgramCatalog::with_slots(modules.iter().map(|(id, row)| (*id, row)))
                 .and_then(|catalog| catalog.with_leaves(leaves))
@@ -558,6 +670,7 @@ pub(super) fn discover(
                 program: answer,
                 lowering,
                 sources: stage.sources,
+                refused: stage.refused,
                 namespaces: stage.namespaces,
                 native_artifacts: stage.native_artifacts,
                 providers: stage.providers,
@@ -607,8 +720,91 @@ mod tests {
         input.is_package = is_package;
         SourceBinding {
             input,
+            refusal: None,
             expected_sha256: None,
         }
+    }
+
+    #[test]
+    fn filesystem_refused_package_blocks_child_until_repaired() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let entry = cwd.join("app.py");
+        let package = cwd.join("broken");
+        let init = package.join("__init__.py");
+        let child = package.join("child.py");
+        let invalid = b"\xef\xbb\xbfvalue = '\xff'\n";
+        fs::write(
+            &entry,
+            "try:\n    import broken.child\nexcept SyntaxError:\n    pass\n",
+        )
+        .unwrap();
+        fs::create_dir(&package).unwrap();
+        fs::write(&init, invalid).unwrap();
+        fs::write(&child, "value = 19\n").unwrap();
+        let evidence = RefusedSourceGeneration {
+            path: init.clone(),
+            source_sha256: Sha256::digest(invalid).into(),
+            diagnostic_sha256: Sha256::digest(b"diagnostic for the captured bytes").into(),
+        };
+        let target = TargetMinor::Py315;
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        let mut session = OwnerSession::default();
+        let run = |session: &mut OwnerSession,
+                   resolver: &mut FilesystemResolver,
+                   prior,
+                   attach_refusal| {
+            discover(
+                session,
+                resolver,
+                DiscoveryRequest {
+                    plan: &SearchPlan::new(vec![cwd.clone()]),
+                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
+                    target,
+                    platform: None,
+                    prior,
+                    fixed: &BTreeMap::new(),
+                    plan_lowering: false,
+                },
+                |name, _, is_package| {
+                    let mut source = unsealed(name, is_package);
+                    if name == "broken" && attach_refusal {
+                        source.refusal = Some(evidence.clone());
+                    }
+                    Ok(source)
+                },
+            )
+        };
+        assert!(run(&mut session, &mut resolver, None, false).is_err());
+        let first = run(&mut session, &mut resolver, None, true).unwrap();
+        first.validate().unwrap();
+        let app = first.sources["app"].0.id;
+        let refused = first.refused["broken"].id;
+        assert_eq!(
+            first.providers[&app]["broken"],
+            SourceAdmission::Leaf(refused, ProgramLeafKind::RefusedSource)
+        );
+        assert_eq!(first.refused["broken"].evidence, evidence);
+        assert!(!first.resolved.contains_key("broken.child"));
+        assert_eq!(first.program.pending_providers().count(), 0);
+
+        let unchanged = run(&mut session, &mut resolver, Some(&first), true).unwrap();
+        assert!(Arc::ptr_eq(&first.program, &unchanged.program));
+        assert!(Arc::ptr_eq(
+            &first.refused["broken"].capture,
+            &unchanged.refused["broken"].capture
+        ));
+        fs::write(&init, "value = 17\n").unwrap();
+        resolver.synchronize(std::slice::from_ref(&init)).unwrap();
+        assert!(unchanged.validate().is_err());
+        assert!(run(&mut session, &mut resolver, Some(&unchanged), true).is_err());
+        let repaired = run(&mut session, &mut resolver, Some(&unchanged), false).unwrap();
+        repaired.validate().unwrap();
+        assert!(repaired.refused.is_empty());
+        assert_eq!(
+            repaired.providers[&app]["broken.child"],
+            SourceAdmission::Admitted(repaired.sources["broken.child"].0.id)
+        );
     }
 
     #[test]

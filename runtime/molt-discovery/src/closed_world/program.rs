@@ -1099,7 +1099,12 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 if self.catalog.require_provider_read {
                     for ancestor in import_ancestors(name) {
                         let parent = self.schedule_import(importer, ancestor);
-                        if parent.dependency().is_none() {
+                        if parent.dependency().is_none()
+                            || matches!(
+                                parent,
+                                SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
+                            )
+                        {
                             return parent;
                         }
                     }
