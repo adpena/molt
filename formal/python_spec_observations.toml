@@ -2321,3 +2321,15 @@ description = "Exact bounded bytes and bytearray tab expansion by byte columns w
 model = "formal/lean/MoltPython/Spec/BinaryExpandTabs.lean"
 checker = "formal/tests/check_python_binary_expandtabs.py"
 next = "Run the same value fixture natively and in Wasm; receiver dispatch, default arguments, overflow, and identity are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/int_byte_conversion.py"
+sha256 = "2355de083c503d3f5af30bcfbd42924d35beb02bc939dcb29d381c19e64a7881"
+
+[[fixtures.observations]]
+id = "int-byte-conversion-exact"
+reference_operation = "number.int_byte_conversion"
+description = "Exact integer to_bytes/from_bytes with both explicit byte orders, signed half-range, fixed width, and pinned empty encoding differences."
+model = "formal/lean/MoltPython/Spec/IntByteConversion.lean"
+checker = "formal/tests/check_python_int_byte_conversion.py"
+next = "Run exact fixtures on product native and Wasm, then qualify default, index, buffer and class dispatch separately."

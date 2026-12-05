@@ -3025,3 +3025,24 @@ The Python references are the pinned CPython definitions in
 `Modules/mathintegermodule.c` (3.15). This exact integer slice does
 not cover `__index__` admission and callback behavior, subclasses,
 bool, noninteger Python exceptions, or produced native/Wasm guest behavior.
+
+### Exact integer byte conversion
+
+`number.int_byte_conversion` specifies explicit-width `int.to_bytes` for
+exact integers and `int.from_bytes` for exact bytes and bytearray input.
+The natural digit model proves emitted-byte bounds, encoded digit count and
+both byte orders' unsigned roundtrip for values that fit. The signed decode
+uses the half-modulus boundary and offset; Lean proves both signed branches
+for valid digit residues and endian equivalence. Nonzero width admits
+unsigned values in [0, 256^width) or signed values in its two's-complement
+range. Encoding an unsigned negative rejects it separately from excessive
+magnitude. Empty input decodes to zero. Zero-width signed -1 encodes to
+empty only on the pinned CPython 3.12; it raises OverflowError on 3.13–3.15.
+
+Reference: CPython `int_to_bytes_impl`, `int_from_bytes_impl` and its
+long-byte-array primitives in `Objects/longobject.c` at each pinned release.
+The executable JSON wire is limited to 32 bytes and bounded integers for
+practical checks, not a Python or Molt language limit. Default arguments,
+`__index__`, truth conversion, arbitrary exporters/iterables, subclasses,
+identity, other argument exceptions and actual compiled Molt output are
+separate concerns.
