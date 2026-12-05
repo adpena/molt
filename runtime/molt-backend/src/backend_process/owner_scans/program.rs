@@ -543,7 +543,16 @@ impl OwnerSession {
                     .cache
                     .plan_lowering(&catalog, &selected)
                     .map_err(|e| format!("lowering plan failure: {e:?}"))?;
-                let plan = project_lowering(&plan, &catalog, input_for, lowering.with_closures);
+                let plan = project_lowering(
+                    &plan,
+                    |id| {
+                        catalog
+                            .module_name(id)
+                            .expect("planned source belongs to its catalog")
+                    },
+                    input_for,
+                    lowering.with_closures,
+                );
                 let queries = plan
                     .modules
                     .iter()
@@ -637,15 +646,10 @@ impl OwnerSession {
 
 fn project_lowering<'a>(
     plan: &LoweringPlan,
-    catalog: &ProgramCatalog<'_, '_, '_>,
+    name: impl Fn(ModuleId) -> &'a str,
     input_for: impl Fn(&str) -> &'a Input,
     with_closures: bool,
 ) -> wire::ProgramLoweringPlan {
-    let name = |id| {
-        catalog
-            .module_name(id)
-            .expect("planned source belongs to its catalog")
-    };
     let mut closure_names = Vec::new();
     let mut closures = Vec::new();
     let mut closure_of = BTreeMap::new();

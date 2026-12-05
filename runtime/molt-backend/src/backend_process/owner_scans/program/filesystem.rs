@@ -15,7 +15,10 @@ use molt_discovery::filesystem::{
 };
 use molt_ir::content_digest::CompilationCacheKey;
 
-use super::{CapturedSource, Input, OwnerSession, ProgramSourceRefusal, SourceInputError, wire};
+use super::{
+    CapturedSource, Input, OwnerSession, ProgramSourceRefusal, SourceInputError, project_lowering,
+    wire,
+};
 
 /// The provider reads and byte observations that gave the settled program
 /// its imports. Keep this staged until the build-input owner admits them.
@@ -59,6 +62,38 @@ impl DiscoveredSources {
             }
         }
         Ok(())
+    }
+
+    /// Project only for a caller that still consumes names and wire source
+    /// keys. Native lowering can read the held typed plan directly.
+    pub(super) fn lowering_projection(&self) -> Option<wire::ProgramLoweringPlan> {
+        let plan = self.lowering.as_deref()?;
+        let names = self
+            .sources
+            .iter()
+            .map(|(name, (source, _))| (source.id, name.as_str()))
+            .chain(
+                self.refused
+                    .iter()
+                    .map(|(name, provider)| (provider.id, name.as_str())),
+            )
+            .chain(
+                self.namespaces
+                    .iter()
+                    .map(|(name, (id, _))| (*id, name.as_str())),
+            )
+            .chain(
+                self.native_artifacts
+                    .iter()
+                    .map(|(name, (id, _))| (*id, name.as_str())),
+            )
+            .collect::<BTreeMap<_, _>>();
+        Some(project_lowering(
+            plan,
+            |id| names[&id],
+            |name| &self.sources[name].0,
+            true,
+        ))
     }
 
     fn validate_providers(&self) -> Result<(), String> {
@@ -1127,6 +1162,14 @@ mod tests {
             assert!(lowering.provider_queries.is_empty());
             assert_eq!(lowering.dependencies[&app], BTreeSet::from([refused]));
             assert_eq!(first.program.demand().modules.len(), 1);
+            let projection = first.lowering_projection().unwrap();
+            let [module] = projection.modules.as_slice() else {
+                panic!("the refused package cannot gain a source lowering job");
+            };
+            assert_eq!(module.name, "app");
+            assert_eq!(module.source_key, first.sources["app"].0.key);
+            assert_eq!(module.dependencies, ["broken"]);
+            assert!(module.provider_queries.is_empty());
         }
 
         let unchanged = run(
@@ -1187,6 +1230,11 @@ mod tests {
             assert!(lowering.provider_queries.is_empty());
             assert_eq!(lowering.dependencies[&app], BTreeSet::from([parent, child]));
             assert_eq!(repaired.program.demand().modules.len(), 1);
+            let projection = repaired.lowering_projection().unwrap();
+            assert_eq!(
+                projection.modules[0].dependencies,
+                ["broken", "broken.child"]
+            );
         }
     }
 
