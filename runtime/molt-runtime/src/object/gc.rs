@@ -1227,6 +1227,33 @@ enum Mark {
     Reachable,
 }
 
+/// A stable deduction can keep a candidate's sole outgoing candidate index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CandidateSuccessors(u32);
+
+impl CandidateSuccessors {
+    // Collection admission requires len < NOT_CANDIDATE, so neither value
+    // can be an index even when the selected members fill the scratch domain.
+    const UNKNOWN: Self = Self(NOT_CANDIDATE);
+    const EMPTY: Self = Self(NOT_CANDIDATE - 1);
+
+    #[inline(always)]
+    fn include(&mut self, index: usize) {
+        let edge = Self(index as u32);
+        debug_assert!(edge.0 < Self::EMPTY.0);
+        if *self == Self::EMPTY {
+            *self = edge;
+        } else if *self != edge {
+            *self = Self::UNKNOWN;
+        }
+    }
+
+    #[inline(always)]
+    fn single(self) -> Option<usize> {
+        (self.0 < Self::EMPTY.0).then_some(self.0 as usize)
+    }
+}
+
 /// One collection candidate. The trial count and mark live beside the node,
 /// so an edge visit reads one entry, found through the child's own GC head.
 #[derive(Clone, Copy)]
@@ -1236,6 +1263,7 @@ struct GcCandidate {
     /// Trial reference count while a deduction runs (CPython's `gc_refs`).
     refs: i64,
     mark: Mark,
+    successors: CandidateSuccessors,
 }
 
 impl GcCandidate {
@@ -1246,6 +1274,7 @@ impl GcCandidate {
             node,
             refs: 0,
             mark,
+            successors: CandidateSuccessors::UNKNOWN,
         }
     }
 }
@@ -3233,17 +3262,6 @@ impl CandidateLookup<'_> {
     }
 }
 
-/// Which trial counts a deduction must read before it subtracts.
-#[derive(Clone, Copy)]
-enum Counted<'a> {
-    /// The snapshot counted every runtime candidate from the header it read
-    /// for publication, and nothing ran since; only these native candidates,
-    /// whose counts live in their C objects, remain.
-    Natives(&'a HashMap<usize, usize, ScratchAddressHash>),
-    /// Count every candidate of the domain.
-    None,
-}
-
 /// The candidates one deduction partitions.
 #[derive(Clone, Copy)]
 enum Domain<'a> {
@@ -3290,6 +3308,36 @@ unsafe fn traced_runtime_node(filter: Option<u32>, node: GcNode) -> bool {
     })
 }
 
+/// Mark a root or a newly reached child. In a stable cohort, follow a
+/// resolved chain immediately; only a source that needs a fresh traversal
+/// enters the collector worklist.
+#[inline(always)]
+fn mark_reachable<const STABLE_COHORT: bool>(
+    candidates: &mut [GcCandidate],
+    mut index: usize,
+    queue: &mut Vec<usize>,
+    follow_successors: bool,
+) {
+    loop {
+        let candidate = &mut candidates[index];
+        if candidate.mark != Mark::Tentative {
+            return;
+        }
+        candidate.mark = Mark::Reachable;
+        if STABLE_COHORT {
+            if candidate.successors == CandidateSuccessors::EMPTY {
+                return;
+            }
+            if follow_successors && let Some(child_index) = candidate.successors.single() {
+                index = child_index;
+                continue;
+            }
+        }
+        scratch_push(queue, index);
+        return;
+    }
+}
+
 /// CPython's `deduce_unreachable` over `domain`: trial-count each candidate's
 /// references (`update_refs`), subtract the references candidates hold to
 /// each other (`subtract_refs`), then mark everything reachable from a
@@ -3298,52 +3346,58 @@ unsafe fn traced_runtime_node(filter: Option<u32>, node: GcNode) -> bool {
 /// already `Reachable` from an earlier deduction is outside the domain and
 /// keeps its mark. Each traversal is monomorphized; an edge costs the child's
 /// head load and one candidate entry.
-unsafe fn deduce(
+///
+/// A stable cohort has no extension traversal and contains only managed
+/// candidates already counted by the snapshot. Its ownership graph and
+/// candidate indices stay valid until both passes finish.
+unsafe fn deduce<const STABLE_COHORT: bool>(
     py: &PyToken<'_>,
     candidates: &mut [GcCandidate],
     lookup: CandidateLookup<'_>,
     domain: Domain<'_>,
-    counted: Counted,
     queue: &mut Vec<usize>,
     output: &mut Vec<usize>,
 ) -> bool {
     let filter = gc_trace_type_filter();
+    // Selective GC tracing keeps the existing worklist order and parent
+    // attribution even when the destination is already resolved.
+    let follow_successors = STABLE_COHORT && filter.is_none();
     queue.clear();
     output.clear();
 
-    match counted {
-        Counted::Natives(natives) => {
-            for &index in natives.values() {
-                candidates[index].refs = unsafe { effective_node_refcount(candidates[index].node) };
+    if !STABLE_COHORT {
+        domain.try_for_each(candidates, |candidates, index| {
+            let candidate = &mut candidates[index];
+            candidate.refs = unsafe { effective_node_refcount(candidate.node) };
+            candidate.mark = Mark::Tentative;
+            if unsafe { traced_runtime_node(filter, candidate.node) } {
+                eprintln!(
+                    "molt gc ref init: index={index} node={:?} refs={}",
+                    candidate.node, candidate.refs
+                );
             }
-        }
-        Counted::None => {
-            domain.try_for_each(candidates, |candidates, index| {
-                let candidate = &mut candidates[index];
-                candidate.refs = unsafe { effective_node_refcount(candidate.node) };
-                candidate.mark = Mark::Tentative;
-                if unsafe { traced_runtime_node(filter, candidate.node) } {
-                    eprintln!(
-                        "molt gc ref init: index={index} node={:?} refs={}",
-                        candidate.node, candidate.refs
-                    );
-                }
-                true
-            });
-        }
+            true
+        });
     }
 
     let subtracted = domain.try_for_each(candidates, |candidates, index| {
         let source = candidates[index].node;
         if unsafe { node_holds_no_heap_edge(source) } {
+            if STABLE_COHORT {
+                candidates[index].successors = CandidateSuccessors::EMPTY;
+            }
             return true;
         }
-        unsafe {
+        let mut successors = CandidateSuccessors::EMPTY;
+        let complete = unsafe {
             traverse_node(py, source, |child| {
                 if let Some(child_index) = lookup.index_of(candidates, child) {
                     let entry = &mut candidates[child_index];
                     if entry.mark == Mark::Tentative {
                         entry.refs -= 1;
+                        if STABLE_COHORT {
+                            successors.include(child_index);
+                        }
                         if traced_runtime_node(filter, child) {
                             eprintln!(
                                 "molt gc ref subtract: source={source:?} child={child:?} refs={}→{}",
@@ -3354,7 +3408,11 @@ unsafe fn deduce(
                     }
                 }
             })
+        };
+        if STABLE_COHORT {
+            candidates[index].successors = successors;
         }
+        complete
     });
     if !subtracted {
         return false;
@@ -3369,30 +3427,36 @@ unsafe fn deduce(
             );
         }
         if candidate.refs > 0 {
-            candidate.mark = Mark::Reachable;
-            scratch_push(queue, index);
+            mark_reachable::<STABLE_COHORT>(candidates, index, queue, follow_successors);
         }
         true
     });
 
     while let Some(index) = queue.pop() {
         let source = candidates[index].node;
-        if unsafe { node_holds_no_heap_edge(source) } {
+        if !STABLE_COHORT && unsafe { node_holds_no_heap_edge(source) } {
+            continue;
+        }
+        let mut mark_child = |candidates: &mut [GcCandidate], child_index: usize| {
+            if candidates[child_index].mark == Mark::Tentative {
+                let child = candidates[child_index].node;
+                if unsafe { traced_runtime_node(filter, child) } {
+                    eprintln!(
+                        "molt gc ref reroot: source={source:?} source_refs={} child={child:?} child_refs={}",
+                        candidates[index].refs, candidates[child_index].refs
+                    );
+                }
+                mark_reachable::<STABLE_COHORT>(candidates, child_index, queue, follow_successors);
+            }
+        };
+        if STABLE_COHORT && let Some(child_index) = candidates[index].successors.single() {
+            mark_child(candidates, child_index);
             continue;
         }
         let traversed = unsafe {
             traverse_node(py, source, |child| {
-                if let Some(child_index) = lookup.index_of(candidates, child)
-                    && candidates[child_index].mark == Mark::Tentative
-                {
-                    if traced_runtime_node(filter, child) {
-                        eprintln!(
-                            "molt gc ref reroot: source={source:?} source_refs={} child={child:?} child_refs={}",
-                            candidates[index].refs, candidates[child_index].refs
-                        );
-                    }
-                    candidates[child_index].mark = Mark::Reachable;
-                    scratch_push(queue, child_index);
+                if let Some(child_index) = lookup.index_of(candidates, child) {
+                    mark_child(candidates, child_index);
                 }
             })
         };
@@ -3413,7 +3477,7 @@ unsafe fn deduce(
 /// The first deduction over the whole snapshot. Puts the unreachable set in
 /// allocation order and marks its runtime objects `COLLECTING` for the
 /// weakref pass; nothing else carries the flag.
-unsafe fn deduce_all(py: &PyToken<'_>, scratch: &mut GcScratch, counted: bool) -> bool {
+unsafe fn deduce_all<const STABLE_COHORT: bool>(py: &PyToken<'_>, scratch: &mut GcScratch) -> bool {
     let GcScratch {
         candidates,
         cohort,
@@ -3428,16 +3492,11 @@ unsafe fn deduce_all(py: &PyToken<'_>, scratch: &mut GcScratch, counted: bool) -
         natives,
     };
     if !unsafe {
-        deduce(
+        deduce::<STABLE_COHORT>(
             py,
             candidates,
             lookup,
             Domain::Cohort,
-            if counted {
-                Counted::Natives(natives)
-            } else {
-                Counted::None
-            },
             queue,
             first_unreachable,
         )
@@ -3499,12 +3558,11 @@ unsafe fn deduce_after_finalizers(py: &PyToken<'_>, scratch: &mut GcScratch) -> 
         natives,
     };
     if !unsafe {
-        deduce(
+        deduce::<false>(
             py,
             candidates,
             lookup,
             Domain::Unreachable(first_unreachable),
-            Counted::None,
             queue,
             final_unreachable,
         )
@@ -3853,8 +3911,14 @@ pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> Col
             // STEP 1-3: trial-deletion partition in the reusable candidate array.
             // Pins taken after the snapshot leave its counts exact (effective
             // counts discount a pin), but a cohort whose traversal runs
-            // extension code is counted again at deduction.
-            if !deduce_all(py, &mut scratch, !traversal_runs_extension_code) {
+            // extension code is counted again at deduction. Without extension
+            // reentry both passes also see the same ownership graph.
+            let deduced = if traversal_runs_extension_code {
+                deduce_all::<false>(py, &mut scratch)
+            } else {
+                deduce_all::<true>(py, &mut scratch)
+            };
+            if !deduced {
                 return CollectStats::failure(
                     py,
                     GcCollectStatus::CallbackError("GC traversal callback failed"),
