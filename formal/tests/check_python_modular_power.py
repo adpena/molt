@@ -26,6 +26,16 @@ def rows():
     yield from ((x, e, m) for x in (max_wire, -max_wire)
                 for e in (max_wire, -max_wire)
                 for m in (-17, -1, 0, 1, 17, max_wire - 2))
+    # Consecutive Fibonacci numbers drive a long chain of small Euclidean
+    # quotients. Scaling both by two changes invertibility without changing
+    # that quotient chain. Keep both modulus signs and exponents above u64.
+    previous, current = 0, 1
+    while current < 2**253:
+        previous, current = current, previous + current
+    for scale, base_sign, modulus_sign, exponent in itertools.product(
+        (1, 2), (-1, 1), (-1, 1), (-1, -(2**250) + 1, 2**250 - 1),
+    ):
+        yield (scale * base_sign * previous, exponent, scale * modulus_sign * current)
     rng = Random(62871)
     for i in range(2048):
         a = rng.getrandbits(2 + i % 255)
