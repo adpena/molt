@@ -174,6 +174,19 @@ class PatternMatchMixin(GeneratorMixinBase):
 
         self._emit_match_and(match_cell, compute_is_seq)
 
+        def is_wildcard(subpattern: ast.pattern) -> bool:
+            return (
+                isinstance(subpattern, ast.MatchAs)
+                and subpattern.pattern is None
+                and subpattern.name is None
+            )
+
+        star = patterns[star_index] if star_index is not None else None
+        skipped_star = isinstance(star, ast.MatchStar) and star.name in (None, "_")
+        if skipped_star and len(patterns) == 1:
+            # [*_] requires sequence admission, but never asks for length.
+            return
+
         len_cell = self._new_scratch_cell(type_hint="int")
 
         def compute_len_cond() -> MoltValue:
@@ -191,6 +204,29 @@ class PatternMatchMixin(GeneratorMixinBase):
             return cond
 
         self._emit_match_and(match_cell, compute_len_cond)
+
+        if star_index is None:
+            if all(is_wildcard(part) for part in patterns):
+                # Length already accounts for every wildcard in the fixed form.
+                return
+
+            # Match uses the ordinary assignment unpack authority. Extract and
+            # validate every item before any subpattern runs Python code.
+            current = self._emit_match_load(match_cell)
+            self.emit(MoltOp(kind="IF", args=[current], result=MoltValue("none")))
+            items = [MoltValue(self.next_var(), type_hint="Any") for _ in patterns]
+            self.emit(
+                MoltOp(
+                    kind="UNPACK_SEQUENCE",
+                    args=[subject, *items],
+                    result=MoltValue("none"),
+                    metadata={"expected_count": len(items)},
+                )
+            )
+            for subpattern, item in zip(patterns, items, strict=True):
+                self._emit_match_pattern(subpattern, item, match_cell, capture_map)
+            self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
+            return
 
         prefix_len = star_index or 0
         suffix_len = 0 if star_index is None else len(patterns) - star_index - 1
@@ -228,6 +264,9 @@ class PatternMatchMixin(GeneratorMixinBase):
                 self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
                 continue
 
+            if skipped_star and is_wildcard(subpattern):
+                continue
+
             # Allocate outside the guarded block so false branches retain a
             # deterministic initialized compiler-only cell.
             item_cell = self._new_scratch_cell()
@@ -239,7 +278,13 @@ class PatternMatchMixin(GeneratorMixinBase):
                 index_val = MoltValue(self.next_var(), type_hint="int")
                 self.emit(MoltOp(kind="CONST", args=[idx], result=index_val))
             else:
-                len_val = self._load_scratch_cell(len_cell)
+                if skipped_star:
+                    # A preceding index or nested pattern can re-enter Python
+                    # and mutate the subject. Each kept suffix uses live length.
+                    len_val = MoltValue(self.next_var(), type_hint="int")
+                    self.emit(MoltOp(kind="LEN", args=[subject], result=len_val))
+                else:
+                    len_val = self._load_scratch_cell(len_cell)
                 base_val = len_val
                 if suffix_len:
                     suffix_val = MoltValue(self.next_var(), type_hint="int")
