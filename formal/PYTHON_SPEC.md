@@ -2498,6 +2498,8 @@ alternates between the two filters after ordinary results and callback
 exceptions. It also checks versioned descriptor text signatures. This
 is the reduction protocol, not a claim about the complete pickle format
 or compiled runtime parity.
+The linked differential fixture exercises four asymmetric recipe and
+continuation schedules using the same observation code as the reference suite.
 
 `builtin.parallel_zip_state` checks state restoration and callback
 continuation against the shared lockstep round. A zip reducer returns

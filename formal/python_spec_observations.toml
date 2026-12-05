@@ -2122,3 +2122,16 @@ description = "Observe closure and owner binding cleanup and exception identity/
 model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
 checker = "formal/tests/check_python_handler_target.py"
 next = "Run the same program on actual compiled native and linked Wasm. Suspension and module-level binding are separate obligations."
+
+[[fixtures]]
+path = "tests/differential/basic/filter_reduction_iterator_custody.py"
+sha256 = "dea6490b5e2b0226bddde1bc02c52b7dd44bcb8db4fd38551aa16f88c8685d5f"
+
+[[fixtures.observations]]
+id = "builtin.filter-reduction-shared-cursor"
+reference_operation = "builtin.filter_reduction"
+reference_projection = true
+description = "Observe filter recipe identity, repeated acquisition and shared cursor after stop and callback failure."
+model = "formal/lean/MoltPython/Spec/FilterProtocol.lean"
+checker = "formal/tests/check_python_filter_protocol.py"
+next = "Execute this exact fixture on the native and Wasm runtime; this reference comparison observes no pickle bytes."
