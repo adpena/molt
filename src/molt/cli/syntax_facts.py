@@ -295,8 +295,15 @@ class _CompilerHost:
                 )
         response = _RESPONSE.decode(raw)
         if not response.ok:
+            # The daemon names every failed job and its reason in `error`
+            # (`daemon_jobs_response`); a refusal without one breaks the
+            # protocol and is reported with the response itself.
+            reason = (response.error or "").strip() or (
+                "protocol violation: a refused response gave no reason: "
+                + raw.decode("utf-8", "replace").strip()[:4000]
+            )
             raise SyntaxFactsError(
-                f"the syntax facts producer refused the wave: {response.error}"
+                f"the syntax facts producer refused the wave: {reason}"
             )
         return response, len(raw)
 

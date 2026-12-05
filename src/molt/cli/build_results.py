@@ -850,7 +850,7 @@ def _emit_native_link_result(
             _attach_process_output(data, link_process)
             return _emit_build_result_json(
                 data=data,
-                warnings=(),
+                warnings=warnings,
                 json_output=json_output,
                 returncode=link_process.returncode,
                 diagnostics_error=diagnostics_error,

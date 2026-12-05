@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, TextIO
 
 from molt.cli import progress
@@ -10,12 +13,42 @@ from molt.cli import progress
 JSON_SCHEMA_VERSION = "1.0"
 CliFailure = int
 
+# The warnings of the command in progress, owned by `reported_warnings`.
+_COMMAND_WARNINGS: ContextVar[list[str] | None] = ContextVar(
+    "molt_command_warnings", default=None
+)
+
 
 def success(message: str, *, file: TextIO | None = None) -> None:
     """Emit human success text without crossing JSON or quiet presentation."""
     progress.finish()
     if progress.success_is_visible():
         print(message, file=file, flush=True)
+
+
+def warn(message: str) -> None:
+    """Emit one human warning on stderr; quiet presentation keeps warnings."""
+    progress.finish()
+    label = message if message.startswith("Warning:") else f"Warning: {message}"
+    print(label, file=sys.stderr, flush=True)
+
+
+@contextmanager
+def reported_warnings(warnings: list[str], *, json_output: bool) -> Generator[None]:
+    """Own one command's warnings until it exits.
+
+    Producers append to ``warnings``. A JSON failure envelope carries them,
+    and a JSON success passes them to its own envelope. Text output reports
+    them on exit, success or failure, so no appended warning is lost.
+    """
+    token = _COMMAND_WARNINGS.set(warnings)
+    try:
+        yield
+    finally:
+        _COMMAND_WARNINGS.reset(token)
+        if not json_output:
+            for warning in warnings:
+                warn(warning)
 
 
 def write_json_payload(payload: dict[str, Any]) -> str:
@@ -120,6 +153,7 @@ def fail(
             command,
             "error",
             data=failure_data,
+            warnings=_COMMAND_WARNINGS.get(),
             errors=[message],
         )
         emit_json(payload, json_output=True)

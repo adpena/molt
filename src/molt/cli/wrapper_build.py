@@ -30,6 +30,7 @@ from molt.cli.output import (
     emit_json as _emit_json,
     fail as _fail,
     json_payload as _json_payload,
+    warn as _warn,
 )
 from molt.compiler_distribution import installed_compiler
 from molt.file_publication import resolve_owned_path
@@ -110,8 +111,7 @@ def _emit_wrapper_build_success_signals(payload: Mapping[str, Any]) -> None:
     if isinstance(stderr, str) and stderr:
         print(stderr, end="", file=sys.stderr)
     for warning in _extract_json_warnings(payload):
-        label = warning if warning.startswith("Warning:") else f"Warning: {warning}"
-        print(label, file=sys.stderr)
+        _warn(warning)
     for message in _extract_payload_text_list(data.get("messages")):
         print(message, file=sys.stderr)
     diagnostics = data.get("compile_diagnostics")

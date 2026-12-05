@@ -93,7 +93,6 @@ pub(crate) fn capture_native_output(
             output_path.display(),
             expected
         );
-        eprintln!("MOLT_BACKEND(daemon): warning: {warning}");
         warnings.push(warning);
     }
     Ok((warnings, origin))
