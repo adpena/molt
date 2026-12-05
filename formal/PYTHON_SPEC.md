@@ -2836,3 +2836,17 @@ and [PEP 688](https://peps.python.org/pep-0688/) anchor the buffer boundary.
 Unusual native exporters, finalizer effects of a failing release, class
 metatype overrides, allocation failure, and actual Molt dispatch remain
 outside this reference model. This is not compiled guest evidence.
+
+### Base exception state restoration
+
+`exception.state_restoration` models the stable-key dictionary part of
+[CPython's state restoration](https://github.com/python/cpython/blob/v3.15.2/Objects/exceptions.c#L224-L261).
+It visits stored pairs in order, reads a later value after any previous
+setter callback, and stops at the first failure without rolling back
+published attributes. Dict subclass iteration and subscription hooks are
+not called. The linked fixture distinguishes the live later value from a
+snapshot, checks what the setter observes on entry, and compares
+setter exception identity, invalid-key failure,
+non-dict admission and the None no-op. It does not model insertion or
+deletion during traversal, arbitrary descriptor behavior, object
+finalization or compiled guest correspondence.

@@ -116,6 +116,7 @@ def main() -> None:
                          "check_python_set_result_custody.py",
                          "check_python_str_translate.py",
                          "check_python_linked_observations.py",
+                         "check_python_exception_state.py",
                          "check_python_str_partition.py",
                          "check_python_surrogatepass_words.py",
                          "check_python_set_update_publication.py",

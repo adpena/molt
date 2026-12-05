@@ -17,6 +17,7 @@ import MoltPython.Spec.FormatDispatch
 import MoltPython.Spec.SumLifecycle
 import MoltPython.Spec.SumCompensated
 import MoltPython.Spec.RoundDispatch
+import MoltPython.Spec.ExceptionState
 import MoltPython.Spec.HashDispatch
 import MoltPython.Spec.TupleHashCustody
 import MoltPython.Spec.StringJoin
@@ -142,6 +143,7 @@ private def response (args : Json) : Except String Json := do
     | "stdlib.open_path_custody" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.openOutputs
     | "stdlib.fd_custody" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.descriptorOutputs
     | "exception.notes_custody" => args.getObjValAs? (List Json) "inputs" >>= ExceptionNotes.outputs
+    | "exception.state_restoration" => args.getObjValAs? (List Json) "inputs" >>= ExceptionState.outputs
     | "stdlib.directory_error_fields" => args.getObjValAs? (List Json) "inputs" >>= PathProtocol.directoryErrorOutputs
     | "control.finally_exception" => args.getObjValAs? (List Json) "inputs" >>= finallyExceptionOutputs
     | "control.repeated_raise" => args.getObjValAs? (List Json) "inputs" >>= repeatedRaiseOutputs

@@ -2031,3 +2031,16 @@ description = "Four selected traces compare dispatch after inherited missing-hoo
 model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 next = "Run compiled guests. Projection relates post-lookup dispatch only, not generic MRO mutation, collision counts, or KeyError key identity."
+
+[[fixtures]]
+path = "tests/differential/basic/exception_setstate_live_values.py"
+sha256 = "48cfe1ba9d517443dda7616a653a86583cc28cb549a5b21ba523a6d2c4404a62"
+
+[[fixtures.observations]]
+id = "exception.setstate-live-dictionary-values"
+reference_operation = "exception.state_restoration"
+reference_projection = true
+description = "Restore attributes in stored dictionary order, observe replacement of an unvisited value, and stop at the first failure without undoing the prefix."
+model = "formal/lean/MoltPython/Spec/ExceptionState.lean"
+checker = "formal/tests/check_python_exception_state.py"
+next = "Qualify the exact fixture on Cranelift, LLVM and Wasm; map callback lifetimes separately."
