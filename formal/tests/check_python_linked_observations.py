@@ -777,6 +777,7 @@ def main():
                 executed_fixture=fixture.path,
                 executed_fixture_sha256=fixture.digest,
                 fixture_observation_id=key,
+                validated_sources=(index, fixture),
             )
     for invalid in ([], ["case one", "case two"]):
         try:

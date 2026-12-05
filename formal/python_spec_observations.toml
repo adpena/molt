@@ -2109,3 +2109,16 @@ description = "Compare native Python recipe class, retained argument tuple fresh
 model = "formal/lean/MoltPython/Spec/EnumerateProtocol.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 next = "Run the exact differential fixture on native and linked Wasm. Attached runtime, binary targets, and pickle bytes remain separate."
+
+[[fixtures]]
+path = "tests/differential/basic/handler_target_cleanup_transfers.py"
+sha256 = "4b4c117d1e0ad3fb646ba566f418357a444f6f06a4d2ba4939c7d19689d97f0d"
+
+[[fixtures.observations]]
+id = "except-as.target-cleanup-transfers"
+reference_operation = "control.handler_target"
+reference_projection = true
+description = "Observe closure and owner binding cleanup and exception identity/context on six except-as exit paths, with and without replacing the alias."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_handler_target.py"
+next = "Run the same program on actual compiled native and linked Wasm. Suspension and module-level binding are separate obligations."

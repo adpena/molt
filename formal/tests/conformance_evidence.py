@@ -1,6 +1,6 @@
 """Durable first-divergence receipts for the executable formal checks."""
+
 from dataclasses import dataclass
-from functools import cache
 from hashlib import file_digest, sha256
 import json
 from math import copysign
@@ -12,10 +12,33 @@ import sys
 import tempfile
 
 
-@cache
+_BINARY_DIGESTS: dict[Path, tuple[tuple[int, ...], str]] = {}
+
+
+def _binary_identity(stat_result):
+    return (
+        stat_result.st_dev,
+        stat_result.st_ino,
+        stat_result.st_size,
+        stat_result.st_mtime_ns,
+        stat_result.st_ctime_ns,
+    )
+
+
 def binary_digest(executable):
-    with Path(executable).open("rb") as handle:
-        return file_digest(handle, "sha256").hexdigest()
+    path = Path(executable).resolve(strict=True)
+    with path.open("rb") as handle:
+        identity = _binary_identity(os.fstat(handle.fileno()))
+        if (cached := _BINARY_DIGESTS.get(path)) is not None and cached[0] == identity:
+            checksum = cached[1]
+        else:
+            checksum = file_digest(handle, "sha256").hexdigest()
+        if identity != _binary_identity(
+            os.fstat(handle.fileno())
+        ) or identity != _binary_identity(path.stat()):
+            raise ValueError("candidate binary changed during digest read")
+        _BINARY_DIGESTS[path] = (identity, checksum)
+        return checksum
 
 
 def _same_observation(expected, observed):
@@ -37,7 +60,9 @@ def _same_observation(expected, observed):
 
 
 def _canonical(value):
-    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
+    return json.dumps(
+        value, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    ).encode()
 
 
 def _write_receipt(directory, name, encoded):
@@ -51,12 +76,21 @@ def _write_receipt(directory, name, encoded):
 
 
 def require_equal(
-    executable, operation, case, expected, observed, *,
-    boundary="lean_spec", kind="behavior_mismatch", index=None,
+    executable,
+    operation,
+    case,
+    expected,
+    observed,
+    *,
+    boundary="lean_spec",
+    kind="behavior_mismatch",
+    index=None,
 ):
     if _same_observation(expected, observed):
         return
-    case_hash = sha256(json.dumps(case, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    case_hash = sha256(
+        json.dumps(case, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     record = {
         "schema": "molt.conformance.divergence.v1",
         "boundary": boundary,
@@ -76,7 +110,9 @@ def require_equal(
     output = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
     if output:
         _write_receipt(output, boundary, encoded.encode())
-    raise AssertionError(f"{boundary} {operation}: {kind} at case {index} ({case_hash[:12]})")
+    raise AssertionError(
+        f"{boundary} {operation}: {kind} at case {index} ({case_hash[:12]})"
+    )
 
 
 def require_unique_json_keys(pairs):
@@ -90,8 +126,12 @@ def require_unique_json_keys(pairs):
 
 def read_reply(executable, operation, result, count):
     require_equal(
-        executable, operation, {"batch_size": count}, 0,
-        result.returncode, kind="execution_error",
+        executable,
+        operation,
+        {"batch_size": count},
+        0,
+        result.returncode,
+        kind="execution_error",
     )
     try:
         reply = json.loads(result.stdout, object_pairs_hook=require_unique_json_keys)
@@ -99,18 +139,29 @@ def read_reply(executable, operation, result, count):
         reply = None
     version = reply.get("version") if isinstance(reply, dict) else None
     require_equal(
-        executable, operation, {"batch_size": count}, 1, version, kind="protocol_error",
+        executable,
+        operation,
+        {"batch_size": count},
+        1,
+        version,
+        kind="protocol_error",
     )
     outputs = reply.get("outputs")
     require_equal(
-        executable, operation, {"batch_size": count}, count,
-        len(outputs) if isinstance(outputs, list) else None, kind="protocol_error",
+        executable,
+        operation,
+        {"batch_size": count},
+        count,
+        len(outputs) if isinstance(outputs, list) else None,
+        kind="protocol_error",
     )
     return outputs
 
 
 def compare_rows(executable, operation, cases, expected, observed):
-    for index, (case, wanted, actual) in enumerate(zip(cases, expected, observed, strict=True)):
+    for index, (case, wanted, actual) in enumerate(
+        zip(cases, expected, observed, strict=True)
+    ):
         require_equal(executable, operation, case, wanted, actual, index=index)
 
 
@@ -121,7 +172,11 @@ def reference_source_root(name):
         return None
     if len(parts) > 1 and parts[0] == "formal":
         return Path("formal")
-    if len(parts) > 2 and parts[:2] == ("tests", "differential") and Path(name).suffix == ".py":
+    if (
+        len(parts) > 2
+        and parts[:2] == ("tests", "differential")
+        and Path(name).suffix == ".py"
+    ):
         return Path("tests/differential")
     return None
 
@@ -146,28 +201,55 @@ class CapturedWitness:
         # Witnesses in this route expose functions or top-level observations;
         # work relying on runpy path/module installation uses its own adapter.
         scope = dict(bindings or {})
-        scope.update(__name__="<run_path>", __file__=str(self.path),
-                     __package__="", __spec__=None, __loader__=None, __cached__=None)
+        scope.update(
+            __name__="<run_path>",
+            __file__=str(self.path),
+            __package__="",
+            __spec__=None,
+            __loader__=None,
+            __cached__=None,
+        )
         exec(compile(self.source, str(self.path), "exec", dont_inherit=True), scope)
         return scope
 
 
-def record_reference_pass(executable, operation, cases, expected, observed, source_paths,
-                          *, executed_fixture=None, executed_fixture_sha256=None, fixture_observation_id=None):
+def record_reference_pass(
+    executable,
+    operation,
+    cases,
+    expected,
+    observed,
+    source_paths,
+    *,
+    executed_fixture=None,
+    executed_fixture_sha256=None,
+    fixture_observation_id=None,
+    validated_sources: tuple[CapturedWitness, ...] = (),
+):
     """Record an exact successful reference batch, never a compiled product run."""
     directory = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
     if not directory:
         return
     root = Path(__file__).resolve().parents[2]
     sources = {}
+    captures = {item.path: item.digest for item in validated_sources}
+    if len(captures) != len(validated_sources):
+        raise ValueError("duplicate captured reference input")
     for location in source_paths:
         path = Path(location).resolve(strict=True)
         relative = path.relative_to(root).as_posix()
         if reference_source_root(relative) is None or relative in sources:
             raise ValueError(f"invalid or duplicate formal reference input: {relative}")
-        sources[relative] = sha256(path.read_bytes()).hexdigest()
+        current = sha256(path.read_bytes()).hexdigest()
+        if path in captures and captures.pop(path) != current:
+            raise ValueError(f"captured reference input changed: {relative}")
+        sources[relative] = current
+    if captures:
+        raise ValueError("captured reference input absent from receipt")
     if not cases or len(cases) != len(expected) or len(cases) != len(observed):
-        raise ValueError("a positive reference batch requires nonempty, complete inputs and outputs")
+        raise ValueError(
+            "a positive reference batch requires nonempty, complete inputs and outputs"
+        )
     expected_hash = sha256(_canonical(expected)).hexdigest()
     observed_hash = sha256(_canonical(observed)).hexdigest()
     if expected_hash != observed_hash:
@@ -186,8 +268,13 @@ def record_reference_pass(executable, operation, cases, expected, observed, sour
         "sources": dict(sorted(sources.items())),
     }
     if executed_fixture is not None:
-        fixture = Path(executed_fixture).resolve(strict=True).relative_to(root).as_posix()
-        if reference_source_root(fixture) != Path("tests/differential") or fixture not in sources:
+        fixture = (
+            Path(executed_fixture).resolve(strict=True).relative_to(root).as_posix()
+        )
+        if (
+            reference_source_root(fixture) != Path("tests/differential")
+            or fixture not in sources
+        ):
             raise ValueError("executed fixture must be a bound differential program")
         if sources[fixture] != executed_fixture_sha256:
             raise ValueError("executed fixture bytes differ from the bound source")
@@ -195,10 +282,14 @@ def record_reference_pass(executable, operation, cases, expected, observed, sour
     elif executed_fixture_sha256 is not None:
         raise ValueError("executed fixture digest requires a fixture")
     if fixture_observation_id is not None:
-        if executed_fixture is None or type(fixture_observation_id) is not str or not re.fullmatch(
-            r"[a-z0-9][a-z0-9_.-]{0,127}", fixture_observation_id
+        if (
+            executed_fixture is None
+            or type(fixture_observation_id) is not str
+            or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,127}", fixture_observation_id)
         ):
-            raise ValueError("an observation projection requires a valid ID and executed fixture")
+            raise ValueError(
+                "an observation projection requires a valid ID and executed fixture"
+            )
         record["fixture_observation_id"] = fixture_observation_id
     _write_receipt(directory, "reference-pass", _canonical(record))
 
@@ -209,41 +300,97 @@ def read_sccp_reply(executable, pairs, *, timeout=60):
 
     def snippet(raw):
         raw = raw or b""
-        return {"prefix": raw[:512].decode("utf-8", errors="replace"), "bytes": len(raw)}
+        return {
+            "prefix": raw[:512].decode("utf-8", errors="replace"),
+            "bytes": len(raw),
+        }
 
     def check(case, expected, observed, kind, *, index=None):
-        require_equal(executable, "int.divmod", case, expected, observed,
-                      boundary="rust_sccp", kind=kind, index=index)
+        require_equal(
+            executable,
+            "int.divmod",
+            case,
+            expected,
+            observed,
+            boundary="rust_sccp",
+            kind=kind,
+            index=index,
+        )
 
     try:
-        result = subprocess.run([executable], input=request, capture_output=True,
-                                timeout=timeout, check=False)
+        result = subprocess.run(
+            [executable],
+            input=request,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
     except subprocess.TimeoutExpired as err:
-        check(batch, {"returncode": 0}, {
-            "timeout": timeout, "stdout": snippet(err.stdout), "stderr": snippet(err.stderr),
-        }, "execution_error")
+        check(
+            batch,
+            {"returncode": 0},
+            {
+                "timeout": timeout,
+                "stdout": snippet(err.stdout),
+                "stderr": snippet(err.stderr),
+            },
+            "execution_error",
+        )
     except OSError as err:
-        check(batch, {"returncode": 0}, {
-            "error": type(err).__name__, "errno": err.errno,
-        }, "execution_error")
+        check(
+            batch,
+            {"returncode": 0},
+            {
+                "error": type(err).__name__,
+                "errno": err.errno,
+            },
+            "execution_error",
+        )
     if result.returncode != 0:
-        check(batch, {"returncode": 0}, {
-            "returncode": result.returncode,
-            "stdout": snippet(result.stdout), "stderr": snippet(result.stderr),
-        }, "execution_error")
+        check(
+            batch,
+            {"returncode": 0},
+            {
+                "returncode": result.returncode,
+                "stdout": snippet(result.stdout),
+                "stderr": snippet(result.stderr),
+            },
+            "execution_error",
+        )
 
     try:
         reply = json.loads(result.stdout)
     except (ValueError, RecursionError):
-        check(batch, {"reply": "JSON array"}, {
-            "stdout": snippet(result.stdout), "stderr": snippet(result.stderr),
-        }, "protocol_error")
-    check(batch, len(pairs), len(reply) if isinstance(reply, list) else None, "protocol_error")
+        check(
+            batch,
+            {"reply": "JSON array"},
+            {
+                "stdout": snippet(result.stdout),
+                "stderr": snippet(result.stderr),
+            },
+            "protocol_error",
+        )
+    check(
+        batch,
+        len(pairs),
+        len(reply) if isinstance(reply, list) else None,
+        "protocol_error",
+    )
     for index, (pair, row) in enumerate(zip(pairs, reply, strict=True)):
-        if not (isinstance(row, list) and len(row) == 2 and all(
-            value is None or (type(value) is int and -(1 << 63) <= value < (1 << 63))
-            for value in row
-        )):
-            check(dict(batch, input=pair), {"row": "two signed i64 or null values"},
-                  {"stdout": snippet(result.stdout)}, "protocol_error", index=index)
+        if not (
+            isinstance(row, list)
+            and len(row) == 2
+            and all(
+                value is None
+                or (type(value) is int and -(1 << 63) <= value < (1 << 63))
+                for value in row
+            )
+        ):
+            check(
+                dict(batch, input=pair),
+                {"row": "two signed i64 or null values"},
+                {"stdout": snippet(result.stdout)},
+                "protocol_error",
+                index=index,
+            )
     return reply

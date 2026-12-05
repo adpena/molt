@@ -1721,6 +1721,9 @@ the outgoing exception identity and context, and covers normal exit,
 return, break, continue, explicit raise and bare raise. It does not yet
 cover suspension or module-level binding by this operation.
 See [Python's exception clause rules](https://docs.python.org/3/reference/compound_stmts.html#except-clause).
+The existing reference program is also the differential fixture. Its 12
+observations are read from exact captured bytes and checked against the same
+Lean rule; the link does not establish compiled parity.
 
 `control.handler_suspension` combines the named-cell cleanup rule with a
 synchronous generator suspended inside an exception handler. A closure
