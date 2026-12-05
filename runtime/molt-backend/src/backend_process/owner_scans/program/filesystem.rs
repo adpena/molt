@@ -256,25 +256,44 @@ pub(super) enum SourceAssessment {
 pub(super) struct SourceBinding {
     input: wire::ProgramSourceInput,
     logical_filename: Option<PathBuf>,
-    /// Upstream source members have an expected digest from the admitted
-    /// toolchain inventory. A project source acquires its digest at capture.
-    expected_sha256: Option<[u8; 32]>,
 }
 
-impl SourceBinding {
-    fn verify(&self, capture: &SourceCapture) -> Result<(), String> {
-        if self
-            .expected_sha256
-            .as_ref()
-            .is_some_and(|digest| digest != capture.sha256())
-        {
-            return Err(format!(
-                "SDK source differs from its manifest: {}",
-                capture.path().display()
-            ));
-        }
-        Ok(())
+/// Borrow the SDK's already admitted member digests for the whole revision.
+/// A provider's execution policy cannot admit an unlisted SDK source.
+pub(super) enum SdkSources<'a> {
+    Checkout,
+    Installed {
+        root: &'a Path,
+        members: &'a BTreeMap<PathBuf, [u8; 32]>,
+    },
+}
+
+impl SdkSources<'_> {
+    fn expected_digest(&self, path: &Path) -> Result<Option<&[u8; 32]>, String> {
+        let Self::Installed { root, members } = self else {
+            return Ok(None);
+        };
+        let Ok(member) = path.strip_prefix(root) else {
+            return Ok(None);
+        };
+        members
+            .get(member)
+            .map(Some)
+            .ok_or_else(|| format!("unlisted SDK source: {}", path.display()))
     }
+}
+
+fn verify_source_digest(
+    capture: &SourceCapture,
+    expected: Option<&[u8; 32]>,
+) -> Result<(), String> {
+    if expected.is_some_and(|expected| expected != capture.sha256()) {
+        return Err(format!(
+            "SDK source differs from its manifest: {}",
+            capture.path().display()
+        ));
+    }
+    Ok(())
 }
 
 /// A target-qualified provider from the existing build input authority.
@@ -299,6 +318,7 @@ struct DiscoveryStage<'prior> {
     next_slot: usize,
     prior: Option<&'prior DiscoveredSources>,
     fixed: &'prior BTreeMap<String, FixedProvider>,
+    sdk_sources: SdkSources<'prior>,
     diagnostic_authority: [u8; 32],
     diagnose: &'prior mut dyn FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
 }
@@ -320,6 +340,7 @@ impl DiscoveryStage<'_> {
         mut binding: SourceBinding,
     ) -> Result<SourceAdmission, String> {
         let row = &binding.input;
+        let expected = self.sdk_sources.expected_digest(&path)?;
         let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
         let logical_filename = binding.logical_filename.as_deref().unwrap_or(&path);
         if self.namespaces.contains_key(&row.name) || self.fixed.contains_key(&row.name) {
@@ -334,7 +355,7 @@ impl DiscoveryStage<'_> {
             {
                 return Err(conflict());
             }
-            binding.verify(&provider.capture)?;
+            verify_source_digest(&provider.capture, expected)?;
             return Ok(leaf(provider.id));
         }
         if let Some(prior) = self.sources.get(&row.name) {
@@ -345,7 +366,7 @@ impl DiscoveryStage<'_> {
                     .as_ref()
                     .is_none_or(|codec| codec.logical_filename == logical_filename)
             {
-                binding.verify(&prior.capture)?;
+                verify_source_digest(&prior.capture, expected)?;
                 return Ok(SourceAdmission::Admitted(prior.input.id));
             }
             return Err(conflict());
@@ -361,7 +382,7 @@ impl DiscoveryStage<'_> {
             && prior.capture.path() == path
             && prior.capture.is_current()
         {
-            binding.verify(&prior.capture)?;
+            verify_source_digest(&prior.capture, expected)?;
             self.refused.insert(row.name.clone(), prior.clone());
             return Ok(leaf(prior.id));
         }
@@ -382,7 +403,7 @@ impl DiscoveryStage<'_> {
                     && codec.logical_filename == logical_filename
             })
         {
-            binding.verify(&prior.capture)?;
+            verify_source_digest(&prior.capture, expected)?;
             binding.input.source.key.clone_from(&prior.input.key);
             let revision = session
                 .revisions
@@ -408,7 +429,7 @@ impl DiscoveryStage<'_> {
 
         let (capture, mut bytes) = SourceCapture::read(&path)
             .map_err(|error| format!("cannot capture source {}: {error}", path.display()))?;
-        binding.verify(&capture)?;
+        verify_source_digest(&capture, expected)?;
         let id = match prior {
             Some(prior) => prior.input.id,
             None => self.slot()?,
@@ -808,6 +829,7 @@ pub(super) struct DiscoveryRequest<'a> {
     platform: Option<&'a str>,
     prior: Option<&'a DiscoveredSources>,
     fixed: &'a BTreeMap<String, FixedProvider>,
+    sdk_sources: SdkSources<'a>,
     plan_lowering: bool,
     /// Semantic identity of the diagnostic producer, including its grammar and
     /// codec policy. An authority change invalidates refusals, not parsed bodies.
@@ -927,6 +949,7 @@ pub(super) fn discover(
         platform,
         prior,
         fixed,
+        sdk_sources,
         plan_lowering,
         diagnostic_authority,
     } = request;
@@ -978,6 +1001,7 @@ pub(super) fn discover(
         next_slot,
         prior,
         fixed,
+        sdk_sources,
         diagnostic_authority,
         diagnose: &mut diagnose,
     };
@@ -1233,7 +1257,6 @@ mod tests {
         SourceBinding {
             input,
             logical_filename: None,
-            expected_sha256: None,
         }
     }
 
@@ -1290,8 +1313,17 @@ mod tests {
                    resolver: &mut FilesystemResolver,
                    prior,
                    diagnose: bool,
-                   expected_sha256,
+                   expected_sha256: Option<[u8; 32]>,
                    diagnostic_authority| {
+            let members = expected_sha256
+                .map(|digest| BTreeMap::from([(PathBuf::from("__init__.py"), digest)]));
+            let sdk_sources = match &members {
+                Some(members) => SdkSources::Installed {
+                    root: &package,
+                    members,
+                },
+                None => SdkSources::Checkout,
+            };
             discover(
                 session,
                 resolver,
@@ -1302,6 +1334,7 @@ mod tests {
                     platform: None,
                     prior,
                     fixed: &BTreeMap::new(),
+                    sdk_sources,
                     plan_lowering,
                     diagnostic_authority,
                 },
@@ -1309,7 +1342,6 @@ mod tests {
                     let mut source = unsealed(name, is_package);
                     if name == "broken" {
                         source.logical_filename = Some(logical_filename.clone());
-                        source.expected_sha256 = expected_sha256;
                     }
                     Ok(source)
                 },
@@ -1476,6 +1508,7 @@ mod tests {
                 platform: None,
                 prior: None,
                 fixed: &BTreeMap::new(),
+                sdk_sources: SdkSources::Checkout,
                 plan_lowering: true,
                 diagnostic_authority: [0; 32],
             },
@@ -1575,6 +1608,7 @@ mod tests {
                     platform: None,
                     prior: None,
                     fixed: &BTreeMap::new(),
+                    sdk_sources: SdkSources::Checkout,
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
@@ -1641,6 +1675,7 @@ mod tests {
                         platform: None,
                         prior,
                         fixed: &BTreeMap::new(),
+                        sdk_sources: SdkSources::Checkout,
                         plan_lowering: true,
                         diagnostic_authority,
                     },
@@ -1738,6 +1773,7 @@ mod tests {
                             platform: None,
                             prior: None,
                             fixed: &BTreeMap::new(),
+                            sdk_sources: SdkSources::Checkout,
                             plan_lowering: true,
                             diagnostic_authority: [0; 32],
                         },
@@ -1841,6 +1877,7 @@ mod tests {
                     platform: None,
                     prior,
                     fixed: &fixed,
+                    sdk_sources: SdkSources::Checkout,
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
@@ -1902,6 +1939,7 @@ mod tests {
                     platform: None,
                     prior,
                     fixed: &BTreeMap::new(),
+                    sdk_sources: SdkSources::Checkout,
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
@@ -2055,6 +2093,7 @@ mod tests {
                     platform: None,
                     prior,
                     fixed: &BTreeMap::new(),
+                    sdk_sources: SdkSources::Checkout,
                     plan_lowering: false,
                     diagnostic_authority: [0; 32],
                 },
@@ -2121,7 +2160,6 @@ mod tests {
         let target = TargetMinor::Py315;
         let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
         let mut session = OwnerSession::default();
-        let initializer = sdk.join("sealed/__init__.py");
         let expected: [u8; 32] = Sha256::digest(b"value = 17\n").into();
         let fixed = BTreeMap::from([
             (
@@ -2133,6 +2171,13 @@ mod tests {
         ]);
         let run =
             |session: &mut OwnerSession, resolver: &mut FilesystemResolver, prior, expected| {
+                let members = BTreeMap::from([
+                    (
+                        PathBuf::from("sealed/__init__.py"),
+                        Sha256::digest(b"pass\n").into(),
+                    ),
+                    (PathBuf::from("sealed/available.py"), expected),
+                ]);
                 discover(
                     session,
                     resolver,
@@ -2143,23 +2188,14 @@ mod tests {
                         platform: None,
                         prior,
                         fixed: &fixed,
+                        sdk_sources: SdkSources::Installed {
+                            root: &sdk,
+                            members: &members,
+                        },
                         plan_lowering: true,
                         diagnostic_authority: [0; 32],
                     },
-                    |name, path, is_package| {
-                        let mut binding = unsealed(name, is_package);
-                        let expected_sha256 = if path == initializer {
-                            Some(Sha256::digest(b"pass\n").into())
-                        } else if path == available {
-                            Some(expected)
-                        } else if path.starts_with(&sdk) {
-                            return Err(format!("unlisted SDK source: {}", path.display()));
-                        } else {
-                            None
-                        };
-                        binding.expected_sha256 = expected_sha256;
-                        Ok(binding)
-                    },
+                    |name, _, is_package| Ok(unsealed(name, is_package)),
                     |_| panic!("valid sources must never need a diagnostic"),
                 )
             };
@@ -2207,7 +2243,16 @@ mod tests {
             answer.validate().unwrap_err(),
             "filesystem provider changed during build: sealed.unavailable"
         );
-        fs::remove_file(absent).unwrap();
+        resolver.synchronize(std::slice::from_ref(&absent)).unwrap();
+        assert_eq!(
+            run(&mut session, &mut resolver, Some(&answer), expected).err(),
+            Some(DiscoveryError::Input(format!(
+                "unlisted SDK source: {}",
+                absent.display()
+            )))
+        );
+        fs::remove_file(&absent).unwrap();
+        resolver.synchronize(&[absent]).unwrap();
 
         let wrong_digest = Sha256::digest(b"value = 18\n").into();
         let expected_error = format!(
