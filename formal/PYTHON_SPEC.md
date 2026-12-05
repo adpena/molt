@@ -2757,3 +2757,30 @@ JSON encoding operation compares the mathematical words to CPython.
 This does not prove that the actual Rust encoder implements the quotient
 formula or that a Rust search helper returns a nearest byte match. Release
 performance and compiled guest correctness remain separate checks.
+
+### Ordinal construction and extraction
+
+`builtin.character_protocol` models `chr` for built-in integers (including
+bool and integer subclasses), one selected `__index__` callback returning an
+exact int, wrong result type, original exception identity, and rejection when
+only `__int__` or an instance-only `__index__` is available. Numeric
+float conversion is not accepted, but an actual class index slot is. It models `ord`
+for physical str, bytes and bytearray payloads, including subclasses: no
+Python length, iteration, indexing or conversion callback is called.
+A surrogate is one code point; a pair of surrogate code points is not one
+character. Unicode uses the same bounded code point type as the storage
+spec, and bytes use bounded octets. Lean proves the admitted code point
+round trip, one callback on the modeled index path, and empty callback traces
+for ord. The checker exercises boxed-size boundaries, signed huge values,
+subclass overrides, exact result kinds and exception identity against CPython.
+The Python 3.12 target rejects values beyond signed C int with OverflowError;
+3.13–3.15 instead use ValueError for all out-of-Unicode-range ints.
+That distinction also applies after successful integer index conversion.
+
+See [CPython builtin implementation](https://github.com/python/cpython/blob/v3.15.2/Python/bltinmodule.c)
+and the pinned executions. The model does not describe warnings for
+an integer-subclass callback result, descriptor or lifetime interactions,
+CPython diagnostics, Molt object layout, or compiled guest parity.
+The shipped `tests/differential/basic/builtin_chr_ord.py` is a separate
+product witness; this checker does not claim all of that fixture's text or
+assign it a named observation receipt.
