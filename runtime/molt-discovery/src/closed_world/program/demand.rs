@@ -547,7 +547,7 @@ impl ProgramScanCache {
                     .demands
                     .scan(module, &owner)
                     .map_err(|err| DemandError::Body(id, err))?;
-                let unit = program.admit(scan);
+                let unit = program.admit(id, scan);
                 program
                     .discovered
                     .get_mut(&id)
@@ -563,7 +563,10 @@ impl ProgramScanCache {
         });
         self.modules.retain(|name, cached| {
             catalog.names.get(name.as_ref()).is_some_and(|id| {
-                std::ptr::eq(cached.source.as_ptr(), Arc::as_ptr(modules[id].source))
+                std::ptr::eq(
+                    cached.observation.source.as_ptr(),
+                    Arc::as_ptr(modules[id].source),
+                )
             })
         });
         Ok(DemandDiscovery {

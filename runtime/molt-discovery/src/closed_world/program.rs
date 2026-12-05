@@ -10,7 +10,8 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use crate::closed_world::premise::{PolicyReadLog, PolicyReads};
 use crate::closed_world::scan::{
-    Declaration, FunctionKind, ModuleContext, ScanUnit, UnitScan, scan_unit,
+    Declaration, FunctionKind, LoweringImportInventory, ModuleContext, ScanUnit, UnitScan,
+    lowering_import_inventory, scan_unit,
 };
 use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, Storage};
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
@@ -23,12 +24,14 @@ mod call_sites;
 mod demand;
 mod demand_flow;
 mod revision;
+mod schedule;
 mod settled;
 pub use demand::{DemandDiscovery, DemandError, DemandOwner, OpenDemand};
 pub use revision::{
     FunctionBodyCorrespondence, SourceCorrespondence, match_function_body_edit,
     match_module_statements,
 };
+pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
 pub use settled::{SettledProgram, SettledSource};
 
 mod owners;
@@ -108,6 +111,7 @@ pub struct CallableStatementPlan<'a> {
 pub enum ProgramSourceRefusal {
     Parse(ParseRefusal),
     SymbolTable(symtable::SymtableError),
+    UnknownSupportRoots(Vec<Box<str>>),
 }
 
 /// One lowered source, together with its target's symbol table. Declarations
@@ -121,8 +125,6 @@ pub struct ProgramSyntax {
 
 /// A source after canonical rewriting, before support selection or lowering.
 pub struct CanonicalProgramSyntax(ProgramSyntax);
-
-type SupportSlice = (Tree, Option<Vec<ModuleFunction>>);
 
 impl ProgramSyntax {
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
@@ -157,23 +159,28 @@ impl CanonicalProgramSyntax {
         &self.0.tree
     }
 
-    /// The canonical support slice and declarations issued by its retained
-    /// definitions. The already settled scopes own each definition's kind;
-    /// only the symbol-issuer competition changes after selection.
-    pub fn into_support_slice(self, roots: &[Box<str>]) -> Result<SupportSlice, Vec<Box<str>>> {
-        let ProgramSyntax {
-            mut tree, symbols, ..
-        } = self.0;
-        crate::support_slice::prune_support_slice(&mut tree, roots)?;
+    /// Install the support slice and issue declarations for its retained
+    /// definitions from the same symbol table.
+    pub fn select_support(
+        &mut self,
+        roots: &[Box<str>],
+    ) -> Result<Option<Vec<ModuleFunction>>, Vec<Box<str>>> {
+        self.prune_support(roots)?;
+        let ProgramSyntax { tree, symbols, .. } = &self.0;
         let Node::Module { body } = tree.node(Tree::ROOT) else {
             unreachable!("support slice retains the module root")
         };
         let selected = body.iter().copied().collect();
-        let functions = symbols
+        Ok(symbols
             .as_ref()
             .ok()
-            .map(|symbols| crate::module_names::module_functions(&tree, symbols, Some(&selected)));
-        Ok((tree, functions))
+            .map(|symbols| crate::module_names::module_functions(tree, symbols, Some(&selected))))
+    }
+
+    fn prune_support(&mut self, roots: &[Box<str>]) -> Result<(), Vec<Box<str>>> {
+        crate::support_slice::prune_support_slice(&mut self.0.tree, roots)?;
+        self.0.initializer_shape = OnceLock::new();
+        Ok(())
     }
 
     pub fn into_program(self) -> Result<ProgramSource, Box<(Tree, symtable::SymtableError)>> {
@@ -201,9 +208,23 @@ impl CanonicalProgramSyntax {
 
 impl ProgramSource {
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
-        ProgramSyntax::parse(text, target)
+        Self::parse_selected(text, target, &[])
+    }
+
+    pub fn parse_selected(
+        text: &str,
+        target: TargetMinor,
+        roots: &[Box<str>],
+    ) -> Result<Self, ProgramSourceRefusal> {
+        let mut syntax = ProgramSyntax::parse(text, target)
             .map_err(ProgramSourceRefusal::Parse)?
-            .into_canonical()
+            .into_canonical();
+        if !roots.is_empty() {
+            syntax
+                .prune_support(roots)
+                .map_err(ProgramSourceRefusal::UnknownSupportRoots)?;
+        }
+        syntax
             .into_program()
             .map_err(|refusal| ProgramSourceRefusal::SymbolTable(refusal.1))
     }
@@ -387,6 +408,23 @@ impl ProgramSource {
         })
     }
 
+    /// The scheduling observations of this source under its admitted policy.
+    /// Dormant definitions may supply lowering dependencies without becoming
+    /// executable import edges.
+    fn lowering_import_inventory(
+        &self,
+        context: &ModuleContext<'_>,
+        policy: &UnitPolicy<'_>,
+        reads: &PolicyReadLog,
+    ) -> LoweringImportInventory {
+        if self.initializer_shape() == InitializerShape::Literal {
+            return LoweringImportInventory::default();
+        }
+        let table = self.table();
+        let mut evaluation = ModuleEvaluation::observing(self.tree(), table, policy, Some(reads));
+        lowering_import_inventory(self.tree(), table, &mut evaluation, context)
+    }
+
     /// The source-owned kind and argument binding shape used by discovery.
     pub fn callable_declaration(&self, owner: NodeId) -> Option<&Declaration> {
         if let Some(declaration) = self.code_metadata.functions.get(&owner) {
@@ -468,7 +506,34 @@ pub enum ProgramInputError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceAdmission {
     Admitted(ModuleId),
+    Leaf(ModuleId, ProgramLeafKind),
     RequiresResolver,
+    ObservedAbsent,
+    RuntimeOnly,
+    PolicyExcluded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramLeafKind {
+    NativeArtifact,
+    Namespace,
+    RefusedSource,
+}
+
+impl SourceAdmission {
+    fn source(self) -> Option<ModuleId> {
+        match self {
+            Self::Admitted(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn dependency(self) -> Option<ModuleId> {
+        match self {
+            Self::Leaf(id, _) => Some(id),
+            _ => self.source(),
+        }
+    }
 }
 
 /// One unit's scan and the catalog outcome of each import candidate.
@@ -596,13 +661,37 @@ impl LocalScans {
     }
 }
 
-struct CachedLocalScans {
+struct SourceObservation {
     source: Weak<ProgramSource>,
     context_name: Option<Box<str>>,
     is_package: bool,
     inputs: UnitPolicyInputs,
-    opaque_activation_sources: Option<Vec<SourceKey>>,
     reads: PolicyReads,
+}
+
+impl SourceObservation {
+    fn new(module: &ProgramModule<'_, '_>, reads: PolicyReads) -> Self {
+        Self {
+            source: Arc::downgrade(module.source),
+            context_name: module.context.module_name.map(Into::into),
+            is_package: module.context.is_package,
+            inputs: UnitPolicyInputs::observed(module.policy, &reads),
+            reads,
+        }
+    }
+
+    fn holds(&self, module: &ProgramModule<'_, '_>) -> bool {
+        std::ptr::eq(self.source.as_ptr(), Arc::as_ptr(module.source))
+            && self.context_name.as_deref() == module.context.module_name
+            && self.is_package == module.context.is_package
+            && self.inputs.holds_under(module.policy, &self.reads)
+            && self.reads.holds_under(module.policy.callback)
+    }
+}
+
+struct CachedLocalScans {
+    observation: SourceObservation,
+    opaque_activation_sources: Option<Vec<SourceKey>>,
     scans: LocalScans,
 }
 
@@ -612,6 +701,7 @@ struct CachedLocalScans {
 #[derive(Default)]
 pub struct ProgramScanCache {
     modules: HashMap<Box<str>, CachedLocalScans>,
+    lowering: schedule::InventoryCache,
     demands: demand::DemandScanCache,
     settled: settled::SettledOutputs,
     #[cfg(test)]
@@ -637,12 +727,8 @@ impl ProgramScanCache {
 
     fn evaluate(&mut self, module: &ProgramModule<'_, '_>) -> LocalScans {
         if let Some(prior) = self.modules.get(module.name)
-            && std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(module.source))
-            && prior.context_name.as_deref() == module.context.module_name
-            && prior.is_package == module.context.is_package
-            && prior.inputs == UnitPolicyInputs::observed(module.policy, &prior.reads)
+            && prior.observation.holds(module)
             && prior.opaque_activation_sources.as_deref() == module.opaque_activation_sources
-            && prior.reads.holds_under(module.policy.callback)
         {
             return prior.scans.clone();
         }
@@ -657,14 +743,10 @@ impl ProgramScanCache {
         self.modules.insert(
             module.name.into(),
             CachedLocalScans {
-                source: Arc::downgrade(module.source),
-                context_name: module.context.module_name.map(Into::into),
-                is_package: module.context.is_package,
-                inputs: UnitPolicyInputs::observed(module.policy, &reads),
+                observation: SourceObservation::new(module, reads),
                 opaque_activation_sources: module
                     .opaque_activation_sources
                     .map(<[SourceKey]>::to_vec),
-                reads,
                 scans: scans.clone(),
             },
         );
@@ -694,24 +776,48 @@ fn discover_with<'source>(
     Ok(program.discovered)
 }
 
-type CatalogReads = BTreeMap<Box<str>, Option<ModuleId>>;
+pub type ProgramProviderReads = BTreeMap<ModuleId, BTreeMap<Box<str>, SourceAdmission>>;
+type CatalogReads = ProgramProviderReads;
 
 /// Candidate existence is an input, including when a lookup cannot resolve.
 struct CatalogLookup<'catalog, 'source> {
     names: &'catalog HashMap<&'source str, ModuleId>,
+    leaf_names: &'catalog HashMap<&'source str, (ModuleId, ProgramLeafKind)>,
+    providers: &'catalog ProgramProviderReads,
     reads: Option<&'catalog mut CatalogReads>,
 }
 
 impl CatalogLookup<'_, '_> {
-    fn resolve(&mut self, name: &str) -> Option<ModuleId> {
-        let answer = self.names.get(name).copied();
-        if let Some(reads) = &mut self.reads
-            && !reads.contains_key(name)
-        {
-            reads.insert(name.into(), answer);
+    fn resolve(&mut self, importer: ModuleId, name: &str) -> SourceAdmission {
+        let answer = provider_answer(self.names, self.leaf_names, self.providers, importer, name);
+        if let Some(reads) = &mut self.reads {
+            let prior = reads.entry(importer).or_default();
+            if !prior.contains_key(name) {
+                prior.insert(name.into(), answer);
+            }
         }
         answer
     }
+}
+
+fn provider_answer(
+    names: &HashMap<&str, ModuleId>,
+    leaf_names: &HashMap<&str, (ModuleId, ProgramLeafKind)>,
+    providers: &ProgramProviderReads,
+    importer: ModuleId,
+    name: &str,
+) -> SourceAdmission {
+    if let Some(answer) = providers.get(&importer).and_then(|reads| reads.get(name)) {
+        return *answer;
+    }
+    if let Some(&id) = names.get(name) {
+        return SourceAdmission::Admitted(id);
+    }
+    leaf_names
+        .get(name)
+        .map_or(SourceAdmission::RequiresResolver, |&(id, kind)| {
+            SourceAdmission::Leaf(id, kind)
+        })
 }
 
 /// Source name admission belongs to the rooted operation. The initializer,
@@ -733,6 +839,9 @@ pub struct ProgramCatalog<'modules, 'source, 'policy> {
     revision: Arc<()>,
     modules: CatalogModules<'modules, 'source, 'policy>,
     names: HashMap<&'source str, ModuleId>,
+    providers: ProgramProviderReads,
+    leaf_names: HashMap<&'source str, (ModuleId, ProgramLeafKind)>,
+    leaves: HashMap<ModuleId, &'source str>,
 }
 impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
     pub fn new(
@@ -783,12 +892,78 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
         Ok(Self {
             modules: slots,
             names,
+            providers: BTreeMap::new(),
+            leaf_names: HashMap::new(),
+            leaves: HashMap::new(),
             revision: Arc::new(()),
         })
     }
 
+    /// Admit catalogued namespace packages and native modules without making
+    /// them source jobs. Their identity still scopes dependency assumptions.
+    pub fn with_leaves(
+        mut self,
+        leaves: impl Iterator<Item = (ModuleId, &'source str, ProgramLeafKind)>,
+    ) -> Result<Self, ProgramInputError> {
+        for (id, name, kind) in leaves {
+            if name.is_empty() {
+                return Err(ProgramInputError::EmptyModuleName(id));
+            }
+            if self.modules.contains_key(&id) || self.leaves.insert(id, name).is_some() {
+                return Err(ProgramInputError::InvalidModuleSlot(id));
+            }
+            if let Some(first) = self.module_id(name).or_else(|| {
+                self.leaf_names
+                    .insert(name, (id, kind))
+                    .map(|(first, _)| first)
+            }) {
+                return Err(ProgramInputError::DuplicateModuleName { first, second: id });
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn with_provider_reads(
+        mut self,
+        providers: ProgramProviderReads,
+    ) -> Result<Self, ProgramInputError> {
+        for (&importer, reads) in &providers {
+            if !self.modules.contains_key(&importer) {
+                return Err(ProgramInputError::InvalidModuleSlot(importer));
+            }
+            for provider in reads.values().filter_map(|answer| answer.source()) {
+                if !self.modules.contains_key(&provider) {
+                    return Err(ProgramInputError::InvalidModuleSlot(provider));
+                }
+            }
+        }
+        self.providers = providers;
+        Ok(self)
+    }
+
     pub fn module_id(&self, name: &str) -> Option<ModuleId> {
         self.names.get(name).copied()
+    }
+
+    pub fn module_name(&self, id: ModuleId) -> Option<&str> {
+        self.modules
+            .get(&id)
+            .map(|module| module.name)
+            .or_else(|| self.leaves.get(&id).copied())
+    }
+
+    fn holds_reads(&self, reads: &CatalogReads) -> bool {
+        reads.iter().all(|(&importer, names)| {
+            names.iter().all(|(name, &answer)| {
+                provider_answer(
+                    &self.names,
+                    &self.leaf_names,
+                    &self.providers,
+                    importer,
+                    name,
+                ) == answer
+            })
+        })
     }
 }
 impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
@@ -811,6 +986,8 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         Ok(Self {
             catalog: CatalogLookup {
                 names: &catalog.names,
+                leaf_names: &catalog.leaf_names,
+                providers: &catalog.providers,
                 reads,
             },
             scheduled,
@@ -820,18 +997,18 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         })
     }
 
-    fn admit(&mut self, scan: Arc<UnitScan>) -> UnitDiscovery {
+    fn admit(&mut self, importer: ModuleId, scan: Arc<UnitScan>) -> UnitDiscovery {
         let admissions = scan
             .imports
             .iter()
             .map(|candidate| {
-                let Some(target) = self.catalog.resolve(candidate) else {
-                    return SourceAdmission::RequiresResolver;
-                };
-                if self.scheduled.insert(target) {
+                let answer = self.catalog.resolve(importer, candidate);
+                if let Some(target) = answer.source()
+                    && self.scheduled.insert(target)
+                {
                     self.queue.push_back(target);
                 }
-                SourceAdmission::Admitted(target)
+                answer
             })
             .collect();
         UnitDiscovery { scan, admissions }
@@ -849,12 +1026,12 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
                 publication,
                 activations,
             } = evaluate(module);
-            let initializer = self.admit(initializer);
+            let initializer = self.admit(id, initializer);
             self.publications.insert(id, publication);
             let mut owners = BTreeMap::new();
             let mut contextual_calls = BTreeMap::new();
             for (activation, scan) in activations {
-                let unit = self.admit(scan);
+                let unit = self.admit(id, scan);
                 match activation {
                     ActivationScan::Owner(definition) => {
                         owners.insert(definition, unit);
@@ -953,6 +1130,194 @@ mod tests {
 
     fn closed_callback() -> CallbackWritable {
         CallbackWritable::from_premise(Some(&[]), None, Some(&[]))
+    }
+
+    #[test]
+    fn lowering_inventory_keeps_dormant_imports_without_claiming_execution() {
+        let source = ProgramSource::parse(
+            concat!(
+                "import eager\n",
+                "if False:\n",
+                "    import never\n",
+                "def dormant():\n",
+                "    import deferred\n",
+                "    __import__('literal')\n",
+                "    type Alias = str\n",
+                "    return t'payload'\n",
+            ),
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let context = ModuleContext {
+            module_name: Some("app"),
+            is_package: false,
+        };
+        let mut policy = premise_policy(&CallbackWritable::ALL);
+        policy.target_minor = 15;
+        let log = PolicyReadLog::default();
+        let inventory = source.lowering_import_inventory(&context, &policy, &log);
+        assert_eq!(
+            inventory.providers.into_iter().collect::<Vec<_>>(),
+            [
+                "deferred",
+                "eager",
+                "literal",
+                "string.templatelib",
+                "typing"
+            ],
+        );
+        assert!(
+            inventory.obligations.is_empty(),
+            "{:?}",
+            inventory.obligations
+        );
+
+        let table = source.table();
+        let mut evaluation = ModuleEvaluation::new(source.tree(), table, &policy);
+        let init = scan_unit(
+            source.tree(),
+            table,
+            &mut evaluation,
+            &context,
+            ScanUnit::Module,
+            None,
+        )
+        .unwrap();
+        assert_eq!(init.imports, ["eager"]);
+    }
+
+    #[test]
+    fn lowering_inventory_keeps_provider_candidates_with_open_import_obligations() {
+        use crate::closed_world::scan::LoweringImportRequirement;
+
+        let source = ProgramSource::parse(
+            "from pkg import *\n__package__ = None\nfrom .extra import named\n",
+            TargetMinor::Py315,
+        )
+        .unwrap();
+        let policy = UnitPolicy {
+            target_minor: 15,
+            ..premise_policy(&CallbackWritable::ALL)
+        };
+        let context = ModuleContext {
+            module_name: Some("pkg.entry"),
+            is_package: false,
+        };
+        let inventory =
+            source.lowering_import_inventory(&context, &policy, &PolicyReadLog::default());
+        assert_eq!(
+            inventory.providers.into_iter().collect::<Vec<_>>(),
+            ["pkg", "pkg.extra", "pkg.extra.named",]
+        );
+        assert!(inventory.obligations.iter().any(|obligation| {
+            obligation.source.line == 1
+                && obligation.requirement == LoweringImportRequirement::ReadStarExports
+                && obligation.candidates == ["pkg"]
+        }));
+        assert!(inventory.obligations.iter().any(|obligation| {
+            obligation.source.line == 3
+                && obligation.requirement == LoweringImportRequirement::ResolveAtRuntime
+                && obligation.candidates == ["pkg.extra", "pkg.extra.named"]
+        }));
+    }
+
+    #[test]
+    fn lowering_plan_fences_dormant_provider_appearance_and_ignores_unread_names() {
+        let names = ["app", "pkg", "unrelated", "pkg.optional"];
+        let sources = [
+            "def dormant():\n    from pkg.optional import run\n",
+            "",
+            "",
+            "",
+        ]
+        .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let policy = premise_policy(&CallbackWritable::ALL);
+        let modules = std::array::from_fn::<_, 4, _>(|i| ProgramModule {
+            name: names[i],
+            source: &sources[i],
+            context: ModuleContext {
+                module_name: Some(names[i]),
+                is_package: names[i] == "pkg",
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let [app, package, unrelated, optional] = [10, 4, 2, 7].map(ModuleId);
+        let slots = [app, package, unrelated, optional];
+        let catalog = |count: usize| {
+            ProgramCatalog::with_slots(slots[..count].iter().copied().zip(&modules[..count]))
+                .unwrap()
+        };
+        let selected = BTreeSet::from([app, package]);
+        let mut cache = ProgramScanCache::default();
+        let before = cache.plan_lowering(&catalog(2), &selected).unwrap();
+        assert_eq!(cache.lowering.evaluations, 2);
+        assert!(before.open_imports.is_empty());
+        assert_eq!(before.schedule.closure(app).unwrap(), [package, app]);
+        assert!(before.catalog_reads_hold(&catalog(3)));
+        assert!(!before.catalog_reads_hold(&catalog(4)));
+        let after_unrelated = cache.plan_lowering(&catalog(3), &selected).unwrap();
+        assert!(Arc::ptr_eq(&before, &after_unrelated));
+
+        let after = cache.plan_lowering(&catalog(4), &selected).unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(cache.lowering.evaluations, 2);
+        assert_eq!(
+            after.schedule.closure(app).unwrap(),
+            [package, optional, app]
+        );
+        assert!(after.schedule.closure(optional).is_none());
+        assert!(!after.catalog_reads_hold(&catalog(3)));
+
+        let edited_source = Arc::new(
+            ProgramSource::parse("def dormant():\n    import unrelated\n", TargetMinor::Py312)
+                .unwrap(),
+        );
+        let edited_app = ProgramModule {
+            name: "app",
+            source: &edited_source,
+            context: ModuleContext {
+                module_name: Some("app"),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        };
+        let edited =
+            ProgramCatalog::with_slots([app, package, unrelated, optional].into_iter().zip([
+                &edited_app,
+                &modules[1],
+                &modules[2],
+                &modules[3],
+            ]))
+            .unwrap();
+        let changed = cache.plan_lowering(&edited, &selected).unwrap();
+        assert_eq!(cache.lowering.evaluations, 3);
+        assert_eq!(changed.schedule.closure(app).unwrap(), [unrelated, app]);
+        assert!(!Arc::ptr_eq(&after, &changed));
+
+        let same_answer_source = Arc::new(
+            ProgramSource::parse(
+                "def dormant():\n    import unrelated\n    return 42\n",
+                TargetMinor::Py312,
+            )
+            .unwrap(),
+        );
+        let same_answer_app = ProgramModule {
+            source: &same_answer_source,
+            ..edited_app
+        };
+        let same_answer =
+            ProgramCatalog::with_slots([app, package, unrelated, optional].into_iter().zip([
+                &same_answer_app,
+                &modules[1],
+                &modules[2],
+                &modules[3],
+            ]))
+            .unwrap();
+        let retained = cache.plan_lowering(&same_answer, &selected).unwrap();
+        assert!(Arc::ptr_eq(&changed, &retained));
+        assert_eq!(cache.lowering.evaluations, 4);
     }
 
     fn premise_policy(callback: &CallbackWritable) -> UnitPolicy<'_> {

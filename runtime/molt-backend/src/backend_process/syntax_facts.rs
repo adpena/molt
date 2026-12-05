@@ -8,6 +8,7 @@
 //! independent, so a wave runs on every available core. The daemon and the
 //! stdio child serve the same message (`protocol::schema_generated`).
 
+use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -75,13 +76,16 @@ pub(crate) fn serve_syntax_facts(
             request.target_minor
         )
     })?;
-    if let Some(source) = request
-        .sources
-        .iter()
-        .find(|source| !is_sha256(&source.key) || (source.path.is_none() && source.text.is_none()))
-    {
+    if let Some(source) = request.sources.iter().find(|source| {
+        !is_sha256(&source.key)
+            || (source.path.is_none() && source.text.is_none())
+            || source
+                .text
+                .as_ref()
+                .is_some_and(|text| text_key(text) != source.key)
+    }) {
         return Err(format!(
-            "syntax_facts source {:?} needs a SHA-256 key and a path or text",
+            "syntax_facts source {:?} needs a matching SHA-256 key and a path or text",
             source.key
         ));
     }
@@ -303,19 +307,21 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
 /// The source text, normalized as `PythonSourceSnapshot.text` is: UTF-8
 /// without its BOM and with `\n` line ends. `None` when a file's text no
 /// longer has the requested key (it changed, or it is not UTF-8).
-pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<String> {
+pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<Cow<'_, str>> {
     if let Some(text) = &source.text {
-        return Some(text.clone());
+        return Some(Cow::Borrowed(text));
     }
-    let bytes = fs::read(source.path.as_deref()?).ok()?;
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let decoded = String::from_utf8(bytes.to_vec()).ok()?;
+    let mut bytes = fs::read(source.path.as_deref()?).ok()?;
+    if bytes.starts_with(b"\xef\xbb\xbf") {
+        bytes.drain(..3);
+    }
+    let decoded = String::from_utf8(bytes).ok()?;
     let text = if decoded.contains('\r') {
         decoded.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         decoded
     };
-    (text_key(&text) == source.key).then_some(text)
+    (text_key(&text) == source.key).then_some(Cow::Owned(text))
 }
 
 fn compute(
@@ -364,7 +370,7 @@ fn compute(
         || names
             .as_ref()
             .is_some_and(|names| names.initializer != InitializerShape::Unsupported);
-    let syntax = syntax.into_canonical();
+    let mut syntax = syntax.into_canonical();
     let names = names.map(|names| {
         let publications = ModulePublications::collect(syntax.tree(), names.has_star_import);
         names_facts(names, publications)
@@ -375,18 +381,22 @@ fn compute(
             .iter()
             .map(|root| root.as_str().into())
             .collect();
-        let (functions, summary) = match syntax.into_support_slice(&roots) {
-            Ok((tree, functions)) => (
-                functions.map(function_facts),
-                Some(namespace_facts(namespace_summary(
-                    &tree,
-                    source.package.as_deref(),
-                    target,
-                ))),
-            ),
-            Err(_) => (None, None),
+        let Ok(functions) = syntax.select_support(&roots) else {
+            return (record(outcome, names, None, None, refusal), None);
         };
-        return (record(outcome, names, functions, summary, refusal), None);
+        let summary = namespace_summary(syntax.tree(), source.package.as_deref(), target);
+        let program = syntax
+            .into_program()
+            .ok()
+            .map(|program| PreparedSource::new(program, &summary, false));
+        let facts = record(
+            outcome,
+            names,
+            functions.map(function_facts),
+            Some(namespace_facts(summary)),
+            refusal,
+        );
+        return (facts, program);
     }
     let tree = match syntax.into_program() {
         Ok(program) if retain => {

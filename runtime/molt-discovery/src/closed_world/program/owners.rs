@@ -230,7 +230,7 @@ impl ProgramModule<'_, '_> {
         let log = PolicyReadLog::default();
         let mut shared = cache.retained.take().and_then(|prior| {
             (std::ptr::eq(prior.source.as_ptr(), Arc::as_ptr(source))
-                && prior.inputs == UnitPolicyInputs::observed(self.policy, &prior.reads)
+                && prior.inputs.holds_under(self.policy, &prior.reads)
                 && prior.reads.holds_under(self.policy.callback))
             .then(|| {
                 log.extend(prior.reads);

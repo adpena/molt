@@ -761,12 +761,33 @@ closing fence because an importer may gain a higher-priority provider during
 lowering. Reuse the existing file validation and publication authority at both
 ends of the operation.
 
-Ruff's pinned ty resolver provides a stub-free lookup with exact search roots.
-Use it for the filesystem question where independent runtime controls agree.
-The Molt build policy owns allowed roots, compiled native providers and dynamic
-import obligations. Cache a lookup only against the source and topology
-observations it actually read. Qualify lookup shadowing, namespace portions,
-case, package replacement and withdrawal before admitting a Rust answer.
+The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
+lookup under explicit search roots. Its sibling `resolve_real_module` can
+search ancestor directories after a miss. Use the confident query for the
+filesystem question where independent runtime controls agree. Molt's target
+policy supplies the compiled native providers and dynamic import obligations.
+Bind retained answers to the importer, source generation and ordered search
+context. Qualify lookup shadowing, namespace portions, case, package replacement
+and withdrawal before replacing ordinary build discovery. [Pinned ty resolver](https://github.com/astral-sh/ruff/blob/a7ba68b4919e56b6af949a42b2da38fe4eec67a9/crates/ty_module_resolver/src/resolve.rs#L157-L197)
+
+Lowering inventory consumes the admitted graph and the same Rust source view
+used by syntax facts. It includes dormant definitions that can be lowered,
+while execution discovery follows initialized and activated source. Rust
+schedules components dependency-first and computes a transitive premise
+closure once per component. Consumers share a closure for the modules in a
+cycle. An admitted namespace or native artifact can satisfy a dependency
+without gaining a source-lowering job. Provider queries carry the source and
+resolver generation once per row. They preserve unresolved runtime execution
+and export requirements independently of the source dependency edges.
+
+The ordinary build now asks that Rust owner for the dependency schedule and
+closures and passes those closures to lowering and backend IR assembly. It
+removes the separate Python inventory, SCC scheduler and transitive closure
+solver from that path. A refused source keeps the existing target parser
+diagnostic and optional module error stub. Ordinary builds still admit the
+graph through Python discovery or replay and still lower general source bodies
+in Python. Retiring those producers requires the cold and retained Rust graph
+routes to supply the same authoritative inputs to lowering and publication.
 
 The CLI cutover must run the ordinary cold and ready build with tripwires at
 the old Python graph, replay, IR assembly and body transport entrypoints.

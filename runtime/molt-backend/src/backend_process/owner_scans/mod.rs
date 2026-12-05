@@ -111,11 +111,23 @@ enum SourceSlot {
     Inline(String),
 }
 
-impl SourceSlot {
-    fn from(source: &wire::SyntaxFactsSource) -> Self {
-        match &source.path {
-            Some(path) => Self::Path(path.clone()),
-            None => Self::Inline(source.key.clone()),
+#[derive(Hash, PartialEq, Eq)]
+struct SourceView {
+    slot: SourceSlot,
+    target: TargetMinor,
+    support_roots: Vec<String>,
+}
+
+impl SourceView {
+    fn of(source: &wire::SyntaxFactsSource, target: TargetMinor) -> Self {
+        let slot = match &source.path {
+            Some(path) => SourceSlot::Path(path.clone()),
+            None => SourceSlot::Inline(source.key.clone()),
+        };
+        Self {
+            slot,
+            target,
+            support_roots: source.support_roots.clone(),
         }
     }
 }
@@ -131,7 +143,7 @@ struct SourceRevision {
 /// and owner queries share the tree that the initializer can lower.
 #[derive(Default)]
 struct SourceRevisions {
-    slots: HashMap<(SourceSlot, TargetMinor), SourceRevision>,
+    slots: HashMap<SourceView, SourceRevision>,
 }
 
 impl SourceRevisions {
@@ -142,7 +154,7 @@ impl SourceRevisions {
         program: ProgramSource,
         namespace: Option<OwnerNamespace>,
     ) {
-        let slot = (SourceSlot::from(source), target);
+        let slot = SourceView::of(source, target);
         if let Some(prior) = self.slots.get_mut(&slot)
             && prior.digest == source.key
         {
@@ -170,27 +182,34 @@ impl SourceRevisions {
         target: TargetMinor,
         input: &wire::SyntaxFactsSource,
     ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
-        let slot = (SourceSlot::from(input), target);
-        let installed = |slot| {
+        let mut slot = SourceView::of(input, target);
+        let installed = |slot: &SourceView| {
             self.slots
                 .get(slot)
                 .is_some_and(|row| row.digest == input.key)
         };
-        let (slot, parsed) = if installed(&slot) {
-            (slot, false)
-        } else {
-            let inline = (SourceSlot::Inline(input.key.clone()), target);
-            if installed(&inline) {
-                (inline, false)
-            } else {
+        let mut parsed = false;
+        if !installed(&slot) {
+            let path = std::mem::replace(&mut slot.slot, SourceSlot::Inline(input.key.clone()));
+            if !installed(&slot) {
+                slot.slot = path;
                 let Some(text) = source_text(input) else {
                     return Ok(None);
                 };
-                let source = ProgramSource::parse(&text, target)?;
+                let source = if slot.support_roots.is_empty() {
+                    ProgramSource::parse(&text, target)?
+                } else {
+                    let roots = slot
+                        .support_roots
+                        .iter()
+                        .map(|root| root.as_str().into())
+                        .collect::<Vec<_>>();
+                    ProgramSource::parse_selected(&text, target, &roots)?
+                };
                 self.install(target, input, source, None);
-                (slot, true)
+                parsed = true;
             }
-        };
+        }
         Ok(Some((
             self.slots.get_mut(&slot).expect("the admitted revision"),
             parsed,

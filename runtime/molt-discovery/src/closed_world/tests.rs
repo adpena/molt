@@ -2956,7 +2956,7 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
     use super::premise::CallbackWritable;
     use super::scan::{ModuleContext, ScanUnit, scan_unit};
     use super::transfer::{ModuleEvaluation, UnitPolicy};
-    let cases: [(&str, CallbackWritable, &[&str]); 11] = [
+    let cases: [(&str, CallbackWritable, &[&str]); 12] = [
         (
             "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import a\nelse:\n    import b\n",
             CallbackWritable::ALL,
@@ -2993,6 +2993,17 @@ fn statement_imports_follow_static_truth_and_the_loader_package() {
             "import importlib\nimportlib.import_module(f\"x.{'y'!r}\")\n",
             CallbackWritable::ALL,
             &["importlib"],
+        ),
+        (
+            concat!(
+                "if __import__('guard'):\n",
+                "    __import__('active')\n",
+                "    def never(arg=__import__('default')):\n",
+                "        __import__('dormant')\n",
+                "__import__('tail')\n",
+            ),
+            CallbackWritable::ALL,
+            &["guard", "active", "default", "tail"],
         ),
         // A call in a function body does not run at module init.
         (

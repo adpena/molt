@@ -152,8 +152,10 @@ mod tests {
                 target_sys_platform: None,
                 changed: Vec::new(),
                 withdrawn: Vec::new(),
+                resolver: None,
                 entries: Vec::new(),
                 application_entries: None,
+                lowering: None,
                 projections: None,
                 splices: None,
                 initializers: Some(wire::ProgramInitializers {

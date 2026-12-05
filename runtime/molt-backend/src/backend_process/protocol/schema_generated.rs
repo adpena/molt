@@ -79,6 +79,34 @@ pub(crate) enum ProgramInitializerCallableExecution {
     Asyncgen,
 }
 
+/// The authority for a provider without an admitted source body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramLoweringProviderKind {
+    NativeArtifact,
+    Namespace,
+    RefusedSource,
+}
+
+/// A lexical provider answer. Runtime admission and execution are separate obligations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramProviderStatus {
+    Source,
+    ObservedAbsent,
+    RuntimeOnly,
+    PolicyExcluded,
+}
+
+/// The remaining evidence or runtime protocol required at a lowering site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramLoweringImportRequirement {
+    ResolveAtRuntime,
+    ExecuteRuntimeProtocol,
+    ReadStarExports,
+}
+
 /// One source to describe, identified by its content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -529,6 +557,8 @@ pub(crate) struct ProgramSourceInput {
     pub(crate) name: String,
     pub(crate) source: SyntaxFactsSource,
     pub(crate) context_name: Option<String>,
+    /// The admitted ordered roots and resolver policy digest for this importer.
+    pub(crate) resolver_context: Option<String>,
     pub(crate) is_package: bool,
     pub(crate) canonical_imports: bool,
     pub(crate) namespace_reflected: bool,
@@ -785,6 +815,54 @@ pub(crate) struct ProgramInitializerReceipt {
     pub(crate) target_sys_platform: Option<String>,
 }
 
+/// An admitted provider that constrains lowering dependencies and has no source job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringProvider {
+    pub(crate) name: String,
+    pub(crate) kind: ProgramLoweringProviderKind,
+}
+
+/// The units to schedule and the source revision of the caller's retained plan for this selection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringRequest {
+    pub(crate) modules: Vec<String>,
+    pub(crate) leaves: Vec<ProgramLoweringProvider>,
+    /// Project dependency closures for a consumer that uses transitive premises.
+    pub(crate) with_closures: bool,
+    pub(crate) since: Option<u64>,
+}
+
+/// A name lookup qualified by the importer's immutable syntax and ordered resolver inputs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramProviderQuery {
+    pub(crate) importer: String,
+    pub(crate) source_key: String,
+    pub(crate) resolver_context: Option<String>,
+    pub(crate) name: String,
+}
+
+/// An exact provider answer. A source result also authenticates the selected source and its resolver scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramProviderAnswer {
+    pub(crate) query: ProgramProviderQuery,
+    pub(crate) status: ProgramProviderStatus,
+    pub(crate) provider: Option<String>,
+    pub(crate) provider_source_key: Option<String>,
+    pub(crate) provider_context: Option<String>,
+}
+
+/// Answers to issued provider queries and withdrawn observations, applied with the source revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramResolverDelta {
+    pub(crate) answers: Vec<ProgramProviderAnswer>,
+    pub(crate) withdrawn: Vec<ProgramProviderQuery>,
+}
+
 /// One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -796,11 +874,13 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) target_sys_platform: Option<String>,
     pub(crate) changed: Vec<ProgramSourceInput>,
     pub(crate) withdrawn: Vec<String>,
+    pub(crate) resolver: Option<ProgramResolverDelta>,
     pub(crate) entries: Vec<ProgramEntryRequest>,
     pub(crate) projections: Option<ProgramProjections>,
     pub(crate) splices: Option<ProgramSpliceInputs>,
     pub(crate) initializers: Option<ProgramInitializers>,
     pub(crate) application_entries: Option<ProgramApplicationEntries>,
+    pub(crate) lowering: Option<ProgramLoweringRequest>,
 }
 
 /// The reached source revision and its positive callable observations. Runtime and resolver obligations remain with the held program.
@@ -809,8 +889,10 @@ pub(crate) struct ProgramRevisionRequest {
 pub(crate) struct ProgramModuleResult {
     pub(crate) name: String,
     pub(crate) source_key: String,
+    pub(crate) resolver_context: Option<String>,
     pub(crate) bodies: Vec<DeferredOwnerQuery>,
     pub(crate) reads: Vec<SourceKey>,
+    /// Unanswered names in this row's source and resolver context.
     pub(crate) requires_resolver: Vec<String>,
 }
 
@@ -825,6 +907,64 @@ pub(crate) struct ProgramEntryResult {
     pub(crate) open_demands: u64,
 }
 
+/// An import obligation of the selected source. Candidate names are provider queries, and do not certify execution or absence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringImport {
+    pub(crate) source: SourceKey,
+    pub(crate) requirement: ProgramLoweringImportRequirement,
+    pub(crate) candidates: Vec<String>,
+}
+
+/// The source and direct providers of one selected lowering unit, with pending import and admission questions in its context.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringModule {
+    pub(crate) name: String,
+    pub(crate) source_key: String,
+    pub(crate) resolver_context: Option<String>,
+    pub(crate) dependencies: Vec<String>,
+    /// The shared premise closure of the module's component.
+    pub(crate) closure: Option<u32>,
+    pub(crate) open_imports: Vec<ProgramLoweringImport>,
+    /// Unanswered names in this row's source and resolver context.
+    pub(crate) provider_queries: Vec<String>,
+}
+
+/// A dependency-ordered wave of independent units or one serial import cycle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringStage {
+    pub(crate) modules: Vec<String>,
+    pub(crate) cycle: bool,
+}
+
+/// The module slots in one shared transitive premise closure, including its owners.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringClosure {
+    pub(crate) modules: Vec<u32>,
+}
+
+/// A selected lowering inventory and schedule over the same admitted program revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringPlan {
+    pub(crate) modules: Vec<ProgramLoweringModule>,
+    pub(crate) stages: Vec<ProgramLoweringStage>,
+    /// The names at this plan's wire-local module slots.
+    pub(crate) closure_names: Vec<String>,
+    pub(crate) closures: Vec<ProgramLoweringClosure>,
+}
+
+/// A plan for this source revision, omitted only when the requested selection is already retained by the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramLoweringResult {
+    pub(crate) revision: u64,
+    pub(crate) plan: Option<ProgramLoweringPlan>,
+}
+
 /// The resident program holds complete source coordinates and unresolved observations for each reported entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -836,6 +976,7 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) splices: Vec<ProgramSplice>,
     pub(crate) initializers: Vec<ProgramInitializerResult>,
     pub(crate) application_entries: Option<Vec<ProgramInitializerBody>>,
+    pub(crate) lowering: Option<ProgramLoweringResult>,
 }
 
 /// Admit the finalized program for pre-link policy and hold it for compilation.

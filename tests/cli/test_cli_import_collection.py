@@ -3161,14 +3161,9 @@ def test_collections_demanded_body_copy_reaches_backend_symbol_contract(
             scan_authority=import_plan.scan_authority,
             module_graph_metadata=import_plan.module_graph_metadata,
             module_resolution_cache=import_plan.module_resolution_cache,
-            roots=import_plan.roots,
-            stdlib_root=import_plan.stdlib_root,
-            stdlib_allowlist=set(import_plan.stdlib_allowlist),
-            project_root=tmp_path,
             entry_module="demo",
             json_output=False,
             target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-            runtime_import_scan_custody=import_plan.runtime_import_scan_custody,
         )
     )
     assert frontend_error is None
@@ -10886,15 +10881,10 @@ def test_source_recompiled_package_callable_export_reaches_frontend_scope(
         scan_authority=import_plan.scan_authority,
         module_graph_metadata=import_plan.module_graph_metadata,
         module_resolution_cache=import_plan.module_resolution_cache,
-        roots=import_plan.roots,
-        stdlib_root=import_plan.stdlib_root,
-        stdlib_allowlist=set(import_plan.stdlib_allowlist),
-        project_root=project,
         entry_module="field_solve",
         json_output=False,
         target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
         dependency_known_modules=set(import_plan.known_modules),
-        runtime_import_scan_custody=import_plan.runtime_import_scan_custody,
     )
     assert analysis_error is None
     assert analysis is not None
@@ -17478,44 +17468,6 @@ def test_module_dependency_closure_tracks_forward_dependencies() -> None:
     assert closure == {"main", "alpha", "beta", "leaf"}
 
 
-def test_module_dependency_closures_reuse_topological_order_when_acyclic() -> None:
-    module_deps = {
-        "main": {"alpha", "beta"},
-        "alpha": {"leaf"},
-        "beta": set(),
-        "leaf": set(),
-    }
-
-    closures = cli_module_dependencies._module_dependency_closures(
-        module_deps,
-        {"main", "alpha", "beta", "leaf"},
-        module_order=["leaf", "alpha", "beta", "main"],
-        has_back_edges=False,
-    )
-
-    assert closures["leaf"] == frozenset({"leaf"})
-    assert closures["alpha"] == frozenset({"alpha", "leaf"})
-    assert closures["beta"] == frozenset({"beta"})
-    assert closures["main"] == frozenset({"main", "alpha", "beta", "leaf"})
-
-
-def test_module_dependency_closures_fallback_on_back_edges() -> None:
-    module_deps = {
-        "a": {"b"},
-        "b": {"a"},
-    }
-
-    closures = cli_module_dependencies._module_dependency_closures(
-        module_deps,
-        {"a", "b"},
-        module_order=["a", "b"],
-        has_back_edges=True,
-    )
-
-    assert closures["a"] == frozenset({"a", "b"})
-    assert closures["b"] == frozenset({"a", "b"})
-
-
 def test_module_dependencies_from_imports_resolves_direct_graph_edges() -> None:
     module_graph = {
         "main": Path("/tmp/main.py"),
@@ -17567,10 +17519,6 @@ def test_frontend_analysis_resolves_known_native_artifact_dependencies(
         ),
         module_graph_metadata=metadata,
         module_resolution_cache=cli_module_resolution._ModuleResolutionCache(),
-        roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        stdlib_allowlist=cli_module_stdlib_policy._stdlib_allowlist(),
-        project_root=tmp_path,
         entry_module="field_solve",
         json_output=False,
         target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
@@ -18929,30 +18877,6 @@ def test_parallel_build_reuses_cached_lowering_across_parallel_builds(
     monkeypatch.setenv("MOLT_FRONTEND_PARALLEL_TARGET_COST_PER_WORKER", "1")
     monkeypatch.setattr(cli_backend_compile, "_backend_daemon_enabled", lambda: False)
     monkeypatch.setattr(
-        cli_frontend_pipeline,
-        "_analyze_module_schedule",
-        lambda module_graph, module_deps: (
-            cli_module_dependencies._topo_sort_modules(module_graph, module_deps),
-            cli_module_dependencies._reverse_module_dependencies(
-                module_deps, module_graph
-            ),
-            False,
-            cli_module_dependencies._module_dependency_layers(
-                cli_module_dependencies._topo_sort_modules(module_graph, module_deps),
-                module_deps,
-            ),
-            cli_module_dependencies._module_dependency_closures(
-                module_deps,
-                module_graph,
-                module_order=cli_module_dependencies._topo_sort_modules(
-                    module_graph, module_deps
-                ),
-                has_back_edges=False,
-            ),
-            frozenset(),
-        ),
-    )
-    monkeypatch.setattr(
         cli_backend_compile, "_backend_bin_path", lambda *args, **kwargs: backend_bin
     )
     monkeypatch.setattr(
@@ -19103,30 +19027,6 @@ def test_parallel_build_reuses_dependent_cache_after_stable_interface_change(
     monkeypatch.setenv("MOLT_FRONTEND_PARALLEL_TARGET_COST_PER_WORKER", "1")
     monkeypatch.setattr(cli_backend_compile, "_backend_daemon_enabled", lambda: False)
     monkeypatch.setattr(
-        cli_frontend_pipeline,
-        "_analyze_module_schedule",
-        lambda module_graph, module_deps: (
-            cli_module_dependencies._topo_sort_modules(module_graph, module_deps),
-            cli_module_dependencies._reverse_module_dependencies(
-                module_deps, module_graph
-            ),
-            False,
-            cli_module_dependencies._module_dependency_layers(
-                cli_module_dependencies._topo_sort_modules(module_graph, module_deps),
-                module_deps,
-            ),
-            cli_module_dependencies._module_dependency_closures(
-                module_deps,
-                module_graph,
-                module_order=cli_module_dependencies._topo_sort_modules(
-                    module_graph, module_deps
-                ),
-                has_back_edges=False,
-            ),
-            frozenset(),
-        ),
-    )
-    monkeypatch.setattr(
         cli_backend_compile, "_backend_bin_path", lambda *args, **kwargs: backend_bin
     )
     monkeypatch.setattr(
@@ -19270,30 +19170,6 @@ def test_parallel_build_allows_scoped_type_facts(
     monkeypatch.setenv("MOLT_FRONTEND_PARALLEL_MIN_PREDICTED_COST", "0")
     monkeypatch.setenv("MOLT_FRONTEND_PARALLEL_TARGET_COST_PER_WORKER", "1")
     monkeypatch.setattr(cli_backend_compile, "_backend_daemon_enabled", lambda: False)
-    monkeypatch.setattr(
-        cli_frontend_pipeline,
-        "_analyze_module_schedule",
-        lambda module_graph, module_deps: (
-            cli_module_dependencies._topo_sort_modules(module_graph, module_deps),
-            cli_module_dependencies._reverse_module_dependencies(
-                module_deps, module_graph
-            ),
-            False,
-            cli_module_dependencies._module_dependency_layers(
-                cli_module_dependencies._topo_sort_modules(module_graph, module_deps),
-                module_deps,
-            ),
-            cli_module_dependencies._module_dependency_closures(
-                module_deps,
-                module_graph,
-                module_order=cli_module_dependencies._topo_sort_modules(
-                    module_graph, module_deps
-                ),
-                has_back_edges=False,
-            ),
-            frozenset(),
-        ),
-    )
     monkeypatch.setattr(
         cli_backend_compile, "_backend_bin_path", lambda *args, **kwargs: backend_bin
     )
@@ -19692,10 +19568,6 @@ def test_prepare_frontend_analysis_uses_path_backed_source_catalog(
         ),
         module_graph_metadata=metadata,
         module_resolution_cache=resolution_cache,
-        roots=[tmp_path],
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        stdlib_allowlist=cli_module_stdlib_policy._stdlib_allowlist(),
-        project_root=tmp_path,
         entry_module="main",
         json_output=False,
         target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
@@ -20212,58 +20084,6 @@ def test_resolve_frontend_parallel_module_workers_from_env(
     assert cli_frontend_parallel._resolve_frontend_parallel_module_workers() == 6
 
 
-def test_module_dependency_layers_preserve_topological_determinism() -> None:
-    order = ["a", "b", "c", "d", "e"]
-    deps = {
-        "a": set(),
-        "b": {"a"},
-        "c": {"a"},
-        "d": {"b", "c"},
-        "e": {"b"},
-    }
-    layers = cli_module_dependencies._module_dependency_layers(order, deps)
-    assert layers == [["a"], ["b", "c"], ["d", "e"]]
-
-
-def test_analyze_module_schedule_reuses_reverse_edges_and_layers() -> None:
-    module_graph = {
-        "a": Path("/tmp/a.py"),
-        "b": Path("/tmp/b.py"),
-        "c": Path("/tmp/c.py"),
-        "d": Path("/tmp/d.py"),
-        "e": Path("/tmp/e.py"),
-    }
-    deps = {
-        "a": set(),
-        "b": {"a"},
-        "c": {"a"},
-        "d": {"b", "c"},
-        "e": {"b"},
-    }
-
-    order, reverse_deps, has_back_edges, layers, closures, scc_serial_modules = (
-        cli_module_dependencies._analyze_module_schedule(
-            module_graph,
-            deps,
-        )
-    )
-
-    # A pure DAG condenses into singleton SCCs, so the layers match the plain
-    # topological layering (each module in the earliest layer whose dependencies
-    # all precede it); membership within a layer is emitted in stable sorted
-    # order for determinism.
-    assert order == ["a", "b", "c", "d", "e"]
-    assert reverse_deps["a"] == {"b", "c"}
-    assert reverse_deps["b"] == {"d", "e"}
-    assert reverse_deps["c"] == {"d"}
-    assert has_back_edges is False
-    assert layers == [["a"], ["b", "c"], ["d", "e"]]
-    assert scc_serial_modules == frozenset()
-    assert closures["a"] == frozenset({"a"})
-    assert closures["b"] == frozenset({"a", "b"})
-    assert closures["d"] == frozenset({"a", "b", "c", "d"})
-
-
 def test_choose_frontend_parallel_layer_workers_applies_policy_gates() -> None:
     decision = cli_frontend_parallel._choose_frontend_parallel_layer_workers(
         candidates=["a", "b"],
@@ -20774,44 +20594,6 @@ def test_choose_frontend_parallel_layer_workers_uses_precomputed_costs_and_flags
     assert decision["enabled"] is True
     assert decision["workers"] == 3
     assert decision["stdlib_candidates"] == 1
-
-
-def test_module_order_has_back_edges_detects_cycles() -> None:
-    order = ["a", "b"]
-    assert cli_module_dependencies._module_order_has_back_edges(
-        order, {"a": {"b"}, "b": {"a"}}
-    )
-    assert not cli_module_dependencies._module_order_has_back_edges(
-        order, {"a": set(), "b": {"a"}}
-    )
-
-
-def test_analyze_module_schedule_condenses_cycle_into_serial_scc_unit() -> None:
-    module_graph = {
-        "a": Path("/tmp/a.py"),
-        "b": Path("/tmp/b.py"),
-    }
-    deps = {"a": {"b"}, "b": {"a"}}
-
-    order, reverse_deps, has_back_edges, layers, closures, scc_serial_modules = (
-        cli_module_dependencies._analyze_module_schedule(
-            module_graph,
-            deps,
-        )
-    )
-
-    # The a<->b cycle is one strongly-connected component, so it collapses to a
-    # single scheduling unit: no module is dropped, and both members land in one
-    # layer that is flagged for serial lowering. has_back_edges is now purely
-    # informational and no longer forces the whole frontend to run serial.
-    assert set(order) == {"a", "b"}
-    assert reverse_deps["a"] == {"b"}
-    assert reverse_deps["b"] == {"a"}
-    assert has_back_edges is True
-    assert layers == [["a", "b"]]
-    assert scc_serial_modules == frozenset({"a", "b"})
-    assert closures["a"] == frozenset({"a", "b"})
-    assert closures["b"] == frozenset({"a", "b"})
 
 
 def test_frontend_lower_module_worker_smoke(

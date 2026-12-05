@@ -7,29 +7,19 @@ from molt.cli import module_dependencies
 from molt.cli import module_graph
 
 _MODULE_DEPENDENCY_NAMES = (
-    "_analyze_module_schedule",
     "_expand_module_chain",
     "_expand_module_chain_cached",
     "_module_dependencies_from_imports",
     "_module_dependency_closure",
-    "_module_dependency_closures",
-    "_module_dependency_layers",
-    "_module_order_has_back_edges",
     "_reverse_module_dependencies",
-    "_topo_sort_modules",
 )
 
 _MODULE_DEPENDENCY_DEFINITIONS = (
-    "def _analyze_module_schedule(",
     "def _expand_module_chain(",
     "def _expand_module_chain_cached(",
     "def _module_dependencies_from_imports(",
     "def _module_dependency_closure(",
-    "def _module_dependency_closures(",
-    "def _module_dependency_layers(",
-    "def _module_order_has_back_edges(",
     "def _reverse_module_dependencies(",
-    "def _topo_sort_modules(",
 )
 
 

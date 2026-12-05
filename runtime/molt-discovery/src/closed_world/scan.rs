@@ -15,7 +15,7 @@
 //! its definition does. A nested function body never executes in its
 //! definer's unit.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::catalog_generated::{
@@ -25,7 +25,7 @@ use crate::catalog_generated::{
 use crate::closed_world::cfg::{Cfg, Event, Terminator};
 pub use crate::closed_world::exports::{ExportUncertainty, SourceAllExports};
 use crate::closed_world::partitions::{CallEvidence, ParameterClass, activation_partition};
-use crate::closed_world::regions::{RegionPhase, execution_regions};
+use crate::closed_world::regions::{RegionPhase, execution_regions, visit_lowering_regions};
 use crate::closed_world::scope::{ScopeId, ScopeKind};
 use crate::closed_world::table::ModuleTable;
 use crate::closed_world::transfer::{
@@ -497,6 +497,16 @@ fn candidates(base: &str, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
+fn import_members<'tree>(tree: &'tree Tree, aliases: &[NodeId]) -> Vec<&'tree str> {
+    aliases
+        .iter()
+        .filter_map(|&alias| match tree.node(alias) {
+            Node::Alias { name, .. } => Some(name.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The absolute base of a relative import, or `None` when it climbs past
 /// the top-level package.
 fn relative_base(context: &ModuleContext<'_>, level: u32, module: Option<&str>) -> Option<String> {
@@ -828,6 +838,196 @@ pub fn scan_unit(
         out.imports.push("typing".to_owned());
     }
     Some(out)
+}
+
+/// Possible module reads while lowering the selected source. These sites do
+/// not establish reachability or permit activation of a dormant definition.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LoweringImportInventory {
+    pub providers: BTreeSet<String>,
+    pub obligations: Box<[LoweringImportObligation]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoweringImportRequirement {
+    ResolveAtRuntime,
+    ExecuteRuntimeProtocol,
+    ReadStarExports,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LoweringImportObligation {
+    pub source: SourceKey,
+    pub requirement: LoweringImportRequirement,
+    pub candidates: Vec<String>,
+}
+
+pub(super) fn lowering_import_inventory(
+    tree: &Tree,
+    table: &ModuleTable,
+    evaluation: &mut ModuleEvaluation<'_>,
+    context: &ModuleContext<'_>,
+) -> LoweringImportInventory {
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        unreachable!("a program source is a module");
+    };
+    let mut nodes = Vec::new();
+    let mut included = HashSet::new();
+    // Plain import syntax already carries its declaration. Only the relative
+    // projector needs to test a statement against its execution region.
+    visit_lowering_regions(
+        tree,
+        evaluation,
+        body,
+        table.scopes.annotation_execution,
+        |node| match tree.node(node) {
+            Node::ImportFrom { level: 1.., .. } => {
+                included.insert(node);
+                nodes.push(node);
+            }
+            Node::Import { .. }
+            | Node::ImportFrom { .. }
+            | Node::Call { .. }
+            | Node::TypeAlias { .. }
+            | Node::TemplateStr { .. } => nodes.push(node),
+            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. }
+                if !type_params.is_empty() =>
+            {
+                nodes.push(node)
+            }
+            _ => {}
+        },
+    );
+    let mut projector = Projector {
+        tree,
+        executed: &included,
+        evaluation,
+        context,
+        out: UnitScan::default(),
+    };
+    let mut extra = BTreeSet::new();
+    let mut obligations = BTreeMap::new();
+    for node in nodes {
+        match tree.node(node) {
+            Node::Import { names, .. } => extra.extend(names.iter().filter_map(|&alias| {
+                let Node::Alias { name, .. } = tree.node(alias) else {
+                    return None;
+                };
+                Some(name.to_string())
+            })),
+            Node::ImportFrom {
+                module,
+                names,
+                level,
+                ..
+            } => {
+                if *level != 0 {
+                    let start = projector.out.sites.len();
+                    projector.import_from(node, module.as_deref(), names, *level);
+                    if let Some(site) = projector.out.sites.get(start) {
+                        if site.plan.requires_runtime
+                            && let Some(base) = relative_base(context, *level, module.as_deref())
+                        {
+                            let candidates = candidates(&base, &import_members(tree, names));
+                            extra.extend(candidates.iter().cloned());
+                            obligations.insert(
+                                (site.source, LoweringImportRequirement::ResolveAtRuntime),
+                                candidates,
+                            );
+                        }
+                    } else {
+                        projector
+                            .out
+                            .sites
+                            .push(ImportSite::runtime(tree.source_key(node)));
+                    }
+                } else if let Some(base) = module
+                    .as_deref()
+                    .filter(|name| !is_compiler_intrinsics_module(name))
+                {
+                    let members = import_members(tree, names);
+                    if members.contains(&"*") {
+                        obligations.insert(
+                            (
+                                tree.source_key(node),
+                                LoweringImportRequirement::ReadStarExports,
+                            ),
+                            vec![base.to_owned()],
+                        );
+                    }
+                    extra.extend(candidates(base, &members));
+                }
+            }
+            Node::Call { func, .. } => {
+                let callees = projector.evaluation.identities(*func);
+                if let Some((identity, callable)) = static_import_callable(callees) {
+                    let start = projector.out.sites.len();
+                    projector.project_import_call(node, callees, identity, callable);
+                    if projector.out.sites.len() != start {
+                        continue;
+                    }
+                    // The execution projection can leave a relative or
+                    // otherwise unbound request to its runtime consumer.
+                    projector
+                        .out
+                        .sites
+                        .push(ImportSite::runtime(tree.source_key(node)));
+                }
+            }
+            Node::TypeAlias { .. } => {
+                extra.insert("typing".to_owned());
+            }
+            Node::FunctionDef { type_params, .. } | Node::ClassDef { type_params, .. }
+                if !type_params.is_empty() =>
+            {
+                extra.insert("typing".to_owned());
+            }
+            Node::TemplateStr { .. } => {
+                extra.insert("string.templatelib".to_owned());
+            }
+            _ => {}
+        }
+    }
+    extra.extend(projector.out.imports);
+    for site in projector.out.sites {
+        if site.plan.requires_runtime {
+            obligations
+                .entry((site.source, LoweringImportRequirement::ResolveAtRuntime))
+                .or_insert(site.plan.modules);
+        }
+        if site.plan.requires_runtime_execution {
+            obligations.insert(
+                (
+                    site.source,
+                    LoweringImportRequirement::ExecuteRuntimeProtocol,
+                ),
+                site.owner_plan.modules.clone(),
+            );
+        }
+        if site
+            .request
+            .is_some_and(|request| request.fromlist.iter().any(|member| member == "*"))
+        {
+            extra.extend(site.owner_plan.modules.iter().cloned());
+            obligations.insert(
+                (site.source, LoweringImportRequirement::ReadStarExports),
+                site.owner_plan.modules,
+            );
+        }
+    }
+    LoweringImportInventory {
+        providers: extra,
+        obligations: obligations
+            .into_iter()
+            .map(
+                |((source, requirement), candidates)| LoweringImportObligation {
+                    source,
+                    requirement,
+                    candidates,
+                },
+            )
+            .collect(),
+    }
 }
 
 /// Evaluate every expression of `evaluated`, so the transfer publishes its
@@ -1941,13 +2141,7 @@ impl Projector<'_, '_, '_> {
         {
             return;
         }
-        let members: Vec<&str> = names
-            .iter()
-            .filter_map(|&alias| match tree.node(alias) {
-                Node::Alias { name, .. } => Some(&**name),
-                _ => None,
-            })
-            .collect();
+        let members = import_members(tree, names);
         let base = if level == 0 {
             Some(module.unwrap_or("").to_owned())
         } else {
@@ -2039,15 +2233,21 @@ impl Projector<'_, '_, '_> {
     /// order (a nested statement's calls belong to that statement).
     fn call_imports(&mut self, statement: NodeId) {
         let tree = self.tree;
-        let mut calls: Vec<NodeId> = tree
-            .walk(statement)
-            .into_iter()
-            .filter(|&node| {
-                matches!(tree.node(node), Node::Call { .. })
-                    && self.executed.contains(&node)
-                    && enclosing_statement(tree, node) == Some(statement)
-            })
-            .collect();
+        let mut calls = Vec::new();
+        let mut region = vec![statement];
+        let mut next = 0;
+        while let Some(&node) = region.get(next) {
+            next += 1;
+            let ast = tree.node(node);
+            if matches!(ast, Node::Call { .. }) && self.executed.contains(&node) {
+                calls.push(node);
+            }
+            ast.for_each_child(|child| {
+                if !tree.node(child).is_stmt() {
+                    region.push(child);
+                }
+            });
+        }
         calls.sort_by_key(|&node| {
             let key = tree.source_key(node);
             (
@@ -2091,14 +2291,23 @@ impl Projector<'_, '_, '_> {
     /// One import call's absolute candidates and the modules its value may
     /// be (`_collect_import_call` for an absolute request).
     fn call_import(&mut self, call: NodeId) {
-        let tree = self.tree;
-        let Node::Call { func, .. } = tree.node(call) else {
+        let Node::Call { func, .. } = self.tree.node(call) else {
             return;
         };
         let callees = self.evaluation.identities(*func);
-        let Some((identity, callable)) = static_import_callable(callees) else {
-            return;
-        };
+        if let Some((identity, callable)) = static_import_callable(callees) {
+            self.project_import_call(call, callees, identity, callable);
+        }
+    }
+
+    fn project_import_call(
+        &mut self,
+        call: NodeId,
+        callees: IdentityMask,
+        identity: PythonIdentity,
+        callable: ImportCallable,
+    ) {
+        let tree = self.tree;
         let source = tree.source_key(call);
         if self.evaluation.has_initializer_activation()
             && (callees != identity.mask()
@@ -2227,17 +2436,6 @@ impl Projector<'_, '_, '_> {
             member: None,
         });
     }
-}
-
-fn enclosing_statement(tree: &Tree, node: NodeId) -> Option<NodeId> {
-    let mut current = tree.parent(node);
-    while let Some(ancestor) = current {
-        if tree.node(ancestor).is_stmt() {
-            return Some(ancestor);
-        }
-        current = tree.parent(ancestor);
-    }
-    None
 }
 
 /// The import callable a call's callee is, exactly or possibly
