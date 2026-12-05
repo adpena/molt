@@ -47,7 +47,8 @@ from molt.file_locks import (
     _try_acquire_file_lock,
 )
 from molt.file_deletion import delete_path
-from molt.file_publication import resolve_owned_path
+from molt.file_publication import metadata_is_link_like, resolve_owned_path
+from molt.path_custody import directory_walk_path
 from tools.driver_errors import DriverError
 
 # Controller retention: the newest CONTROLLER_KEEP controllers stay; an older one
@@ -61,7 +62,8 @@ CONTROLLER_IDLE_S = _CONTROLLER_RETENTION.max_idle_s
 def allocated_bytes(root: Path) -> int:
     """Allocated bytes, without following links or traversing other volumes.
 
-    One ``scandir`` entry stat per node (no Path objects, no second lstat).
+    Read each entry once. Windows needs lstat for the volume identity that
+    DirEntry.stat omits.
     """
     try:
         info = root.lstat()
@@ -69,19 +71,23 @@ def allocated_bytes(root: Path) -> int:
         return 0
     device = info.st_dev
     total = getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
-    if not stat.S_ISDIR(info.st_mode):
+    if not stat.S_ISDIR(info.st_mode) or metadata_is_link_like(info):
         return total
-    stack = [os.fspath(root)]
+    stack = [os.fspath(directory_walk_path(root, info))]
     while stack:
         with os.scandir(stack.pop()) as entries:
             for entry in entries:
-                info = entry.stat(follow_symlinks=False)
+                info = (
+                    os.lstat(entry.path)
+                    if os.name == "nt"
+                    else entry.stat(follow_symlinks=False)
+                )
                 if info.st_dev != device:
                     raise ValueError(
                         f"storage inventory crossed a volume: {entry.path}"
                     )
                 total += getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
-                if stat.S_ISDIR(info.st_mode):
+                if stat.S_ISDIR(info.st_mode) and not metadata_is_link_like(info):
                     stack.append(entry.path)
     return total
 
