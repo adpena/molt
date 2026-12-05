@@ -2784,3 +2784,29 @@ CPython diagnostics, Molt object layout, or compiled guest parity.
 The shipped `tests/differential/basic/builtin_chr_ord.py` is a separate
 product witness; this checker does not claim all of that fixture's text or
 assign it a named observation receipt.
+
+### Binary hex grouping
+
+`bytes.hex_protocol` models bytes, bytearray and live memoryview (including a
+selected strided witness) once their logical byte sequence is available.
+Group conversion comes before separator length and type validation, even for
+an empty receiver or when grouping is disabled. The bounded error surface
+covers original exceptions from index and length callbacks, C-int overflow
+on 3.12–3.14, and signed `Py_ssize_t` overflow on 3.15. A valid ASCII
+separator is ignored for zero width. Positive grouping counts from the
+right; negative grouping counts from the left. Results are sequences of
+ASCII code points, not UTF-8 strings, so a NUL separator remains observable.
+An overridden separator length does not change the Unicode storage kind.
+The reference rejects a wider internal string even when its first unit is ASCII.
+Lean proves each unseparated byte yields two digits, every nibble renders
+as a lowercase hex digit, no leading separator, and no separator callback
+after a failing index callback.
+
+The oracle executes real CPython methods with bounded inputs on each pin.
+Its model does not specify receiver reentrancy, released views, every
+malformed callback return, memory exhaustion, or native/Wasm layout.
+[CPython's rendering source](https://github.com/python/cpython/blob/v3.15.2/Python/pystrhex.c)
+and the [3.14 caller](https://github.com/python/cpython/blob/v3.14.10/Objects/bytesobject.c)
+explain the source boundary. The existing `bytes_hex_fillchar_parity.py`
+fixture is not credited here: it includes independent fill-character
+observations and its grouped examples are at divisible lengths.

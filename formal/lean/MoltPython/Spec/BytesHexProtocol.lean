@@ -1,0 +1,158 @@
+import Lean.Data.Json
+
+namespace MoltPython.Spec.BytesHexProtocol
+
+open Lean
+
+abbrev Octet := Fin 256
+
+inductive Group where
+  | default | integer (value : Int) | index (value : Int)
+  | badIndex | raises | unsupported
+  deriving DecidableEq
+
+inductive LengthProbe where
+  | physical (length : Nat) | callback (length : Nat) | raises | unsupported
+  deriving DecidableEq
+
+inductive Separator where
+  | omitted
+  | supplied (probe : LengthProbe) (first : Option Nat) (wideUnicode : Bool)
+  deriving DecidableEq
+
+structure Outcome where
+  trace : List String
+  error : Option String := none
+  output : Option (List Nat) := none
+  sameError : Bool := false
+  deriving DecidableEq
+
+def lowerHexDigit (n : Nat) : Nat :=
+  if n < 10 then 48 + n else 87 + n
+
+def hexDigits (value : Octet) : List Nat :=
+  [lowerHexDigit (value.val / 16), lowerHexDigit (value.val % 16)]
+
+def beforeSeparator (size index : Nat) (width : Int) : Bool :=
+  index != 0 && width != 0 &&
+    (if 0 < width then (size - index) % width.natAbs == 0
+     else index % width.natAbs == 0)
+
+def render (bytes : List Octet) (separator : Option Nat) (width : Int) : List Nat :=
+  bytes.zipIdx.flatMap fun (byte, index) =>
+    let pad := if beforeSeparator bytes.length index width then separator.toList else []
+    pad ++ hexDigits byte
+
+theorem no_separator_at_start (size : Nat) (width : Int) :
+    beforeSeparator size 0 width = false := by simp [beforeSeparator]
+
+private theorem flat_hex_length (bytes : List (Octet × Nat)) :
+    (bytes.flatMap fun pair => hexDigits pair.1).length = 2 * bytes.length := by
+  induction bytes with
+  | nil => rfl
+  | cons h t ih =>
+    rw [List.flatMap_cons, List.length_append, ih]
+    change 2 + 2 * t.length = 2 * (t.length + 1)
+    omega
+
+theorem no_separator_length_is_two_per_byte (bytes : List Octet) (width : Int) :
+    (render bytes none width).length = 2 * bytes.length := by
+  unfold render
+  simp only [Option.toList_none, ite_self, List.nil_append]
+  rw [flat_hex_length, List.length_zipIdx]
+
+theorem digit_is_lower_hex (n : Nat) (bound : n < 16) :
+    (48 ≤ lowerHexDigit n ∧ lowerHexDigit n ≤ 57) ∨
+    (97 ≤ lowerHexDigit n ∧ lowerHexDigit n ≤ 102) := by
+  unfold lowerHexDigit
+  split <;> omega
+
+def checkedWidth (minor ssizeBits : Nat) (width : Int) : Bool :=
+  let bits := if minor < 15 then 32 else ssizeBits
+  let limit : Int := Int.ofNat (2 ^ (bits - 1))
+  decide (-limit ≤ width ∧ width < limit)
+
+private def err (trace : List String) (kind : String) (same := false) : Outcome :=
+  ⟨trace, some kind, none, same⟩
+
+private def finish (bytes : List Octet) (trace : List String)
+    (width : Int) (sep : Separator) : Outcome :=
+  let ok := fun tr code => ⟨tr, none, some (render bytes code width), false⟩
+  let validate := fun tr len first wide =>
+    if len != 1 then err tr "ValueError:length"
+    else match first with
+      | none => err tr "TypeError:separator_type"
+      | some n => if wide || n > 127 then err tr "ValueError:ascii" else ok tr (some n)
+  match sep with
+  | .omitted => ok trace none
+  | .supplied probe first wide =>
+    match probe with
+    | .unsupported => err trace "TypeError:no_length"
+    | .raises => err (trace ++ ["length"]) "RuntimeError" true
+    | .physical value => validate trace value first wide
+    | .callback value => validate (trace ++ ["length"]) value first wide
+
+def observe (minor ssizeBits : Nat) (bytes : List Octet) (group : Group) (sep : Separator) : Outcome :=
+  let proceed := fun tr n =>
+    if checkedWidth minor ssizeBits n then finish bytes tr n sep
+    else err tr (if minor < 15 then "OverflowError:c_int" else "OverflowError:ssize")
+  match group with
+  | .default => finish bytes [] 1 sep
+  | .integer value => proceed [] value
+  | .index value => proceed ["index"] value
+  | .badIndex => err ["index"] "TypeError:bad_index"
+  | .raises => err ["index"] "RuntimeError" true
+  | .unsupported => err [] "TypeError:not_indexable"
+
+theorem failing_group_never_calls_separator (minor ssizeBits : Nat) (bytes : List Octet)
+    (sep : Separator) : (observe minor ssizeBits bytes .raises sep).trace = ["index"] := rfl
+
+private def octet (n : Nat) : Except String Octet :=
+  if valid : n < 256 then .ok ⟨n, valid⟩ else .error "invalid octet"
+
+private def parseGroup (row : Json) : Except String Group := do
+  match ← row.getObjValAs? String "group" with
+  | "default" => pure .default
+  | "int" => Group.integer <$> row.getObjValAs? Int "width"
+  | "index" => Group.index <$> row.getObjValAs? Int "width"
+  | "bad_index" => pure .badIndex
+  | "raises" => pure .raises
+  | "float" => pure .unsupported
+  | _ => throw "invalid group"
+
+private def parseSep (ssize : Nat) (row : Json) : Except String Separator := do
+  let choice ← row.getObjValAs? String "sep"
+  if choice == "omitted" then return .omitted
+  if choice == "none" then return .supplied .unsupported none false
+  if choice == "raises" then return .supplied .raises none false
+  let validType := choice == "str" || choice == "str_sub" ||
+      choice == "bytes" || choice == "bytes_sub"
+  if !(validType || choice == "list" || choice == "other_len") then throw "invalid separator"
+  let payload ← row.getObjValAs? (List Nat) "units"
+  let bound := if choice == "bytes" || choice == "bytes_sub" then 256 else 0x110000
+  if !payload.all (· < bound) then throw "invalid separator storage"
+  let probe ←
+    if choice == "str_sub" || choice == "bytes_sub" || choice == "other_len" then do
+      let length ← row.getObjValAs? Nat "length"
+      if length ≥ 2 ^ (ssize - 1) then throw "separator observation exceeds ssize"
+      if validType && length == 1 && payload.head?.isNone then throw "missing single separator storage"
+      pure (.callback length)
+    else pure (.physical payload.length)
+  let wide := (choice == "str" || choice == "str_sub") && payload.any (256 ≤ ·)
+  pure (.supplied probe (if validType then payload.head? else none) wide)
+
+private def rowObservation (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  let ssize ← row.getObjValAs? Nat "ssize"
+  if minor < 12 || minor > 15 || (ssize != 32 && ssize != 64) then throw "invalid Python coordinate"
+  let receiver ← row.getObjValAs? String "receiver"
+  if !["bytes", "bytearray", "memoryview", "strided"].contains receiver then
+    throw "unsupported receiver"
+  let bytes ← (← row.getObjValAs? (List Nat) "input").mapM octet
+  let outcome := observe minor ssize bytes (← parseGroup row) (← parseSep ssize row)
+  pure <| Json.mkObj [("trace", toJson outcome.trace), ("error", toJson outcome.error),
+    ("output", toJson outcome.output), ("same_error", toJson outcome.sameError)]
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM rowObservation
+
+end MoltPython.Spec.BytesHexProtocol
