@@ -127,7 +127,13 @@ def ps(value: str) -> str:
 
 
 def uv_python(uv: str, *argv: str) -> list[str]:
-    return [uv, "run", "--locked", "python", "-B", *argv]
+    return [uv, "run", "--no-project", "python", "-B", *argv]
+
+
+def checkout_python(uv: str, *argv: str) -> list[str]:
+    # Policy and launcher startup need the checkout's Python dependencies.
+    # The shared environment installs those without building Molt itself.
+    return uv_python(uv, "tools/venv_exec.py", "python", "-B", *argv)
 
 
 def bootstrap_uv(custody_root: str, *, windows: bool) -> str:
@@ -658,7 +664,7 @@ def provision_host(args, *, transport=None) -> dict:
         transport.shell_command(
             remote_argv(
                 host,
-                uv_python(uv, "-c", RETENTION_STATUS),
+                checkout_python(uv, "-c", RETENTION_STATUS),
                 cwd=host.checkout,
             )
         )
@@ -1029,7 +1035,7 @@ def describe(
     raw = transport.shell_command(
         remote_argv(
             host,
-            uv_python(
+            checkout_python(
                 host_uv(host),
                 "-c",
                 DESCRIBE,
@@ -1141,12 +1147,52 @@ def prepare_checkouts(
 
 def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:
     """Whether a worker holds the host lock: the disk-maintenance probe, read."""
-    return (
-        transport.shell_command(
+    if host.is_windows:
+        script = windows_worker_slots_probe(host.remote_dir)
+    else:
+        script = (
             worker_slots_idle_script(host.remote_dir) + " && echo idle || echo busy"
         )
-        == "busy"
-    )
+    state = transport.shell_command(script)
+    if state not in {"idle", "busy"}:
+        raise ValueError(f"unexpected worker-slot probe result: {state!r}")
+    return state == "busy"
+
+
+def windows_worker_slots_probe(remote_dir: str) -> str:
+    """Probe the same byte zero that the native worker holds with msvcrt."""
+    return rf"""
+$ErrorActionPreference = 'Stop'
+try {{
+    $locks = [IO.Directory]::GetFiles({ps(remote_dir)}, 'trunk-worker*.lock')
+}} catch [IO.DirectoryNotFoundException] {{
+    $locks = @()
+}}
+foreach ($path in $locks) {{
+    if ([IO.Path]::GetFileName($path) -notmatch '^trunk-worker(?:\.\d+)?\.lock$') {{
+        continue
+    }}
+    try {{
+        $file = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite,
+            ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    }} catch [IO.FileNotFoundException] {{
+        continue
+    }}
+    try {{
+        try {{
+            $file.Lock(0, 1)
+        }} catch [IO.IOException] {{
+            if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 33) {{ throw }}
+            Write-Output 'busy'
+            exit 0
+        }}
+        $file.Unlock(0, 1)
+    }} finally {{
+        $file.Dispose()
+    }}
+}}
+Write-Output 'idle'
+"""
 
 
 def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path:
@@ -1356,7 +1402,7 @@ def _prepare_launch(
     write_json(record_path, record)
     transport.push([record_path])
     path_type = PureWindowsPath if host.is_windows else PurePosixPath
-    argv = uv_python(
+    argv = checkout_python(
         host_uv(host),
         str(path_type(control) / "tools" / "trunk_loop.py"),
         "_worker",
@@ -2259,14 +2305,15 @@ def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
         "print(json.dumps({'toolchains':[t for t in n if t not in refused],'refused':refused,'fingerprints':fp}))"
     )
     result = authorities()._guarded_run(
-        uv_python(
-            host_uv(record_host(record)),
+        [
+            str(python),
+            "-B",
             "-c",
             code,
             json.dumps(record["selection"]["toolchains"]),
             "landing" if "landing" in record else "proof",
             *record["cells"],
-        ),
+        ],
         cwd=checkout,
         env=env,
         timeout=900,
@@ -2386,7 +2433,6 @@ def worker(record_path: Path) -> int:
     authorities()
     record = json.loads(record_path.read_text(encoding="utf-8"))
     transfer_for_record(record)
-    uv = host_uv(record_host(record))
     status = TerminalStatus.INFRASTRUCTURE
     cells = []
     lock = None
@@ -2424,30 +2470,35 @@ def worker(record_path: Path) -> int:
             ):
                 raise ValueError("remote source has tracked edits")
         env = provision(record, stage, slot.index)
+        from tools.venv_exec import venv_python
+
+        python = str(venv_python(Path(env["UV_PROJECT_ENVIRONMENT"])))
         (stage / "trunk_timings.py").write_text(TIMINGS_PLUGIN, encoding="utf-8")
         env["PYTHONPATH"] += os.pathsep + str(stage)
         status = TerminalStatus.SUCCESS
         for cell in record["cells"]:
             directory = stage / cell
             directory.mkdir(exist_ok=False)
-            argv = uv_python(
-                uv,
+            argv = [
+                python,
+                "-B",
                 str(Path(record["checkout"]) / "tools" / "proof_plan.py"),
                 "--run-command",
                 cell,
                 "--receipt",
                 str(directory / "receipt.json"),
-            )
+            ]
             if "landing" in record:
-                argv = uv_python(
-                    uv,
+                argv = [
+                    python,
+                    "-B",
                     "-m",
                     "tools.trunk_landing",
                     "--record",
                     str(record_path),
                     "--output",
                     str(directory),
-                )
+                ]
             write_json(
                 directory / "cmd.json",
                 {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
