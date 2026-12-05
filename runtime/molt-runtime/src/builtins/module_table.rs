@@ -992,6 +992,21 @@ pub(crate) struct ModuleExecutionGuard {
     acquired: bool,
 }
 
+#[cfg(test)]
+pub(crate) fn test_module_execution_depth(py: &PyToken<'_>, key: ModuleKey<'_>) -> usize {
+    runtime_state(py)
+        .module_table
+        .get()
+        .and_then(|table| table.execution.get())
+        .map_or(0, |locks| {
+            let locks = locks.lock().unwrap();
+            locks
+                .active
+                .get(&key.lock_key())
+                .map_or(0, |record| record.depth.load(Ordering::Relaxed))
+        })
+}
+
 impl ModuleExecutionGuard {
     pub(crate) fn acquire(py: &PyToken<'_>, key: ModuleKey<'_>) -> Result<Self, ModuleLockFailure> {
         if exception_pending(py) || module_dictionary(py).is_none() {

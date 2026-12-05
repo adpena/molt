@@ -1656,6 +1656,98 @@ fn importlib_cold_storage<'a, 'py>(
     Ok((Some(retained), ptr))
 }
 
+// Reuse the caller's actual parent-import protocol. _gcd_import returns
+// the leaf; the builtin protocol may reimport the dotted root before discarding it.
+fn importlib_import_cold_parent(
+    _py: &PyToken<'_>,
+    parent_name: &str,
+    parent_bits: u64,
+    registry: ImportlibColdRegistry,
+    import_mode: ImportlibImportMode,
+) -> Result<(), u64> {
+    // Missing package prefixes recurse through this same cold owner.
+    // Charge the existing execution-stack limit before descending.
+    let Some(_depth) = crate::state::recursion::RecursionGuard::enter(_py) else {
+        return Err(MoltObject::none().bits());
+    };
+    if matches!(registry, ImportlibColdRegistry::Public)
+        && matches!(import_mode, ImportlibImportMode::Python)
+    {
+        let imported = ExceptionValue::adopt(
+            _py,
+            molt_importlib_import_module_attached_body(_py, parent_bits, MoltObject::none().bits()),
+        );
+        if exception_pending(_py) {
+            return Err(MoltObject::none().bits());
+        }
+        drop(imported);
+        return Ok(());
+    }
+    let return_plan = match import_mode {
+        ImportlibImportMode::Python => ImportlibTransactionReturn::Leaf,
+        ImportlibImportMode::Builtin => ImportlibTransactionReturn::Dunder {
+            requested_name: parent_name,
+            level: 0,
+            fromlist_bits: MoltObject::none().bits(),
+        },
+    };
+    let (_store, parent_modules) = match registry {
+        ImportlibColdRegistry::Retained(ptr) => (None, ptr),
+        ImportlibColdRegistry::Public => {
+            let store = ExceptionValue::adopt(_py, importlib_runtime_modules_bits(_py)?);
+            let ptr = ptr_from_bits(store.bits());
+            (Some(store), ptr)
+        }
+    };
+    let imported = ExceptionValue::adopt(
+        _py,
+        importlib_import_resolved_transaction(_py, parent_name, parent_modules, return_plan)?,
+    );
+    drop(imported);
+    Ok(())
+}
+
+fn importlib_resolve_public_parents_before_admission(
+    py: &PyToken<'_>,
+    resolved: &str,
+    import_mode: ImportlibImportMode,
+) -> Result<(), u64> {
+    use crate::builtins::module_table::{ModuleImportPolicy, ModuleKey, wait_for_module_execution};
+
+    let Some((parent, _)) = resolved
+        .rsplit_once('.')
+        .filter(|(parent, _)| !parent.is_empty())
+    else {
+        return Ok(());
+    };
+    let registry = ImportlibColdRegistry::Public;
+    // CPython 3.15 observes strict ancestors outermost first. A missing
+    // strict ancestor is not imported merely because it is missing.
+    for (boundary, _) in parent.match_indices('.') {
+        let ancestor = &parent[..boundary];
+        let key = ExceptionValue::adopt(py, alloc_str_bits(py, ancestor)?);
+        let busy = match registry.get(py, key.bits(), false)? {
+            Some(value) => {
+                public_module_is_initializing(py, value.bits(), ModuleImportPolicy::Python)?
+            }
+            None => false,
+        };
+        // The temporary observation is retired before an ancestor may block.
+        if busy {
+            wait_for_module_execution(py, ModuleKey::of(ancestor))?;
+        }
+    }
+    let key = ExceptionValue::adopt(py, alloc_str_bits(py, parent)?);
+    let observed = registry.get(py, key.bits(), true)?;
+    if match observed.as_ref() {
+        None => true,
+        Some(value) => public_module_is_initializing(py, value.bits(), ModuleImportPolicy::Python)?,
+    } {
+        importlib_import_cold_parent(py, parent, key.bits(), registry, import_mode)?;
+    }
+    Ok(())
+}
+
 fn importlib_import_via_spec(
     _py: &PyToken<'_>,
     resolved: &str,
@@ -1663,6 +1755,15 @@ fn importlib_import_via_spec(
     registry: ImportlibColdRegistry,
     import_mode: ImportlibImportMode,
 ) -> Result<Option<u64>, u64> {
+    // Both a fresh miss and a 3.15 busy-then-missing lookup converge here
+    // after any previous child wait guard has been released. Resolve the
+    // public parent before acquiring the child lock, then reread the child
+    // under that lock. The locked fallback handles a disappearing parent.
+    if matches!(registry, ImportlibColdRegistry::Public)
+        && crate::object::ops_sys::runtime_target_at_least(_py, 3, 15)
+    {
+        importlib_resolve_public_parents_before_admission(_py, resolved, import_mode)?;
+    }
     let resolved_key = crate::builtins::module_table::ModuleKey::of(resolved);
     let execution =
         match crate::builtins::module_table::ModuleExecutionGuard::acquire(_py, resolved_key) {
@@ -1717,59 +1818,8 @@ fn importlib_import_via_spec_locked(
         .filter(|(parent, _)| !parent.is_empty())
     {
         let parent_key = ExceptionValue::adopt(_py, alloc_str_bits(_py, parent_name)?);
-        // Reuse the caller's actual parent-import protocol. _gcd_import returns
-        // the leaf; import.c passes the saved builtin __import__, including its
-        // false-fromlist dotted-root return/reimport before discarding it.
-        let import_parent = || -> Result<(), u64> {
-            // Missing package prefixes recurse through this same cold owner.
-            // Charge the existing execution-stack limit before descending.
-            let Some(_depth) = crate::state::recursion::RecursionGuard::enter(_py) else {
-                return Err(MoltObject::none().bits());
-            };
-            if matches!(registry, ImportlibColdRegistry::Public)
-                && matches!(import_mode, ImportlibImportMode::Python)
-            {
-                let imported = ExceptionValue::adopt(
-                    _py,
-                    molt_importlib_import_module_attached_body(
-                        _py,
-                        parent_key.bits(),
-                        MoltObject::none().bits(),
-                    ),
-                );
-                if exception_pending(_py) {
-                    return Err(MoltObject::none().bits());
-                }
-                drop(imported);
-                return Ok(());
-            }
-            let return_plan = match import_mode {
-                ImportlibImportMode::Python => ImportlibTransactionReturn::Leaf,
-                ImportlibImportMode::Builtin => ImportlibTransactionReturn::Dunder {
-                    requested_name: parent_name,
-                    level: 0,
-                    fromlist_bits: MoltObject::none().bits(),
-                },
-            };
-            let (_store, parent_modules) = match registry {
-                ImportlibColdRegistry::Retained(ptr) => (None, ptr),
-                ImportlibColdRegistry::Public => {
-                    let store = ExceptionValue::adopt(_py, importlib_runtime_modules_bits(_py)?);
-                    let ptr = ptr_from_bits(store.bits());
-                    (Some(store), ptr)
-                }
-            };
-            let imported = ExceptionValue::adopt(
-                _py,
-                importlib_import_resolved_transaction(
-                    _py,
-                    parent_name,
-                    parent_modules,
-                    return_plan,
-                )?,
-            );
-            drop(imported);
-            Ok(())
+        let import_parent = || {
+            importlib_import_cold_parent(_py, parent_name, parent_key.bits(), registry, import_mode)
         };
         if !registry.contains(_py, parent_key.bits())? {
             import_parent()?;

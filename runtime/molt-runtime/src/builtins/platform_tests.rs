@@ -4142,3 +4142,229 @@ fn attached_dotted_import_rereads_live_registry_after_parent_path() {
         });
     });
 }
+
+const TOMBSTONE_PARENT: &str = "_molt_test_parent_lock_order";
+const TOMBSTONE_CHILD: &str = "_molt_test_parent_lock_order.child";
+
+#[derive(Clone, Copy, Default, Debug)]
+struct TombstoneLockObservation {
+    sys: u64,
+    before: u64,
+    parent_key: u64,
+    child_key: u64,
+    spec: u64,
+    parent_finds: usize,
+    creates: usize,
+    executions: usize,
+    child_finds: usize,
+    child_depth_during_parent_exec: usize,
+    published_before_exec: bool,
+    rebound: bool,
+}
+
+thread_local! {
+    static TOMBSTONE_LOCK: std::cell::Cell<TombstoneLockObservation> =
+        std::cell::Cell::new(TombstoneLockObservation::default());
+}
+
+extern "C" fn tombstone_parent_find(context: u64, name: u64, _path: u64, _target: u64) -> u64 {
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    let mut observed = TOMBSTONE_LOCK.get();
+    match string_obj_to_owned(obj_from_bits(name)).as_deref() {
+        Some(TOMBSTONE_PARENT) => {
+            observed.parent_finds += 1;
+            TOMBSTONE_LOCK.set(observed);
+            inc_ref_bits(py, observed.spec);
+            observed.spec
+        }
+        Some(TOMBSTONE_CHILD) => {
+            observed.child_finds += 1;
+            TOMBSTONE_LOCK.set(observed);
+            MoltObject::none().bits()
+        }
+        _ => MoltObject::none().bits(),
+    }
+}
+
+extern "C" fn tombstone_parent_create(_context: u64, _spec: u64) -> u64 {
+    let mut observed = TOMBSTONE_LOCK.get();
+    observed.creates += 1;
+    TOMBSTONE_LOCK.set(observed);
+    MoltObject::none().bits()
+}
+
+extern "C" fn tombstone_parent_exec(context: u64, parent: u64) -> u64 {
+    use crate::builtins::module_table::{ModuleKey, test_module_execution_depth};
+    let py = unsafe { crate::PyToken::from_attached_context(context) };
+    let mut observed = TOMBSTONE_LOCK.get();
+    let none = MoltObject::none().bits();
+    observed.executions += 1;
+    observed.child_depth_during_parent_exec =
+        test_module_execution_depth(py, ModuleKey::of(TOMBSTONE_CHILD));
+    observed.published_before_exec =
+        importlib_dict_get_string_key_bits(py, ptr_from_bits(observed.before), observed.parent_key)
+            == Ok(Some(parent));
+    TOMBSTONE_LOCK.set(observed);
+    let after = alloc_dict_with_pairs(py, &[observed.parent_key, parent, observed.child_key, none]);
+    if after.is_null() {
+        return none;
+    }
+    let after = ExceptionValue::adopt(py, MoltObject::from_ptr(after).bits());
+    let key = b"modules";
+    let result = unsafe {
+        crate::c_api::molt_object_setattr_bytes_attached_body(
+            py,
+            observed.sys,
+            key.as_ptr(),
+            key.len() as u64,
+            after.bits(),
+        )
+    };
+    observed.rebound = result == 0 && !exception_pending(py);
+    TOMBSTONE_LOCK.set(observed);
+    none
+}
+
+#[test]
+fn attached_dotted_import_parent_lock_and_tombstone_follow_target() {
+    let transaction = crate::test_support::RuntimeTestTransaction::new();
+    let observed = crate::with_gil_entry_nopanic!(py, {
+        let none = MoltObject::none().bits();
+        let named = |name: &str| ExceptionValue::adopt(py, alloc_test_string_bits(py, name));
+        let module = |name: &str| {
+            let name = named(name);
+            let ptr = alloc_module_obj(py, name.bits());
+            assert!(!ptr.is_null());
+            ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits())
+        };
+        // The interpreter sys role is one-shot. Reuse it across target cases,
+        // replacing only its public attributes between cases.
+        let sys = module("sys");
+        assert_eq!(
+            crate::builtins::module_table::publish_interpreter_sys_for_test(py, sys.bits()),
+            none
+        );
+        let run = |minor| {
+            transaction.with_target_python_minor(py, minor, || {
+                let callable = |f, arity| {
+                    let ptr = crate::builtins::functions::alloc_runtime_function_obj(py, f, arity);
+                    assert!(!ptr.is_null());
+                    ExceptionValue::adopt(py, MoltObject::from_ptr(ptr).bits())
+                };
+                let loader = module("_molt_tombstone_loader");
+                let finder = module("_molt_tombstone_finder");
+                let find = callable(test_fn_ref!(tombstone_parent_find), 3);
+                let create = callable(test_fn_ref!(tombstone_parent_create), 1);
+                let exec = callable(test_fn_ref!(tombstone_parent_exec), 1);
+                loader_identity_setattr(py, finder.bits(), b"find_spec", find.bits());
+                loader_identity_setattr(py, loader.bits(), b"create_module", create.bits());
+                loader_identity_setattr(py, loader.bits(), b"exec_module", exec.bits());
+                let before = alloc_dict_with_pairs(py, &[]);
+                let meta = alloc_list(py, &[finder.bits()]);
+                assert!(!before.is_null() && !meta.is_null());
+                let before = ExceptionValue::adopt(py, MoltObject::from_ptr(before).bits());
+                let meta = ExceptionValue::adopt(py, MoltObject::from_ptr(meta).bits());
+                loader_identity_setattr(py, sys.bits(), b"modules", before.bits());
+                loader_identity_setattr(py, sys.bits(), b"meta_path", meta.bits());
+                let parent = named(TOMBSTONE_PARENT);
+                let child = named(TOMBSTONE_CHILD);
+                let spec = ExceptionValue::adopt(
+                    py,
+                    crate::builtins::types::alloc_module_spec(
+                        py,
+                        parent.bits(),
+                        loader.bits(),
+                        none,
+                        MoltObject::from_bool(true).bits(),
+                    )
+                    .expect("package spec"),
+                );
+                TOMBSTONE_LOCK.set(TombstoneLockObservation {
+                    sys: sys.bits(),
+                    before: before.bits(),
+                    parent_key: parent.bits(),
+                    child_key: child.bits(),
+                    spec: spec.bits(),
+                    ..Default::default()
+                });
+                let _reset =
+                    std::mem::DropGuard::new((), |()| TOMBSTONE_LOCK.set(Default::default()));
+                let value = ExceptionValue::adopt(
+                    py,
+                    molt_importlib_import_module_attached_body(py, child.bits(), none),
+                );
+                let diagnostic = pending_exception_kind_and_message(py);
+                clear_exception(py);
+                let observed = TOMBSTONE_LOCK.get();
+                assert!(
+                    observed.published_before_exec && observed.rebound,
+                    "fixture state on 3.{minor}: {observed:?}; diagnostic {diagnostic:?}"
+                );
+                let after = importlib_public_modules(py).expect("rebound registry is visible");
+                assert_ne!(after.bits(), before.bits());
+                assert_eq!(
+                    importlib_dict_get_string_key_bits(
+                        py,
+                        ptr_from_bits(after.bits()),
+                        child.bits()
+                    ),
+                    Ok(Some(none))
+                );
+                assert_eq!(
+                    importlib_dict_get_string_key_bits(
+                        py,
+                        ptr_from_bits(before.bits()),
+                        child.bits()
+                    ),
+                    Ok(None)
+                );
+                (
+                    observed.parent_finds,
+                    observed.creates,
+                    observed.executions,
+                    observed.child_depth_during_parent_exec != 0,
+                    observed.child_finds,
+                    diagnostic,
+                    value.bits() == none,
+                )
+            })
+        };
+        [run(12), run(13), run(14), run(15)]
+    });
+    let diagnostic = |message: String| Some(("ModuleNotFoundError".to_owned(), message));
+    assert_eq!(
+        observed,
+        [
+            (1, 1, 1, true, 0, None, true),
+            (
+                1,
+                1,
+                1,
+                true,
+                1,
+                diagnostic(format!("No module named '{TOMBSTONE_CHILD}'")),
+                true
+            ),
+            (
+                1,
+                1,
+                1,
+                true,
+                1,
+                diagnostic(format!("No module named '{TOMBSTONE_CHILD}'")),
+                true
+            ),
+            (
+                1,
+                1,
+                1,
+                false,
+                0,
+                diagnostic(format!(
+                    "import of {TOMBSTONE_CHILD} halted; None in sys.modules"
+                )),
+                true
+            ),
+        ]
+    );
+}
