@@ -349,8 +349,16 @@ def test_native_and_wasm_cli_share_the_frontend_diagnostic(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from molt.cli import entrypoint
+    from molt.cli import entrypoint, runtime_wasm_validation
 
+    def unexpected_validator_probe(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Source rejection must precede Wasm validator discovery")
+
+    monkeypatch.setattr(
+        runtime_wasm_validation,
+        "_require_runtime_wasm_validator",
+        unexpected_validator_probe,
+    )
     source = tmp_path / "unsupported_nonlocal.py"
     source.write_text("nonlocal value\n", encoding="utf-8")
     # The build's project is the working directory, which gets dist/; keep it

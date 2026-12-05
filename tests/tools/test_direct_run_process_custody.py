@@ -122,14 +122,23 @@ def test_observer_refuses_missing_captured_output(stream):
 
 @pytest.mark.parametrize("require_peak_rss", [False, True])
 def test_observer_distinguishes_timing_from_peak_rss_evidence(
-    require_peak_rss: bool,
+    monkeypatch: pytest.MonkeyPatch, require_peak_rss: bool
 ) -> None:
     # A short child can finish between samples, and inherited RSS cannot be
     # attributed to its executable image.
     completed = _completed(peak=None)
-    outcome = safe_run.observed_run_outcome(
-        completed,
-        captured_stderr=completed.child_stderr,
+    monkeypatch.setattr(
+        safe_run.harness_memory_guard,
+        "guarded_completed_process",
+        lambda *_args, **_kwargs: completed,
+    )
+    outcome = safe_run._run_measured_command(
+        [sys.executable, "-c", "pass"],
+        env={},
+        rss_mb=64,
+        timeout_s=2,
+        label="subject",
+        capture_output=True,
         require_peak_rss=require_peak_rss,
     )
     assert outcome.ok is not require_peak_rss

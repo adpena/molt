@@ -208,6 +208,7 @@ def _run_measured_command(
     poll_s: float = 0.01,
     guest_stderr_path: Path | None = None,
     limits: harness_memory_guard.HarnessMemoryLimits | None = None,
+    require_peak_rss: bool = True,
 ) -> RunOutcome:
     """One child launch and typed guard result, without a receipt subprocess.
 
@@ -285,7 +286,7 @@ def _run_measured_command(
     return observed_run_outcome(
         proc,
         captured_stderr=child_stderr,
-        require_peak_rss=True,
+        require_peak_rss=require_peak_rss,
         capture_output=capture_output,
         host_stderr=host_stderr,
     )

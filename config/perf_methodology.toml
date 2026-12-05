@@ -116,8 +116,10 @@ schema = "molt-perf-methodology-v1"
 # v190: Replay validated source revisions during discovery.
 # v191: Bind deferred-body and static import scans used to admit benchmark dependencies.
 # v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
-version = 211
-content_sha256 = "364eb5bda5b7eef9f41b287105c0d99c27c7cd65e6a76c4aecd161d8e389fbea"
+# Wasm source diagnostics precede runtime validator admission. Dedicated Node
+# phase timings accept a closed, successful child between RSS samples.
+version = 212
+content_sha256 = "951c30e3265c9c9d0c2028d1cf114a04635a568e131036ffb82adae154120c1b"
 
 [[methodology]]
 path = "tools/safe_run.py"
