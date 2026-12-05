@@ -136,6 +136,11 @@ pub fn run_generator_fusion(
                         eprintln!("[generator-fusion] {}: uncovered {boundary:?}", caller.name);
                     }
                     Some(PollRefusal::MissingObservation)
+                } else if super::super::spliced_frame::repeated_iterator_bracket(
+                    caller,
+                    unfused.next_value,
+                ) {
+                    Some(PollRefusal::RepeatedIteratorFrame)
                 } else {
                     None
                 };

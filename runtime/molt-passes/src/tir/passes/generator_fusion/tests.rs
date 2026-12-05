@@ -55,6 +55,49 @@ fn op_v(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, value: i6
     o.attrs.insert("value".into(), AttrValue::Int(value));
     o
 }
+
+#[test]
+fn iterator_frame_cost_belongs_to_the_current_splice_and_a_repeating_block() {
+    use crate::tir::passes::spliced_frame::repeated_iterator_bracket;
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+
+    let mut func = TirFunction::new(
+        "repeated_iterator_bracket".into(),
+        vec![TirType::DynBox],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let entry = func.entry_block;
+    let iterator = func.blocks[&entry].args[0].id;
+    let looping = func.fresh_block();
+    let frame = func.fresh_value();
+    let item = func.fresh_value();
+    let done = func.fresh_value();
+    let mut link = op(OpCode::Call, vec![iterator, iterator, frame], vec![]);
+    link.runtime = Some(RuntimeFn::SplicedFrameLink);
+    let step = op(OpCode::IterNextUnboxed, vec![iterator], vec![item, done]);
+    let mut pop = op(OpCode::Call, vec![iterator], vec![]);
+    pop.runtime = Some(RuntimeFn::SplicedFramePop);
+    let enters_loop = Terminator::Branch {
+        target: looping,
+        args: vec![],
+    };
+    func.blocks.get_mut(&entry).unwrap().terminator = enters_loop.clone();
+    func.blocks.insert(
+        looping,
+        TirBlock {
+            id: looping,
+            args: vec![],
+            ops: vec![link, step, pop],
+            terminator: enters_loop,
+        },
+    );
+    assert!(repeated_iterator_bracket(&func, frame.0));
+    assert!(!repeated_iterator_bracket(&func, frame.0 + 1));
+    func.blocks.get_mut(&looping).unwrap().terminator = Terminator::Return { values: vec![] };
+    assert!(!repeated_iterator_bracket(&func, frame.0));
+}
+
 /// Allocate a fresh i64-typed value id for a constant. The matching
 /// `ConstInt` op (carrying `value`) is emitted separately by the caller; the
 /// `value` argument documents which constant this id stands for.

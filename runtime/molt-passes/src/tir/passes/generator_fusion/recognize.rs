@@ -89,6 +89,8 @@ pub enum PollRefusal {
     MutableFrame,
     /// A new backedge in the merged body lacks a certified async-work observation.
     MissingObservation,
+    /// An inner iterator step still needs to publish the spliced frame on each iteration.
+    RepeatedIteratorFrame,
     /// The body already holds a spliced frame state (an inlined observable
     /// callee); fusing it would nest frame states.
     NestedSplice,
@@ -119,6 +121,9 @@ impl std::fmt::Display for PollRefusal {
             }
             Self::MissingObservation => {
                 f.write_str("a fused boundary lacks an async-work observation")
+            }
+            Self::RepeatedIteratorFrame => {
+                f.write_str("an inner iterator step still publishes its frame on every iteration")
             }
             Self::NestedSplice => f.write_str("the body holds a spliced frame state"),
         }
