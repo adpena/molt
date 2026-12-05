@@ -14,6 +14,7 @@ so a `touch` costs one hash. Anything unproven means a full build.
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
@@ -817,6 +818,23 @@ def write_record(
         )
     except OSError as error:
         return f"record write failed: {error}"
+    from molt.build_record_handoff import publication_destination
+
+    if (destination := publication_destination()) is not None:
+        from hashlib import sha256
+
+        try:
+            with destination.open("x", encoding="utf-8") as publication:
+                json.dump(
+                    dict(
+                        record_path=os.fspath(path),
+                        key=list(key),
+                        sha256=list(sha256(encoded).digest()),
+                    ),
+                    publication,
+                )
+        except OSError:
+            pass  # The admitted build already succeeded, independently of export.
     trim_if_due(path.parent.parent)
     return None
 

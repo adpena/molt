@@ -3,6 +3,11 @@
 mod resident;
 pub use resident::{current_process_peak_rss_bytes, current_process_rss_bytes};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod process_table;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod sampled_memory;
+
 const GIB_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Parse a non-negative, possibly fractional GB value into bytes, saturating

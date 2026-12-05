@@ -8,6 +8,12 @@
 #[cfg(unix)]
 mod key;
 pub mod launch;
+#[cfg(target_os = "macos")]
+mod native_custody;
+#[cfg(target_os = "macos")]
+mod native_guard;
+#[cfg(target_os = "macos")]
+mod native_run;
 #[cfg(unix)]
 pub use molt_build_record::reader as record;
 #[cfg(unix)]

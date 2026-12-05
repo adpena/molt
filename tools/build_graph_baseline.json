@@ -1,7 +1,7 @@
 {
   "blast_radius": {
     "cranelift-object": 3,
-    "molt-artifact-publish": 6,
+    "molt-artifact-publish": 7,
     "molt-backend": 0,
     "molt-backend-native": 2,
     "molt-build-record": 1,
@@ -13,7 +13,7 @@
     "molt-gpu": 3,
     "molt-gpu-runtime": 2,
     "molt-harness": 0,
-    "molt-host-process": 7,
+    "molt-host-process": 8,
     "molt-ir": 6,
     "molt-jit": 0,
     "molt-lang-cpython-abi": 8,

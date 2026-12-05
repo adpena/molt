@@ -41,8 +41,20 @@ def temporary_env_overrides(overrides: Mapping[str, str]) -> Generator[None]:
                 os.environ[name] = old_value
 
 
-def take_launcher_handoff() -> str | None:
+def take_launcher_handoff() -> tuple[str | None, str | None, str | None]:
     """Consume process-entry transport before any compiler child can inherit it."""
-    from molt.build_record_handoff import HANDOFF_VARIABLE
+    from molt.build_record_handoff import (
+        HANDOFF_VARIABLE,
+        NATIVE_RUN_CHANNEL_VARIABLE,
+        PUBLICATION_VARIABLE,
+    )
 
-    return os.environ.pop(HANDOFF_VARIABLE, None)
+    handoff, publication, channel = (
+        os.environ.pop(name, None)
+        for name in (
+            HANDOFF_VARIABLE,
+            PUBLICATION_VARIABLE,
+            NATIVE_RUN_CHANNEL_VARIABLE,
+        )
+    )
+    return handoff, publication, channel

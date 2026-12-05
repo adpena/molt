@@ -252,11 +252,11 @@ fn an_unchanged_build_hits_in_the_launcher_without_starting_python() {
     fs::write(&output, b"tampered").expect("tamper");
     run(&["build", "app.py"]);
     assert_eq!(starts(), "NoRecord\nNoRecord\nOutputChanged\n");
-    run(&["run", "app.py"]);
+    run(&["check", "app.py"]);
     assert_eq!(
         starts().lines().last(),
         Some("NoHandoff"),
-        "only build checks a record, and an inherited handoff never passes"
+        "check starts without a build-record handoff"
     );
 }
 
@@ -340,6 +340,72 @@ fn records_bind_the_selected_bundle_and_preserve_non_utf8_invocations() {
         fs::read_to_string(&log).expect("log").lines().count(),
         5,
         "raw argument, environment and cwd bytes each select a distinct build"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_admitted_native_run_launches_at_the_normal_entrypoint_without_the_interpreter() {
+    let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("molt-launcher-native-run")
+        .expect("launcher fixture");
+    let root = artifacts.path();
+    let scripts = root.join("environment/bin");
+    let project = root.join("project");
+    fs::create_dir_all(&scripts).expect("scripts");
+    fs::create_dir_all(&project).expect("project");
+    let launcher = scripts.join("molt");
+    fs::copy(env!("CARGO_BIN_EXE_molt"), &launcher).expect("launcher");
+    fs::copy(
+        env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"),
+        scripts.join("python3"),
+    )
+    .expect("interpreter tripwire");
+    let guest = project.join("app");
+    fs::copy(env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"), &guest)
+        .expect("native guest fixture");
+    let control = root.join("control");
+    let launch_plan = root.join("launch-facts.json");
+    let plan = serde_json::json!({
+        "version": "v1", "cwd": project, "guest_arguments_from": 3,
+        "python_paths": [project], "compiler_root": root,
+        "guard_state_root": control, "scratch_root": root.join("gs/v2"),
+        "scratch_reserve_bytes": 0, "artifact_paths": [project],
+        "runtime_policy": {"grants": "", "tier": "default", "digest": format!("sha256:{}", "0".repeat(64))},
+        "checkout_use": {"locks": [], "resources": []},
+        "repo_scope": {"roots": [root], "entrypoints": [], "tool_products": []},
+        "presentation": {"json": false, "timing": false, "verbose": false},
+    });
+    fs::write(&launch_plan, serde_json::to_vec(&plan).unwrap()).expect("plan");
+    let interpreter_starts = root.join("interpreter.log");
+    let run = || {
+        let result = artifacts
+            .command(&launcher)
+            .expect("launcher command")
+            .args(["run", "app.py", "--", "guest-out"])
+            .current_dir(&project)
+            .env("MOLT_CACHE", root.join("cache"))
+            .env_remove("MOLT_CLI_REPO_SENTINEL_ACTIVE")
+            .env_remove("MOLT_REPO_SENTINEL_ACTIVE")
+            .env_remove("MOLT_MEMORY_GUARD_ACTIVE")
+            .env_remove("MOLT_GUARD_SCRATCH_ROOT")
+            .env("PROBE_LOG", &interpreter_starts)
+            .env("PROBE_OUTPUT", &guest)
+            .env("PROBE_RUN_PLAN", &launch_plan)
+            .output()
+            .expect("ordinary native run");
+        assert_eq!(result.status.code(), Some(0), "{result:?}");
+        result.stdout
+    };
+    assert_eq!(run(), b"");
+    assert_eq!(fs::read(&interpreter_starts).unwrap(), b"NoRecord\n");
+    assert_eq!(run(), b"guest-out\n");
+    assert_eq!(fs::read(&interpreter_starts).unwrap(), b"NoRecord\n");
+    assert_eq!(fs::read_dir(control.join("active")).unwrap().count(), 0);
+    fs::write(&guest, b"replaced native product").expect("replace guest");
+    assert_eq!(run(), b"");
+    assert_eq!(
+        fs::read(interpreter_starts).unwrap(),
+        b"NoRecord\nOutputChanged\n"
     );
 }
 

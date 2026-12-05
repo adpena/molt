@@ -27,6 +27,7 @@ _REPO_ROOT = _THIS_FILE.parents[1]
 
 
 from molt.host_tool_products import HostToolProduct  # noqa: E402
+from molt.host_process_policy import host_process_policy  # noqa: E402
 
 from tools import guarded_entrypoints, memory_guard  # noqa: E402
 from molt import process_model as _process_model  # noqa: E402
@@ -57,70 +58,33 @@ def guarded_entrypoint_tokens() -> tuple[str, ...]:
     return guarded_entrypoints.guarded_entrypoint_tokens(_REPO_ROOT)
 
 
+_REPO_POLICY = host_process_policy()["repo_sentinel"]
+
+
 @functools.cache
 def molt_process_tokens() -> tuple[str, ...]:
     """Fixed process signatures; source entrypoints are discovered on demand."""
     return tuple(
         dict.fromkeys(
             (
-                "/tools/memory_guard.py",
-                "/tests/molt_diff.py",
-                "python -m molt",
-                "molt.cli",
+                *_REPO_POLICY["process_before_products"],
                 *(product.value for product in HostToolProduct),
-                "molt_diff.py",
-                "bench_individual.py",
-                "bench_wasm.py",
-                "bench_exception_heavy",
-                "exception-repro",
-                "cpython_regrtest",
-                "adapt_monty_tests.py",
-                "run_molt_conformance.py",
-                "run_monty_conformance.py",
-                "cargo build --package molt-backend",
-                "cargo build -p molt-backend",
-                "cargo test -p molt-backend",
-                "runtime/molt-backend/src/",
+                *_REPO_POLICY["process_after_products"],
             )
         )
     )
 
 
-REPO_SCOPED_MOLT_ARTIFACT_ROOT_TOKENS = tuple(
-    dict.fromkeys(
-        (
-            "/.molt_cache/home/bin/",
-            "/target/debug/",
-            "/target/dev-fast/",
-            "/target/release-fast/",
-            "/tmp/",
-            "/dist/",
-            "/build/",
-            "/wasm/",
-            "/bench/results/",
-        )
-    )
-)
+REPO_SCOPED_MOLT_ARTIFACT_ROOT_TOKENS = tuple(_REPO_POLICY["artifact_roots"])
+REPO_SCOPED_MOLT_ARTIFACT_IDENTITY_TOKENS = tuple(_REPO_POLICY["artifact_identities"])
 
 
 @functools.cache
 def repo_scoped_molt_entrypoint_tokens() -> tuple[str, ...]:
-    return tuple(dict.fromkeys(("/tests/molt_diff.py", *guarded_entrypoint_tokens())))
+    return tuple(
+        dict.fromkeys((*_REPO_POLICY["entrypoints"], *guarded_entrypoint_tokens()))
+    )
 
-
-REPO_SCOPED_MOLT_ARTIFACT_IDENTITY_TOKENS = (
-    "_molt",
-    "-molt",
-    "/molt",
-    "\\molt",
-    "molt_",
-    "molt-",
-    "molt.",
-    "molt-backend",
-    "molt_runtime",
-    "bench_exception_heavy",
-    "exception-repro",
-)
 
 PYTEST_PROCESS_TOKENS = (
     " pytest",
@@ -129,33 +93,7 @@ PYTEST_PROCESS_TOKENS = (
     "python3 -m pytest",
 )
 
-INSPECTION_COMMAND_TOKENS = (
-    "tools/process_sentinel.py",
-    "process_sentinel.py",
-    "--molt-windows-process-snapshot-json",
-    " ps -",
-    "ps -",
-    " rg ",
-    "rg '",
-    'rg "',
-    " grep ",
-    "grep '",
-    'grep "',
-    "git diff",
-    "git status",
-    "find ",
-    " find ",
-    "head ",
-    " head ",
-    "tail ",
-    " tail ",
-    "cat ",
-    " cat ",
-    "nl -ba",
-    "wc ",
-    " wc ",
-    "sed -n",
-)
+INSPECTION_COMMAND_TOKENS = tuple(_REPO_POLICY["inspection_tokens"])
 
 REPORT_ONLY_ENV = "MOLT_PROCESS_SENTINEL_REPORT_ONLY"
 _TRUTHY_FLAG_VALUES = frozenset({"1", "true", "yes", "on"})

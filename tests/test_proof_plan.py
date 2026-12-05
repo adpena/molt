@@ -191,6 +191,7 @@ def test_python_capture_source_closure_is_proof_authority(
         root / "src/molt/file_locks.py",
         root / "src/molt/memory_guard_paths.py",
         root / "src/molt/process_spawn.py",
+        root / "src/molt/host_process_policy.json",
         root / "pyproject.toml",
     }.issubset(capture_paths)
     for path in capture_paths:

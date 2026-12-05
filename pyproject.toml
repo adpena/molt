@@ -32,6 +32,11 @@ cache-keys = [
     { file = "rust-toolchain.toml" },
     { file = "runtime/molt-launcher/Cargo.toml" },
     { file = "runtime/molt-launcher/src/**/*.rs" },
+    { file = "runtime/molt-host-process/Cargo.toml" },
+    { file = "runtime/molt-host-process/build.rs" },
+    { file = "runtime/molt-host-process/src/**/*.rs" },
+    { file = "runtime/molt-host-process/src/process_table/darwin.c" },
+    { file = "src/molt/host_process_policy.json" },
     { file = "packaging/bootstrap.py" },
 ]
 # Release-age rule (docs/DEVELOPER_GUIDE.md): resolve only files uploaded at
@@ -354,5 +359,5 @@ accel = [
 ]
 
 [tool.setuptools.package-data]
-"molt" = ["backend_cache_layout.json", "backend_environment.json", "backend_daemon_protocol_version.txt", "wasi_c_abi_protocol.txt", "stdlib/collections/LICENSE.cpython"]
+"molt" = ["backend_cache_layout.json", "backend_environment.json", "backend_daemon_protocol_version.txt", "host_process_policy.json", "wasi_c_abi_protocol.txt", "stdlib/collections/LICENSE.cpython"]
 "molt_accel" = ["py.typed", "default_exports.json"]

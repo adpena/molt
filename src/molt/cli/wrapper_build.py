@@ -278,6 +278,10 @@ def _run_wrapper_build(
         build_cmd.append(file_path)
     if verbose and not json_output:
         print(f"Build command: {shlex.join(build_cmd)}", file=sys.stderr)
+    if command == "run":
+        from molt.cli.native_run import export_nested_certificate
+
+        env = export_nested_certificate(env)
     start = time.monotonic()
     build_res = _run_completed_command(
         build_cmd,

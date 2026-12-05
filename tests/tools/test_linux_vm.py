@@ -2499,7 +2499,11 @@ def test_the_local_host_sees_a_live_in_process_guard_of_another_checkout(
     )
     assert closure.returncode == 0, closure.stderr
     other = tmp_path / "other-checkout"
-    for relative in [*closure.stdout.splitlines(), "pyproject.toml"]:
+    for relative in (
+        *closure.stdout.splitlines(),
+        "src/molt/host_process_policy.json",
+        "pyproject.toml",
+    ):
         (other / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / relative, other / relative)
     probe = run_guarded_test_process(

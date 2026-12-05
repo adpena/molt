@@ -11,6 +11,14 @@ fn main() {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "guest-out")
+    {
+        println!("guest-out");
+        return;
+    }
+
     let log = PathBuf::from(std::env::var_os("PROBE_LOG").expect("PROBE_LOG"));
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -44,7 +52,7 @@ fn main() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_nanos() as i64;
-    let record = BuildRecord {
+    let mut record = BuildRecord {
         schema_digest: ByteArray::new(SCHEMA_DIGEST),
         key: handoff.key,
         paths,
@@ -62,7 +70,30 @@ fn main() {
         maintained_at_ns: now,
     };
     let record_path = PathBuf::from(std::ffi::OsStr::from_bytes(&handoff.record_path));
-    std::fs::create_dir_all(record_path.parent().expect("shard")).expect("shard");
+    let shard = record_path.parent().expect("shard");
+    std::fs::create_dir_all(shard).expect("shard");
+    if let Some(projection) = std::env::var_os("PROBE_RUN_PLAN") {
+        use molt_build_record::native_run::{NativeRunPlan, PublishedBuildCertificate};
+        use sha2::{Digest, Sha256};
+
+        let mut plan: NativeRunPlan =
+            serde_json::from_slice(&std::fs::read(projection).expect("run plan"))
+                .expect("decode run plan");
+        let mut compiler = record.clone();
+        compiler.key = ByteArray::new([0x44; 32]);
+        let bytes = rmp_serde::to_vec(&compiler).expect("encode compiler input certificate");
+        let compiler_record = shard.join("nested.rec");
+        std::fs::write(&compiler_record, &bytes).expect("fixture compiler input certificate");
+        plan.build_certificate = Some(PublishedBuildCertificate {
+            record_path: compiler_record,
+            key: *compiler.key,
+            sha256: Sha256::digest(&bytes).into(),
+        });
+        record.result_json = Some(serde_json::json!({
+            "command": "build", "status": "ok", "schema_version": "1.0", "errors": [],
+            "data": {"output": output, "consumer_output": output, "artifacts": {}, "cache": {"hit": false}, "native_run": plan},
+        }).to_string());
+    }
     std::fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
 }
 

@@ -13,6 +13,7 @@ license = "Apache-2.0"
 # launch.rs embeds the bootstrap script with include_str!.
 build-inputs = [
   "../../packaging/bootstrap.py",
+  "../../src/molt/host_process_policy.json",
 ]
 
 [lib]
@@ -30,6 +31,11 @@ serde_bytes = "0.11"
 libc = "0.2"
 serde_json = "1.0"
 sha2 = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom = "0.4"
+molt-artifact-publish = { path = "../molt-artifact-publish" }
+molt-host-process = { path = "../molt-host-process" }
 
 [[bin]]
 name = "molt"

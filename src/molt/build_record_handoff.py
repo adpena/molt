@@ -12,12 +12,16 @@ This module holds the consumed value for the build.
 from __future__ import annotations
 
 from enum import Enum
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from molt.build_record_schema_generated import Handoff
 
 HANDOFF_VARIABLE = "MOLT_BUILD_RECORD_HANDOFF"
+PUBLICATION_VARIABLE = "MOLT_BUILD_RECORD_PUBLICATION"
+NATIVE_RUN_CHANNEL_VARIABLE = "MOLT_NATIVE_RUN_CHANNEL"
 
 
 class HandoffRejection(Enum):
@@ -27,18 +31,44 @@ class HandoffRejection(Enum):
 
 _HANDOFF: Handoff | HandoffRejection | None = None
 _TAKEN = False
+_RUN_CHANNEL: int | None = None
+_PUBLICATION: Path | None = None
 
 
-def accept(raw: str | None) -> None:
+def take_native_run_channel() -> int | None:
+    global _RUN_CHANNEL
+    channel, _RUN_CHANNEL = _RUN_CHANNEL, None
+    return channel
+
+
+def publication_destination() -> Path | None:
+    return _PUBLICATION
+
+
+def has_native_run_channel() -> bool:
+    return _RUN_CHANNEL is not None
+
+
+def accept(
+    raw: str | None, publication: str | None = None, channel: str | None = None
+) -> None:
     """Accept the consumed launcher value once; a later call leaves it alone.
 
     A malformed or foreign-schema handoff retains its refusal so a verbose
     build can name why it ran without a record.
     """
-    global _HANDOFF, _TAKEN
+    global _HANDOFF, _TAKEN, _RUN_CHANNEL, _PUBLICATION
     if _TAKEN:
         return
     _TAKEN = True
+    destination = Path(publication or "")
+    _PUBLICATION = destination if destination.is_absolute() else None
+    if channel and channel.isdecimal() and (descriptor := int(channel)) >= 3:
+        try:
+            os.set_inheritable(descriptor, False)
+            _RUN_CHANNEL = descriptor
+        except OSError:
+            pass
     if not raw:
         return
     import msgspec

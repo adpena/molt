@@ -1,5 +1,10 @@
 //! Publication custody names (`molt.artifact_publication`), from the schema.
 
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
 use super::schema_generated::{
     PUBLICATION_JOURNAL_PREFIX, PUBLICATION_JOURNAL_STAGE, PUBLICATION_JOURNAL_SUFFIX,
     PUBLICATION_JOURNAL_VERSION, PUBLICATION_STAGE_SUFFIX,
@@ -34,6 +39,21 @@ pub fn is_residue_name(name: &[u8]) -> bool {
     rest.strip_prefix(PUBLICATION_JOURNAL_STAGE.as_bytes())
         .and_then(hex32)
         .is_some_and(|tail| tail == PUBLICATION_STAGE_SUFFIX.as_bytes())
+}
+
+/// A publication journal or journal stage left beside a product.
+pub fn publication_residue(directory: &Path) -> io::Result<Option<PathBuf>> {
+    let mut first = None;
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if is_residue_name(entry.file_name().as_bytes()) {
+            let path = entry.path();
+            if first.as_ref().is_none_or(|previous| &path < previous) {
+                first = Some(path);
+            }
+        }
+    }
+    Ok(first)
 }
 
 #[cfg(test)]

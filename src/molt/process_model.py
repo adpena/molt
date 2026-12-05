@@ -33,6 +33,7 @@ import threading
 import time
 from typing import Any, cast
 
+from molt.host_process_policy import host_process_policy
 from molt.windows_process_snapshot import (
     ProcessSnapshotError,
     WindowsProcessSnapshotRow,
@@ -44,126 +45,20 @@ from molt.windows_process_snapshot import (
 from molt.windows_process_api import process_is_alive, valid_windows_pid
 
 
-# These are conservative host-protection signatures, never Molt ownership.
-# Agent home directories also contain ordinary project checkouts and data: only
-# their known helper locations belong here. Retained instance/ancestry custody
-# and the independent executable protections still decide cleanup eligibility.
-HOST_CONTROL_PLANE_TOKENS = (
-    "/Applications/Codex.app/",
-    "Codex.app/Contents/",
-    "Codex (Renderer)",
-    "Codex Helper",
-    "OpenAI.Codex_",
-    "/codex.app/",
-    "\\app\\Codex.exe",
-    "\\app\\resources\\codex.exe",
-    "codex.cmd",
-    "codex --",
-    'codex.exe" app-server',
-    "codex app-server",
-    "codex-app-server",
-    "codex-linux-sandbox",
-    "codex-macos-sandbox",
-    "codex-win32-sandbox",
-    "codex.ps1",
-    "codex_chronicle",
-    "/.codex/plugins/",
-    "/.codex/runtimes/",
-    "/.codex/vendor_imports/",
-    "/.codex/shell_snapshots/",
-    "/appdata/local/codex/",
-    "/appdata/local/openai/codex/",
-    "/appdata/local/temp/codex/",
-    "/appdata/roaming/codex/",
-    "/node_modules/@openai/codex/",
-    "\\node_modules\\@openai\\codex\\",
-    "@openai/codex",
-    "/cua_node/bin/node_repl",
-    "\\runtimes\\cua_node\\",
-    "node_repl",
-    "node_repl.exe",
-    "/Applications/Claude.app/",
-    "claude --",
-    "\\claude.exe",
-    "\\claude.cmd",
-    "\\claude-code.exe",
-    "\\node_modules\\@anthropic-ai\\claude-code\\",
-    "Claude.app/Contents/",
-    "/.claude/plugins/",
-    "/.claude/runtimes/",
-    "/.claude/shell-snapshots/",
-    "/appdata/local/temp/claude/",
-    "@anthropic-ai/claude-code",
-    "CLAUDE_PLUGIN_DATA=",
+# These are conservative protections for known host tools, independent of custody.
+_HOST_POLICY = cast(
+    dict[str, list[str]],
+    host_process_policy()["control_plane"],
 )
-HOST_CONTROL_PLANE_EXECUTABLE_NAMES = frozenset(
-    {
-        "claude",
-        "claude-code",
-        "claude-code.exe",
-        "claude.cmd",
-        "claude.exe",
-        "codex",
-        "codex.appimage",
-        "codex-cli",
-        "codex-cli.exe",
-        "codex.cmd",
-        "codex.exe",
-        "codex.ps1",
-        "codex-app-server",
-        "codex-linux-sandbox",
-        "codex-macos-sandbox",
-        "codex-win32-sandbox",
-        "node_repl",
-        "node_repl.exe",
-    }
-)
+HOST_CONTROL_PLANE_TOKENS = tuple(_HOST_POLICY["tokens"])
+HOST_CONTROL_PLANE_EXECUTABLE_NAMES = frozenset(_HOST_POLICY["executables"])
 HOST_CONTROL_PLANE_ARG_EXECUTABLE_NAMES = (
     HOST_CONTROL_PLANE_EXECUTABLE_NAMES
-    | frozenset(
-        {
-            "claude.js",
-            "codex.js",
-        }
-    )
+    | frozenset(_HOST_POLICY["argument_executables"])
 )
-HOST_CONTROL_PLANE_LAUNCHER_NAMES = frozenset(
-    {
-        "bun",
-        "bun.exe",
-        "bash",
-        "cmd",
-        "cmd.exe",
-        "deno",
-        "deno.exe",
-        "env",
-        "fish",
-        "node",
-        "node.exe",
-        "npm",
-        "npm.cmd",
-        "npx",
-        "npx.cmd",
-        "powershell",
-        "powershell.exe",
-        "pwsh",
-        "pwsh.exe",
-        "sh",
-        "zsh",
-    }
-)
+HOST_CONTROL_PLANE_LAUNCHER_NAMES = frozenset(_HOST_POLICY["launchers"])
 HOST_CONTROL_PLANE_LINEAGE_PROTECTED_EXECUTABLE_NAMES = (
-    HOST_CONTROL_PLANE_LAUNCHER_NAMES
-    | frozenset(
-        {
-            "conhost.exe",
-            "git",
-            "git.exe",
-            "git-remote-https",
-            "git-remote-https.exe",
-            "openconsole.exe",
-        }
-    )
+    HOST_CONTROL_PLANE_LAUNCHER_NAMES | frozenset(_HOST_POLICY["lineage_executables"])
 )
 
 
@@ -1126,7 +1021,7 @@ def sample_processes_linux_proc(
 # ``wait()``. XNU keeps its row, with birth, parent and group intact, until the
 # parent reaps it, while every ``proc_pidinfo`` flavor answers ESRCH.
 _DARWIN_SZOMB = 5
-_DARWIN_KINFO_PROC_SIZE = 648
+_DARWIN_KINFO_PROC_SIZE = host_process_policy()["darwin_abi"]["kinfo"]["size"]
 # <sys/sysctl.h>: CTL_KERN, KERN_PROC, and its KERN_PROC_ALL / KERN_PROC_PID
 # selectors; KERN_PROCARGS2 returns one process's argc and argv.
 _DARWIN_CTL_KERN = 1
@@ -1161,8 +1056,8 @@ class _DarwinKernelProcRow:
 class _DarwinKinfoLayout:
     """Byte offsets of the ``struct kinfo_proc`` fields the sampler reads.
 
-    The offsets come from the ctypes layout of the 64-bit ABI, whose total
-    size is checked against the kernel's 648 bytes before any read.
+    The host policy stores the offset projection checked against the Darwin
+    SDK by molt-host-process. Kernel replies must match its row width.
     """
 
     size: int
@@ -1352,156 +1247,17 @@ class _DarwinProcessAuthority:
 def _load_darwin_process_authority() -> _DarwinProcessAuthority:
     import ctypes
 
+    abi = host_process_policy()["darwin_abi"]
+    task = abi["task"]
+
     class ProcTaskInfo(ctypes.Structure):
         _fields_ = [
-            ("pti_virtual_size", ctypes.c_uint64),
+            ("prefix", ctypes.c_byte * task["resident"]),
             ("pti_resident_size", ctypes.c_uint64),
-            ("pti_total_user", ctypes.c_uint64),
-            ("pti_total_system", ctypes.c_uint64),
-            ("pti_threads_user", ctypes.c_uint64),
-            ("pti_threads_system", ctypes.c_uint64),
-            ("pti_policy", ctypes.c_int32),
-            ("pti_faults", ctypes.c_int32),
-            ("pti_pageins", ctypes.c_int32),
-            ("pti_cow_faults", ctypes.c_int32),
-            ("pti_messages_sent", ctypes.c_int32),
-            ("pti_messages_received", ctypes.c_int32),
-            ("pti_syscalls_mach", ctypes.c_int32),
-            ("pti_syscalls_unix", ctypes.c_int32),
-            ("pti_csw", ctypes.c_int32),
-            ("pti_threadnum", ctypes.c_int32),
-            ("pti_numrunning", ctypes.c_int32),
-            ("pti_priority", ctypes.c_int32),
+            ("tail", ctypes.c_byte * (task["size"] - task["resident"] - 8)),
         ]
 
-    # <sys/sysctl.h> struct kinfo_proc, the row ``kern.proc`` returns, laid
-    # out for the 64-bit ABI. Only p_starttime, p_stat, p_pid, p_comm, e_ppid
-    # and e_pgid are read; every other field exists to keep those offsets
-    # exact, and the total size is checked against the kernel's.
-    class Timeval(ctypes.Structure):
-        _fields_ = [("tv_sec", ctypes.c_int64), ("tv_usec", ctypes.c_int32)]
-
-    class Itimerval(ctypes.Structure):
-        _fields_ = [("it_interval", Timeval), ("it_value", Timeval)]
-
-    class ExternProc(ctypes.Structure):
-        _fields_ = [
-            ("p_starttime", Timeval),
-            ("p_vmspace", ctypes.c_void_p),
-            ("p_sigacts", ctypes.c_void_p),
-            ("p_flag", ctypes.c_int32),
-            ("p_stat", ctypes.c_int8),
-            ("p_pid", ctypes.c_int32),
-            ("p_oppid", ctypes.c_int32),
-            ("p_dupfd", ctypes.c_int32),
-            ("user_stack", ctypes.c_void_p),
-            ("exit_thread", ctypes.c_void_p),
-            ("p_debugger", ctypes.c_int32),
-            ("sigwait", ctypes.c_int32),
-            ("p_estcpu", ctypes.c_uint32),
-            ("p_cpticks", ctypes.c_int32),
-            ("p_pctcpu", ctypes.c_uint32),
-            ("p_wchan", ctypes.c_void_p),
-            ("p_wmesg", ctypes.c_void_p),
-            ("p_swtime", ctypes.c_uint32),
-            ("p_slptime", ctypes.c_uint32),
-            ("p_realtimer", Itimerval),
-            ("p_rtime", Timeval),
-            ("p_uticks", ctypes.c_uint64),
-            ("p_sticks", ctypes.c_uint64),
-            ("p_iticks", ctypes.c_uint64),
-            ("p_traceflag", ctypes.c_int32),
-            ("p_tracep", ctypes.c_void_p),
-            ("p_siglist", ctypes.c_int32),
-            ("p_textvp", ctypes.c_void_p),
-            ("p_holdcnt", ctypes.c_int32),
-            ("p_sigmask", ctypes.c_uint32),
-            ("p_sigignore", ctypes.c_uint32),
-            ("p_sigcatch", ctypes.c_uint32),
-            ("p_priority", ctypes.c_uint8),
-            ("p_usrpri", ctypes.c_uint8),
-            ("p_nice", ctypes.c_int8),
-            ("p_comm", ctypes.c_char * 17),
-            ("p_pgrp", ctypes.c_void_p),
-            ("p_addr", ctypes.c_void_p),
-            ("p_xstat", ctypes.c_uint16),
-            ("p_acflag", ctypes.c_uint16),
-            ("p_ru", ctypes.c_void_p),
-        ]
-
-    class Pcred(ctypes.Structure):
-        _fields_ = [
-            ("pc_lock", ctypes.c_char * 72),
-            ("pc_ucred", ctypes.c_void_p),
-            ("p_ruid", ctypes.c_uint32),
-            ("p_svuid", ctypes.c_uint32),
-            ("p_rgid", ctypes.c_uint32),
-            ("p_svgid", ctypes.c_uint32),
-            ("p_refcnt", ctypes.c_int32),
-        ]
-
-    class Ucred(ctypes.Structure):
-        _fields_ = [
-            ("cr_ref", ctypes.c_int32),
-            ("cr_uid", ctypes.c_uint32),
-            ("cr_ngroups", ctypes.c_int16),
-            ("cr_groups", ctypes.c_uint32 * 16),
-        ]
-
-    class Vmspace(ctypes.Structure):
-        _fields_ = [
-            ("dummy", ctypes.c_int32),
-            ("dummy2", ctypes.c_void_p),
-            ("dummy3", ctypes.c_int32 * 5),
-            ("dummy4", ctypes.c_void_p * 3),
-        ]
-
-    class Eproc(ctypes.Structure):
-        _fields_ = [
-            ("e_paddr", ctypes.c_void_p),
-            ("e_sess", ctypes.c_void_p),
-            ("e_pcred", Pcred),
-            ("e_ucred", Ucred),
-            ("e_vm", Vmspace),
-            ("e_ppid", ctypes.c_int32),
-            ("e_pgid", ctypes.c_int32),
-            ("e_jobc", ctypes.c_int16),
-            ("e_tdev", ctypes.c_int32),
-            ("e_tpgid", ctypes.c_int32),
-            ("e_tsess", ctypes.c_void_p),
-            ("e_wmesg", ctypes.c_char * 8),
-            ("e_xsize", ctypes.c_int32),
-            ("e_xrssize", ctypes.c_int16),
-            ("e_xccount", ctypes.c_int16),
-            ("e_xswrss", ctypes.c_int16),
-            ("e_flag", ctypes.c_int32),
-            ("e_login", ctypes.c_char * 12),
-            ("e_spare", ctypes.c_int32 * 4),
-        ]
-
-    class KinfoProc(ctypes.Structure):
-        _fields_ = [("kp_proc", ExternProc), ("kp_eproc", Eproc)]
-
-    if ctypes.sizeof(KinfoProc) != _DARWIN_KINFO_PROC_SIZE:
-        raise OSError(
-            f"kinfo_proc layout is {ctypes.sizeof(KinfoProc)} bytes, "
-            f"kernel ABI needs {_DARWIN_KINFO_PROC_SIZE}"
-        )
-    proc_offset = KinfoProc.kp_proc.offset
-    eproc_offset = KinfoProc.kp_eproc.offset
-    start_offset = proc_offset + ExternProc.p_starttime.offset
-    kinfo = _DarwinKinfoLayout(
-        size=ctypes.sizeof(KinfoProc),
-        start_sec=start_offset + Timeval.tv_sec.offset,
-        start_usec=start_offset + Timeval.tv_usec.offset,
-        status=proc_offset + ExternProc.p_stat.offset,
-        pid=proc_offset + ExternProc.p_pid.offset,
-        comm=proc_offset + ExternProc.p_comm.offset,
-        comm_size=ExternProc.p_comm.size,
-        ppid=eproc_offset + Eproc.e_ppid.offset,
-        pgid=eproc_offset + Eproc.e_pgid.offset,
-        uid=eproc_offset + Eproc.e_ucred.offset + Ucred.cr_uid.offset,
-    )
+    kinfo = _DarwinKinfoLayout(**abi["kinfo"])
 
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
     proc_pidinfo = libproc.proc_pidinfo

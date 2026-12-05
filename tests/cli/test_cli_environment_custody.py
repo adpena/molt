@@ -535,19 +535,24 @@ def test_launcher_transport_is_consumed_before_a_child_can_inherit_it(
     from molt.build_record_handoff import HANDOFF_VARIABLE
     from molt.cli.env_overrides import take_launcher_handoff
 
-    monkeypatch.setenv(HANDOFF_VARIABLE, "synthetic launcher value")
-    program = "import json, os; print(json.dumps(os.environ.get('MOLT_BUILD_RECORD_HANDOFF')))"
+    names = (
+        HANDOFF_VARIABLE,
+        "MOLT_BUILD_RECORD_PUBLICATION",
+        "MOLT_NATIVE_RUN_CHANNEL",
+    )
+    values = ("synthetic launcher value", "/example/publication", "7")
+    for name, value in zip(names, values, strict=True):
+        monkeypatch.setenv(name, value)
+    program = f"import json, os; print(json.dumps([os.environ.get(name) for name in {names!r}]))"
 
-    def child_value() -> str | None:
+    def child_values() -> tuple[str | None, ...]:
         result = run_guarded_test_process(
             [sys.executable, "-I", "-S", "-c", program], cwd=ROOT, check=True
         )
-        return json.loads(result.stdout)
+        return tuple(json.loads(result.stdout))
 
-    assert child_value() == "synthetic launcher value"
-    assert take_launcher_handoff() == "synthetic launcher value"
-    assert child_value() is None
-    assert take_launcher_handoff() is None
+    assert child_values() == take_launcher_handoff() == values
+    assert child_values() == take_launcher_handoff() == (None, None, None)
 
 
 class _Value(Enum):

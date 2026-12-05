@@ -12,7 +12,7 @@ use std::path::Path;
 use serde_bytes::{ByteArray, ByteBuf};
 use sha2::{Digest, Sha256};
 
-use crate::launch::HANDOFF_VARIABLE;
+use crate::launch::{HANDOFF_VARIABLE, PUBLICATION_VARIABLE};
 use crate::schema_generated::{EnvEntry, KeyMaterial, LaunchMode, SCHEMA_DIGEST, StatToken};
 use crate::selection_generated::{OUTPUT_NEUTRAL_NAMES, SESSION_NAMES, TRUE_VALUES};
 
@@ -41,6 +41,7 @@ pub fn keyed_environment(environment: &[(OsString, OsString)]) -> Vec<EnvEntry> 
                 return true;
             };
             name != HANDOFF_VARIABLE
+                && name != PUBLICATION_VARIABLE
                 && SESSION_NAMES.binary_search(&name).is_err()
                 && !(name.starts_with("MOLT_") && OUTPUT_NEUTRAL_NAMES.binary_search(&name).is_ok())
                 && !(generated && name == "MOLT_SESSION_ID")

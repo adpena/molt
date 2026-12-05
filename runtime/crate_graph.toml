@@ -162,7 +162,10 @@ role = "platform and OS ABI primitive shared by CPython ABI and the runtime fan-
 name = "molt-launcher"
 runtime_layer = "outside"
 layer = 1
-role = "native molt launcher over the embedded Python bootstrap and build-record admission"
+# The Darwin native-run guard consumes the existing process observation and
+# atomic publication primitives. Both direct L0 edges add only this launcher
+# to the providers' cones and leave backend dependency cones isolated.
+role = "native launcher, build-record admission, and ordinary native-run custody"
 
 [[crate]]
 name = "molt-wasm-facts"

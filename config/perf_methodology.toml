@@ -119,8 +119,10 @@ schema = "molt-perf-methodology-v1"
 # Wasm source diagnostics precede runtime validator admission. Dedicated Node
 # phase timings accept a closed, successful child between RSS samples.
 # v215: Use Rust source-refusal diagnostics before native or Wasm target setup.
-version = 215
-content_sha256 = "9853ae6f1704ed54f17a14695c4772a9c52590c2d662cb4eb59a6f4b3960c9cf"
+# v216 moves ordinary Darwin native runs to the launcher and shares host
+# process policy and incident redaction between guard consumers.
+version = 216
+content_sha256 = "9e4e353c462d2becbf724c1d58fcbca34dbb325e72a89ca6423710131a37d7d7"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -677,6 +679,14 @@ role = "selects process-tree RSS violations and their attempted termination obse
 [[methodology]]
 path = "src/molt/process_model.py"
 role = "computes process-tree membership, captured birth ancestry and measured process facts used by suite incident attribution"
+
+[[methodology]]
+path = "src/molt/host_process_policy.json"
+role = "owns shared Darwin ABI observations, host process classification and repro redaction inputs"
+
+[[mechanics]]
+path = "src/molt/host_process_policy.py"
+reason = "loads the exact shared host process policy"
 
 [[methodology]]
 path = "tools/memory_guard_core/memory_limits.py"

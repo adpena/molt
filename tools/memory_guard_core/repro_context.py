@@ -13,47 +13,14 @@ from molt.memory_guard_paths import (
     pytest_custody_path_is_canonical,
     pytest_guard_summary_dir,
 )
+from molt.host_process_policy import host_process_policy
 from molt.process_model import ProcessSample, ancestor_pids
 
 
-REPRO_ENV_KEYS = {
-    "CARGO_BUILD_JOBS",
-    "CARGO_INCREMENTAL",
-    "CARGO_TARGET_DIR",
-    "CI",
-    "CODEX_SESSION_ID",
-    "CODEX_WORKSPACE",
-    "MOLT_CACHE",
-    "MOLT_DIFF_CARGO_TARGET_DIR",
-    "MOLT_DIFF_ROOT",
-    "MOLT_EXT_ROOT",
-    "MOLT_GUARD_PROFILE",
-    "MOLT_GUARD_PROFILE_LOG",
-    "MOLT_MEMORY_GUARD_TERMINATION_WAIT_SEC",
-    "MOLT_PREFER_EXTERNAL_ARTIFACTS",
-    "MOLT_SESSION_ID",
-    "PYTEST_CURRENT_TEST",
-    "PYTEST_XDIST_WORKER",
-    "PYTHONHASHSEED",
-    "PYTHONPATH",
-    "RUSTFLAGS",
-    "RUSTC_WRAPPER",
-    "TMPDIR",
-    "UV_CACHE_DIR",
-    "UV_LINK_MODE",
-    "UV_PROJECT_ENVIRONMENT",
-    "VIRTUAL_ENV",
-}
-REPRO_ENV_PREFIXES = ("CODEX_", "GITHUB_", "MOLT_", "PYTEST_")
-SECRET_ENV_TOKENS = (
-    "AUTH",
-    "COOKIE",
-    "CREDENTIAL",
-    "KEY",
-    "PASS",
-    "SECRET",
-    "TOKEN",
-)
+REPRO_ENV_POLICY = host_process_policy()["repro_environment"]
+REPRO_ENV_KEYS = set(REPRO_ENV_POLICY["keys"])
+REPRO_ENV_PREFIXES = tuple(REPRO_ENV_POLICY["prefixes"])
+SECRET_ENV_TOKENS = tuple(REPRO_ENV_POLICY["secret_tokens"])
 PYTEST_CURRENT_TEST_WORKER_MAX_FILES = 128
 PYTEST_COMMAND_NAMES = frozenset({"pytest", "py.test", "pytest.exe", "py.test.exe"})
 

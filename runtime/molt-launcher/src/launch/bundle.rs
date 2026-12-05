@@ -1,14 +1,15 @@
 //! The release bootstrap admits the live environment before record replay.
 
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 
+use super::control_socket::{inherit_endpoint, read_frame};
 use super::{BOOTSTRAP, HANDOFF_VARIABLE, Interpreter, check_record, exec};
 use crate::schema_generated::{
     BUNDLE_ADMISSION_ENCODER, BUNDLE_ADMISSION_LENGTH_BYTES, BundleAdmission, LaunchMode,
@@ -29,63 +30,9 @@ fn invalid_admission() -> io::Error {
     )
 }
 
-fn read_part(reader: &mut UnixStream, child: &mut Child, mut part: &mut [u8]) -> io::Result<()> {
-    let incomplete = || {
-        io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "incomplete bundle bootstrap admission",
-        )
-    };
-    let mut producer_exited = false;
-    while !part.is_empty() {
-        match reader.read(part) {
-            Ok(0) => return Err(incomplete()),
-            Ok(read) => part = &mut part[read..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if producer_exited {
-                    return Err(incomplete());
-                }
-                // Recheck the socket after observing exit so a concurrent final
-                // write can still satisfy the frame. A forked holder cannot
-                // keep the launcher waiting for the rest of a truncated frame.
-                producer_exited = child.try_wait()?.is_some();
-                if !producer_exited {
-                    let mut readiness = libc::pollfd {
-                        fd: reader.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    // SAFETY: readiness names one initialized poll descriptor.
-                    if unsafe { libc::poll(&mut readiness, 1, 20) } < 0 {
-                        let error = io::Error::last_os_error();
-                        if error.kind() != io::ErrorKind::Interrupted {
-                            return Err(error);
-                        }
-                    }
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn read_admission(mut reader: UnixStream, child: &mut Child) -> io::Result<Vec<u8>> {
-    reader.set_nonblocking(true)?;
-    let mut header = [0; BUNDLE_ADMISSION_LENGTH_BYTES as usize];
-    read_part(&mut reader, child, &mut header)?;
-    let length = u32::from_be_bytes(header);
-    if length == 0 || length > MAX_BUNDLE_ADMISSION_BYTES {
-        return Err(invalid_admission());
-    }
-    let mut payload = vec![0; length as usize];
-    read_part(&mut reader, child, &mut payload)?;
-    Ok(payload)
-}
-
 pub(super) fn run_build(mut bootstrap: Command, root: &Path, args: &[OsString]) -> io::Result<i32> {
-    let (reader, writer) = UnixStream::pair()?;
+    const _: () = assert!(BUNDLE_ADMISSION_LENGTH_BYTES == 4);
+    let (mut reader, writer) = UnixStream::pair()?;
     let descriptor = writer.as_raw_fd();
     bootstrap
         .arg(format!("{BUNDLE_ADMISSION_ENCODER}\n{ADMIT}"))
@@ -94,19 +41,17 @@ pub(super) fn run_build(mut bootstrap: Command, root: &Path, args: &[OsString]) 
         .arg(root)
         .args(args)
         .env_remove(HANDOFF_VARIABLE);
-    // SAFETY: fcntl is async-signal-safe. Clear close-on-exec only in the child
-    // for this endpoint. The bootstrap restores it before running uv.
-    unsafe {
-        bootstrap.pre_exec(move || {
-            if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    inherit_endpoint(&mut bootstrap, &writer);
     let mut child = bootstrap.spawn()?;
     drop(writer);
-    let payload = read_admission(reader, &mut child);
+    let payload = read_frame(
+        &mut reader,
+        &mut child,
+        MAX_BUNDLE_ADMISSION_BYTES,
+        "incomplete bundle bootstrap admission",
+        "invalid bundle bootstrap admission",
+        |_| Ok(()),
+    );
     let status = child.wait()?;
     if !status.success() {
         return Ok(status

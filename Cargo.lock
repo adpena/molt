@@ -2724,7 +2724,10 @@ version = "0.1.0"
 name = "molt-host-process"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libc",
+ "mach2 0.6.0",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 
@@ -2787,8 +2790,11 @@ name = "molt-launcher"
 version = "0.1.0"
 dependencies = [
  "dunce",
+ "getrandom 0.4.3",
  "libc",
+ "molt-artifact-publish",
  "molt-build-record",
+ "molt-host-process",
  "rmp-serde",
  "serde",
  "serde_bytes",

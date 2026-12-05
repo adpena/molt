@@ -703,7 +703,7 @@ def run_script(
                 str(paths[0]), str(image), script_args, start_receipt=str(start_receipt)
             )
         else:
-            build_contract.verify_launch(image)
+            products = build_contract.verify_launch(image)
             build_contract.renew_images(
                 tuple(
                     name
@@ -713,6 +713,19 @@ def run_script(
                 env,
             )
             program_command = [str(image), *script_args]
+            from molt.cli.native_run import launch_native
+
+            native_result = launch_native(
+                products,
+                script_args,
+                env,
+                project_root,
+                molt_root,
+                presentation=dict(json=json_output, timing=timing, verbose=verbose),
+                duration=build_duration_s,
+            )
+            if native_result is not None:
+                return native_result
     except (OSError, ValueError) as exc:
         return _fail(str(exc), json_output, command="run")
     try:

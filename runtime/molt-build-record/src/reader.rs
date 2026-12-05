@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::native_run::{NativeRunHit, NativeRunPlan, PublishedBuildCertificate};
+use super::publication::publication_residue;
 use super::realpath::{LstatMemo, ProbeOutcome, resolved_probe};
 use super::schema_generated::{
     BuildRecord, EntryKind, FileValidation, ListingEntry, MAINTENANCE_INTERVAL_NS,
@@ -33,6 +35,8 @@ pub struct Hit {
     pub quiet: bool,
     pub result_json: Option<String>,
     pub use_stamp: Option<PathBuf>,
+    pub native_run: Option<Box<NativeRunHit>>,
+    pub publication: Option<Box<PublishedBuildCertificate>>,
 }
 
 /// Why a record does not hold: the first failing check, and its path.
@@ -155,21 +159,6 @@ fn decoded_paths(record: &BuildRecord) -> Option<Vec<PathBuf>> {
             .map(|bytes| PathBuf::from(<std::ffi::OsString as OsStringExt>::from_vec(bytes)))
             .collect(),
     )
-}
-
-/// A publication journal or journal stage left beside a product.
-fn publication_residue(directory: &Path) -> io::Result<Option<PathBuf>> {
-    let mut first = None;
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        if super::publication::is_residue_name(entry.file_name().as_bytes()) {
-            let path = entry.path();
-            if first.as_ref().is_none_or(|previous| &path < previous) {
-                first = Some(path);
-            }
-        }
-    }
-    Ok(first)
 }
 
 fn listing(directory: &Path) -> Option<Vec<ListingEntry>> {
@@ -336,7 +325,11 @@ fn now_ns() -> i64 {
 
 /// The one build-record check (I1, I5, I6). Never panics.
 pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
-    check_before_close(record_path, key, cwd, || {})
+    check_before_close(record_path, key, cwd, false, || {})
+}
+
+pub fn check_with_publication(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
+    check_before_close(record_path, key, cwd, true, || {})
 }
 
 /// The input observations of a build record admitted under the exact request
@@ -345,6 +338,7 @@ pub fn check(record_path: &Path, key: &[u8; 32], cwd: &Path) -> Verdict {
 pub struct BuildInputCertificate {
     record: BuildRecord,
     paths: Vec<PathBuf>,
+    publication_sha256: Option<[u8; 32]>,
 }
 
 impl BuildInputCertificate {
@@ -354,7 +348,7 @@ impl BuildInputCertificate {
         key: &[u8; 32],
         publication_sha256: &[u8; 32],
     ) -> Result<Self, Miss> {
-        open_record(record_path, key, Some(publication_sha256))
+        open_record(record_path, key, Some(publication_sha256), false)
             .map(|(certificate, _, _)| certificate)
     }
 
@@ -378,12 +372,42 @@ impl BuildInputCertificate {
         }
         Ok(())
     }
+
+    /// Check the published input ledger selected by the nested build and
+    /// bind its guest to the exact admitted outer product generation.
+    fn validate_native_product(
+        &self,
+        cwd: &Path,
+        consumer: &Path,
+        generation: &StatToken,
+    ) -> Result<(), Miss> {
+        let record = &self.record;
+        let token = if record.consumer == record.output {
+            Some(&record.output_token)
+        } else {
+            record
+                .products
+                .iter()
+                .find(|row| row.path == record.consumer)
+                .map(|row| &row.token)
+        };
+        if self
+            .paths
+            .get(record.consumer as usize)
+            .is_none_or(|path| path != consumer)
+            || token != Some(generation)
+        {
+            return Err(Miss::at(MissKind::ProductChanged, Some(consumer)));
+        }
+        self.validate(cwd)
+    }
 }
 
 fn open_record(
     record_path: &Path,
     key: &[u8; 32],
     publication_sha256: Option<&[u8; 32]>,
+    capture_publication: bool,
 ) -> Result<(BuildInputCertificate, File, Metadata), Miss> {
     let unreadable = || Miss::at(MissKind::Unreadable, Some(record_path));
     let record_file = match open_regular(record_path) {
@@ -417,7 +441,9 @@ fn open_record(
     {
         return Err(unreadable());
     }
-    if publication_sha256.is_some_and(|expected| &Sha256::digest(&bytes)[..] != expected) {
+    let digest = (publication_sha256.is_some() || capture_publication)
+        .then(|| <[u8; 32]>::from(Sha256::digest(&bytes)));
+    if publication_sha256.is_some_and(|expected| digest.as_ref() != Some(expected)) {
         return Err(unreadable());
     }
     let mut decoder = rmp_serde::Deserializer::new(Cursor::new(&bytes));
@@ -435,7 +461,11 @@ fn open_record(
         return Err(unreadable());
     };
     Ok((
-        BuildInputCertificate { record, paths },
+        BuildInputCertificate {
+            record,
+            paths,
+            publication_sha256: digest,
+        },
         record_file,
         metadata,
     ))
@@ -445,13 +475,19 @@ fn check_before_close(
     record_path: &Path,
     key: &[u8; 32],
     cwd: &Path,
+    capture_publication: bool,
     before_close: impl FnOnce(),
 ) -> Verdict {
-    let (certificate, record_file, metadata) = match open_record(record_path, key, None) {
-        Ok(opened) => opened,
-        Err(reason) => return Verdict::Miss(reason),
-    };
-    let BuildInputCertificate { record, paths } = &certificate;
+    let (certificate, record_file, metadata) =
+        match open_record(record_path, key, None, capture_publication) {
+            Ok(opened) => opened,
+            Err(reason) => return Verdict::Miss(reason),
+        };
+    let BuildInputCertificate {
+        record,
+        paths,
+        publication_sha256,
+    } = &certificate;
     let path = |index: u32| paths.get(index as usize).filter(|path| path.is_absolute());
     let (Some(output), Some(consumer)) = (path(record.output), path(record.consumer)) else {
         return miss(MissKind::Unreadable, Some(record_path));
@@ -495,15 +531,48 @@ fn check_before_close(
     if !(0..=MAINTENANCE_INTERVAL_NS).contains(&now.saturating_sub(record.maintained_at_ns)) {
         return miss(MissKind::MaintenanceDue, None);
     }
-    let result_json = match record.result_json.as_deref() {
+    let (result_json, native_plan) = match record.result_json.as_deref() {
         Some(text) => {
-            let Some(rendered) = render_build_result(text, output, consumer, record, paths) else {
+            let Some((rendered, native_plan)) =
+                render_build_result(text, output, consumer, record, paths)
+            else {
                 return miss(MissKind::Unreadable, Some(record_path));
             };
-            Some(rendered)
+            (Some(rendered), native_plan)
         }
-        None => None,
+        None => (None, None),
     };
+    if let Some(plan) = &native_plan
+        && let Some(reference) = &plan.build_certificate
+    {
+        let token = if record.consumer == record.output {
+            &record.output_token
+        } else {
+            let Some(product) = record
+                .products
+                .iter()
+                .find(|row| row.path == record.consumer)
+            else {
+                return miss(MissKind::Unreadable, Some(record_path));
+            };
+            &product.token
+        };
+        if !reference.record_path.is_absolute()
+            || reference.record_path == record_path
+            || reference.key == *key
+        {
+            return miss(MissKind::Unreadable, Some(&reference.record_path));
+        }
+        let admitted = BuildInputCertificate::read_published(
+            &reference.record_path,
+            &reference.key,
+            &reference.sha256,
+        )
+        .and_then(|certificate| certificate.validate_native_product(&plan.cwd, consumer, token));
+        if let Err(reason) = admitted {
+            return Verdict::Miss(reason);
+        }
+    }
     before_close();
     // A different build can publish a journal-free atomic replacement while
     // input validation runs. Fence every published generation at the decision.
@@ -528,6 +597,14 @@ fn check_before_close(
         // writing could block on a FIFO substituted after the check.
         let _ = record_file.set_modified(SystemTime::now());
     }
+    let native_run = native_plan.map(|plan| {
+        let mut products = vec![(output.clone(), record.output_token.clone())];
+        products.extend(record.products.iter().filter_map(|row| {
+            let product = path(row.path)?;
+            (product != output).then(|| (product.clone(), row.token.clone()))
+        }));
+        Box::new(NativeRunHit { plan, products })
+    });
     Verdict::Hit(Hit {
         consumer: consumer.clone(),
         quiet: record.quiet,
@@ -536,6 +613,14 @@ fn check_before_close(
             .use_stamp
             .as_ref()
             .map(|stamp| PathBuf::from(std::ffi::OsStr::from_bytes(stamp))),
+        native_run,
+        publication: publication_sha256.map(|sha256| {
+            Box::new(PublishedBuildCertificate {
+                record_path: record_path.to_path_buf(),
+                key: *key,
+                sha256,
+            })
+        }),
     })
 }
 
@@ -573,6 +658,8 @@ struct BuildReportData {
     cache: BuildReportCache,
     #[serde(skip_serializing_if = "Option::is_none")]
     link: Option<BuildReportLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_run: Option<NativeRunPlan>,
     #[serde(flatten)]
     metadata: ReportMetadata,
 }
@@ -608,7 +695,7 @@ fn render_build_result(
     consumer: &Path,
     record: &BuildRecord,
     paths: &[PathBuf],
-) -> Option<String> {
+) -> Option<(String, Option<NativeRunPlan>)> {
     let mut result: RecordedCommand = serde_json::from_str(text).ok()?;
     let RecordedCommand::Build(BuildReport::Ok { data, .. }) = &mut result;
     let published = |path: &Path| {
@@ -635,11 +722,12 @@ fn render_build_result(
     if let Some(link) = &mut data.link {
         link.skipped = true;
     }
+    let native_run = data.native_run.take();
     // Python's command readers split on Unicode line separators. Match the
     // fresh JSON encoder's treatment of those code points.
     let report = serde_json::to_string(&result).ok()?;
     if !report.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
-        return Some(report);
+        return Some((report, native_run));
     }
     let mut escaped = String::with_capacity(report.len());
     for character in report.chars() {
@@ -650,7 +738,7 @@ fn render_build_result(
             _ => escaped.push(character),
         }
     }
-    Some(escaped)
+    Some((escaped, native_run))
 }
 
 #[cfg(test)]
@@ -885,7 +973,9 @@ mod tests {
                 consumer: output.clone(),
                 quiet: false,
                 result_json: None,
-                use_stamp: None
+                use_stamp: None,
+                native_run: None,
+                publication: None,
             })
         );
         let kind = |verdict: Verdict| match verdict {
@@ -978,7 +1068,7 @@ mod tests {
             }
             fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
             let replaced = if additional { &product } else { &output };
-            let verdict = check_before_close(&record_path, &key, &scratch.0, || {
+            let verdict = check_before_close(&record_path, &key, &scratch.0, false, || {
                 // A legal single-output publisher can atomically replace its
                 // destination without leaving a multi-product journal.
                 let stage = scratch.0.join("replacement");

@@ -581,6 +581,14 @@ owner = "src/molt/build_record_handoff.py"
 summary = "The native launcher's build-record handoff after a miss: the hex of a MessagePack Handoff (runtime/build_record_schema.toml) naming the request key, the record path and the miss; runtime/molt-launcher sets it only on the final compiler process, molt.cli.__main__ takes it first, the bundle bootstrap passes it to no other child, and an inherited value never enters the request key; a person never sets it."
 
 [[variable]]
+name = "MOLT_BUILD_RECORD_PUBLICATION"
+audience = "internal"
+kind = "path"
+default = ""
+owner = "src/molt/build_record_handoff.py"
+summary = "Private receipt destination issued by a native run resolver to its nested build. The build exports its exact record identity and digest. The compiler consumes the coordinate before spawning children and the launcher excludes it from request keys."
+
+[[variable]]
 name = "MOLT_BUILD_SMOKE_EXEC"
 audience = "user"
 kind = "bool"
@@ -2930,6 +2938,14 @@ kind = "bool"
 default = "0"
 owner = "src/molt/stdlib/multiprocessing/_core.py"
 summary = "Set to 1 to write low-level multiprocessing spawn trace lines straight to file descriptor 2; only the exact value 1 enables it, default off."
+
+[[variable]]
+name = "MOLT_NATIVE_RUN_CHANNEL"
+audience = "internal"
+kind = "int"
+default = ""
+owner = "src/molt/build_record_handoff.py"
+summary = "The native launcher's private inherited channel to its cold run resolver. The compiler restores close-on-exec before imports or child creation and delegates the selected native guest on that channel."
 
 [[variable]]
 name = "MOLT_NODE_BIN"

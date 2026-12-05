@@ -55,6 +55,12 @@ def recording_command(
                 report_python_startup()
                 yield recorded_build
                 return
+    if args.command == "run":
+        from molt.cli.native_run import recording_native_run
+
+        with recording_native_run():
+            yield build_fn
+        return
     yield build_fn
 
 

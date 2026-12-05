@@ -16,7 +16,7 @@ Landing checks execute the generator and authority inputs captured from the exac
 |---|---:|---:|
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
-| Hashed executable authority inputs | 1 | 454 |
+| Hashed executable authority inputs | 1 | 456 |
 | Local path rules | 35 | 87 |
 | Unique local commands | 73 | 85 |
 | Handwritten Python classifier rule tables | 5 | 0 |
@@ -60,7 +60,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `python_security` | pr, main, scheduled | yes | `github-job` | 20 min | 900 s | 60 s | 240 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 4 |
 | `rust_security` | pr, main, scheduled | yes | `github-job` | 21 min | 900 s | 360 s | 0 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 9 |
 | `formal` | pr, main, scheduled | yes | `github-workflow` | 45 min | n/a | n/a | n/a | `formal-tools` | none | `formal-verification` needs `classify-changes` | 12 |
-| `platform_portability` | pr, main | yes | `github-matrix` | 182 min | 10800 s per cell | 120 s | 0 s | `python-tests` | none | `platform-portability` needs `classify-changes` | 156 |
+| `platform_portability` | pr, main | yes | `github-matrix` | 182 min | 10800 s per cell | 120 s | 0 s | `python-tests` | none | `platform-portability` needs `classify-changes` | 158 |
 
 ## Scheduled families
 
@@ -390,7 +390,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `managed-git-hooks` | 12 | 0 |
 | `checkout-output-custody` | 14 | 0 |
 | `host-entrypoint-imports` | 13 | 0 |
-| `host-capacity` | 16 | 0 |
+| `host-capacity` | 18 | 0 |
 | `guard-marker-custody` | 10 | 0 |
 | `process-environment-consumers` | 9 | 0 |
 | `repository-scan-records` | 4 | 0 |

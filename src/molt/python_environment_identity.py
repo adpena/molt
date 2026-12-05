@@ -431,6 +431,7 @@ def python_capture_authority_paths(
         "process_spawn",
         "process_launch",
         "process_model",
+        "host_process_policy",
         "windows_process_snapshot",
         "backend_executable_names",
         "host_tool_products",
@@ -502,6 +503,7 @@ def python_capture_authority_paths(
     # consults this source-tree marker even when the proof's cwd is another repo.
     return (
         *(root / f"{name}.py" for name in names),
+        root / "host_process_policy.json",
         root.parent / "sitecustomize.py",
         root.parent.parent / "pyproject.toml",
     )

@@ -19,6 +19,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 
+from molt.host_process_policy import host_process_policy
+
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
 _CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 # The memory a parent lets this process tree use: the memory guard exports
@@ -496,7 +498,8 @@ DARWIN_AVAILABLE_PAGE_ROWS = (
 )
 # <mach/host_info.h> HOST_VM_INFO64 and its count of natural_t words.
 _DARWIN_HOST_VM_INFO64 = 4
-_DARWIN_VM_STATISTICS64_SIZE = 152
+_DARWIN_VM_LAYOUT = host_process_policy()["darwin_abi"]["vm"]
+_DARWIN_VM_STATISTICS64_SIZE = _DARWIN_VM_LAYOUT["size"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -505,7 +508,6 @@ class _DarwinHostVm:
 
     ctypes: Any
     host: int
-    statistics_type: type[Any]
     host_statistics64: Callable[..., int]
     page_size: int
 
@@ -513,40 +515,6 @@ class _DarwinHostVm:
 def _load_darwin_host_vm() -> _DarwinHostVm:
     import ctypes
 
-    class VmStatistics64(ctypes.Structure):
-        # <mach/vm_statistics.h> struct vm_statistics64, natural alignment.
-        _fields_ = [
-            ("free_count", ctypes.c_uint32),
-            ("active_count", ctypes.c_uint32),
-            ("inactive_count", ctypes.c_uint32),
-            ("wire_count", ctypes.c_uint32),
-            ("zero_fill_count", ctypes.c_uint64),
-            ("reactivations", ctypes.c_uint64),
-            ("pageins", ctypes.c_uint64),
-            ("pageouts", ctypes.c_uint64),
-            ("faults", ctypes.c_uint64),
-            ("cow_faults", ctypes.c_uint64),
-            ("lookups", ctypes.c_uint64),
-            ("hits", ctypes.c_uint64),
-            ("purges", ctypes.c_uint64),
-            ("purgeable_count", ctypes.c_uint32),
-            ("speculative_count", ctypes.c_uint32),
-            ("decompressions", ctypes.c_uint64),
-            ("compressions", ctypes.c_uint64),
-            ("swapins", ctypes.c_uint64),
-            ("swapouts", ctypes.c_uint64),
-            ("compressor_page_count", ctypes.c_uint32),
-            ("throttled_count", ctypes.c_uint32),
-            ("external_page_count", ctypes.c_uint32),
-            ("internal_page_count", ctypes.c_uint32),
-            ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
-        ]
-
-    if ctypes.sizeof(VmStatistics64) != _DARWIN_VM_STATISTICS64_SIZE:
-        raise OSError(
-            f"vm_statistics64 layout is {ctypes.sizeof(VmStatistics64)} bytes, "
-            f"kernel ABI needs {_DARWIN_VM_STATISTICS64_SIZE}"
-        )
     libsystem = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     mach_host_self = libsystem.mach_host_self
     mach_host_self.argtypes = []
@@ -558,7 +526,7 @@ def _load_darwin_host_vm() -> _DarwinHostVm:
     host_statistics64.argtypes = [
         ctypes.c_uint32,
         ctypes.c_int,
-        ctypes.POINTER(VmStatistics64),
+        ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_uint32),
     ]
     host_statistics64.restype = ctypes.c_int
@@ -571,7 +539,6 @@ def _load_darwin_host_vm() -> _DarwinHostVm:
     return _DarwinHostVm(
         ctypes=ctypes,
         host=host,
-        statistics_type=VmStatistics64,
         host_statistics64=host_statistics64,
         page_size=int(page_size.value),
     )
@@ -614,7 +581,7 @@ def darwin_vm_pages() -> tuple[int, dict[str, int]] | None:
     if binding is None:
         return None
     ctypes = binding.ctypes
-    stats = binding.statistics_type()
+    stats = ctypes.create_string_buffer(_DARWIN_VM_STATISTICS64_SIZE)
     count = ctypes.c_uint32(_DARWIN_VM_STATISTICS64_SIZE // 4)
     if (
         binding.host_statistics64(
@@ -626,19 +593,14 @@ def darwin_vm_pages() -> tuple[int, dict[str, int]] | None:
         != 0
     ):
         return None
+    raw = stats.raw
     pages = {
-        "Pages free": max(0, int(stats.free_count) - int(stats.speculative_count)),
-        "Pages active": int(stats.active_count),
-        "Pages inactive": int(stats.inactive_count),
-        "Pages speculative": int(stats.speculative_count),
-        "Pages throttled": int(stats.throttled_count),
-        "Pages wired down": int(stats.wire_count),
-        "Pages purgeable": int(stats.purgeable_count),
-        "File-backed pages": int(stats.external_page_count),
-        "Anonymous pages": int(stats.internal_page_count),
-        "Pages stored in compressor": int(stats.total_uncompressed_pages_in_compressor),
-        "Pages occupied by compressor": int(stats.compressor_page_count),
+        field["label"]: int.from_bytes(
+            raw[field["offset"] : field["offset"] + field["bytes"]], sys.byteorder
+        )
+        for field in _DARWIN_VM_LAYOUT["fields"].values()
     }
+    pages["Pages free"] = max(0, pages["Pages free"] - pages["Pages speculative"])
     return binding.page_size, pages
 
 

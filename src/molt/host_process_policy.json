@@ -1,0 +1,307 @@
+{
+  "control_plane": {
+    "tokens": [
+      "/Applications/Codex.app/",
+      "Codex.app/Contents/",
+      "Codex (Renderer)",
+      "Codex Helper",
+      "OpenAI.Codex_",
+      "/codex.app/",
+      "\\app\\Codex.exe",
+      "\\app\\resources\\codex.exe",
+      "codex.cmd",
+      "codex --",
+      "codex.exe\" app-server",
+      "codex app-server",
+      "codex-app-server",
+      "codex-linux-sandbox",
+      "codex-macos-sandbox",
+      "codex-win32-sandbox",
+      "codex.ps1",
+      "codex_chronicle",
+      "/.codex/plugins/",
+      "/.codex/runtimes/",
+      "/.codex/vendor_imports/",
+      "/.codex/shell_snapshots/",
+      "/appdata/local/codex/",
+      "/appdata/local/openai/codex/",
+      "/appdata/local/temp/codex/",
+      "/appdata/roaming/codex/",
+      "/node_modules/@openai/codex/",
+      "\\node_modules\\@openai\\codex\\",
+      "@openai/codex",
+      "/cua_node/bin/node_repl",
+      "\\runtimes\\cua_node\\",
+      "node_repl",
+      "node_repl.exe",
+      "/Applications/Claude.app/",
+      "claude --",
+      "\\claude.exe",
+      "\\claude.cmd",
+      "\\claude-code.exe",
+      "\\node_modules\\@anthropic-ai\\claude-code\\",
+      "Claude.app/Contents/",
+      "/.claude/plugins/",
+      "/.claude/runtimes/",
+      "/.claude/shell-snapshots/",
+      "/appdata/local/temp/claude/",
+      "@anthropic-ai/claude-code",
+      "CLAUDE_PLUGIN_DATA="
+    ],
+    "executables": [
+      "claude",
+      "claude-code",
+      "claude-code.exe",
+      "claude.cmd",
+      "claude.exe",
+      "codex",
+      "codex.appimage",
+      "codex-cli",
+      "codex-cli.exe",
+      "codex.cmd",
+      "codex.exe",
+      "codex.ps1",
+      "codex-app-server",
+      "codex-linux-sandbox",
+      "codex-macos-sandbox",
+      "codex-win32-sandbox",
+      "node_repl",
+      "node_repl.exe"
+    ],
+    "argument_executables": [
+      "claude.js",
+      "codex.js"
+    ],
+    "launchers": [
+      "bun",
+      "bun.exe",
+      "bash",
+      "cmd",
+      "cmd.exe",
+      "deno",
+      "deno.exe",
+      "env",
+      "fish",
+      "node",
+      "node.exe",
+      "npm",
+      "npm.cmd",
+      "npx",
+      "npx.cmd",
+      "powershell",
+      "powershell.exe",
+      "pwsh",
+      "pwsh.exe",
+      "sh",
+      "zsh"
+    ],
+    "lineage_executables": [
+      "conhost.exe",
+      "git",
+      "git.exe",
+      "git-remote-https",
+      "git-remote-https.exe",
+      "openconsole.exe"
+    ]
+  },
+  "darwin_abi": {
+    "kinfo": {
+      "size": 648,
+      "start_sec": 0,
+      "start_usec": 8,
+      "status": 36,
+      "pid": 40,
+      "comm": 243,
+      "comm_size": 17,
+      "ppid": 560,
+      "pgid": 564,
+      "uid": 420
+    },
+    "task": {
+      "size": 96,
+      "resident": 8
+    },
+    "vm": {
+      "size": 152,
+      "fields": {
+        "free_count": {
+          "offset": 0,
+          "bytes": 4,
+          "label": "Pages free"
+        },
+        "active_count": {
+          "offset": 4,
+          "bytes": 4,
+          "label": "Pages active"
+        },
+        "inactive_count": {
+          "offset": 8,
+          "bytes": 4,
+          "label": "Pages inactive"
+        },
+        "speculative_count": {
+          "offset": 92,
+          "bytes": 4,
+          "label": "Pages speculative"
+        },
+        "throttled_count": {
+          "offset": 132,
+          "bytes": 4,
+          "label": "Pages throttled"
+        },
+        "wire_count": {
+          "offset": 12,
+          "bytes": 4,
+          "label": "Pages wired down"
+        },
+        "purgeable_count": {
+          "offset": 88,
+          "bytes": 4,
+          "label": "Pages purgeable"
+        },
+        "external_page_count": {
+          "offset": 136,
+          "bytes": 4,
+          "label": "File-backed pages"
+        },
+        "internal_page_count": {
+          "offset": 140,
+          "bytes": 4,
+          "label": "Anonymous pages"
+        },
+        "total_uncompressed_pages_in_compressor": {
+          "offset": 144,
+          "bytes": 8,
+          "label": "Pages stored in compressor"
+        },
+        "compressor_page_count": {
+          "offset": 128,
+          "bytes": 4,
+          "label": "Pages occupied by compressor"
+        }
+      }
+    }
+  },
+  "repo_sentinel": {
+    "process_before_products": [
+      "/tools/memory_guard.py",
+      "/tests/molt_diff.py",
+      "python -m molt",
+      "molt.cli"
+    ],
+    "process_after_products": [
+      "molt_diff.py",
+      "bench_individual.py",
+      "bench_wasm.py",
+      "bench_exception_heavy",
+      "exception-repro",
+      "cpython_regrtest",
+      "adapt_monty_tests.py",
+      "run_molt_conformance.py",
+      "run_monty_conformance.py",
+      "cargo build --package molt-backend",
+      "cargo build -p molt-backend",
+      "cargo test -p molt-backend",
+      "runtime/molt-backend/src/"
+    ],
+    "artifact_roots": [
+      "/.molt_cache/home/bin/",
+      "/target/debug/",
+      "/target/dev-fast/",
+      "/target/release-fast/",
+      "/tmp/",
+      "/dist/",
+      "/build/",
+      "/wasm/",
+      "/bench/results/"
+    ],
+    "artifact_identities": [
+      "_molt",
+      "-molt",
+      "/molt",
+      "\\molt",
+      "molt_",
+      "molt-",
+      "molt.",
+      "molt-backend",
+      "molt_runtime",
+      "bench_exception_heavy",
+      "exception-repro"
+    ],
+    "inspection_tokens": [
+      "tools/process_sentinel.py",
+      "process_sentinel.py",
+      "--molt-windows-process-snapshot-json",
+      " ps -",
+      "ps -",
+      " rg ",
+      "rg '",
+      "rg \"",
+      " grep ",
+      "grep '",
+      "grep \"",
+      "git diff",
+      "git status",
+      "find ",
+      " find ",
+      "head ",
+      " head ",
+      "tail ",
+      " tail ",
+      "cat ",
+      " cat ",
+      "nl -ba",
+      "wc ",
+      " wc ",
+      "sed -n"
+    ],
+    "entrypoints": [
+      "/tests/molt_diff.py"
+    ]
+  },
+  "repro_environment": {
+    "keys": [
+      "CARGO_BUILD_JOBS",
+      "CARGO_INCREMENTAL",
+      "CARGO_TARGET_DIR",
+      "CI",
+      "CODEX_SESSION_ID",
+      "CODEX_WORKSPACE",
+      "MOLT_CACHE",
+      "MOLT_DIFF_CARGO_TARGET_DIR",
+      "MOLT_DIFF_ROOT",
+      "MOLT_EXT_ROOT",
+      "MOLT_GUARD_PROFILE",
+      "MOLT_GUARD_PROFILE_LOG",
+      "MOLT_MEMORY_GUARD_TERMINATION_WAIT_SEC",
+      "MOLT_PREFER_EXTERNAL_ARTIFACTS",
+      "MOLT_SESSION_ID",
+      "PYTEST_CURRENT_TEST",
+      "PYTEST_XDIST_WORKER",
+      "PYTHONHASHSEED",
+      "PYTHONPATH",
+      "RUSTC_WRAPPER",
+      "RUSTFLAGS",
+      "TMPDIR",
+      "UV_CACHE_DIR",
+      "UV_LINK_MODE",
+      "UV_PROJECT_ENVIRONMENT",
+      "VIRTUAL_ENV"
+    ],
+    "prefixes": [
+      "CODEX_",
+      "GITHUB_",
+      "MOLT_",
+      "PYTEST_"
+    ],
+    "secret_tokens": [
+      "AUTH",
+      "COOKIE",
+      "CREDENTIAL",
+      "KEY",
+      "PASS",
+      "SECRET",
+      "TOKEN"
+    ]
+  }
+}

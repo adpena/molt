@@ -1512,6 +1512,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_BUILD_RECORD_PUBLICATION",
+      "output_neutral": false,
+      "owner": "src/molt/build_record_handoff.py",
+      "summary": "Private receipt destination issued by a native run resolver to its nested build. The build exports its exact record identity and digest. The compiler consumes the coordinate before spawning children and the launcher excludes it from request keys.",
+      "values": []
+    },
+    {
       "audience": "user",
       "default": "0",
       "kind": "bool",
@@ -4517,6 +4527,16 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "src/molt/stdlib/multiprocessing/_core.py",
       "summary": "Set to 1 to write low-level multiprocessing spawn trace lines straight to file descriptor 2; only the exact value 1 enables it, default off.",
+      "values": []
+    },
+    {
+      "audience": "internal",
+      "default": "",
+      "kind": "int",
+      "name": "MOLT_NATIVE_RUN_CHANNEL",
+      "output_neutral": false,
+      "owner": "src/molt/build_record_handoff.py",
+      "summary": "The native launcher's private inherited channel to its cold run resolver. The compiler restores close-on-exec before imports or child creation and delegates the selected native guest on that channel.",
       "values": []
     },
     {

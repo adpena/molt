@@ -16,12 +16,18 @@ pub fn current_process_rss_bytes() -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 pub fn current_process_rss_bytes() -> Option<u64> {
+    // SAFETY: getpid only reads the current process's ID.
+    pid_rss_bytes(unsafe { libc::getpid() })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn pid_rss_bytes(pid: libc::pid_t) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
     let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
     // SAFETY: proc_pidinfo writes at most size bytes into the matching struct.
     let read = unsafe {
         libc::proc_pidinfo(
-            libc::getpid(),
+            pid,
             libc::PROC_PIDTASKINFO,
             0,
             info.as_mut_ptr().cast(),

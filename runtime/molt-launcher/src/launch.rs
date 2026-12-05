@@ -25,7 +25,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 #[cfg(unix)]
 use crate::key::{LauncherIdentity, host_identity, request_key};
 #[cfg(unix)]
-use crate::record::{Verdict, check, stat_token};
+use crate::record::{Hit, Verdict, check, check_with_publication, stat_token};
 #[cfg(unix)]
 use crate::root::{RootInputs, compile_cache, record_path};
 use crate::schema_generated::LaunchMode;
@@ -36,9 +36,12 @@ use crate::selection_generated::USE_RESOLUTION_NS;
 
 #[cfg(unix)]
 mod bundle;
+#[cfg(unix)]
+pub(crate) mod control_socket;
 
 /// The variable that carries the handoff to the final compiler process.
 pub const HANDOFF_VARIABLE: &str = "MOLT_BUILD_RECORD_HANDOFF";
+pub const PUBLICATION_VARIABLE: &str = "MOLT_BUILD_RECORD_PUBLICATION";
 
 // The release source is the only authored bootstrap. Embedding it avoids a
 // second, mutable executable copy under lib/molt in the installed bundle.
@@ -305,7 +308,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(unix)]
 /// Renew the environment's use stamp as `_record_checkout_state_use` does:
 /// at most once per resolution, never creating it.
-fn touch_use_stamp(stamp: &Path) {
+pub(crate) fn touch_use_stamp(stamp: &Path) {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let Ok(metadata) = fs::metadata(stamp) else {
@@ -356,9 +359,9 @@ impl RecordMiss {
     }
 }
 
-/// The record decision for `build`: exit on a hit or pass the miss to Python.
+/// Admit the same record for any command that can consume its products.
 #[cfg(unix)]
-fn check_record(
+fn admit_record(
     args: &[OsString],
     mode: LaunchMode,
     interpreter: &Interpreter,
@@ -366,10 +369,7 @@ fn check_record(
     environment: &[(OsString, OsString)],
     bundle_generation: Option<&str>,
     cwd_override: Option<&Path>,
-) -> Result<i32, RecordMiss> {
-    if args.first().is_none_or(|argument| argument != "build") {
-        return Err(RecordMiss::Unrequested);
-    }
+) -> Result<Hit, RecordMiss> {
     if !interpreter.program.as_bytes().contains(&b'/') {
         return Err(RecordMiss::Uncovered(
             "the interpreter override is a command name; use its path to enable build records",
@@ -415,27 +415,18 @@ fn check_record(
     };
     let cache = compile_cache(&inputs).map_err(RecordMiss::Uncovered)?;
     let record = record_path(cache.path(), &key);
-    let miss = match check(&record, &key, cwd) {
+    let read = if environment
+        .iter()
+        .any(|(name, value)| name == PUBLICATION_VARIABLE && !value.is_empty())
+    {
+        check_with_publication
+    } else {
+        check
+    };
+    let miss = match read(&record, &key, cwd) {
         Verdict::Hit(hit) => {
             cache.verify_current().map_err(RecordMiss::Uncovered)?;
-            if let Some(result) = &hit.result_json {
-                if writeln!(io::stdout().lock(), "{result}").is_err() {
-                    return Ok(1);
-                }
-            } else if !hit.quiet {
-                let mut stderr = io::stderr().lock();
-                let message = [
-                    b"Successfully built ".as_slice(),
-                    hit.consumer.as_os_str().as_bytes(),
-                    b" (inputs unchanged)\n".as_slice(),
-                ]
-                .concat();
-                let _ = stderr.write_all(&message);
-            }
-            if let Some(stamp) = &hit.use_stamp {
-                touch_use_stamp(stamp);
-            }
-            return Ok(0);
+            return Ok(hit);
         }
         Verdict::Miss(miss) => miss,
     };
@@ -453,6 +444,67 @@ fn check_record(
     let encoded = rmp_serde::to_vec(&handoff)
         .map_err(|_| RecordMiss::Uncovered("the build-record handoff could not be encoded"))?;
     Err(RecordMiss::Handoff(hex(&encoded)))
+}
+
+/// The record decision for `build`: render a hit or pass the miss to Python.
+#[cfg(unix)]
+fn check_record(
+    args: &[OsString],
+    mode: LaunchMode,
+    interpreter: &Interpreter,
+    compiler: Option<&Path>,
+    environment: &[(OsString, OsString)],
+    bundle_generation: Option<&str>,
+    cwd_override: Option<&Path>,
+) -> Result<i32, RecordMiss> {
+    if args.first().is_none_or(|argument| argument != "build") {
+        return Err(RecordMiss::Unrequested);
+    }
+    let hit = admit_record(
+        args,
+        mode,
+        interpreter,
+        compiler,
+        environment,
+        bundle_generation,
+        cwd_override,
+    )?;
+    if let Some(publication) = &hit.publication
+        && let Some((_, destination)) = environment
+            .iter()
+            .find(|(name, _)| name == PUBLICATION_VARIABLE)
+    {
+        use std::fs::OpenOptions;
+        use std::os::unix::fs::OpenOptionsExt;
+        let destination = Path::new(destination);
+        if destination.is_absolute()
+            && let Ok(mut file) = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(destination)
+        {
+            // The parent compiler closes its child before reading this private proof.
+            let _ = serde_json::to_writer(&mut file, publication);
+        }
+    }
+    if let Some(result) = &hit.result_json {
+        if writeln!(io::stdout().lock(), "{result}").is_err() {
+            return Ok(1);
+        }
+    } else if !hit.quiet {
+        let message = [
+            b"Successfully built ".as_slice(),
+            hit.consumer.as_os_str().as_bytes(),
+            b" (inputs unchanged)\n".as_slice(),
+        ]
+        .concat();
+        let _ = io::stderr().lock().write_all(&message);
+    }
+    if let Some(stamp) = &hit.use_stamp {
+        touch_use_stamp(stamp);
+    }
+    Ok(0)
 }
 
 /// Windows keys and records nothing yet: no stat token or realpath port.
@@ -501,12 +553,14 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
             #[cfg(unix)]
             let compiler = args
                 .first()
-                .filter(|argument| *argument == "build")
+                .filter(|argument| {
+                    *argument == "build" || (cfg!(target_os = "macos") && *argument == "run")
+                })
                 .and_then(|_| compiler_checkout(&python));
             #[cfg(windows)]
             let compiler: Option<PathBuf> = None;
             let environment: Vec<_> = env::vars_os().collect();
-            let handoff = match check_record(
+            let record = check_record(
                 &args,
                 LaunchMode::Environment,
                 &interpreter,
@@ -514,7 +568,33 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
                 &environment,
                 None,
                 None,
-            ) {
+            );
+            #[cfg(target_os = "macos")]
+            let record = if args.first().is_some_and(|verb| verb == "run") {
+                let started = std::time::Instant::now();
+                match admit_record(
+                    &args,
+                    LaunchMode::Environment,
+                    &interpreter,
+                    compiler.as_deref(),
+                    &environment,
+                    None,
+                    None,
+                ) {
+                    Ok(hit) => super::native_run::ready(hit, &args, &environment, started).map_err(
+                        |error| {
+                            if args.iter().any(|arg| arg == "--verbose") {
+                                eprintln!("Native run record not used: {error}");
+                            }
+                            RecordMiss::Unrequested
+                        },
+                    ),
+                    Err(miss) => Err(miss),
+                }
+            } else {
+                record
+            };
+            let handoff = match record {
                 Ok(code) => return Ok(code),
                 Err(miss) => miss.into_handoff(&args),
             };
@@ -522,6 +602,10 @@ pub fn run(args: Vec<OsString>) -> io::Result<i32> {
             // `json.py` cannot shadow compiler imports.
             let mut command = Command::new(&python);
             command.arg("-P").arg("-m").arg("molt.cli").args(&args);
+            #[cfg(target_os = "macos")]
+            if args.first().is_some_and(|verb| verb == "run") {
+                return super::native_run::cold(command, handoff.as_deref(), &args, &environment);
+            }
             exec(command, handoff).map_err(|error| {
                 io::Error::new(
                     error.kind(),

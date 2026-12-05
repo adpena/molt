@@ -1063,7 +1063,10 @@ dependencies = [
 name = "molt-host-process"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libc",
+ "mach2",
+ "serde_json",
  "windows-sys",
 ]
 

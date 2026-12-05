@@ -482,6 +482,20 @@ pub fn windows_namespace_path_wide(path: &Path) -> io::Result<Vec<u16>> {
 /// any existing name, including an empty directory. Like file publication,
 /// this is an atomic, reconstructible operation with no durability barrier.
 pub fn publish_directory_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    move_path_exclusive(source, destination)
+}
+
+/// Move a regular artifact on the same volume without replacing a name.
+pub fn move_regular_file_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
+    let source_file = open_regular_artifact(source)?;
+    #[cfg(windows)]
+    drop(source_file);
+    #[cfg(not(windows))]
+    let _source_file = source_file;
+    move_path_exclusive(source, destination)
+}
+
+fn move_path_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
     #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
     {
         use std::ffi::CString;

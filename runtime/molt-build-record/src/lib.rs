@@ -1,7 +1,9 @@
 //! Build-record schema and retained compiler-input admission.
 
 #[cfg(unix)]
-mod publication;
+pub mod native_run;
+#[cfg(unix)]
+pub mod publication;
 #[cfg(unix)]
 pub mod reader;
 #[cfg(unix)]

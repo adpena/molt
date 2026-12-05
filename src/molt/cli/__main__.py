@@ -17,7 +17,7 @@ from molt.cli.env_overrides import take_launcher_handoff  # noqa: E402
 
 # The preflight above cannot start a child. Consume launcher transport before
 # importing the compiler or starting any child (HF-250, invariant I7).
-build_record_handoff.accept(take_launcher_handoff())
+build_record_handoff.accept(*take_launcher_handoff())
 
 from typing import NoReturn  # noqa: E402
 

@@ -301,7 +301,7 @@ fn required_capacity(inputs: &RootInputs<'_>) -> Result<u64, &'static str> {
     Ok(bytes.ceil() as u64)
 }
 
-fn admit_capacity(root: &Path, required: u64) -> io::Result<()> {
+pub(crate) fn admit_capacity(root: &Path, required: u64) -> io::Result<()> {
     let name = CString::new(root.as_os_str().as_bytes())?;
     // SAFETY: name is a live C string. access reads the filesystem using the
     // real credentials, as the DX admission's os.access does.
