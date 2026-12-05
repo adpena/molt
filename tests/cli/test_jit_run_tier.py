@@ -737,7 +737,7 @@ def test_a_refused_runner_stops_the_jit_build_before_any_runtime_work(
         ),
         resolved_build_entry=SimpleNamespace(entry_module="main"),
         prepared_frontend_pipeline_bundle=bundle,
-        prepared_backend_ir=_PreparedBackendIR(ir={}, function_metadata={}),
+        prepared_backend_ir=_PreparedBackendIR(ir={}),
         profile="dev",
         json_output=False,
         target=None,
@@ -1060,9 +1060,7 @@ def test_jit_publication_binds_selected_scratch_before_the_runner_can_write(
             entry_module="main", source_path=tmp_path / "app.py"
         ),
         prepared_frontend_pipeline_bundle=bundle,
-        prepared_backend_ir=_PreparedBackendIR(
-            ir={"functions": functions}, function_metadata={}
-        ),
+        prepared_backend_ir=_PreparedBackendIR(ir={"functions": functions}),
         profile="dev",
         json_output=True,
         target=admit_target("native"),

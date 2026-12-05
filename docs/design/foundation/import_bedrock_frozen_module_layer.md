@@ -269,7 +269,7 @@ Foreign builtin-provider execution remains gated by the app symbol resolver.
 |---|---|---|
 | `module_registry_generated.rs` (const tables + PHF) | molt-runtime | `HashMap<String,u64>` keying, `known_absent_module` scans |
 | `MODULE_INIT_TABLE` (native fn-ptr array / wasm table segment) | backends | `_build_isolate_import_ops` string_eq chain, per-init preambles |
-| `module_registry.json` | CLI diagnostics, browser manifest | ad-hoc manifest fields |
+| `module_registry.json` | CLI diagnostics when requested | ad-hoc manifest fields |
 | wasm callable/poll/dispatch slot assignments | the deleted hand-written WASM code generator crate `module_abi/*` | hand-synced slot/import pairs |
 | `INIT_ORDER` (topo order of the provably-acyclic eager set) | molt_main prelude | `module_code_ops` ordering logic |
 

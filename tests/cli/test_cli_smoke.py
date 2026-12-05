@@ -706,8 +706,10 @@ def test_base_env_keeps_the_session_roots(tmp_path: Path, monkeypatch) -> None:
 @pytest.mark.long_pole
 @pytest.mark.parametrize("profile", ["dev", "release"])
 def test_cli_build_json_binary_executes_for_native_profiles(
-    tmp_path: Path, profile: str
+    tmp_path: Path, profile: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("MOLT_BUILD_DIAGNOSTICS", raising=False)
+    monkeypatch.delenv("MOLT_BUILD_DIAGNOSTICS_FILE", raising=False)
     script = tmp_path / "hello.py"
     script.write_text("print('ok')\n", encoding="utf-8")
 
@@ -726,6 +728,7 @@ def test_cli_build_json_binary_executes_for_native_profiles(
     payload = json.loads(build.stdout)
     output = Path(payload["data"]["output"])
     assert output.exists()
+    assert not list((tmp_path / ".molt_build").glob("*/module_registry.json"))
 
     run = run_cli_test_process(
         [str(output)],
@@ -1776,6 +1779,7 @@ def test_cli_build_diagnostics_summary_verbosity_trims_stderr(tmp_path: Path) ->
         ]
     )
     assert res.returncode == 0
+    assert len(list((tmp_path / ".molt_build").glob("*/module_registry.json"))) == 1
     assert "Build diagnostics:" in res.stderr
     assert "frontend_parallel:" in res.stderr
     assert "frontend_parallel.layer.1:" not in res.stderr

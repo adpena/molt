@@ -396,9 +396,7 @@ def test_native_object_publication_is_one_admitted_transaction(
         prepared_build_config=config,
         resolved_build_entry=NS(entry_module="app", source_path=source),
         prepared_frontend_pipeline_bundle=bundle,
-        prepared_backend_ir=_PreparedBackendIR(
-            ir={"functions": []}, function_metadata={}
-        ),
+        prepared_backend_ir=_PreparedBackendIR(ir={"functions": []}),
         profile="dev",
         json_output=True,
         target=admit_target("native"),
