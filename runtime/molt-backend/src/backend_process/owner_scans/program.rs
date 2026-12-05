@@ -34,6 +34,9 @@ struct Input {
 
 #[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
 mod filesystem;
+#[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
+pub(super) use filesystem::FilesystemState;
+
 impl Input {
     fn module<'a>(&'a self, policy: &'a UnitPolicy<'a>) -> ProgramModule<'a, 'a> {
         ProgramModule {

@@ -812,8 +812,12 @@ when the recorded observations cannot establish the changed paths. The existing
 input ledger must receive the current source, topology, SDK and native artifact
 observations. Use the existing `validate_inputs` publication callback before
 committing native and linked Wasm outputs. A failed or superseded revision
-keeps the previous admitted result and any published product. Subsequent reuse
-validates current inputs. Record success against the committed output identities.
+keeps the previous admitted result and any published product. The staged owner
+keeps its filesystem database and accepted graph across requests in one
+workspace. An incomplete change set starts a fresh database. A publication
+fence that detects a missed change discards the database and retains the last
+accepted graph for the recovery build. Record success against the committed
+output identities.
 
 The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
 lookup under explicit search roots. Its sibling `resolve_real_module` can

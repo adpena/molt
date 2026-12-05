@@ -243,6 +243,10 @@ impl SourceRevisions {
 pub(super) struct OwnerSession {
     operation: Option<u64>,
     program: program::ProgramState,
+    // The database remains warm when a new compiler operation replaces its
+    // per-request query state. The publication fence still checks its inputs.
+    #[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
+    filesystem: program::FilesystemState,
     evaluation: OwnerEvaluationCache,
     revisions: SourceRevisions,
     held_initializers: BTreeMap<String, initializers::HeldInitializer>,

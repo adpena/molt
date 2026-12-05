@@ -596,6 +596,137 @@ pub(super) enum DiscoveryEntry {
     Module(ModuleName),
 }
 
+/// One owner holds the resolver and the last accepted graph for a workspace.
+#[derive(Default)]
+pub(in crate::backend_process::owner_scans) struct FilesystemState {
+    resolver: Option<FilesystemResolver>,
+    admitted: Option<Arc<DiscoveredSources>>,
+}
+
+pub(super) enum FilesystemRefresh<'a> {
+    /// The input observer could not establish a complete change set.
+    Fresh,
+    /// Paths observed to change since the currently held database generation.
+    Changed(&'a [PathBuf]),
+}
+
+pub(super) struct FilesystemRevisionRequest<'a> {
+    operation: u64,
+    cwd: &'a Path,
+    refresh: FilesystemRefresh<'a>,
+    graph: DiscoveryRequest<'a>,
+}
+
+pub(super) struct StagedFilesystemRevision {
+    operation: u64,
+    base: Option<Arc<DiscoveredSources>>,
+    pub(super) sources: Arc<DiscoveredSources>,
+}
+
+impl OwnerSession {
+    pub(super) fn stage_filesystem_revision(
+        &mut self,
+        request: FilesystemRevisionRequest<'_>,
+        source_policy: impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        diagnose: impl FnMut(RejectedSource<'_>) -> Option<SyntaxDiagnostic>,
+    ) -> Result<StagedFilesystemRevision, DiscoveryError> {
+        let FilesystemRevisionRequest {
+            operation,
+            cwd,
+            refresh,
+            graph,
+        } = request;
+        if self.operation != Some(operation) {
+            // Syntax and scan entries carry their source and premise identities.
+            // The graph solver checks them on use. Request-local publication
+            // state still starts empty for every build.
+            let same_workspace = self
+                .filesystem
+                .admitted
+                .as_ref()
+                .is_some_and(|prior| prior.cwd == cwd && prior.target == graph.target);
+            let retained = same_workspace.then(|| {
+                (
+                    std::mem::take(&mut self.revisions),
+                    std::mem::take(&mut self.program.cache),
+                )
+            });
+            self.begin(operation);
+            if let Some((revisions, scans)) = retained {
+                self.revisions = revisions;
+                self.program.cache = scans;
+            }
+        }
+        let mut resolver = match (self.filesystem.resolver.take(), refresh) {
+            (Some(mut resolver), FilesystemRefresh::Changed(paths))
+                if resolver.cwd() == cwd && resolver.target() == graph.target =>
+            {
+                resolver
+                    .synchronize(paths)
+                    .map_err(|error| error.to_string())?;
+                resolver
+            }
+            _ => FilesystemResolver::new(cwd, graph.target).map_err(|error| error.to_string())?,
+        };
+        let base = self.filesystem.admitted.clone();
+        let sources = discover(
+            self,
+            &mut resolver,
+            DiscoveryRequest {
+                prior: base.as_deref(),
+                ..graph
+            },
+            source_policy,
+            diagnose,
+        )?;
+        self.filesystem.resolver = Some(resolver);
+        Ok(StagedFilesystemRevision {
+            operation,
+            base,
+            sources: Arc::new(sources),
+        })
+    }
+
+    /// Call with the output commit after lowering, linking and staging.
+    /// Failed publication leaves the previous admitted graph in place.
+    pub(super) fn publish_filesystem_revision<T>(
+        &mut self,
+        staged: StagedFilesystemRevision,
+        publish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let same_base = match (&staged.base, &self.filesystem.admitted) {
+            (Some(base), Some(admitted)) => Arc::ptr_eq(base, admitted),
+            (None, None) => true,
+            _ => false,
+        };
+        if self.operation != Some(staged.operation) || !same_base {
+            return Err("filesystem graph has been superseded".into());
+        }
+        if let Err(error) = staged.sources.validate() {
+            self.filesystem.resolver = None;
+            return Err(error);
+        }
+        let product = publish()?;
+        if self.revisions.slots.len() > staged.sources.sources.len() {
+            // Successful revisions withdraw parsed files unreachable in this
+            // graph. The unchanged path need not build a second path index.
+            let paths = staged
+                .sources
+                .sources
+                .values()
+                .map(|(_, capture)| capture.path())
+                .collect::<BTreeSet<_>>();
+            self.revisions.slots.retain(|view, _| {
+                view.target == staged.sources.target
+                    && matches!(&view.slot, super::SourceSlot::Path(path)
+                        if paths.contains(Path::new(path)))
+            });
+        }
+        self.filesystem.admitted = Some(staged.sources);
+        Ok(product)
+    }
+}
+
 pub(super) struct DiscoveryRequest<'a> {
     plan: &'a SearchPlan,
     entries: Vec<DiscoveryEntry>,
@@ -1403,6 +1534,110 @@ mod tests {
                 if name == "package" && filename == init)
             );
         }
+    }
+
+    #[test]
+    fn resident_revision_keeps_the_accepted_graph_after_a_missed_shadow_change() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let high = cwd.join("high");
+        let low = cwd.join("low");
+        fs::create_dir(&high).unwrap();
+        fs::create_dir(&low).unwrap();
+        let entry = cwd.join("app.py");
+        let old = low.join("provider.py");
+        let new = high.join("provider.py");
+        fs::write(&entry, "import provider\n").unwrap();
+        fs::write(&old, "value = 1\n").unwrap();
+        let plan = SearchPlan::new(vec![high, low]);
+        let target = TargetMinor::Py315;
+        let stage = |session: &mut OwnerSession, operation, refresh| {
+            session
+                .stage_filesystem_revision(
+                    FilesystemRevisionRequest {
+                        operation,
+                        cwd: &cwd,
+                        refresh,
+                        graph: DiscoveryRequest {
+                            plan: &plan,
+                            entries: vec![DiscoveryEntry::File(
+                                entry.clone(),
+                                unsealed("app", false),
+                            )],
+                            target,
+                            platform: None,
+                            prior: None,
+                            fixed: &BTreeMap::new(),
+                            plan_lowering: true,
+                            diagnostic_authority: [0; 32],
+                        },
+                    },
+                    |name, _, is_package| Ok(unsealed(name, is_package)),
+                    |_| panic!("all files are valid"),
+                )
+                .unwrap()
+        };
+        let mut session = OwnerSession::default();
+        let original = stage(&mut session, 1, FilesystemRefresh::Fresh);
+        let old_graph = Arc::clone(&original.sources);
+        session
+            .publish_filesystem_revision(original, || Ok(()))
+            .unwrap();
+
+        let stale = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+        assert!(Arc::ptr_eq(&old_graph.program, &stale.sources.program));
+        assert!(Arc::ptr_eq(
+            &old_graph.sources["provider"].1,
+            &stale.sources.sources["provider"].1
+        ));
+        // A missed observation must fail before an output can publish.
+        fs::write(&new, "value = 2\n").unwrap();
+        assert_eq!(
+            session
+                .publish_filesystem_revision(stale, || -> Result<(), String> {
+                    panic!("a rejected graph cannot publish output")
+                })
+                .unwrap_err(),
+            "filesystem provider changed during build: provider"
+        );
+        assert!(session.filesystem.resolver.is_none());
+        assert!(Arc::ptr_eq(
+            session.filesystem.admitted.as_ref().unwrap(),
+            &old_graph
+        ));
+
+        let recovered = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+        assert_eq!(recovered.sources.sources["provider"].1.path(), new);
+        let superseded = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+        let failed = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+        assert_eq!(
+            session
+                .publish_filesystem_revision(failed, || Err::<(), _>("output commit failed".into()))
+                .unwrap_err(),
+            "output commit failed"
+        );
+        assert!(Arc::ptr_eq(
+            session.filesystem.admitted.as_ref().unwrap(),
+            &old_graph
+        ));
+
+        session
+            .publish_filesystem_revision(recovered, || Ok(()))
+            .unwrap();
+        assert_eq!(
+            session
+                .publish_filesystem_revision(superseded, || -> Result<(), String> {
+                    panic!("a superseded graph cannot publish output")
+                })
+                .unwrap_err(),
+            "filesystem graph has been superseded"
+        );
+        assert_eq!(
+            session.filesystem.admitted.as_ref().unwrap().sources["provider"]
+                .1
+                .path(),
+            new
+        );
     }
 
     #[test]
