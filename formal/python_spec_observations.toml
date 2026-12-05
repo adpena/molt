@@ -2085,6 +2085,19 @@ checker = "formal/tests/check_python_linked_observations.py"
 next = "Run the Python syntax fixture on compiled Molt. Public C ABI replay is separate from this projection."
 
 [[fixtures]]
+path = "tests/differential/basic/bytes_hex_fillchar_parity.py"
+sha256 = "e09446ca0369513128355d0c2945762ead404d7749145b582ab6320b4b2ed3e4"
+
+[[fixtures.observations]]
+id = "bytes.hex-grouping-and-zero-width"
+reference_operation = "bytes.hex_protocol"
+reference_projection = true
+description = "Compare six named successful calls: zero-width bytes, bytearray and memoryview; positive and negative grouping at divisible lengths; and grouping arguments omitted."
+model = "formal/lean/MoltPython/Spec/BytesHexProtocol.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run the exact unchanged fixture on compiled native and Wasm. The hex-order diagnostic and fill-character rows are outside this observation."
+
+[[fixtures]]
 path = "tests/differential/basic/bytes_fromhex_buffer_custody.py"
 sha256 = "cff673905363b6b195405eb2e5aed7f30388fca7cbc10e26343917744221ac70"
 

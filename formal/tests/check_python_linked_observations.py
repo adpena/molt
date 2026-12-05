@@ -3,6 +3,7 @@
 import ast
 import json
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import tomllib
@@ -544,6 +545,46 @@ def slice_materialization_projection(replay):
     return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
 
 
+def bytes_hex_projection(replay):
+    op = "bytes.hex_protocol"
+    key = "bytes.hex-grouping-and-zero-width"
+    fixture, lines = replay.output(
+        "tests/differential/basic/bytes_hex_fillchar_parity.py", op, key
+    )
+    selected = (
+        ("hex_bps0_bytes", "bytes", 0),
+        ("hex_bps0_ba", "bytearray", 0),
+        ("hex_bps0_mv", "memoryview", 0),
+        ("hex_2", "bytes", 2),
+        ("hex_neg2", "bytes", -2),
+        ("hex_plain", "bytes", None),
+    )
+    names, inputs, expected = [], [], []
+    for name, receiver, width in selected:
+        # The captured source hash pins these exact call arguments. The omitted
+        # separator and width remain distinct from explicitly passing defaults.
+        request = dict(
+            receiver=receiver, input=list(b"abcd"), minor=sys.version_info.minor,
+            ssize=struct.calcsize("n") * 8,
+        )
+        if width is None:
+            request.update(sep="omitted", group="default")
+        else:
+            request.update(sep="str", units=[ord("-")], group="int", width=width)
+        value = ast.literal_eval(unique_suffix(lines, name + " OK "))
+        if type(value) is not str or not value.isascii():
+            raise RuntimeError(f"invalid hex output in fixture observation: {name}")
+        names.append(name)
+        inputs.append(request)
+        expected.append(
+            dict(trace=[], error=None, output=list(map(ord, value)), same_error=False)
+        )
+    return (
+        fixture, op, key, "BytesHexProtocol.lean", names, inputs, expected,
+        lambda row, _: row,
+    )
+
+
 def fromhex_projection(replay):
     op, key = "bytes.fromhex_protocol", "bytes.fromhex-buffer-and-constructor"
     fixture, lines = replay.output(
@@ -731,6 +772,7 @@ def main():
         tuple_slice_projection(replay),
         surrogatepass_projection(replay),
         slice_materialization_projection(replay),
+        bytes_hex_projection(replay),
         fromhex_projection(replay),
         enumerate_reduction_projection(replay),
     ]

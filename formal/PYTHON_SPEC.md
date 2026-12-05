@@ -2836,9 +2836,11 @@ Its model does not specify receiver reentrancy, released views, every
 malformed callback return, memory exhaustion, or native/Wasm layout.
 [CPython's rendering source](https://github.com/python/cpython/blob/v3.15.2/Python/pystrhex.c)
 and the [3.14 caller](https://github.com/python/cpython/blob/v3.14.10/Objects/bytesobject.c)
-explain the source boundary. The existing `bytes_hex_fillchar_parity.py`
-fixture is not credited here: it includes independent fill-character
-observations and its grouped examples are at divisible lengths.
+explain the source boundary. The linked checker executes the exact
+`bytes_hex_fillchar_parity.py` fixture and compares six named successful
+hex calls. This does not credit the fill-character results or the
+invalid-argument diagnostic, and its divisible-length examples cannot
+distinguish the direction of grouping; the separate oracle tests that.
 
 ### Binary hexadecimal parsing
 
