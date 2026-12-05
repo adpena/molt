@@ -109,12 +109,15 @@ private def finish (bytes : List Octet) (trace : List String)
     | .physical value => validate trace value first wide
     | .callback value => validate (trace ++ ["length"]) value first wide
 
-def observe (minor ssizeBits : Nat) (bytes : List Octet) (group : Group) (sep : Separator) : Outcome :=
+def observe (minor ssizeBits : Nat) (bytes : List Octet) (group : Group) (sep : Separator)
+    (released : Bool := false) : Outcome :=
+  let complete := fun tr n =>
+    if released then err tr "ValueError:released" else finish bytes tr n sep
   let proceed := fun tr n =>
-    if checkedWidth minor ssizeBits n then finish bytes tr n sep
+    if checkedWidth minor ssizeBits n then complete tr n
     else err tr (if minor < 15 then "OverflowError:c_int" else "OverflowError:ssize")
   match group with
-  | .default => finish bytes [] 1 sep
+  | .default => complete [] 1
   | .integer value => proceed [] value
   | .index value => proceed ["index"] value
   | .badIndex => err ["index"] "TypeError:bad_index"
@@ -130,6 +133,21 @@ theorem overflowing_index_never_observes_separator (minor ssizeBits : Nat)
     (bytes : List Octet) (width : Int) (sep : Separator)
     (rejected : checkedWidth minor ssizeBits width = false) :
     observe minor ssizeBits bytes (.index width) sep =
+      ⟨["index"], some (if minor < 15 then "OverflowError:c_int" else "OverflowError:ssize"),
+        none, false⟩ := by
+  simp [observe, rejected, err]
+
+/-- Receiver-state rejection follows successful width conversion and does not
+    perform the separator length probe. -/
+theorem successful_index_then_reject_released_view (minor ssizeBits : Nat)
+    (width : Int) (sep : Separator) (accepted : checkedWidth minor ssizeBits width = true) :
+    observe minor ssizeBits [] (.index width) sep true =
+      ⟨["index"], some "ValueError:released", none, false⟩ := by
+  simp [observe, accepted, err]
+
+theorem overflowing_index_precedes_released_view (minor ssizeBits : Nat)
+    (width : Int) (sep : Separator) (rejected : checkedWidth minor ssizeBits width = false) :
+    observe minor ssizeBits [] (.index width) sep true =
       ⟨["index"], some (if minor < 15 then "OverflowError:c_int" else "OverflowError:ssize"),
         none, false⟩ := by
   simp [observe, rejected, err]
@@ -173,10 +191,12 @@ private def rowObservation (row : Json) : Except String Json := do
   let ssize ← row.getObjValAs? Nat "ssize"
   if minor < 12 || minor > 15 || (ssize != 32 && ssize != 64) then throw "invalid Python coordinate"
   let receiver ← row.getObjValAs? String "receiver"
-  if !["bytes", "bytearray", "memoryview", "strided"].contains receiver then
+  if !["bytes", "bytearray", "memoryview", "strided", "released_memoryview"].contains receiver then
     throw "unsupported receiver"
   let bytes ← (← row.getObjValAs? (List Nat) "input").mapM octet
-  let outcome := observe minor ssize bytes (← parseGroup row) (← parseSep ssize row)
+  let released := receiver == "released_memoryview"
+  if released && !bytes.isEmpty then throw "released receiver has no accessible payload"
+  let outcome := observe minor ssize bytes (← parseGroup row) (← parseSep ssize row) released
   pure <| Json.mkObj [("trace", toJson outcome.trace), ("error", toJson outcome.error),
     ("output", toJson outcome.output), ("same_error", toJson outcome.sameError)]
 

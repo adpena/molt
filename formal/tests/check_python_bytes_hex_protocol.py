@@ -38,6 +38,9 @@ def cases():
                 for grouper in groups:
                     yield dict(receiver=receiver, input=data, **separator, **grouper)
         yield dict(receiver=receiver, input=list(range(256)), sep="omitted", group="default")
+    for separator in separators:
+        for grouper in groups:
+            yield dict(receiver="released_memoryview", input=[], **separator, **grouper)
 
 def oracle(row):
     trace = []
@@ -45,7 +48,10 @@ def oracle(row):
     data = bytes(row["input"])
     source = {"bytes": lambda: data, "bytearray": lambda: bytearray(data),
               "memoryview": lambda: memoryview(data),
-              "strided": lambda: memoryview(b"".join(bytes([b, 255]) for b in data))[::2]}[row["receiver"]]()
+              "strided": lambda: memoryview(b"".join(bytes([b, 255]) for b in data))[::2],
+              "released_memoryview": lambda: memoryview(data)}[row["receiver"]]()
+    if row["receiver"] == "released_memoryview":
+        source.release()
     width = row.get("width")
     def ret(label, result=None, *, fail=False):
         def method(self, *args):
@@ -79,6 +85,7 @@ def oracle(row):
         message = str(exc)
         error = {
             "sep must be length 1.":"ValueError:length",
+            "operation forbidden on released memoryview object":"ValueError:released",
             "sep must be ASCII.":"ValueError:ascii",
             "sep must be str or bytes.":"TypeError:separator_type",
             "object of type 'NoneType' has no len()":"TypeError:no_length",
@@ -113,6 +120,7 @@ def main():
         good = dict(receiver="bytes",input=[65],group="index",width=2,sep="bytes",units=[58],**coordinate)
         for mutation in (dict(input=[256]),dict(input=[True]),dict(width="2"),dict(minor=11),
                          dict(ssize=16),dict(units=[256]),dict(receiver="released"),
+                         dict(receiver="released_memoryview",input=[65]),
                          dict(sep="bytes_sub",length=1,units=[]),
                          dict(sep="bytes_sub",length=1 << coordinate["ssize"],units=[65])):
             bad=call([{**good, **mutation}])
@@ -122,7 +130,7 @@ def main():
     spec = here.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(exe,OP,all_inputs,expected,observed,
                           [here,here.with_name("conformance_evidence.py"),spec/"Main.lean",spec/"BytesHexProtocol.lean"])
-    print(f"{len(all_inputs)} bytes hex observations matched CPython {sys.version.split()[0]}; 9 invalid wire controls rejected")
+    print(f"{len(all_inputs)} bytes hex observations matched CPython {sys.version.split()[0]}; 10 invalid wire controls rejected")
 
 if __name__ == "__main__":
     main()
