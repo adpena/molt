@@ -131,4 +131,53 @@ theorem final_check_requires_an_extra_round :
 
 theorem oscillation_is_not_success : checkedSolve Bool.not 64 false = none := by decide
 
+/-- A local pause retains semantic transfer state, not a publishable scan.
+    Only a full unchanged sweep yields a settled state and its rows. -/
+inductive SweepChunk (α β : Type) where
+  | pending (cursor : α)
+  | settled (value : α × β)
+  deriving DecidableEq
+
+/-- Continue from a private cursor. This model requires the same total sweep,
+    input revision, and all mutable transfer state across both chunks. -/
+def runChunk {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) : Nat → α → SweepChunk α β
+  | 0, cursor => .pending cursor
+  | fuel + 1, state =>
+    let receipt := sweep state
+    if receipt.1 = state then .settled (state, project state receipt.2)
+    else runChunk sweep project fuel receipt.1
+
+def resumeChunk {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) (fuel : Nat) :
+    SweepChunk α β → SweepChunk α β
+  | .pending cursor => runChunk sweep project fuel cursor
+  | .settled value => .settled value
+
+def publishChunk {α β : Type} : SweepChunk α β → Option (α × β)
+  | .pending _ => none
+  | .settled value => some value
+
+theorem publish_chunk_eq_settled_projection {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) (fuel : Nat) (state : α) :
+    publishChunk (runChunk sweep project fuel state) = settledProjection sweep project fuel state := by
+  induction fuel generalizing state with
+  | zero => rfl
+  | succ n ih =>
+    by_cases h : (sweep state).1 = state
+    · simp [publishChunk, runChunk, settledProjection, h]
+    · simp [runChunk, settledProjection, h, ih]
+
+theorem resume_chunks_eq_one_shot {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) (first remaining : Nat) (initial : α) :
+    resumeChunk sweep project remaining (runChunk sweep project first initial) =
+      runChunk sweep project (first + remaining) initial := by
+  induction first generalizing initial with
+  | zero => simp [runChunk, resumeChunk]
+  | succ n ih =>
+    rw [Nat.succ_add]
+    by_cases h : (sweep initial).1 = initial
+    · simp [runChunk, resumeChunk, h]
+    · simp [runChunk, h, ih]
+
 end MoltPython.Discovery.SolveBudget

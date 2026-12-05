@@ -23,4 +23,19 @@ def main : IO Unit := do
   let stable := settledProjection sweep rows 65 0
   unless stable == some (64, [64, 65, 64]) && stable == eagerProjection sweep rows 65 0 do
     throw (IO.userError "settled projection dropped, duplicated or reordered rows")
-  IO.println "5 discovery solve-budget smoke controls passed"
+  -- All split points of each budget around the cutoff, including zero.
+  for total in [63, 64, 65, 66, 80] do
+    for first in List.range (total + 1) do
+      let resumed := resumeChunk sweep rows (total - first) (runChunk sweep rows first 0)
+      unless publishChunk resumed == settledProjection sweep rows total 0 do
+        throw (IO.userError "chunk split changed admission, state or ordered rows")
+  let checkpoint := runChunk sweep rows 32 0
+  unless (publishChunk checkpoint).isNone &&
+      (publishChunk (runChunk sweep rows 33 0)).isNone &&
+      publishChunk (resumeChunk sweep rows 33 checkpoint) == some (64, [64, 65, 64]) do
+    throw (IO.userError "partial cursor was published, discarded, or treated as fixed")
+  let oscillate := fun b : Bool => (!b, [b])
+  let boolRows := fun (_ : Bool) (scratch : List Bool) => scratch
+  unless (publishChunk (resumeChunk oscillate boolRows 33 (runChunk oscillate boolRows 32 false))).isNone do
+    throw (IO.userError "a chunk boundary incorrectly certified an oscillation")
+  IO.println "Discovery solve-budget controls passed, including 343 chunk splits"

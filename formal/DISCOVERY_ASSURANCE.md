@@ -101,10 +101,31 @@ sweep still projects them in the original order. Nested scopes and
 initializer callback checks must be audited separately. The Lean theorem
 does not certify that cross-language audit. In a local exact-source
 comparison, both versions agree on 44 successful source scans across four
-Python targets and refuse the same four slow-convergence cases. Removing the
-final projection changes the release demands, as the negative control
-demonstrates. These are isolated discovery tests, not compiled Python guest
-equivalence, a production speedup, a cutoff fix, or a merged Rust change.
+Python targets and hit the existing budget panic on the same four slow cases.
+A separate local Rust regression checks both loop replacement and explicit
+deletion at four target minors. The candidate preserves all eight release
+rows; removing the final projection loses all eight. These are discovery
+host tests, not compiled Python guest equivalence, a production speedup,
+a cutoff fix, or a merged Rust change.
+
+### Resume bounded work without publishing partial facts
+
+`resume_chunks_eq_one_shot` proves that splitting a budget over two chunks
+does not change the result when both chunks use exactly the same complete
+transfer state and sweep. `publish_chunk_eq_settled_projection` hides all
+pending cursors, including a paused oscillation, and preserves the exact
+state and ordered output of the final unchanged sweep. The executable smoke
+covers all 343 partitions of five budgets around the existing cutoff and
+checks that restarting from the original seed is not resuming.
+
+A pending cursor is not a cache hit or an externally serializable Rust
+feature. A product design must preserve the current scope and phase,
+the identity/result arena, class and activation dependencies, relevant
+policy reads, and all other live transfer inputs. Persisting only SSA
+read epochs or reusing a cursor across changed inputs does not satisfy
+the theorem. It neither supplies a bound on real convergence nor replaces
+the current failure path. In particular, no provisional scan, deferred
+demand, or reusable archive may be published when solving pauses or fails.
 
 ## Make the theorem apply to the product
 
