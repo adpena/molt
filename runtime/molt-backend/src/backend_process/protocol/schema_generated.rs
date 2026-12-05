@@ -51,6 +51,14 @@ pub(crate) enum InitializerShape {
     Unsupported,
 }
 
+/// The admitted program's statement import dispatch premise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramImportHook {
+    Canonical,
+    ObserveFrame,
+}
+
 /// How the admitted module enters the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -671,6 +679,7 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) mode: ProgramInitializerMode,
     pub(crate) package_directory: Option<String>,
     pub(crate) global_layout: Vec<String>,
+    pub(crate) import_hook: ProgramImportHook,
 }
 
 /// Batch of complete initializer requests, sharing one compiler generation.

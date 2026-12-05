@@ -34,6 +34,9 @@ type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record
 # Lexical eligibility for complete initialization before body lowering.
 type InitializerShape = Literal["literal", "ordered", "unsupported"]
 
+# The admitted program's statement import dispatch premise.
+type ProgramImportHook = Literal["canonical", "observe_frame"]
+
 # How the admitted module enters the program.
 type ProgramInitializerMode = Literal[
     "script", "imported", "main", "main_unless_spawning"
@@ -690,6 +693,7 @@ class ProgramInitializerContext(
     mode: ProgramInitializerMode
     package_directory: str | None
     global_layout: tuple[str, ...]
+    import_hook: ProgramImportHook
 
 
 class ProgramInitializers(

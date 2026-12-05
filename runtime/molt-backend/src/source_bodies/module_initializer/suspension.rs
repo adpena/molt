@@ -70,7 +70,7 @@ impl<'t> Emitter<'t> {
         contract: &CallableFrameContract,
         context: ModuleCallableContext<'t>,
         filename: &str,
-    ) -> Lowered<CallableExecutable> {
+    ) -> Lowered<(CallableExecutable, Vec<super::ImportDependency>)> {
         let tree = source.tree();
         let statements = plan.statements;
         let statements = if statements
@@ -120,6 +120,7 @@ impl<'t> Emitter<'t> {
             .collect();
         let mut emit = Self::new(tree, slots);
         emit.callable_scope = Some((context.scopes, context.scope));
+        emit.module_imports = Some(context.imports);
         // Task expressions read the globals captured by this activation.
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(contract.symbol.clone());
@@ -206,7 +207,7 @@ impl<'t> Emitter<'t> {
             task_locals: Some(task_locals),
         };
         contract.bind(&executable, context.module, filename)?;
-        Ok(executable)
+        Ok((executable, emit.used_module_imports))
     }
 
     pub(in crate::source_bodies) fn prepare_stateful_return(&mut self) {

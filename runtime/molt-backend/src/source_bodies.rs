@@ -483,7 +483,9 @@ impl<'t> Emitter<'t> {
                 Ok(StatementExit::Normal)
             }
             Node::Pass => Ok(StatementExit::Normal),
-            Node::Global { .. } if self.module.is_some() => Ok(StatementExit::Normal),
+            Node::Global { .. } if self.module.is_some() || self.callable_scope.is_some() => {
+                Ok(StatementExit::Normal)
+            }
             Node::Assign { targets, value, .. } => {
                 // The initializer's entire statement either belongs to this
                 // emitter or is refused. Evaluate the value exactly once.
@@ -591,8 +593,8 @@ impl<'t> Emitter<'t> {
                 self.raise_in_task(error.name, Some(pos));
                 Ok(StatementExit::Return)
             }
-            Node::Import { .. } | Node::ImportFrom { .. } if self.module.is_some() => {
-                self.module_import(id)?;
+            Node::Import { .. } | Node::ImportFrom { .. } if self.module_imports.is_some() => {
+                self.import_statement(id, pos)?;
                 Ok(StatementExit::Normal)
             }
             _ => Err(BodyRefusal::Statement),

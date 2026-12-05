@@ -400,12 +400,12 @@ impl OwnerSession {
                     },
                 },
             };
-            // Ordered source can run arbitrary import hooks and frame writers
-            // before reaching the next statement. Use the live protocol until
-            // the corresponding program proof is available to this owner.
             let imports = ModuleImportPolicy {
                 fixed_rows: &fixed_rows,
-                hook: ImportHook::ObserveFrame,
+                hook: match module.import_hook {
+                    wire::ProgramImportHook::Canonical => ImportHook::Canonical,
+                    wire::ProgramImportHook::ObserveFrame => ImportHook::ObserveFrame,
+                },
             };
             let frame_locals_may_be_written = shape == InitializerShape::Ordered;
             let mut initializer = if let Some(supply) = row.callable_supply.as_ref() {
@@ -581,6 +581,7 @@ mod tests {
                 mode: wire::ProgramInitializerMode::Imported,
                 package_directory: None,
                 global_layout: vec!["value".to_owned()],
+                import_hook: wire::ProgramImportHook::ObserveFrame,
             },
         }
     }

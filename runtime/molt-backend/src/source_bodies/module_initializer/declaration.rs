@@ -585,7 +585,10 @@ impl Emitter<'_> {
                     .reserved_code_symbols
                     .ok_or(BodyRefusal::DeclarationLayout)?,
             };
-            return Emitter::lower_stateful_callable(source, plan, &frame, context, input.filename);
+            let (executable, imports) =
+                Emitter::lower_stateful_callable(source, plan, &frame, context, input.filename)?;
+            self.used_module_imports.extend(imports);
+            return Ok(executable);
         }
         // The executable body fills an existing declaration's code slot. It
         // cannot derive a different Python signature or change lexical homes.

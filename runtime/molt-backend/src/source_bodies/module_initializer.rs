@@ -1926,6 +1926,87 @@ mod tests {
     }
 
     #[test]
+    fn callable_imports_bind_lexical_homes_and_retain_the_registry_premise() {
+        let source = Arc::new(
+            ProgramSource::parse(
+                concat!(
+                    "class Owner:\n",
+                    "    def read(self):\n",
+                    "        global saved\n",
+                    "        import package.child as saved, other as local\n",
+                    "        return local\n",
+                    "    def suspended(self):\n",
+                    "        import package.child as local\n",
+                    "        yield local\n",
+                    "        return local\n",
+                ),
+                TargetMinor::Py315,
+            )
+            .unwrap(),
+        );
+        let tree = source.tree();
+        let class = source
+            .class_statement(tree.children(Tree::ROOT)[0])
+            .unwrap();
+        let symbols = BTreeMap::from([
+            (class.source, "py.provider.Owner__class_body"),
+            (
+                tree.source_key(class.statements[0]),
+                "py.provider.Owner_read",
+            ),
+            (
+                tree.source_key(class.statements[1]),
+                "py.provider.Owner_suspended",
+            ),
+        ]);
+        let plan = plan_module_initializer(
+            source,
+            ModuleInitializerInput {
+                module: "provider",
+                symbol: "pyinit.provider",
+                filename: "provider.py",
+                invocation: ModuleInvocation::Script,
+                code_symbols: &symbols,
+                imports: ModuleImportPolicy {
+                    hook: ImportHook::ObserveFrame,
+                    ..OPEN_IMPORTS
+                },
+                global_layout: &[],
+                frame_locals_may_be_written: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.requested_bodies().count(), 0);
+        let initializer = plan.finish(None).unwrap();
+        let [direct, suspended] = initializer.declared_functions.as_slice() else {
+            panic!("expected direct and suspended Rust callables");
+        };
+        let hook_calls = |function: &FunctionIR| {
+            function
+                .ops
+                .iter()
+                .filter(|op| {
+                    op.s_value.as_deref() == Some(RuntimeFn::ImportlibImportStatement.symbol())
+                })
+                .count()
+        };
+        assert_eq!(hook_calls(direct), 2);
+        assert_eq!(hook_calls(suspended), 1);
+        assert!(direct.ops.iter().any(|op| op.kind == OpKind::DictSet));
+        assert!(
+            direct
+                .ops
+                .iter()
+                .any(|op| op.kind == OpKind::FrameHomeStore && op.value == Some(1))
+        );
+        assert_eq!(initializer.used_imports.len(), 3);
+        assert!(matches!(
+            initializer.check_import_dependencies(OPEN_IMPORTS),
+            Err(ModulePublicationRefusal::ImportDependencyChanged(_))
+        ));
+    }
+
+    #[test]
     fn deferred_import_body_stays_with_the_ordinary_module_owner() {
         for local_import in [
             "",

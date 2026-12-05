@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 22
+version = 23
 
 [[enum]]
 name = "SyntaxFactsOutcome"
@@ -638,7 +638,13 @@ fields = [
   { name = "mode", type = "ProgramInitializerMode" },
   { name = "package_directory", type = "str?" },
   { name = "global_layout", type = "[str]" },
+  { name = "import_hook", type = "ProgramImportHook" },
 ]
+
+[[enum]]
+name = "ProgramImportHook"
+doc = "The admitted program's statement import dispatch premise."
+variants = ["canonical", "observe_frame"]
 
 [[enum]]
 name = "ProgramInitializerMode"

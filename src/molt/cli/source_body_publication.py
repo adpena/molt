@@ -14,6 +14,7 @@ import msgspec
 
 from molt.backend_protocol_generated import (
     ProgramApplicationEntries,
+    ProgramImportHook,
     ProgramInitializer,
     ProgramInitializerBody,
     ProgramInitializerCallableSupply,
@@ -386,6 +387,7 @@ def publish_module_initializers(
         return {}
     execution = frontend.prepared_frontend_run_ticket.frontend_layer_execution_context
     metadata = execution.module_graph_metadata
+    integration = frontend.integration_state
     native_modules = {
         spec.module for spec in frontend.native_artifact_plan.native_module_init_specs()
     }
@@ -395,6 +397,18 @@ def publish_module_initializers(
         source = catalog.initializer_sources.get(module)
         if row is None or source is None or module in native_modules:
             continue
+        namespace = integration.module_namespace_facts.get(module)
+        import_hook: ProgramImportHook = (
+            "canonical"
+            if not integration.import_redirects.import_hook_writers
+            and namespace is not None
+            and namespace.premise is not None
+            and not namespace.premise.code_rebinding
+            and not namespace.initializer_star_import
+            and "__builtins__" not in namespace.initializer_bindings
+            and namespace.stable_reason("__builtins__") is None
+            else "observe_frame"
+        )
         filename = metadata.logical_source_path_by_module[module]
         mode: ProgramInitializerMode
         if module != entry_module:
@@ -424,6 +438,7 @@ def publish_module_initializers(
                     else None
                 ),
                 global_layout=row.globals,
+                import_hook=import_hook,
             ),
         )
     published = table.publish_initializers(

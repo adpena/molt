@@ -175,6 +175,7 @@ mod tests {
                             mode: wire::ProgramInitializerMode::Imported,
                             package_directory: None,
                             global_layout: Vec::new(),
+                            import_hook: wire::ProgramImportHook::ObserveFrame,
                         },
                     }],
                     hold_for_link: true,

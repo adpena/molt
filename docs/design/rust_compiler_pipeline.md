@@ -274,6 +274,16 @@ Rust-owned modules. Final assembly can fill the existing
 addressed program with held Rust bodies and place both sets of symbolic
 references under the same program ordering.
 
+The initializer receipt carries the import-hook premise from the same
+program analysis that selects import dispatch for legacy bodies. Rust lowers
+eager import statements in module, class, direct callable and suspended
+callable frames using that premise. The lexical binding decides whether the
+returned value goes to a local home, class namespace or live globals. A change
+to hook admission invalidates the receipt for the prior dispatch. A callable
+with an observable nonempty from-list still requires one constant pool for
+the compilation unit. CPython shares these tuple objects across sibling code
+objects and preserves their identities across calls.
+
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary
 register renaming when the receiver guard alone was varied. Ordinary method
