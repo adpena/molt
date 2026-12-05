@@ -214,6 +214,16 @@ impl OwnerSession {
         let (revision, _) = acquired
             .map_err(SourceInputError::Refused)?
             .ok_or_else(|| format!("source snapshot unavailable: {}", row.name))?;
+        Self::bind_program_input(row, target, id, revision)
+    }
+
+    fn bind_program_input(
+        row: &wire::ProgramSourceInput,
+        target: TargetMinor,
+        id: ModuleId,
+        revision: &mut SourceRevision,
+    ) -> Result<Arc<Input>, SourceInputError> {
+        let input = &row.source;
         let namespace = revision
             .namespaces
             .entry(input.package.clone())

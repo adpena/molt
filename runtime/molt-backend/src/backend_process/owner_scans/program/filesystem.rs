@@ -25,7 +25,7 @@ use super::{
 pub(super) struct DiscoveredSources {
     program: Arc<SettledProgram>,
     lowering: Option<Arc<LoweringPlan>>,
-    sources: BTreeMap<String, (Arc<Input>, Arc<SourceCapture>)>,
+    sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
@@ -51,7 +51,7 @@ impl DiscoveredSources {
         for source in self
             .sources
             .values()
-            .map(|(_, source)| source)
+            .map(|source| &source.capture)
             .chain(self.refused.values().map(|provider| &provider.capture))
         {
             if !source.is_current() {
@@ -71,7 +71,7 @@ impl DiscoveredSources {
         let names = self
             .sources
             .iter()
-            .map(|(name, (source, _))| (source.id, name.as_str()))
+            .map(|(name, source)| (source.input.id, name.as_str()))
             .chain(
                 self.refused
                     .iter()
@@ -91,7 +91,7 @@ impl DiscoveredSources {
         Some(project_lowering(
             plan,
             |id| names[&id],
-            |name| &self.sources[name].0,
+            |name| &self.sources[name].input,
             true,
         ))
     }
@@ -129,11 +129,9 @@ impl DiscoveredSources {
                     provider.is_package == is_package && provider.capture.path() == file
                 }),
                 (SourceAdmission::Admitted(_), FilesystemProvider::Source { file, is_package }) => {
-                    self.sources
-                        .get(name.as_ref())
-                        .is_some_and(|(input, source)| {
-                            input.package == is_package && source.path() == file
-                        })
+                    self.sources.get(name.as_ref()).is_some_and(|source| {
+                        source.input.package == is_package && source.capture.path() == file
+                    })
                 }
                 _ => false,
             };
@@ -158,6 +156,18 @@ fn validate_module_entries(
         }
     }
     Ok(())
+}
+
+struct AdmittedSource {
+    input: Arc<Input>,
+    capture: Arc<SourceCapture>,
+    codec: Option<CodecProvenance>,
+}
+
+#[derive(Clone)]
+struct CodecProvenance {
+    authority: [u8; 32],
+    logical_filename: PathBuf,
 }
 
 #[derive(Clone)]
@@ -277,7 +287,7 @@ pub(super) enum FixedProvider {
 }
 
 struct DiscoveryStage<'prior> {
-    sources: BTreeMap<String, (Arc<Input>, Arc<SourceCapture>)>,
+    sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
@@ -327,10 +337,16 @@ impl DiscoveryStage<'_> {
             binding.verify(&provider.capture)?;
             return Ok(leaf(provider.id));
         }
-        if let Some((prior, observation)) = self.sources.get(&row.name) {
-            if observation.path() == path && prior.package == row.is_package {
-                binding.verify(observation)?;
-                return Ok(SourceAdmission::Admitted(prior.id));
+        if let Some(prior) = self.sources.get(&row.name) {
+            if prior.capture.path() == path
+                && prior.input.package == row.is_package
+                && prior
+                    .codec
+                    .as_ref()
+                    .is_none_or(|codec| codec.logical_filename == logical_filename)
+            {
+                binding.verify(&prior.capture)?;
+                return Ok(SourceAdmission::Admitted(prior.input.id));
             }
             return Err(conflict());
         }
@@ -358,28 +374,47 @@ impl DiscoveryStage<'_> {
         let prior = self
             .prior
             .and_then(|prior| prior.sources.get(&binding.input.name));
-        if let Some((input, capture)) = prior
-            && capture.path() == path
-            && capture.is_current()
+        if let Some(prior) = prior
+            && prior.capture.path() == path
+            && prior.capture.is_current()
+            && prior.codec.as_ref().is_none_or(|codec| {
+                codec.authority == self.diagnostic_authority
+                    && codec.logical_filename == logical_filename
+            })
         {
-            binding.verify(capture)?;
-            binding.input.source.key.clone_from(&input.key);
-            let id = input.id;
-            let input = session.program_input(&binding.input, target, id)?;
-            self.sources
-                .insert(binding.input.name, (input, Arc::clone(capture)));
-            return Ok(SourceAdmission::Admitted(id));
+            binding.verify(&prior.capture)?;
+            binding.input.source.key.clone_from(&prior.input.key);
+            let revision = session
+                .revisions
+                .acquire_with(target, &binding.input.source, || None)
+                .map_err(|error| {
+                    SourceInputError::Refused(error).into_message(&binding.input.name)
+                })?;
+            if let Some((revision, _)) = revision {
+                let id = prior.input.id;
+                let input = OwnerSession::bind_program_input(&binding.input, target, id, revision)
+                    .map_err(|error| error.into_message(&binding.input.name))?;
+                self.sources.insert(
+                    binding.input.name,
+                    AdmittedSource {
+                        input,
+                        capture: Arc::clone(&prior.capture),
+                        codec: prior.codec.clone(),
+                    },
+                );
+                return Ok(SourceAdmission::Admitted(id));
+            }
         }
 
         let (capture, mut bytes) = SourceCapture::read(&path)
             .map_err(|error| format!("cannot capture source {}: {error}", path.display()))?;
         binding.verify(&capture)?;
         let id = match prior {
-            Some((input, _)) => input.id,
+            Some(prior) => prior.input.id,
             None => self.slot()?,
         };
         let decoded = match CapturedSource::decode(&mut bytes, capture.sha256()) {
-            Ok(source) => Ok(source),
+            Ok(source) => Ok((source, None)),
             Err(cause) => match (self.diagnose)(RejectedSource {
                 capture: &capture,
                 logical_filename,
@@ -393,7 +428,13 @@ impl DiscoveryStage<'_> {
                 Some(SourceAssessment::Decoded(text))
                     if cause.kind() == std::io::ErrorKind::Unsupported =>
                 {
-                    Ok(CapturedSource::normalized(text, false, capture.sha256()))
+                    Ok((
+                        CapturedSource::normalized(text, false, capture.sha256()),
+                        Some(CodecProvenance {
+                            authority: self.diagnostic_authority,
+                            logical_filename: logical_filename.to_path_buf(),
+                        }),
+                    ))
                 }
                 Some(SourceAssessment::Decoded(_)) => {
                     return Err(format!(
@@ -405,13 +446,19 @@ impl DiscoveryStage<'_> {
             },
         };
         let diagnostic = match decoded {
-            Ok(captured) => {
+            Ok((captured, codec)) => {
                 binding.input.source.key.clone_from(&captured.syntax_key);
                 match session.program_input_from_source(&binding.input, target, id, Some(&captured))
                 {
                     Ok(input) => {
-                        self.sources
-                            .insert(binding.input.name, (input, Arc::new(capture)));
+                        self.sources.insert(
+                            binding.input.name,
+                            AdmittedSource {
+                                input,
+                                capture: Arc::new(capture),
+                                codec,
+                            },
+                        );
                         return Ok(SourceAdmission::Admitted(id));
                     }
                     Err(SourceInputError::Refused(
@@ -572,7 +619,7 @@ impl DiscoveryStage<'_> {
 
     fn schedule_initializer(&mut self, name: &str, id: ModuleId) {
         if self.scheduled.insert(id) {
-            self.work.push_back(Arc::clone(&self.sources[name].0));
+            self.work.push_back(Arc::clone(&self.sources[name].input));
         }
     }
 
@@ -742,7 +789,7 @@ impl OwnerSession {
             .sources
             .sources
             .values()
-            .map(|(input, capture)| (capture.path(), Arc::as_ptr(&input.source)))
+            .map(|source| (source.capture.path(), Arc::as_ptr(&source.input.source)))
             .collect::<HashSet<_>>();
         self.revisions.slots.retain(|view, revision| {
             view.target == staged.sources.target
@@ -1057,7 +1104,7 @@ pub(super) fn discover(
             let policies = stage
                 .sources
                 .values()
-                .map(|(input, _)| (input, input.policy(target, platform)))
+                .map(|source| (&source.input, source.input.policy(target, platform)))
                 .collect::<Vec<_>>();
             let modules = policies
                 .iter()
@@ -1303,7 +1350,7 @@ mod tests {
         let first = run(&mut session, &mut resolver, None, true, None, authority).unwrap();
         assert_eq!(classifications.get(), 2);
         first.validate().unwrap();
-        let app = first.sources["app"].0.id;
+        let app = first.sources["app"].input.id;
         let refused = first.refused["broken"].id;
         assert_eq!(
             first.providers[&app]["broken"],
@@ -1326,7 +1373,7 @@ mod tests {
                 panic!("the refused package cannot gain a source lowering job");
             };
             assert_eq!(module.name, "app");
-            assert_eq!(module.source_key, first.sources["app"].0.key);
+            assert_eq!(module.source_key, first.sources["app"].input.key);
             assert_eq!(module.dependencies, ["broken"]);
             assert!(module.provider_queries.is_empty());
         }
@@ -1380,12 +1427,12 @@ mod tests {
         assert!(repaired.refused.is_empty());
         assert_eq!(
             repaired.providers[&app]["broken.child"],
-            SourceAdmission::Admitted(repaired.sources["broken.child"].0.id)
+            SourceAdmission::Admitted(repaired.sources["broken.child"].input.id)
         );
         if plan_lowering {
             let lowering = repaired.lowering.as_ref().unwrap();
-            let parent = repaired.sources["broken"].0.id;
-            let child = repaired.sources["broken.child"].0.id;
+            let parent = repaired.sources["broken"].input.id;
+            let child = repaired.sources["broken.child"].input.id;
             assert!(lowering.provider_queries.is_empty());
             assert_eq!(lowering.dependencies[&app], BTreeSet::from([parent, child]));
             assert_eq!(repaired.program.demand().modules.len(), 1);
@@ -1574,37 +1621,89 @@ mod tests {
         let target = TargetMinor::Py315;
         let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
         let mut session = OwnerSession::default();
-        let parsed = discover(
+        let plan = SearchPlan::new(vec![cwd]);
+        let discover_entry =
+            |session: &mut OwnerSession,
+             resolver: &mut FilesystemResolver,
+             prior,
+             diagnostic_authority,
+             support_roots: Vec<String>,
+             diagnose: &mut dyn FnMut(RejectedSource<'_>) -> Option<SourceAssessment>| {
+                let mut entry = unsealed("app", false);
+                entry.input.source.support_roots = support_roots;
+                discover(
+                    session,
+                    resolver,
+                    DiscoveryRequest {
+                        plan: &plan,
+                        entries: vec![DiscoveryEntry::File(path.clone(), entry)],
+                        target,
+                        platform: None,
+                        prior,
+                        fixed: &BTreeMap::new(),
+                        plan_lowering: true,
+                        diagnostic_authority,
+                    },
+                    |_, _, _| panic!("the entry has no imports"),
+                    diagnose,
+                )
+            };
+        let mut decode = |request: RejectedSource<'_>| {
+            assert_eq!(request.capture.path(), path);
+            let SyntaxRejection::Decode { bytes, cause } = request.rejection else {
+                panic!("expected a codec request");
+            };
+            assert_eq!(bytes, raw);
+            assert_eq!(cause.kind(), std::io::ErrorKind::Unsupported);
+            Some(SourceAssessment::Decoded(
+                "# coding: utf-7\r\nvalue = 'é'\r\n".into(),
+            ))
+        };
+        let parsed = discover_entry(
             &mut session,
             &mut resolver,
-            DiscoveryRequest {
-                plan: &SearchPlan::new(vec![cwd]),
-                entries: vec![DiscoveryEntry::File(path.clone(), unsealed("app", false))],
-                target,
-                platform: None,
-                prior: None,
-                fixed: &BTreeMap::new(),
-                plan_lowering: true,
-                diagnostic_authority: [0; 32],
-            },
-            |_, _, _| panic!("the entry has no imports"),
-            |request| {
-                assert_eq!(request.capture.path(), path);
-                let SyntaxRejection::Decode { bytes, cause } = request.rejection else {
-                    panic!("expected a codec request");
-                };
-                assert_eq!(bytes, raw);
-                assert_eq!(cause.kind(), std::io::ErrorKind::Unsupported);
-                Some(SourceAssessment::Decoded(
-                    "# coding: utf-7\r\nvalue = 'é'\r\n".into(),
-                ))
-            },
+            None,
+            [1; 32],
+            Vec::new(),
+            &mut decode,
         )
         .unwrap();
         parsed.validate().unwrap();
-        let (input, capture) = &parsed.sources["app"];
+        let AdmittedSource { input, capture, .. } = &parsed.sources["app"];
         assert_eq!(input.key, text_key("# coding: utf-7\nvalue = 'é'\n"));
         assert_eq!(capture.sha256(), &<[u8; 32]>::from(Sha256::digest(raw)));
+        let retained = discover_entry(
+            &mut session,
+            &mut resolver,
+            Some(&parsed),
+            [1; 32],
+            Vec::new(),
+            &mut |_| panic!("the unchanged parsed view should be reused"),
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(capture, &retained.sources["app"].capture));
+
+        let changed_authority = discover_entry(
+            &mut session,
+            &mut resolver,
+            Some(&parsed),
+            [2; 32],
+            Vec::new(),
+            &mut |_| None,
+        );
+        assert!(matches!(changed_authority, Err(DiscoveryError::Input(_))));
+
+        let new_view = discover_entry(
+            &mut session,
+            &mut resolver,
+            Some(&parsed),
+            [1; 32],
+            vec!["value".into()],
+            &mut decode,
+        )
+        .unwrap();
+        assert_eq!(new_view.sources["app"].input.key, input.key);
+        assert_eq!(new_view.sources["app"].capture.sha256(), capture.sha256());
     }
 
     #[test]
@@ -1658,8 +1757,8 @@ mod tests {
         let stale = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
         assert!(Arc::ptr_eq(&old_graph.program, &stale.sources.program));
         assert!(Arc::ptr_eq(
-            &old_graph.sources["provider"].1,
-            &stale.sources.sources["provider"].1
+            &old_graph.sources["provider"].capture,
+            &stale.sources.sources["provider"].capture
         ));
         // A missed observation must fail before an output can publish.
         fs::write(&new, "value = 2\n").unwrap();
@@ -1678,7 +1777,7 @@ mod tests {
         ));
 
         let recovered = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
-        assert_eq!(recovered.sources.sources["provider"].1.path(), new);
+        assert_eq!(recovered.sources.sources["provider"].capture.path(), new);
         let superseded = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
         let failed = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
         assert_eq!(
@@ -1706,7 +1805,7 @@ mod tests {
         assert_eq!(session.revisions.slots.len(), 2);
         assert_eq!(
             session.filesystem.admitted.as_ref().unwrap().sources["provider"]
-                .1
+                .capture
                 .path(),
             new
         );
@@ -1751,7 +1850,7 @@ mod tests {
             .unwrap()
         };
         let first = run(&mut session, &mut resolver, None);
-        assert_eq!(first.sources["logical.vendor"].1.path(), init);
+        assert_eq!(first.sources["logical.vendor"].capture.path(), init);
         first.validate().unwrap();
 
         fs::write(&main, "value = 2\n").unwrap();
@@ -1761,13 +1860,13 @@ mod tests {
         );
         resolver.synchronize(std::slice::from_ref(&main)).unwrap();
         let next = run(&mut session, &mut resolver, Some(&first));
-        assert_eq!(next.sources["logical.vendor.__main__"].1.path(), main);
-        assert_eq!(next.sources["logical.vendor"].1.path(), init);
+        assert_eq!(next.sources["logical.vendor.__main__"].capture.path(), main);
+        assert_eq!(next.sources["logical.vendor"].capture.path(), init);
         assert!(
             next.program
                 .demand()
                 .modules
-                .contains_key(&next.sources["logical"].0.id)
+                .contains_key(&next.sources["logical"].input.id)
         );
         next.validate().unwrap();
     }
@@ -1819,8 +1918,8 @@ mod tests {
             first.sources.keys().map(String::as_str).collect::<Vec<_>>(),
             ["app", "plugins.support", "unused"]
         );
-        let app = &first.sources["app"].0;
-        let unused = first.sources["unused"].0.id;
+        let app = &first.sources["app"].input;
+        let unused = first.sources["unused"].input.id;
         let plan = first.lowering.as_ref().unwrap();
         assert!(plan.provider_queries.is_empty());
         assert!(plan.dependencies[&app.id].contains(&unused));
@@ -1830,7 +1929,11 @@ mod tests {
             first.providers[&app.id]["optional"],
             SourceAdmission::ObservedAbsent
         );
-        let (source_before, physical_before) = &first.sources["plugins.support"];
+        let AdmittedSource {
+            input: source_before,
+            capture: physical_before,
+            ..
+        } = &first.sources["plugins.support"];
         let (namespace, portions) = &first.namespaces["plugins"];
         assert_eq!(portions, std::slice::from_ref(&plugins));
         assert_eq!(
@@ -1857,7 +1960,11 @@ mod tests {
             .synchronize(std::slice::from_ref(&support))
             .unwrap();
         let second = run(&mut session, &mut resolver, Some(&first));
-        let (source_after, physical_after) = &second.sources["plugins.support"];
+        let AdmittedSource {
+            input: source_after,
+            capture: physical_after,
+            ..
+        } = &second.sources["plugins.support"];
         assert_eq!(
             *physical_after.sha256(),
             <[u8; 32]>::from(Sha256::digest(edited))
@@ -1867,8 +1974,8 @@ mod tests {
         assert_eq!(source_before.key, source_after.key);
         assert!(Arc::ptr_eq(&source_before.source, &source_after.source));
         assert!(Arc::ptr_eq(
-            &first.sources["app"].1,
-            &second.sources["app"].1
+            &first.sources["app"].capture,
+            &second.sources["app"].capture
         ));
 
         let unchanged = run(&mut session, &mut resolver, Some(&second));
@@ -1879,7 +1986,7 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(
             physical_after,
-            &unchanged.sources["plugins.support"].1
+            &unchanged.sources["plugins.support"].capture
         ));
 
         let initializer = plugins.join("__init__.py");
@@ -1891,9 +1998,9 @@ mod tests {
             .synchronize(&[initializer, registration, support.clone()])
             .unwrap();
         let third = run(&mut session, &mut resolver, Some(&unchanged));
-        let root = third.sources["app"].0.id;
-        let package = third.sources["plugins"].0.id;
-        let dependency = third.sources["registration"].0.id;
+        let root = third.sources["app"].input.id;
+        let package = third.sources["plugins"].input.id;
+        let dependency = third.sources["registration"].input.id;
         assert_eq!(third.program.pending_providers().count(), 0);
         assert_eq!(
             third.providers[&root]["plugins"],
@@ -2057,16 +2164,16 @@ mod tests {
                 )
             };
         let answer = run(&mut session, &mut resolver, None, expected).unwrap();
-        let root = answer.sources["app"].0.id;
+        let root = answer.sources["app"].input.id;
         assert_eq!(
-            answer.sources["ordinary"].1.path(),
+            answer.sources["ordinary"].capture.path(),
             project.join("ordinary.py")
         );
         assert_eq!(
-            answer.sources["sealed"].1.path(),
+            answer.sources["sealed"].capture.path(),
             sdk.join("sealed/__init__.py")
         );
-        assert_eq!(answer.sources["sealed.available"].1.path(), available);
+        assert_eq!(answer.sources["sealed.available"].capture.path(), available);
         assert_eq!(
             answer.providers[&root]["sealed.unavailable"],
             SourceAdmission::ObservedAbsent
