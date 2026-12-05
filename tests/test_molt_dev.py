@@ -986,17 +986,36 @@ def test_postsubmit_attributes_failures_in_its_farm_share(tmp_path: Path) -> Non
     assert queue._postsubmit_failures(tmp_path) == (real,)
 
 
-def test_postsubmit_routes_farm_admitted_gates_and_keeps_mac_cells_here(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "farm_failure, local_stop",
+    [
+        (None, None),
+        ("gate 1 failed", None),
+        ("gate 1 failed", "unclean"),
+        ("gate 1 failed", "cancelled"),
+    ],
+)
+def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    farm_failure: str | None,
+    local_stop: str | None,
 ) -> None:
-    """With MOLT_LANDING_GATE_HOST set, every gate the farm OS admits runs there
-    with keep-going; a gate bound only to this host's cells stays; the farm's
-    logs are copied to output/farm and its failure is returned, not raised."""
-    from tools import molt_dev_queue as queue
-    from tools import trunk_landing
-    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY
+    from threading import Event
+    from types import SimpleNamespace
+
+    from tools import molt_dev_policy, molt_dev_queue as queue, trunk_landing
+    from tools.driver_errors import CandidateFailure, GateFailure
+    from tools.molt_dev_gates import (
+        CancelReason,
+        FARM_EVIDENCE_DIRECTORY,
+        GateCancellation,
+        POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
+    )
 
     neutral = SelectedGate("echo neutral", ("python",))
+    needs_tool = SelectedGate("echo needs-tool", ("python", "cargo"))
     mac_only = SelectedGate("echo mac", ("python",), cells=("portability.macos",))
     config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
     monkeypatch.setattr(
@@ -1005,10 +1024,31 @@ def test_postsubmit_routes_farm_admitted_gates_and_keeps_mac_cells_here(
         lambda self, host_os=None: frozenset({"portability.macos"}),
     )
     monkeypatch.setattr(trunk_landing, "host_os", lambda _repo, _host: "linux")
+    monkeypatch.setattr(
+        molt_dev_policy,
+        "select_landing_gates",
+        lambda *args, **kwargs: (
+            "policy",
+            config,
+            (),
+            [neutral, needs_tool, mac_only],
+            (),
+        ),
+    )
+    monkeypatch.setattr(queue, "prior_main", lambda *_args: None)
+    monkeypatch.setattr(queue, "queue_paths", lambda _repo: None)
+    monkeypatch.setattr(
+        queue,
+        "_driver",
+        lambda: SimpleNamespace(_assert_integration_source=lambda *_: None),
+    )
     logs = tmp_path / "collected"
     logs.mkdir()
     (logs / "gate-001.stdout.log").write_text("neutral\n", encoding="utf-8")
     sent = []
+    local_started = Event()
+    remote_started = Event()
+    local_runs = []
 
     def remote(
         repo: Path,
@@ -1018,25 +1058,65 @@ def test_postsubmit_routes_farm_admitted_gates_and_keeps_mac_cells_here(
         host: str,
         config: GateConfig,
     ) -> trunk_landing.RemoteRun:
+        assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], host))
-        return trunk_landing.RemoteRun([(1.0, "echo neutral")], logs, "gate 1 failed")
+        remote_started.set()
+        return trunk_landing.RemoteRun(
+            [(1.0, "echo neutral")], logs, farm_failure, (1,)
+        )
 
     monkeypatch.setattr(trunk_landing, "run_remote_keep_going", remote)
     output = tmp_path / "out"
     output.mkdir()
 
-    monkeypatch.delenv(trunk_landing.HOST_SETTING, raising=False)
-    assert queue._run_postsubmit_farm_share(
-        tmp_path, "c" * 40, [neutral, mac_only], config, output
-    ) == queue._FarmShare((), None)
-    assert sent == []
+    def run_local(
+        _git: object,
+        commit: str,
+        gates: list[SelectedGate],
+        _policy: str,
+        _config: GateConfig,
+        _cancelled: Callable[[], bool],
+        directory: Path,
+    ) -> tuple[dict[str, object], ...]:
+        assert commit == "c" * 40
+        local_runs.append((tuple(gates), directory))
+        if directory == output:
+            local_started.set()
+            assert remote_started.wait(3)
+            if local_stop == "unclean":
+                raise GateFailure("Primary cleanup unresolved")
+        elif local_stop == "cancelled":
+            raise GateCancellation(CancelReason.PENDING_LANDING)
+        return ()
 
+    monkeypatch.setattr(queue, "_run_postsubmit_local_share", run_local)
     monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
-    share = queue._run_postsubmit_farm_share(
-        tmp_path, "c" * 40, [neutral, mac_only], config, output
-    )
-    assert sent == [("c" * 40, ["echo neutral"], "molt-gate")]
-    assert share == queue._FarmShare((neutral,), "gate 1 failed")
+    git = SimpleNamespace(repo=tmp_path)
+    if local_stop == "unclean":
+        with pytest.raises(GateFailure, match="Primary cleanup unresolved") as caught:
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+        assert not caught.value.clean_closure
+    elif local_stop == "cancelled":
+        with pytest.raises(GateCancellation) as stopped:
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+        assert stopped.value.reason is CancelReason.PENDING_LANDING
+    elif farm_failure:
+        with pytest.raises(CandidateFailure, match="farm postsubmit gates failed"):
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+    else:
+        assert (
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+            == ()
+        )
+    assert sent == [("c" * 40, ["echo neutral", "echo needs-tool"], "molt-gate")]
+    expected = [((mac_only,), output)]
+    if local_stop != "unclean":
+        expected.append(
+            ((needs_tool,), output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY)
+        )
+    assert local_runs == expected
+    if farm_failure:
+        assert farm_failure in capsys.readouterr().err
     assert (output / FARM_EVIDENCE_DIRECTORY / "gate-001.stdout.log").is_file()
 
 
@@ -15138,8 +15218,13 @@ class TestStorageAuthority:
         assert not (artifact / "new-private-cache").exists()
         from molt.exact_json import write_exact
 
+        # A scratch override over the real checkout is refused before any
+        # write (its durable kinds disagree with the binding), so the atomic
+        # writer is checked against the scratch repository.
         with pytest.raises(StorageWriteError, match="outside the storage authority"):
-            with storage_write_check(REPO_ROOT, {"MOLT_EXT_ROOT": str(artifact)}):
+            with storage_write_check(
+                repo, {"MOLT_EXT_ROOT": str(artifact)}, molt_only=False
+            ):
                 write_exact(
                     artifact / "new-private-cache" / "value.json", {"new": "state"}
                 )
@@ -15291,6 +15376,40 @@ class TestStorageAuthority:
             assert storage_path(repo, kind, env).is_relative_to(artifact)
             assert not storage_path(repo, kind, env).is_relative_to(repo)
         assert storage_path(repo, "coordination", env) == repo / "logs/agents"
+
+    def test_durable_state_ignores_no_binding_but_refuses_a_disagreeing_override(
+        self, tmp_path: Path
+    ) -> None:
+        # 2026-11-04: a sandbox's MOLT_EXT_ROOT moved 240 lane-evidence
+        # archives into a scratch tree that was later deleted.
+        from molt.dx import DxConfigError, set_artifact_root_binding
+
+        repo, bound, scratch = (
+            tmp_path / "molt-src",
+            tmp_path / "data",
+            tmp_path / "scratch-ext",
+        )
+        for directory in (repo, bound, scratch):
+            directory.mkdir()
+        _storage_git(repo, "init", "-q")
+        set_artifact_root_binding(repo, bound, {})
+        durable = (
+            "controllers",
+            "landing-sandbox",
+            "lane-evidence",
+            "integration-receipts",
+        )
+        for kind in durable:
+            assert storage_path(repo, kind, {}).is_relative_to(bound)
+            assert storage_path(
+                repo, kind, {"MOLT_EXT_ROOT": str(bound)}
+            ).is_relative_to(bound)
+            with pytest.raises(DxConfigError, match="disagrees with the repository's"):
+                storage_path(repo, kind, {"MOLT_EXT_ROOT": str(scratch)})
+        # Regenerable scratch still follows the process override.
+        assert storage_path(
+            repo, "scratch", {"MOLT_EXT_ROOT": str(scratch)}
+        ).is_relative_to(scratch)
 
     def test_controller_placement_uses_common_git_binding_with_separate_git_metadata(
         self,
@@ -16135,7 +16254,7 @@ def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
     assert molt_dev_policy.uncovered_red_tests(red, [gate]) == ()
 
 
-def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) -> None:
+def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) -> None:
     import json
     from types import SimpleNamespace
 
@@ -16161,6 +16280,11 @@ def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) ->
 
     assert queue.main_red_failures(paths) == ()
     record("a", "red", "2026-11-30T01:00:00+00:00", ["tests/test_x.py::test_y"])
+    record("cancelled", "cancelled", "2026-11-30T01:10:00+00:00", ["other::observed"])
+    record("inconclusive", "inconclusive", "2026-11-30T01:20:00+00:00", [])
     assert queue.main_red_failures(paths) == ("tests/test_x.py::test_y",)
+    assert "RED at a" in (queue.main_health_report(paths) or "")
     record("b", "green", "2026-11-30T02:00:00+00:00", [])
+    record("pending", "cancelled", "2026-11-30T02:10:00+00:00", [])
     assert queue.main_red_failures(paths) == ()
+    assert queue.main_health_report(paths) is None

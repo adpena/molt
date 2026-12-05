@@ -344,10 +344,11 @@ impl<'t> Emitter<'t> {
         let fallback = self.load_module_global(module, name, pos)?;
         self.push(OpIR::new(OpKind::Else), pos);
         self.push(OpIR::new(OpKind::EndIf), pos);
-        Ok(Operand {
-            name: self.emit_value(OpKind::Phi, [fallback.name, value], None),
-            home: None,
-        })
+        Ok(Operand::owned(self.emit_value(
+            OpKind::Phi,
+            [fallback.name, value],
+            None,
+        )))
     }
 
     pub(in crate::source_bodies) fn store_source_name(

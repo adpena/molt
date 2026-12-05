@@ -13,6 +13,7 @@ from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
+import sys
 
 from molt.dx import artifact_root, storage_path
 from tools.molt_dev_storage import (
@@ -81,7 +82,14 @@ def cmd_storage(args: argparse.Namespace) -> int:
             indent=2,
         )
     )
-    return 0
+    refused = [row for row in result if row.get("error")]
+    for row in refused:
+        print(
+            f"storage: {row.get('status', 'error')}: {row.get('source', row.get('path', '?'))}: "
+            f"{row['error']}",
+            file=sys.stderr,
+        )
+    return 1 if refused else 0
 
 
 def add_arguments(subparsers: argparse._SubParsersAction) -> None:

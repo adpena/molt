@@ -57,8 +57,8 @@ def test_windows_runtime_architecture_uses_cpython_build_without_host_query(
     )
     selector = FunctionType(actual_selector.__code__, globals_)
 
-    def forbidden_machine() -> str:
-        pytest.fail("runtime identity queried the host through platform.machine/WMI")
+    def forbidden_uname() -> object:
+        pytest.fail("Windows runtime identity queried the host architecture")
 
     monkeypatch.setattr(runtime, "sys", observed_sys)
     monkeypatch.setattr(
@@ -73,14 +73,7 @@ def test_windows_runtime_architecture_uses_cpython_build_without_host_query(
             }.get(name),
         ),
     )
-    monkeypatch.setattr(
-        runtime,
-        "platform",
-        SimpleNamespace(
-            machine=forbidden_machine,
-            python_version=lambda: version.split()[0],
-        ),
-    )
+    monkeypatch.setattr(runtime, "os", SimpleNamespace(uname=forbidden_uname))
     if expected is None:
         with pytest.raises(
             PythonEnvironmentIdentityError,
@@ -91,6 +84,7 @@ def test_windows_runtime_architecture_uses_cpython_build_without_host_query(
         identity = runtime._platform_identity()
         assert identity["operating_system"] == "windows"
         assert identity["architecture"] == expected
+        assert identity["version"] == version.split()[0]
 
 
 @pytest.mark.parametrize(
@@ -543,21 +537,17 @@ def test_runtime_receipt_platform_version_architecture_matrix(
 
 
 def test_platform_identity_makes_no_native_load_or_process_requests() -> None:
-    """Attribute native imports, library loads and spawns to the identity call.
-
-    A process image census also observes external DLL injection and cannot
-    establish which loads this Python call requested. The Windows architecture
-    selector tests separately forbid the cached platform.machine/WMI path.
-    """
+    """Observe WMI at import time and native requests during identity selection."""
 
     program = (
         "import json, sys\n"
-        "from molt import python_runtime_identity as runtime\n"
         "from importlib.machinery import EXTENSION_SUFFIXES\n"
         "native_suffixes = tuple(suffix.casefold() for suffix in EXTENSION_SUFFIXES)\n"
         "requests = []\n"
-        "observing = True\n"
+        "observing = False\n"
         "def audit(event, args):\n"
+        "    if event == 'import' and args[0] == '_wmi':\n"
+        "        requests.append([event, args[0]])\n"
         "    if not observing:\n"
         "        return\n"
         "    if event == 'import':\n"
@@ -567,6 +557,8 @@ def test_platform_identity_makes_no_native_load_or_process_requests() -> None:
         "    elif event in {'ctypes.dlopen', 'subprocess.Popen'}:\n"
         "        requests.append([event, str(args[0])])\n"
         "sys.addaudithook(audit)\n"
+        "from molt import python_runtime_identity as runtime\n"
+        "observing = True\n"
         "try:\n"
         "    runtime._platform_identity()\n"
         "finally:\n"

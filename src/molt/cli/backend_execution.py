@@ -105,6 +105,8 @@ class _BackendDaemonCompileResult(NamedTuple):
     output_exists: bool
     full_request_sent: bool = False
     origin: BackendEmissionOrigin | None = None
+    # Degradations an accepted job survived; the caller reports each one.
+    warnings: tuple[str, ...] = ()
 
 
 _BACKEND_CODEGEN_ENV_DIGEST_SCHEMA_VERSION = 8
@@ -1250,32 +1252,20 @@ def _backend_daemon_text_field(
     return value or None
 
 
-def _backend_daemon_job_failure_message(job: Mapping[str, Any]) -> str | None:
-    for field_name in ("message", "error"):
-        message = _backend_daemon_text_field(job, field_name)
-        if message is not None:
-            return message
-    return None
+def _backend_daemon_response_failure_message(response: Mapping[str, Any]) -> str:
+    """The reason a refused daemon response gives (``ok`` is false).
 
-
-def _backend_daemon_response_failure_message(
-    response: Mapping[str, Any],
-    *,
-    default: str,
-) -> str:
-    response_jobs = response.get("jobs")
-    if isinstance(response_jobs, list):
-        for raw_job in response_jobs:
-            if not isinstance(raw_job, dict) or bool(raw_job.get("ok")):
-                continue
-            message = _backend_daemon_job_failure_message(raw_job)
-            if message is not None:
-                return message
-    for field_name in ("error", "message"):
-        message = _backend_daemon_text_field(response, field_name)
-        if message is not None:
-            return message
-    return default
+    The daemon names every failed job and its reason in ``error``
+    (``daemon_jobs_response``). A refusal without one breaks the protocol, and
+    the message says so with the response itself, never a generic default.
+    """
+    reason = _backend_daemon_text_field(response, "error")
+    if reason is not None:
+        return reason
+    return (
+        "backend daemon protocol violation: a refused response gave no reason: "
+        + json.dumps(response, sort_keys=True, default=str)[:4000]
+    )
 
 
 def _backend_daemon_ping_health(
@@ -1785,9 +1775,7 @@ def _backend_daemon_first_job(
     if response is None:
         return None, "backend daemon returned no response"
     if not bool(response.get("ok")):
-        return None, _backend_daemon_response_failure_message(
-            response, default="backend daemon compile request failed"
-        )
+        return None, _backend_daemon_response_failure_message(response)
     jobs = response.get("jobs")
     if not isinstance(jobs, list) or not jobs:
         return None, "backend daemon response missing job results"
@@ -1953,12 +1941,34 @@ def _compile_with_backend_daemon(
         raw_tier.strip() if isinstance(raw_tier, str) and raw_tier.strip() else None
     )
     raw_written = first.get("output_written")
-    output_written = raw_written if isinstance(raw_written, bool) else True
-    if not bool(first.get("ok")):
+    raw_warnings = first.get("warnings", [])
+    if not isinstance(raw_written, bool) or not (
+        isinstance(raw_warnings, list)
+        and all(isinstance(warning, str) for warning in raw_warnings)
+    ):
+        # The daemon always writes ``output_written`` and omits ``warnings``
+        # only when it is empty. Anything else is a protocol violation.
         return _BackendDaemonCompileResult(
             False,
-            _backend_daemon_job_failure_message(first)
-            or "backend daemon failed to compile job",
+            "backend daemon protocol violation: a job needs a boolean "
+            "output_written and a list of string warnings: "
+            + json.dumps(first, sort_keys=True, default=str)[:4000],
+            health,
+            cached,
+            cache_tier,
+            True,
+            False,
+            full_request_sent,
+        )
+    output_written = raw_written
+    job_warnings = tuple(raw_warnings)
+    if not bool(first.get("ok")):
+        # An accepted envelope holds only accepted jobs (the daemon derives
+        # ``ok`` from them), so this is a protocol violation, reported as one.
+        return _BackendDaemonCompileResult(
+            False,
+            "backend daemon protocol violation: an accepted response holds a "
+            "failed job: " + json.dumps(first, sort_keys=True, default=str)[:4000],
             health,
             cached,
             cache_tier,
@@ -2022,4 +2032,5 @@ def _compile_with_backend_daemon(
         True,
         full_request_sent,
         origin,
+        job_warnings,
     )

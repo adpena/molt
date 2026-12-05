@@ -31,6 +31,7 @@ from molt.input_report import BuildOutputRole
 from molt.cli.backend_diagnostics import _env_requests_backend_diagnostics
 from molt.cli.build_request import BuildRequest
 from molt.cli.output import fail as _fail
+from molt.cli.output import reported_warnings as _reported_warnings
 from molt.default_paths import _default_molt_cache
 
 if TYPE_CHECKING:
@@ -473,9 +474,15 @@ def build(request: BuildRequest) -> int:
     from molt.cli import build_inputs as _build_inputs
     from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
 
-    with _source_tree_fingerprint_transaction():
+    # The command owns its warnings from the first producer to its exit.
+    warnings: list[str] = []
+    with (
+        _source_tree_fingerprint_transaction(),
+        _reported_warnings(warnings, json_output=request.json_output),
+    ):
         prepared_build_inputs, prepared_build_inputs_error = (
             _build_inputs._prepare_build_inputs(
+                warnings=warnings,
                 file_path=request.file_path,
                 module=request.module,
                 diagnostics=request.diagnostics,

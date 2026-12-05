@@ -282,10 +282,7 @@ impl<'t> Emitter<'t> {
         let closure = self.task_value(offset, pos).name;
         let index = self.int(index as i64);
         let cell = self.runtime_call(RuntimeFn::ClosureCell, [closure, index], pos);
-        let value = Operand {
-            name: self.runtime_call(RuntimeFn::CellGet, [cell], pos),
-            home: None,
-        };
+        let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
         self.check_task_binding(
             &value,
             BuiltinExc::NameError,

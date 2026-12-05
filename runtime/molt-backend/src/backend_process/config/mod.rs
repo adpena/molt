@@ -10,7 +10,7 @@ pub(crate) use constants::{
     DEFAULT_DAEMON_IDLE_TIMEOUT_SECS, DEFAULT_DAEMON_MAX_JOBS, DEFAULT_DAEMON_REQUEST_LIMIT_BYTES,
     MIB,
 };
-#[cfg(molt_backend_daemon)]
+// Stdio uses the protocol on hosts without a socket daemon.
 pub(crate) const BACKEND_DAEMON_PROTOCOL_VERSION: u32 = include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/molt/backend_daemon_protocol_version.txt"

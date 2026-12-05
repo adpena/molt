@@ -209,6 +209,65 @@ def test_build_passes_every_selection_explicitly(
     )
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+def test_a_failed_build_reports_every_appended_warning(
+    clean_selection_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    json_output: bool,
+) -> None:
+    """Producers append warnings, then a later phase fails. Text output
+    reports each warning on exit; the JSON failure envelope carries them
+    (the defect: both dropped "Cache disabled" and every other appended
+    warning)."""
+    from types import SimpleNamespace
+
+    from molt.cli import frontend_pipeline
+    from molt.cli import output as cli_output
+
+    def fake_prepare_inputs(
+        *, warnings: list[str], **_: object
+    ) -> tuple[tuple[SimpleNamespace, None, None, None], None]:
+        warnings.append("Cache disabled: read-only root")
+        return (SimpleNamespace(warnings=warnings), None, None, None), None
+
+    def fake_frontend(
+        *, prepared_build_preamble: SimpleNamespace, **_: object
+    ) -> tuple[None, int]:
+        prepared_build_preamble.warnings.append(
+            "Invalid MOLT_MODULE_CHUNK_OPS; using default."
+        )
+        return None, cli_output.fail(
+            "frontend refused", json_output, code=7, command="build"
+        )
+
+    monkeypatch.setattr(build_inputs, "_prepare_build_inputs", fake_prepare_inputs)
+    monkeypatch.setattr(frontend_pipeline, "_prepare_frontend_pipeline", fake_frontend)
+
+    rc = cli_build_command.build(
+        BuildRequest(file_path="app.py", json_output=json_output, stdlib_profile="full")
+    )
+
+    assert rc == 7
+    captured = capsys.readouterr()
+    appended = [
+        "Cache disabled: read-only root",
+        "Invalid MOLT_MODULE_CHUNK_OPS; using default.",
+    ]
+    if json_output:
+        payload = json.loads(captured.out)
+        assert (payload["errors"], payload["warnings"]) == (
+            ["frontend refused"],
+            appended,
+        )
+        assert "Warning:" not in captured.err
+    else:
+        reported = [
+            line for line in captured.err.splitlines() if line.startswith("Warning:")
+        ]
+        assert reported == [f"Warning: {warning}" for warning in appended]
+
+
 def test_runtime_policy_flags_reach_the_policy_as_one_mapping(
     clean_selection_env: None,
 ) -> None:
@@ -409,6 +468,7 @@ _RUST_FLAG_NAMES = ("RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_ENCODED_RUSTFLA
 
 def _prepare_preamble(target: str) -> Any:
     preamble, error = build_inputs._prepare_build_preamble(
+        warnings=[],
         diagnostics=False,
         diagnostics_file=None,
         diagnostics_verbosity=None,
@@ -493,6 +553,7 @@ def test_an_invalid_perf_profile_fails_the_build_preamble(
     monkeypatch.setenv("MOLT_PERF_PROFILE", "native")
 
     preamble, error = build_inputs._prepare_build_preamble(
+        warnings=[],
         diagnostics=False,
         diagnostics_file=None,
         diagnostics_verbosity=None,

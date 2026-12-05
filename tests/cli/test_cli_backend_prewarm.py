@@ -249,6 +249,7 @@ def _build_backend_setup(
     """Run `molt build --build-profile dev` from its preamble to backend setup."""
     codegen = CodegenSelection(backend=codegen_backend)  # type: ignore[arg-type]
     preamble, error = cli_build_inputs._prepare_build_preamble(
+        warnings=[],
         diagnostics=None,
         diagnostics_file=None,
         diagnostics_verbosity=None,

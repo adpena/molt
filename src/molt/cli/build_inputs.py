@@ -777,6 +777,7 @@ def _prepare_build_config(
 
 def _prepare_build_preamble(
     *,
+    warnings: list[str],
     diagnostics: bool | None,
     diagnostics_file: str | None,
     diagnostics_verbosity: str | None,
@@ -849,7 +850,6 @@ def _prepare_build_preamble(
     if diagnostics_enabled:
         phase_starts["resolve_entry"] = diagnostics_start
     stdlib_root = _stdlib_root_path()
-    warnings: list[str] = []
     try:
         rust_cpu, rust_cpu_warning = resolve_rust_cpu_policy(target, os.environ)
     except ValueError as exc:
@@ -925,6 +925,7 @@ def _prepare_build_roots(
 
 def _prepare_build_inputs(
     *,
+    warnings: list[str],
     file_path: str | None,
     module: str | None,
     diagnostics: bool | None,
@@ -964,6 +965,7 @@ def _prepare_build_inputs(
     _CliFailure | None,
 ]:
     prepared_build_preamble, prepared_build_preamble_error = _prepare_build_preamble(
+        warnings=warnings,
         diagnostics=diagnostics,
         diagnostics_file=diagnostics_file,
         diagnostics_verbosity=diagnostics_verbosity,

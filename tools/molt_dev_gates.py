@@ -1449,6 +1449,7 @@ def flakes_path(output_dir: Path) -> Path:
 # A postsubmit run's farm share (tools/molt_dev_queue.py): the farm host's
 # collected gate logs and JUnit, one more evidence root of the same run.
 FARM_EVIDENCE_DIRECTORY = "farm"
+POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY = "postsubmit-fallback"
 
 
 def gate_evidence_directories(output_dir: Path) -> tuple[Path, ...]:
@@ -1460,7 +1461,11 @@ def gate_evidence_directories(output_dir: Path) -> tuple[Path, ...]:
     """
     roots = tuple(
         root
-        for base in (output_dir, output_dir / FARM_EVIDENCE_DIRECTORY)
+        for base in (
+            output_dir,
+            output_dir / FARM_EVIDENCE_DIRECTORY,
+            output_dir / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
+        )
         for root in (
             base,
             *_numbered_attempt_directories(base, "postsubmit-rest-"),

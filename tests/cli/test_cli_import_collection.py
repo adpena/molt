@@ -20961,6 +20961,27 @@ def test_backend_daemon_retryable_error_classification() -> None:
     )
 
 
+def test_a_refused_daemon_response_reports_its_reason_or_the_violation() -> None:
+    # The daemon names each failed job in `error`; the reader reports it.
+    job, error = BACKEND_EXECUTION._backend_daemon_first_job(
+        {
+            "ok": False,
+            "jobs": [{"id": "job0", "ok": False, "message": "panicked: x"}],
+            "error": "job0: panicked: x",
+        }
+    )
+    assert job is None
+    assert error == "job0: panicked: x"
+    # A refusal without a reason is a protocol violation, never a default.
+    job, error = BACKEND_EXECUTION._backend_daemon_first_job({"ok": False, "jobs": []})
+    assert job is None
+    assert error is not None
+    assert error.startswith(
+        "backend daemon protocol violation: a refused response gave no reason:"
+    )
+    assert '"ok": false' in error
+
+
 def test_backend_daemon_request_payload_bytes_is_unbounded() -> None:
     payload = {
         "version": BACKEND_DAEMON_PROTOCOL_VERSION,
@@ -28668,6 +28689,7 @@ def test_compile_with_backend_daemon_surfaces_cache_telemetry(
                         "ok": True,
                         "cached": True,
                         "cache_tier": "function",
+                        "output_written": True,
                     }
                 ],
                 "health": {"pid": 42, "cache_hits": 1, "cache_misses": 0},
@@ -28857,6 +28879,7 @@ def test_compile_with_backend_daemon_surfaces_failed_job_message_from_response(
         return (
             {
                 "ok": False,
+                "error": f"job0: {daemon_message}",
                 "jobs": [
                     {
                         "id": "job0",
@@ -28886,7 +28909,7 @@ def test_compile_with_backend_daemon_surfaces_failed_job_message_from_response(
     )
 
     assert result.ok is False
-    assert result.error == daemon_message
+    assert result.error == f"job0: {daemon_message}"
     assert result.health == {"pid": 42}
 
 
@@ -28932,6 +28955,7 @@ def test_compile_with_backend_daemon_surfaces_failed_job_message_after_probe_mis
         return (
             {
                 "ok": False,
+                "error": f"job0: {daemon_message}",
                 "jobs": [
                     {
                         "id": "job0",
@@ -28962,7 +28986,7 @@ def test_compile_with_backend_daemon_surfaces_failed_job_message_after_probe_mis
 
     assert request_count == 2
     assert result.ok is False
-    assert result.error == daemon_message
+    assert result.error == f"job0: {daemon_message}"
     assert result.health == {"pid": 43}
     assert result.full_request_sent is True
 
@@ -29033,6 +29057,8 @@ def test_compile_with_backend_daemon_lazily_encodes_full_request_once(
                         "origin": _daemon_fixture_origin(data, backend_output),
                         "id": "job0",
                         "ok": True,
+                        "cached": False,
+                        "output_written": True,
                     }
                 ],
             },

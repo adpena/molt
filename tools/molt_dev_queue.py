@@ -24,7 +24,9 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from threading import Event
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
 from dataclasses import asdict, dataclass, replace
@@ -145,7 +147,10 @@ def last_green(git) -> str | None:
 
 
 def postsubmit_results(
-    paths: QueuePaths, *, limit: int | None = None
+    paths: QueuePaths,
+    *,
+    limit: int | None = None,
+    statuses: frozenset[PostsubmitStatus] | None = None,
 ) -> list[dict[str, Any]]:
     """Completed health receipts, kept in the existing integration evidence store."""
     if limit is not None and limit < 0:
@@ -158,8 +163,9 @@ def postsubmit_results(
             record = json.loads(path.read_text(encoding="utf-8"))
             if record.get("schema") != POSTSUBMIT_SCHEMA:
                 raise DriverError(f"unrecognized postsubmit receipt: {path}")
-            PostsubmitStatus(record["status"])
-            yield record
+            status = PostsubmitStatus(record["status"])
+            if statuses is None or status in statuses:
+                yield record
 
     def key(record):
         return datetime.fromisoformat(record["finished_at"]), record["commit"]
@@ -171,25 +177,35 @@ def postsubmit_results(
     )
 
 
+def _last_decisive_red(paths: QueuePaths) -> dict[str, Any] | None:
+    newest = postsubmit_results(
+        paths,
+        limit=1,
+        statuses=frozenset({PostsubmitStatus.GREEN, PostsubmitStatus.RED}),
+    )
+    if newest and PostsubmitStatus(newest[0]["status"]) is PostsubmitStatus.RED:
+        return newest[0]
+    return None
+
+
 def main_red_failures(paths: QueuePaths) -> tuple[str, ...]:
-    """The failing tests of main's newest completed post-submit when it is red."""
-    newest = postsubmit_results(paths, limit=1)
-    if not newest or PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.RED:
+    """The failing tests of the latest decisive main verdict if it was red."""
+    record = _last_decisive_red(paths)
+    if record is None:
         return ()
-    return tuple(str(test) for test in newest[0]["failing_tests"])
+    return tuple(str(test) for test in record["failing_tests"])
 
 
 def main_health_report(paths: QueuePaths) -> str | None:
-    """A warning when main's newest completed post-submit is red, else None.
+    """A warning when the latest decisive main verdict is red.
 
     ``land --fast`` runs part of its selected gates and leaves the rest to
     post-submit; on 2026-11-30 post-submit stayed red about 12 hours (40
     failing tests) because nothing showed it to the person landing.
     """
-    newest = postsubmit_results(paths, limit=1)
-    if not newest or PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.RED:
+    record = _last_decisive_red(paths)
+    if record is None:
         return None
-    record = newest[0]
     failing = [str(test) for test in record["failing_tests"]]
     shown = ", ".join(failing[:3]) + (
         f" and {len(failing) - 3} more" if len(failing) > 3 else ""
@@ -588,14 +604,9 @@ def _run_postsubmit_gates(
     git, head: str, green: str | None, cancelled, output: Path
 ) -> tuple[dict, ...]:
     """The ordinary selection, admission, executor and receipts, without publication."""
-    from molt.dx import RunContext
     from tools.molt_dev_policy import select_landing_gates
-    from tools.molt_dev_gates import (
-        CancelReason,
-        admit_selected_output_capacity,
-        gate_runs_pytest,
-        run_selected_gates,
-    )
+    from tools.molt_dev_gates import POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY
+    from tools.trunk_landing import gate_host, host_os
 
     drv = _driver()
     repo = git.repo
@@ -609,8 +620,91 @@ def _run_postsubmit_gates(
         diff_base=prior_main(git, queue_paths(repo), head, green),
     )
     drv._assert_integration_source(git, head)
-    farm_failure = _run_postsubmit_farm_share(repo, head, gates, config, output)
-    gates = [gate for gate in gates if gate not in farm_failure.routed]
+    host = gate_host(repo)
+    if not host:
+        return _run_postsubmit_local_share(
+            git, head, gates, policy, config, cancelled, output
+        )
+    foreign = config.foreign_cells(host_os(repo, host))
+    remote = [gate for gate in gates if config.runs_on(gate, foreign)]
+    if not remote:
+        return _run_postsubmit_local_share(
+            git, head, gates, policy, config, cancelled, output
+        )
+
+    local = [gate for gate in gates if gate not in remote]
+    _step(f"postsubmit: {len(remote)} of {len(gates)} gate(s) run on {host}")
+    # The farm collector stays on the main thread so that its signal handlers
+    # still close the admitted worker before the controller exits.
+    stop_local = Event()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        local_result = (
+            executor.submit(
+                _run_postsubmit_local_share,
+                git,
+                head,
+                local,
+                policy,
+                config,
+                lambda: stop_local.is_set() or cancelled(),
+                output,
+            )
+            if local
+            else None
+        )
+        try:
+            farm = _run_postsubmit_farm_share(
+                repo, head, remote, config, output, host=host
+            )
+            if farm.failure is not None:
+                _warn(f"farm postsubmit gates failed: {farm.failure}")
+            try:
+                deferred = local_result.result() if local_result is not None else ()
+            except GateFailure as exc:
+                local_failure = exc
+                deferred = ()
+            else:
+                local_failure = None
+        finally:
+            stop_local.set()
+
+    fallback = [gate for gate in remote if gate not in farm.routed]
+    if fallback and (local_failure is None or local_failure.clean_closure):
+        deferred += _run_postsubmit_local_share(
+            git,
+            head,
+            fallback,
+            policy,
+            config,
+            cancelled,
+            output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
+        )
+    if local_failure is not None:
+        raise local_failure
+    if farm.failure is not None:
+        raise CandidateFailure(f"farm postsubmit gates failed: {farm.failure}")
+    return deferred
+
+
+def _run_postsubmit_local_share(
+    git: Git,
+    head: str,
+    gates: list[SelectedGate],
+    policy: str,
+    config: GateConfig,
+    cancelled: Callable[[], bool],
+    output: Path,
+) -> tuple[dict, ...]:
+    from molt.dx import RunContext
+    from tools.molt_dev_gates import (
+        CancelReason,
+        admit_selected_output_capacity,
+        gate_runs_pytest,
+        run_selected_gates,
+    )
+
+    drv = _driver()
+    repo = git.repo
     prepared = config.prepare(
         gates,
         baseline=drv.gate_environment(
@@ -645,15 +739,7 @@ def _run_postsubmit_gates(
         deferred=prepared.deferred,
     )
     runtime = replace(runtime, output_dir=output, receipt_path=output / "receipt.json")
-    try:
-        run_selected_gates(gates, runtime, [], keep_going=True)
-    finally:
-        if farm_failure.failure is not None:
-            # The Mac share ran to completion either way; the farm's failure
-            # is main's failure, and its JUnit sits under output/farm.
-            raise CandidateFailure(
-                f"farm postsubmit gates failed: {farm_failure.failure}"
-            )
+    run_selected_gates(gates, runtime, [], keep_going=True)
     from tools.molt_dev_gates import display, junit_path
 
     for ordinal, gate in enumerate(gates, start=1):
@@ -673,7 +759,13 @@ class _FarmShare(NamedTuple):
 
 
 def _run_postsubmit_farm_share(
-    repo: Path, head: str, gates: list[SelectedGate], config: GateConfig, output: Path
+    repo: Path,
+    head: str,
+    gates: list[SelectedGate],
+    config: GateConfig,
+    output: Path,
+    *,
+    host: str,
 ) -> _FarmShare:
     """Run every postsubmit gate the farm host's OS admits on that host.
 
@@ -682,26 +774,19 @@ def _run_postsubmit_farm_share(
     ``MOLT_LANDING_GATE_HOST`` with keep-going, so one run still reports all of
     main's failures. The farm's gate logs and JUnit are copied to
     ``output/farm``, an evidence root every postsubmit reader inventories.
-    Unset, every gate runs here.
     """
     from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, gate_time_summary
-    from tools.trunk_landing import gate_host, host_os, run_remote_keep_going
+    from tools.trunk_landing import run_remote_keep_going
 
-    host = gate_host(repo)
-    if not host:
-        return _FarmShare((), None)
-    foreign = config.foreign_cells(host_os(repo, host))
-    routed = tuple(gate for gate in gates if config.runs_on(gate, foreign))
-    if not routed:
-        return _FarmShare((), None)
-    _step(f"postsubmit: {len(routed)} of {len(gates)} gate(s) run on {host}")
-    run = run_remote_keep_going(repo, head, list(routed), host=host, config=config)
+    run = run_remote_keep_going(repo, head, gates, host=host, config=config)
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
     _step(gate_time_summary(run.seconds))
     if run.deferred:
         _step(f"postsubmit: {len(run.deferred)} gate(s) {host} cannot admit run here")
     # Deferred gates stay in the Mac share: only gates the farm ran are routed.
-    ran = tuple(g for o, g in enumerate(routed) if o not in run.deferred)
+    ran = tuple(
+        gate for ordinal, gate in enumerate(gates) if ordinal not in run.deferred
+    )
     return _FarmShare(ran, run.failure)
 
 
@@ -795,14 +880,19 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     deferred: list[dict] = []
 
     def read_deferred() -> list[dict]:
-        from tools.molt_dev_gates import prerequisite_receipt_path
-
-        selection = prerequisite_receipt_path(output / "receipt.json")
-        return (
-            json.loads(selection.read_text(encoding="utf-8"))["deferred"]
-            if selection.exists()
-            else []
+        from tools.molt_dev_gates import (
+            POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
+            prerequisite_receipt_path,
         )
+
+        items = []
+        for root in (output, output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY):
+            selection = prerequisite_receipt_path(root / "receipt.json")
+            if selection.exists():
+                items.extend(
+                    json.loads(selection.read_text(encoding="utf-8"))["deferred"]
+                )
+        return items
 
     try:
         _step(f"postsubmit main {head} since {green or 'no known green (full source)'}")

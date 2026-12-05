@@ -1185,13 +1185,14 @@ def _execute_backend_compile(
                     daemon_health = daemon_compile.health
                     if daemon_health is not None:
                         backend_daemon_health = daemon_health
+            warnings.extend(
+                f"backend daemon: {warning}" for warning in daemon_compile.warnings
+            )
             if not backend_compiled:
-                detail = (
-                    daemon_error
-                    or "backend daemon returned no successful compile result"
-                )
+                # Every refused daemon result names its reason.
+                assert daemon_error is not None, daemon_compile
                 return None, _fail(
-                    f"Backend daemon compile failed: {detail}",
+                    f"Backend daemon compile failed: {daemon_error}",
                     json_output,
                     command="build",
                 )

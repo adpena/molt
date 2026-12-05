@@ -14,8 +14,8 @@ pub(crate) struct DaemonJobResponse {
     pub(crate) missing_functions: Option<FunctionBodyRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message: Option<String>,
-    /// Function names that were replaced with trap stubs due to Cranelift
-    /// compilation failures.  Propagated to the CLI for build warnings.
+    /// Degradations the job survived, such as a skipped daemon memory cache.
+    /// The CLI reports each one with the build's other warnings.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) warnings: Vec<String>,
 }
