@@ -654,6 +654,13 @@ pub(super) fn discover(
                 // Admit their facts without scheduling an initializer.
                 for (&importer, names) in &plan.provider_queries {
                     for name in names {
+                        // Names are sorted, so this batch can establish the
+                        // parent's refusal before requesting any of its children.
+                        if import_ancestors(name).any(|parent| {
+                            names.contains(parent) && stage.refused.contains_key(parent)
+                        }) {
+                            continue;
+                        }
                         stage.resolve(
                             session,
                             &search,
@@ -727,6 +734,18 @@ mod tests {
 
     #[test]
     fn filesystem_refused_package_blocks_child_until_repaired() {
+        assert_refused_package_blocks_child(
+            "try:\n    import broken.child\nexcept SyntaxError:\n    pass\n",
+            false,
+        );
+    }
+
+    #[test]
+    fn filesystem_lowering_stops_at_refused_package_until_repaired() {
+        assert_refused_package_blocks_child("def dormant():\n    import broken.child\n", true);
+    }
+
+    fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
         let entry = cwd.join("app.py");
@@ -734,11 +753,7 @@ mod tests {
         let init = package.join("__init__.py");
         let child = package.join("child.py");
         let invalid = b"\xef\xbb\xbfvalue = '\xff'\n";
-        fs::write(
-            &entry,
-            "try:\n    import broken.child\nexcept SyntaxError:\n    pass\n",
-        )
-        .unwrap();
+        fs::write(&entry, entry_text).unwrap();
         fs::create_dir(&package).unwrap();
         fs::write(&init, invalid).unwrap();
         fs::write(&child, "value = 19\n").unwrap();
@@ -764,7 +779,7 @@ mod tests {
                     platform: None,
                     prior,
                     fixed: &BTreeMap::new(),
-                    plan_lowering: false,
+                    plan_lowering,
                 },
                 |name, _, is_package| {
                     let mut source = unsealed(name, is_package);
@@ -787,6 +802,12 @@ mod tests {
         assert_eq!(first.refused["broken"].evidence, evidence);
         assert!(!first.resolved.contains_key("broken.child"));
         assert_eq!(first.program.pending_providers().count(), 0);
+        if plan_lowering {
+            let lowering = first.lowering.as_ref().unwrap();
+            assert!(lowering.provider_queries.is_empty());
+            assert_eq!(lowering.dependencies[&app], BTreeSet::from([refused]));
+            assert_eq!(first.program.demand().modules.len(), 1);
+        }
 
         let unchanged = run(&mut session, &mut resolver, Some(&first), true).unwrap();
         assert!(Arc::ptr_eq(&first.program, &unchanged.program));
@@ -805,6 +826,14 @@ mod tests {
             repaired.providers[&app]["broken.child"],
             SourceAdmission::Admitted(repaired.sources["broken.child"].0.id)
         );
+        if plan_lowering {
+            let lowering = repaired.lowering.as_ref().unwrap();
+            let parent = repaired.sources["broken"].0.id;
+            let child = repaired.sources["broken.child"].0.id;
+            assert!(lowering.provider_queries.is_empty());
+            assert_eq!(lowering.dependencies[&app], BTreeSet::from([parent, child]));
+            assert_eq!(repaired.program.demand().modules.len(), 1);
+        }
     }
 
     #[test]

@@ -11,8 +11,8 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graphmap::DiGraphMap;
 
 use super::{
-    CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramModule, ProgramScanCache,
-    SourceAdmission, SourceObservation,
+    CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramLeafKind, ProgramModule,
+    ProgramScanCache, SourceAdmission, SourceObservation, import_ancestors,
 };
 use crate::closed_world::premise::PolicyReadLog;
 use crate::closed_world::scan::{LoweringImportInventory, LoweringImportObligation};
@@ -302,32 +302,41 @@ impl ProgramScanCache {
         self.lowering.answers.retain(|id, _| selected.contains(id));
         for (id, module) in ordered {
             let inventory = self.lowering.answer(id, module);
-            let prefixes = inventory.providers.iter().flat_map(|name| {
-                name.match_indices('.')
-                    .map(|(index, _)| &name[..index])
-                    .chain(std::iter::once(name.as_str()))
-            });
             let mut providers = BTreeSet::new();
             let mut unresolved = BTreeSet::new();
-            for name in prefixes {
-                if name == "molt" && module.name.starts_with("molt.") {
-                    continue;
+            for candidate in &inventory.providers {
+                for name in import_ancestors(candidate).chain(std::iter::once(candidate.as_str())) {
+                    if name == "molt" && module.name.starts_with("molt.") {
+                        continue;
+                    }
+                    let direct = lookup.resolve(id, name);
+                    if lookup.require_provider_read
+                        && matches!(
+                            direct,
+                            SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
+                        )
+                    {
+                        providers.extend(direct.dependency());
+                        // The parent's diagnostic is part of this plan. A
+                        // repaired parent invalidates the read and allows its
+                        // children to enter a subsequent plan.
+                        break;
+                    }
+                    let alias = name
+                        .strip_prefix("molt.stdlib.")
+                        .map(|name| lookup.resolve(id, name));
+                    if direct == SourceAdmission::RequiresResolver
+                        && alias.is_none_or(|answer| answer == SourceAdmission::RequiresResolver)
+                    {
+                        unresolved.insert(name.into());
+                    }
+                    providers.extend(
+                        std::iter::once(direct)
+                            .chain(alias)
+                            .filter_map(SourceAdmission::dependency)
+                            .filter(|dep| *dep != id),
+                    );
                 }
-                let direct = lookup.resolve(id, name);
-                let alias = name
-                    .strip_prefix("molt.stdlib.")
-                    .map(|name| lookup.resolve(id, name));
-                if direct == SourceAdmission::RequiresResolver
-                    && alias.is_none_or(|answer| answer == SourceAdmission::RequiresResolver)
-                {
-                    unresolved.insert(name.into());
-                }
-                providers.extend(
-                    std::iter::once(direct)
-                        .chain(alias)
-                        .filter_map(SourceAdmission::dependency)
-                        .filter(|dep| *dep != id),
-                );
             }
             dependencies.insert(id, providers);
             if !unresolved.is_empty() {
