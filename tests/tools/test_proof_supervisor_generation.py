@@ -1,5 +1,6 @@
 """Model Cargo production without replacing filesystem or receipt custody."""
 
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
@@ -17,6 +18,7 @@ from molt.exact_json import canonical_json_sha256
 from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
 from molt.process_environment import NameRule, ProcessEnvironment
 from molt.toolchain_identity import (
+    StableRegularFileIdentity,
     stable_regular_file_identity,
     verify_stable_regular_file_identity,
 )
@@ -59,8 +61,15 @@ def _model(tmp_path, monkeypatch, *, during_build=None):
     binary.parent.mkdir()
     calls = []
 
-    def inputs(env, *, profile="release", target=None, reuse_telemetry=None):
-        del profile, target, reuse_telemetry
+    def inputs(
+        env: Mapping[str, str],
+        *,
+        profile: str = "release",
+        target: str | None = None,
+        reuse_telemetry: list[dict[str, object]] | None = None,
+        windows_proof_target: Path | None = None,
+    ) -> tuple[dict[str, object], list[StableRegularFileIdentity], ProcessEnvironment]:
+        del profile, target, reuse_telemetry, windows_proof_target
         identity = stable_regular_file_identity(source, label="model supervisor input")
         captured = {
             "profile": "release",
@@ -794,7 +803,45 @@ def test_source_authority_includes_observed_cargo_input_implementation():
     } <= paths
 
 
-def test_build_inputs_bind_dispatch_and_probes_to_selected_cargo(tmp_path, monkeypatch):
+def test_windows_proof_cargo_intermediates_stay_in_owned_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.dx import checkout_component
+
+    component = checkout_component(cargo_output_layout.implementation_source_root())
+    managed = tmp_path / "proof-supervisor" / component
+    explicit = tmp_path / "caller"
+    foreign = explicit / "rustc"
+    foreign.mkdir(parents=True)
+    (foreign / "retained.d").write_text("foreign dep-info", encoding="utf-8")
+    # Real path checks run with short coordinates so this model is independent
+    # of the pytest temp root. The Windows length boundary is tested in layout.
+    admitted: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        cargo_output_layout.CargoOutputLayout,
+        "admit_cargo_path",
+        staticmethod(lambda path, *, platform: admitted.append((path, platform))),
+    )
+    assert generation._windows_proof_cargo_values(managed / "target")[
+        "CARGO_BUILD_BUILD_DIR"
+    ] == str(managed / "rustc")
+    assert generation._windows_proof_cargo_values(explicit / "target")[
+        "CARGO_BUILD_BUILD_DIR"
+    ] == str(explicit / "target" / "r")
+    with pytest.raises(ValueError, match="managed store coordinate"):
+        generation._windows_proof_cargo_values(managed / "rustc")
+    assert admitted == [
+        (managed / "rustc", "win32"),
+        (explicit / "target" / "r", "win32"),
+    ]
+    assert (foreign / "retained.d").read_text(encoding="utf-8") == "foreign dep-info"
+
+
+@pytest.mark.parametrize("windows_proof", [False, True])
+def test_build_inputs_bind_dispatch_and_probes_to_selected_cargo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows_proof: bool
+) -> None:
+    from molt.cargo_execution_policy import CARGO_WRAPPER_ENV_NAMES
     from tools.proof_queue_pkg import toolchain_capture
 
     selected, decoy = tmp_path / "selected", tmp_path / "path"
@@ -820,6 +867,16 @@ def test_build_inputs_bind_dispatch_and_probes_to_selected_cargo(tmp_path, monke
         "CARGO_HOME": str(cargo_home),
         "MOLT_SUPERVISOR_CAPTURED": "caller value",
     }
+    # This capture model creates no outputs. A short lexical target keeps the
+    # test's long pytest temp component out of the real Windows budget check.
+    proof_target = tmp_path.parent / ("t" + tmp_path.name[-1])
+    legacy_build = proof_target.parent / "build"
+    if windows_proof:
+        environment.update(dict.fromkeys(CARGO_WRAPPER_ENV_NAMES, "unowned-wrapper"))
+        environment["CARGO_BUILD_BUILD_DIR"] = str(legacy_build)
+        environment["MOLT_RUST_COMPILER_CACHE"] = "kache"
+    raw_value = r"C:\molt\build/serde_core\out"
+    environment["MOLT_SUPERVISOR_RAW_VALUE"] = raw_value
     version_commands, link_commands = [], []
 
     def version(argv, **kwargs):
@@ -835,7 +892,9 @@ def test_build_inputs_bind_dispatch_and_probes_to_selected_cargo(tmp_path, monke
         toolchain_capture, "capture_rust_link_process_images", link_probe
     )
     inputs, identities, execution_environment = generation._build_inputs(
-        environment, profile="debug"
+        environment,
+        profile="debug",
+        windows_proof_target=proof_target if windows_proof else None,
     )
     assert inputs["command"][0] == str(cargo)
     # Toolchain identity records the custody spelling; argv keeps the selection.
@@ -851,7 +910,40 @@ def test_build_inputs_bind_dispatch_and_probes_to_selected_cargo(tmp_path, monke
     assert isinstance(execution_environment, ProcessEnvironment)
     assert execution_environment["CARGO"] == str(cargo)
     assert execution_environment["MOLT_SUPERVISOR_CAPTURED"] == "configured"
+    assert execution_environment["MOLT_SUPERVISOR_RAW_VALUE"] == raw_value
     assert all(
         execution_environment[name] == value
         for name, value in inputs["cargo_inputs"].items()
     )
+    if windows_proof:
+        assert execution_environment["MOLT_RUST_COMPILER_CACHE"] == "off"
+        assert all(
+            execution_environment[name] == "" for name in CARGO_WRAPPER_ENV_NAMES
+        )
+        assert (
+            Path(execution_environment["CARGO_BUILD_BUILD_DIR"]) == proof_target / "r"
+        )
+        assert environment["CARGO_BUILD_BUILD_DIR"] == str(legacy_build)
+        assert environment["MOLT_RUST_COMPILER_CACHE"] == "kache"
+        (cargo_home / "config.toml").write_text(
+            '[env]\nRUSTC_WRAPPER = { value = "unowned-wrapper", force = true }\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(
+            ValueError, match="overrides Windows supervisor proof inputs"
+        ):
+            generation._build_inputs(environment, windows_proof_target=proof_target)
+
+        (cargo_home / "config.toml").unlink()
+        effective = generation.effective_cargo_environment
+        monkeypatch.setattr(
+            generation,
+            "effective_cargo_environment",
+            lambda inputs, env: effective(inputs, env).updated(
+                {"RUSTC_WRAPPER": "unexpected"}
+            ),
+        )
+        with pytest.raises(
+            ValueError, match="execution policy overrides Windows supervisor"
+        ):
+            generation._build_inputs(environment, windows_proof_target=proof_target)
