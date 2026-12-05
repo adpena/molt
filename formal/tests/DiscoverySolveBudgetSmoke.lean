@@ -16,5 +16,11 @@ def main : IO Unit := do
     throw (IO.userError "65-round synthetic ring failed to reach its stable state")
   unless (checkedSolve Bool.not 64 false).isNone do
     throw (IO.userError "oscillation incorrectly certified convergence")
-  IO.println "3 discovery solve-budget smoke controls passed"
-
+  let sweep := fun n : Nat => (min 64 (n + 1), [n, n + 1, n])
+  let rows := fun (_ : Nat) (scratch : List Nat) => scratch
+  unless (settledProjection sweep rows 64 0).isNone do
+    throw (IO.userError "exhausted solve incorrectly published projected rows")
+  let stable := settledProjection sweep rows 65 0
+  unless stable == some (64, [64, 65, 64]) && stable == eagerProjection sweep rows 65 0 do
+    throw (IO.userError "settled projection dropped, duplicated or reordered rows")
+  IO.println "5 discovery solve-budget smoke controls passed"

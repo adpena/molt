@@ -83,6 +83,29 @@ lake build +MoltPython.Discovery.SolveBudget
 lake env lean --run ../tests/DiscoverySolveBudgetSmoke.lean
 ```
 
+### Keep deferred rows from the settled sweep
+
+`discard_provisional_projections` proves that an eager projection and one
+run only after the unchanged sweep return exactly the same state and ordered
+rows, or both refuse. `settled_projection_same_solve` identifies the state
+part with the existing checked solver. The theorem requires that the
+projection cannot change live solver inputs and no subsequent sweep reads
+the projected rows. It does not justify skipping transfer functions or
+reusing a stale expression cache.
+
+The candidate instance is the Rust binding-release projection in
+[`solve_values` and `binding_releases`](https://github.com/adpena/molt/blob/5c3a9aadfab472e7eb08108f8549ed73851067e9/runtime/molt-discovery/src/closed_world/transfer/values.rs#L52-L72):
+it reads settled resolutions and appends deferred demand rows. An unstable
+sweep's rows are cleared at the start of the following sweep; the final
+sweep still projects them in the original order. Nested scopes and
+initializer callback checks must be audited separately. The Lean theorem
+does not certify that cross-language audit. In a local exact-source
+comparison, both versions agree on 44 successful source scans across four
+Python targets and refuse the same four slow-convergence cases. Removing the
+final projection changes the release demands, as the negative control
+demonstrates. These are isolated discovery tests, not compiled Python guest
+equivalence, a production speedup, a cutoff fix, or a merged Rust change.
+
 ## Make the theorem apply to the product
 
 The next evidence is a versioned receipt from the actual Rust discovery entry

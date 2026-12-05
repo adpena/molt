@@ -68,6 +68,61 @@ theorem success_below_fixed_reference {α : Type} [DecidableEq α] (step : α �
         simpa [stableReference] using monotonic initial reference seed
       exact ih (step initial) nextSeed (by simpa [checkedSolve, unchanged] using passed)
 
+/-- Each sweep returns the next solver state plus transient emission data.  Only
+    the data belonging to the final unchanged sweep may be published. -/
+def settledProjection {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) : Nat → α → Option (α × β)
+  | 0, _ => none
+  | fuel + 1, state =>
+    let receipt := sweep state
+    if receipt.1 = state then some (state, project state receipt.2)
+    else settledProjection sweep project fuel receipt.1
+
+/-- Reference schedule evaluates projection eagerly after each sweep.  Emitted
+    rows are not inputs to later sweeps.  This is essential: use this model only
+    for projections that leave the solver state and other live inputs untouched. -/
+def eagerProjection {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) : Nat → α → Option (α × β)
+  | 0, _ => none
+  | fuel + 1, state =>
+    let receipt := sweep state
+    let rows := project receipt.1 receipt.2
+    if receipt.1 = state then some (receipt.1, rows)
+    else eagerProjection sweep project fuel receipt.1
+
+/-- Removing the provisional projections leaves exact returned state and
+    ordered output equal, including refusal on an exhausted budget. -/
+theorem discard_provisional_projections {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) (fuel : Nat) (state : α) :
+    settledProjection sweep project fuel state = eagerProjection sweep project fuel state := by
+  induction fuel generalizing state with
+  | zero => rfl
+  | succ n ih =>
+    by_cases h : (sweep state).1 = state
+    · simp [settledProjection, eagerProjection, h]
+    · simp [settledProjection, eagerProjection, h, ih]
+
+/-- Ignoring the rows gives the existing checked solve, so the same last
+    equality check and same budget/refusal still apply. -/
+theorem settled_projection_same_solve {α χ β : Type} [DecidableEq α]
+    (sweep : α → α × χ) (project : α → χ → β) (fuel : Nat) (state : α) :
+    (settledProjection sweep project fuel state).map Prod.fst =
+      checkedSolve (fun s => (sweep s).1) fuel state := by
+  induction fuel generalizing state with
+  | zero => rfl
+  | succ n ih =>
+    by_cases h : (sweep state).1 = state
+    · simp [settledProjection, checkedSolve, h]
+    · simp [settledProjection, checkedSolve, h, ih]
+
+/-- Synthetic ordered rows show why one must keep the last unchanged sweep,
+    not the first empty output or the rows from the last changing state. -/
+theorem settled_projection_keeps_last_ordered_rows :
+    let sweep := fun n : Nat => (min 64 (n + 1), [n, n + 1, n])
+    settledProjection sweep (fun _ rows => rows) 64 0 = none ∧
+    settledProjection sweep (fun _ rows => rows) 65 0 = some (64, [64, 65, 64]) := by
+  decide
+
 private def advanceCounter (n : Nat) : Nat := min 64 (n + 1)
 
 theorem final_check_requires_an_extra_round :
