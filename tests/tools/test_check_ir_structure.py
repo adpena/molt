@@ -631,7 +631,9 @@ def test_verifier_build_refused_below_the_capacity_floor_starts_no_cargo(
     free_bytes = disk_capacity.DEFAULT_MINIMUM_HEADROOM_BYTES
     with pytest.raises(FileNotFoundError):  # the recording Cargo builds nothing
         rust_ir_verifier.verifier_binary(env=env)
-    assert launched == [["cargo", "build", "-p", "molt-ir", "--bin", "molt-ir-verify"]]
+    assert launched == [
+        ["cargo", "build", "--locked", "-p", "molt-ir", "--bin", "molt-ir-verify"]
+    ]
 
 
 @pytest.mark.parametrize("failure", [None, "launch", "reader", "cleanup"])

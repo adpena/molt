@@ -2619,17 +2619,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "molt-cext-discovery"
-version = "0.1.0"
-dependencies = [
- "libc",
- "molt-lang-cpython-abi",
- "molt-runtime",
- "serde_json",
- "sha2 0.11.1",
-]
-
-[[package]]
 name = "molt-build-record"
 version = "0.1.0"
 dependencies = [
@@ -2637,6 +2626,17 @@ dependencies = [
  "rmp-serde",
  "serde",
  "serde_bytes",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "molt-cext-discovery"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "molt-lang-cpython-abi",
+ "molt-runtime",
  "serde_json",
  "sha2 0.11.1",
 ]
