@@ -2810,3 +2810,28 @@ and the [3.14 caller](https://github.com/python/cpython/blob/v3.14.10/Objects/by
 explain the source boundary. The existing `bytes_hex_fillchar_parity.py`
 fixture is not credited here: it includes independent fill-character
 observations and its grouped examples are at divisible lengths.
+
+### Binary hexadecimal parsing
+
+`bytes.fromhex_protocol` covers the shared decoder for bytes and bytearray,
+including selected class constructors. ASCII whitespace belongs between
+whole bytes, not between nibbles. An actual str is checked for its first
+non-ASCII code point before hex grammar, even when an earlier ASCII
+character would fail. A buffer is parsed in byte order instead. CPython
+3.12–3.13 accept only str and report a dangling nibble's next position;
+3.14–3.15 use the odd-digit diagnostic and admit contiguous buffers. In the
+scripted PEP 688 provider cases, they request a simple buffer, release it
+after parsing, and only then call the subclass constructor on success.
+Both constructor families receive exact bytes, including the bytearray
+subclass. The model preserves original acquisition and constructor
+exception identity and proves Unicode precedence, no intrabyte whitespace,
+no constructor on decode failure, and no buffer export on earlier versions.
+
+The reference checker exercises actual pinned CPython methods including
+str subclass hook bypass, contiguous or released views, and the absence of
+coercion through `__str__` or `__bytes__`.
+[CPython source](https://github.com/python/cpython/blob/v3.15.2/Objects/bytesobject.c)
+and [PEP 688](https://peps.python.org/pep-0688/) anchor the buffer boundary.
+Unusual native exporters, finalizer effects of a failing release, class
+metatype overrides, allocation failure, and actual Molt dispatch remain
+outside this reference model. This is not compiled guest evidence.
