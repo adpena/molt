@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import MoltPython.Spec.MathRemainder
+import MoltPython.Spec.IntBitMeasures
 import MoltPython.Spec.FloatIntCompare
 import MoltPython.Spec.ModularPower
 import MoltPython.Spec.IntDivMod
@@ -274,6 +275,7 @@ private def response (args : Json) : Except String Json := do
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "math.remainder" => args.getObjValAs? (List Json) "inputs" >>= MathRemainder.outputs
+    | "number.int_bit_measures" => args.getObjValAs? (List Json) "inputs" >>= IntBitMeasures.outputs
     | "number.float_int_compare" => args.getObjValAs? (List Json) "inputs" >>= FloatIntCompare.outputs
     | "int.modular_power" => args.getObjValAs? (List Json) "inputs" >>= ModularPower.outputs
     | "int.divmod" => do

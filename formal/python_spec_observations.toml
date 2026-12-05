@@ -2261,3 +2261,15 @@ description = "Compare exact binary64 values with exact built-in integers in bot
 model = "formal/lean/MoltPython/Spec/FloatIntCompare.lean"
 checker = "formal/tests/check_python_float_int_compare_binary64.py"
 next = "Run the exact fixture on actual native and Wasm guests and prove runtime truncation, fraction sign, and lowering admission."
+
+[[fixtures]]
+path = "tests/differential/basic/int_bit_measures.py"
+sha256 = "f22cf0cfcce63154ac2f89e54be03fd7fde45bbad3ef0d6bbb54ba9919508940"
+
+[[fixtures.observations]]
+id = "number.int-bit-measures"
+reference_operation = "number.int_bit_measures"
+description = "Exact int.bit_length and int.bit_count use absolute magnitude, including zero and digit, byte, and machine-word boundaries."
+model = "formal/lean/MoltPython/Spec/IntBitMeasures.lean"
+checker = "formal/tests/check_python_int_bit_measures.py"
+next = "Run the exact fixture on native and Wasm. Receiver admission and Python/C ABI correspondence are separate."
