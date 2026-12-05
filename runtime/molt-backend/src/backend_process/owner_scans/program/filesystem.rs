@@ -237,6 +237,12 @@ pub(super) struct RejectedSource<'a> {
     pub(super) rejection: SyntaxRejection<'a>,
 }
 
+pub(super) enum SourceAssessment {
+    Refused(SyntaxDiagnostic),
+    /// Text decoded from the held bytes by the selected codec authority.
+    Decoded(String),
+}
+
 pub(super) struct SourceBinding {
     input: wire::ProgramSourceInput,
     logical_filename: Option<PathBuf>,
@@ -284,7 +290,7 @@ struct DiscoveryStage<'prior> {
     prior: Option<&'prior DiscoveredSources>,
     fixed: &'prior BTreeMap<String, FixedProvider>,
     diagnostic_authority: [u8; 32],
-    diagnose: &'prior mut dyn FnMut(RejectedSource<'_>) -> Option<SyntaxDiagnostic>,
+    diagnose: &'prior mut dyn FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
 }
 
 impl DiscoveryStage<'_> {
@@ -372,11 +378,36 @@ impl DiscoveryStage<'_> {
             Some((input, _)) => input.id,
             None => self.slot()?,
         };
-        let decoded = CapturedSource::decode(&mut bytes, capture.sha256());
-        let rejection = match &decoded {
+        let decoded = match CapturedSource::decode(&mut bytes, capture.sha256()) {
+            Ok(source) => Ok(source),
+            Err(cause) => match (self.diagnose)(RejectedSource {
+                capture: &capture,
+                logical_filename,
+                target,
+                rejection: SyntaxRejection::Decode {
+                    bytes: &bytes,
+                    cause: &cause,
+                },
+            }) {
+                Some(SourceAssessment::Refused(diagnostic)) => Err(diagnostic),
+                Some(SourceAssessment::Decoded(text))
+                    if cause.kind() == std::io::ErrorKind::Unsupported =>
+                {
+                    Ok(CapturedSource::normalized(text, false, capture.sha256()))
+                }
+                Some(SourceAssessment::Decoded(_)) => {
+                    return Err(format!(
+                        "codec authority cannot replace invalid bytes: {}",
+                        path.display()
+                    ));
+                }
+                None => return Err(format!("{}:1: {cause}", path.display())),
+            },
+        };
+        let diagnostic = match decoded {
             Ok(captured) => {
                 binding.input.source.key.clone_from(&captured.syntax_key);
-                match session.program_input_from_source(&binding.input, target, id, Some(captured))
+                match session.program_input_from_source(&binding.input, target, id, Some(&captured))
                 {
                     Ok(input) => {
                         self.sources
@@ -386,35 +417,33 @@ impl DiscoveryStage<'_> {
                     Err(SourceInputError::Refused(
                         cause @ (ProgramSourceRefusal::Parse(_)
                         | ProgramSourceRefusal::SymbolTable(_)),
-                    )) => {
-                        let diagnostic = (self.diagnose)(RejectedSource {
-                            capture: &capture,
-                            logical_filename,
-                            target,
-                            rejection: SyntaxRejection::Parse {
-                                text: &captured.text,
-                                cause: &cause,
-                            },
-                        });
-                        diagnostic.ok_or_else(|| {
-                            SourceInputError::Refused(cause).into_message(&binding.input.name)
-                        })
-                    }
+                    )) => match (self.diagnose)(RejectedSource {
+                        capture: &capture,
+                        logical_filename,
+                        target,
+                        rejection: SyntaxRejection::Parse {
+                            text: &captured.text,
+                            cause: &cause,
+                        },
+                    }) {
+                        Some(SourceAssessment::Refused(diagnostic)) => diagnostic,
+                        Some(SourceAssessment::Decoded(_)) => {
+                            return Err(format!(
+                                "codec authority cannot replace parsed source: {}",
+                                path.display()
+                            ));
+                        }
+                        None => {
+                            return Err(
+                                SourceInputError::Refused(cause).into_message(&binding.input.name)
+                            );
+                        }
+                    },
                     Err(error) => return Err(error.into_message(&binding.input.name)),
                 }
             }
-            Err(cause) => (self.diagnose)(RejectedSource {
-                capture: &capture,
-                logical_filename,
-                target,
-                rejection: SyntaxRejection::Decode {
-                    bytes: &bytes,
-                    cause,
-                },
-            })
-            .ok_or_else(|| format!("{}:1: {cause}", path.display())),
+            Err(diagnostic) => diagnostic,
         };
-        let diagnostic = rejection?;
         if !capture.is_current() {
             return Err(format!(
                 "source changed during diagnosis: {}",
@@ -628,7 +657,7 @@ impl OwnerSession {
         &mut self,
         request: FilesystemRevisionRequest<'_>,
         source_policy: impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
-        diagnose: impl FnMut(RejectedSource<'_>) -> Option<SyntaxDiagnostic>,
+        diagnose: impl FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
     ) -> Result<StagedFilesystemRevision, DiscoveryError> {
         let FilesystemRevisionRequest {
             operation,
@@ -842,7 +871,7 @@ pub(super) fn discover(
     resolver: &mut FilesystemResolver,
     request: DiscoveryRequest<'_>,
     mut source_policy: impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
-    mut diagnose: impl FnMut(RejectedSource<'_>) -> Option<SyntaxDiagnostic>,
+    mut diagnose: impl FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
 ) -> Result<DiscoveredSources, DiscoveryError> {
     let DiscoveryRequest {
         plan,
@@ -1142,6 +1171,7 @@ pub(super) fn discover(
 mod tests {
     use super::*;
     use crate::backend_process::owner_scans::program::tests::source;
+    use crate::backend_process::syntax_facts::text_key;
     use sha2::{Digest, Sha256};
     use std::fs;
 
@@ -1248,7 +1278,7 @@ mod tests {
                         }
                         SyntaxRejection::Parse { .. } => panic!("invalid bytes reached the parser"),
                     }
-                    diagnose.then(diagnostic)
+                    diagnose.then(|| SourceAssessment::Refused(diagnostic()))
                 },
             )
         };
@@ -1422,7 +1452,7 @@ mod tests {
                 if change_during_diagnosis {
                     fs::write(&path, "pass\n").unwrap();
                 }
-                Some(SyntaxDiagnostic {
+                Some(SourceAssessment::Refused(SyntaxDiagnostic {
                     kind: SyntaxErrorKind::Indentation,
                     args: SyntaxErrorArgs::Located {
                         message: "expected an indented block after function definition on line 1"
@@ -1436,7 +1466,7 @@ mod tests {
                         end: Some((Some(2), Some(5))),
                     },
                     overrides: Box::new([]),
-                })
+                }))
             },
         );
         if change_during_diagnosis {
@@ -1511,7 +1541,7 @@ mod tests {
                         rejected.rejection,
                         SyntaxRejection::Parse { text: "):\n", .. }
                     ));
-                    Some(SyntaxDiagnostic {
+                    Some(SourceAssessment::Refused(SyntaxDiagnostic {
                         kind: SyntaxErrorKind::Syntax,
                         args: SyntaxErrorArgs::Located {
                             message: "unmatched ')'".into(),
@@ -1524,7 +1554,7 @@ mod tests {
                             end: Some((Some(1), Some(1))),
                         },
                         overrides: Box::new([]),
-                    })
+                    }))
                 },
             );
             assert!(
@@ -1532,6 +1562,49 @@ mod tests {
                 if name == "package" && filename == init)
             );
         }
+    }
+
+    #[test]
+    fn unavailable_codec_feeds_captured_bytes_to_the_normal_parser() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let path = cwd.join("app.py");
+        let raw = b"# coding: utf-7\r\nvalue = '+AOk-'\r\n";
+        fs::write(&path, raw).unwrap();
+        let target = TargetMinor::Py315;
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        let mut session = OwnerSession::default();
+        let parsed = discover(
+            &mut session,
+            &mut resolver,
+            DiscoveryRequest {
+                plan: &SearchPlan::new(vec![cwd]),
+                entries: vec![DiscoveryEntry::File(path.clone(), unsealed("app", false))],
+                target,
+                platform: None,
+                prior: None,
+                fixed: &BTreeMap::new(),
+                plan_lowering: true,
+                diagnostic_authority: [0; 32],
+            },
+            |_, _, _| panic!("the entry has no imports"),
+            |request| {
+                assert_eq!(request.capture.path(), path);
+                let SyntaxRejection::Decode { bytes, cause } = request.rejection else {
+                    panic!("expected a codec request");
+                };
+                assert_eq!(bytes, raw);
+                assert_eq!(cause.kind(), std::io::ErrorKind::Unsupported);
+                Some(SourceAssessment::Decoded(
+                    "# coding: utf-7\r\nvalue = 'é'\r\n".into(),
+                ))
+            },
+        )
+        .unwrap();
+        parsed.validate().unwrap();
+        let (input, capture) = &parsed.sources["app"];
+        assert_eq!(input.key, text_key("# coding: utf-7\nvalue = 'é'\n"));
+        assert_eq!(capture.sha256(), &<[u8; 32]>::from(Sha256::digest(raw)));
     }
 
     #[test]
