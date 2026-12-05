@@ -843,8 +843,10 @@ The hosted resolver uses the admitted ordered roots and the target's provider
 policy. Protected package roots apply to the complete package, including absent
 children. A native artifact, runtime-supplied module or target exclusion can
 satisfy the existing catalog without opening a source path. For an installed
-source, check the admitted inventory digest against the same raw capture that
-feeds the parser. Stable physical generations keep their captures across edits.
+source, use the selected compiler manifest's member inventory for the whole
+revision. Check each selected member against the same raw capture that feeds
+the parser. A selected file under the installed root must appear in that
+inventory. Stable physical generations keep their captures across edits.
 Keep logical module slots stable across byte changes and give a different
 native artifact or namespace-portions result its own generation. Check the
 current observed providers and byte captures before issuing the build record.
