@@ -14,11 +14,12 @@ pub(crate) use partition::{
 };
 #[cfg(test)]
 pub(crate) use prepare::MATERIALIZED as STDLIB_MATERIALIZED;
-pub(crate) use prepare::{NativeStdlibCachePrepare, prepare_native_application_artifact};
 #[cfg(molt_backend_daemon)]
 pub(crate) use prepare::{
-    RetainedStdlibPartition, RetainedStdlibSource, prepare_addressed_native_application,
+    ApplicationSourceKey, RetainedApplicationSource, RetainedStdlibPartition, RetainedStdlibSource,
+    prepare_addressed_native_application,
 };
+pub(crate) use prepare::{NativeStdlibCachePrepare, prepare_native_application_artifact};
 pub(crate) use publish::NativeObjectCache;
 pub(crate) use publish::read_stdlib_cache_partition_manifest;
 #[cfg(any(unix, test))]

@@ -6,7 +6,9 @@ use molt_ir::addressed_program::{AddressedProgram, AdmittedWireBody, FunctionDig
 use super::state::DaemonLru;
 use crate::backend_process::origin::DaemonCacheEntry;
 use crate::backend_process::protocol::DaemonCacheKey;
-use crate::backend_process::shared_stdlib_cache::RetainedStdlibPartition;
+use crate::backend_process::shared_stdlib_cache::{
+    ApplicationSourceKey, RetainedApplicationSource, RetainedStdlibPartition,
+};
 
 /// The daemon's compiled-output cache, shared by concurrent connections.
 ///
@@ -97,6 +99,26 @@ impl DaemonCache {
 
     pub(crate) fn insert_native_terminal_batch(&self, key: [u8; 32], object: [u8; 32]) {
         lock(&self.lru).insert_native_terminal_batch(key, object);
+    }
+
+    pub(crate) fn application_sources(
+        &self,
+        keys: impl Iterator<Item = ApplicationSourceKey>,
+    ) -> impl Iterator<Item = (ApplicationSourceKey, Arc<RetainedApplicationSource>)> {
+        let mut lru = lock(&self.lru);
+        keys.filter_map(|key| lru.application_source(key).map(|row| (key, row)))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    pub(crate) fn retain_application_sources(
+        &self,
+        sources: impl IntoIterator<Item = (ApplicationSourceKey, Arc<RetainedApplicationSource>)>,
+    ) {
+        let mut lru = lock(&self.lru);
+        for (key, source) in sources {
+            lru.retain_application_source(key, source);
+        }
     }
 
     pub(crate) fn insert_artifact(

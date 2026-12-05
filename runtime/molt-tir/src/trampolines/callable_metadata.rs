@@ -7,7 +7,7 @@ use crate::FunctionIR;
 use molt_ir::task_kind::TaskKind;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CallableMetadata {
     pub escaped_callable_targets: BTreeSet<String>,
     pub trampoline_specs: BTreeMap<String, (usize, bool)>,
@@ -45,80 +45,110 @@ impl CallableMetadata {
         let mut metadata = Self::default();
         let table = molt_ir::FunctionTable::of(functions);
         for function in functions.iter().filter(|function| !function.is_extern) {
-            for (op_index, op) in function.ops.iter().enumerate() {
-                match op.kind {
-                    molt_ir::OpKind::FuncNew | molt_ir::OpKind::FuncNewClosure => {
-                        let name = op
-                            .reference_symbol(&table)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                panic!(
-                                    "{} in {} at op {op_index} requires a callable target",
-                                    op.kind, function.name
-                                )
-                            });
-                        let name = &name;
-                        let arity = usize::try_from(op.value.unwrap_or(0))
-                            .unwrap_or_else(|_| panic!("negative callable arity for {name}"));
-                        metadata.escaped_callable_targets.insert(name.clone());
-                        insert_consistent(
-                            &mut metadata.trampoline_specs,
-                            name.clone(),
-                            (arity, op.kind == molt_ir::OpKind::FuncNewClosure),
-                            "callable trampoline specification",
-                        );
-                        match (op.cold().task_kind.as_deref(), op.cold().task_closure_size) {
-                            (None, None) => {
-                                insert_consistent(
-                                    &mut metadata.task_kinds,
-                                    name.clone(),
-                                    TrampolineKind::Plain,
-                                    "callable task kind",
-                                );
-                            }
-                            (Some(kind), Some(size)) => {
-                                assert!(
-                                    size >= 0,
-                                    "negative callable task_closure_size for {name} in {} at op {op_index}",
-                                    function.name
-                                );
-                                let kind = TaskKind::parse(kind).and_then(TrampolineKind::for_task)
+            metadata.extend_function(function, &table);
+        }
+        metadata
+    }
+
+    /// Collect source transport facts, including whether GPU operations require
+    /// materialized source for native diagnostics.
+    pub fn extend_function(
+        &mut self,
+        function: &FunctionIR,
+        table: &molt_ir::FunctionTable,
+    ) -> bool {
+        let mut has_gpu_operations = false;
+        for (op_index, op) in function.ops.iter().enumerate() {
+            match op.kind {
+                molt_ir::OpKind::FuncNew | molt_ir::OpKind::FuncNewClosure => {
+                    let name = op
+                        .reference_symbol(table)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "{} in {} at op {op_index} requires a callable target",
+                                op.kind, function.name
+                            )
+                        });
+                    let name = &name;
+                    let arity = usize::try_from(op.value.unwrap_or(0))
+                        .unwrap_or_else(|_| panic!("negative callable arity for {name}"));
+                    self.escaped_callable_targets.insert(name.clone());
+                    insert_consistent(
+                        &mut self.trampoline_specs,
+                        name.clone(),
+                        (arity, op.kind == molt_ir::OpKind::FuncNewClosure),
+                        "callable trampoline specification",
+                    );
+                    match (op.cold().task_kind.as_deref(), op.cold().task_closure_size) {
+                        (None, None) => {
+                            insert_consistent(
+                                &mut self.task_kinds,
+                                name.clone(),
+                                TrampolineKind::Plain,
+                                "callable task kind",
+                            );
+                        }
+                        (Some(kind), Some(size)) => {
+                            assert!(
+                                size >= 0,
+                                "negative callable task_closure_size for {name} in {} at op {op_index}",
+                                function.name
+                            );
+                            let kind = TaskKind::parse(kind).and_then(TrampolineKind::for_task)
                                     .unwrap_or_else(|| {
                                         panic!(
                                             "unknown callable task_kind `{kind}` for {name} in {} at op {op_index}",
                                             function.name
                                         )
                                     });
-                                insert_consistent(
-                                    &mut metadata.task_kinds,
-                                    name.clone(),
-                                    kind,
-                                    "callable task kind",
-                                );
-                                insert_consistent(
-                                    &mut metadata.task_closure_sizes,
-                                    name.clone(),
-                                    size,
-                                    "callable closure size",
-                                );
-                            }
-                            _ => panic!(
-                                "partial callable task metadata for {name} in {} at op {op_index}: task_kind and task_closure_size must be present together",
-                                function.name
-                            ),
+                            insert_consistent(
+                                &mut self.task_kinds,
+                                name.clone(),
+                                kind,
+                                "callable task kind",
+                            );
+                            insert_consistent(
+                                &mut self.task_closure_sizes,
+                                name.clone(),
+                                size,
+                                "callable closure size",
+                            );
                         }
+                        _ => panic!(
+                            "partial callable task metadata for {name} in {} at op {op_index}: task_kind and task_closure_size must be present together",
+                            function.name
+                        ),
                     }
-                    molt_ir::OpKind::BuiltinFunc => {
-                        if let Some(name) = molt_ir::addressed_program::builtin_callable_symbol(op)
-                        {
-                            metadata.escaped_callable_targets.insert(name.to_owned());
-                        }
-                    }
-                    _ => {}
                 }
+                molt_ir::OpKind::BuiltinFunc => {
+                    if let Some(name) = molt_ir::addressed_program::builtin_callable_symbol(op) {
+                        self.escaped_callable_targets.insert(name.to_owned());
+                    }
+                }
+                molt_ir::OpKind::GpuThreadId
+                | molt_ir::OpKind::GpuBlockId
+                | molt_ir::OpKind::GpuBlockDim
+                | molt_ir::OpKind::GpuGridDim
+                | molt_ir::OpKind::GpuBarrier => has_gpu_operations = true,
+                _ => {}
             }
         }
-        metadata
+        has_gpu_operations
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let map_keys = self
+            .trampoline_specs
+            .keys()
+            .chain(self.task_kinds.keys())
+            .chain(self.task_closure_sizes.keys());
+        self.escaped_callable_targets
+            .iter()
+            .chain(map_keys)
+            .map(|name| name.capacity() + size_of::<String>() + 5 * size_of::<usize>())
+            .sum()
     }
 
     /// Retain original constructor facts across transformations that can move

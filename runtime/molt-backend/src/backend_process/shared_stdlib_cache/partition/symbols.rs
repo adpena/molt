@@ -76,9 +76,9 @@ pub(crate) fn prune_and_partition_recording(
             |function| is_user_owned_function(function, entry_module, stdlib_modules),
             |source, user_owned| {
                 if let Some(rows) = &source_facts {
-                    let facts = rows[source.index()];
+                    let facts = &rows[source.index()];
                     if user_owned {
-                        user_facts.push(facts);
+                        user_facts.push(facts.clone());
                     } else {
                         stdlib_contracts
                             .push(facts.contract.map(ResolvedFunctionIrContract::portable));

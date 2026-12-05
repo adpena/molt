@@ -17,7 +17,8 @@ mod request;
 
 #[cfg(molt_backend_daemon)]
 pub(crate) use addressed::{
-    RetainedStdlibPartition, RetainedStdlibSource, prepare_addressed_native_application,
+    ApplicationSourceKey, RetainedApplicationSource, RetainedStdlibPartition, RetainedStdlibSource,
+    prepare_addressed_native_application,
 };
 pub(crate) use request::NativeStdlibCachePrepare;
 

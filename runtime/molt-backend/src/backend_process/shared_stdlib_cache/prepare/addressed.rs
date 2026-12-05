@@ -9,16 +9,19 @@ use std::time::Instant;
 use molt_backend::passes::{AppCallableRequirements, SourceSplitNames};
 use molt_backend::tir::cache::CompilationCache;
 use molt_backend::tir::pipeline_cache::request_parallel_map;
-use molt_backend::{FunctionIR, NativeBackendModuleContext, NativeSourceFunction, SimpleIR};
+use molt_backend::{
+    FunctionIR, NativeBackendModuleContext, NativePreparedSource, NativeSourceFunction, SimpleIR,
+};
 use molt_ir::addressed_program::{
     BodyOrigin, FunctionDeclaration, FunctionDigest, ResolvedBody, ResolvedProgram,
 };
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::content_digest::CompilationCacheKey;
-use molt_ir::function_table::project_document;
+use molt_ir::function_table::project_document_rows;
 use molt_ir::stdlib_modules::is_user_owned_module;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, PartitionReleaseObservers};
+use molt_tir::trampolines::CallableMetadata;
 
 use super::super::super::daemon::{DaemonCache, StdlibPlanLease};
 use super::super::super::native_batch::NativeBatchObjectJob;
@@ -35,6 +38,118 @@ struct ResolvedSite {
     operation: usize,
     provider: Box<str>,
     publication: Option<PythonSignature>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ApplicationSourceKey([u8; 32]);
+
+pub(crate) struct RetainedApplicationSource {
+    prepared: NativePreparedSource,
+}
+
+impl RetainedApplicationSource {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.prepared.abi.param_types.capacity()
+                * std::mem::size_of::<molt_ir::tir::types::TirType>()
+            + self.prepared.abi.parameter_custody.capacity()
+                * std::mem::size_of::<molt_ir::ParameterCustody>()
+            + self
+                .prepared
+                .facts
+                .callables
+                .as_ref()
+                .map_or(0, |callables| {
+                    std::mem::size_of::<CallableMetadata>() + callables.retained_bytes()
+                })
+    }
+}
+
+fn application_source_key(program: &ResolvedProgram, id: FunctionId) -> ApplicationSourceKey {
+    let mut key = CompilationCacheKey::new(b"molt-addressed-native-source-v1");
+    key.field(b"body", program.digest(id).as_bytes());
+    for (index, target, publication) in program.bindings(id) {
+        let provider = &program.declarations()[target.index()];
+        key.field(b"operation", &(index as u64).to_be_bytes());
+        key.field(b"provider", provider.symbol().as_bytes());
+        key.field(b"extern", &[u8::from(provider.is_extern())]);
+        if let Some(publication) = publication {
+            key.field(
+                b"publication",
+                &serde_json::to_vec(publication).expect("callable signature"),
+            );
+        }
+    }
+    ApplicationSourceKey(key.finish_bytes())
+}
+
+fn source_keys(
+    program: &ResolvedProgram,
+    application: &[FunctionId],
+    limit: usize,
+    request: &NativeStdlibCachePrepare<'_>,
+) -> BTreeMap<String, ApplicationSourceKey> {
+    if request.native_output_kind != crate::backend_process::NativeArtifactKind::Archive
+        || backend_env::compilation_diagnostics_requested()
+    {
+        return BTreeMap::new();
+    }
+    application
+        .iter()
+        .copied()
+        .filter_map(|id| {
+            let header = &program.declarations()[id.index()];
+            (!header.is_extern() && program.operation_count(id) <= limit).then(|| {
+                (
+                    header.symbol().to_owned(),
+                    application_source_key(program, id),
+                )
+            })
+        })
+        .collect()
+}
+
+fn publish_application_sources(
+    ir: &SimpleIR,
+    options: &mut NativeApplicationArtifactOptions<'_>,
+    mut keys: BTreeMap<String, ApplicationSourceKey>,
+    resident: &DaemonCache,
+) {
+    let (Some(context), Some(facts)) = (&options.module_context, &mut options.source_facts) else {
+        return;
+    };
+    if keys.is_empty() {
+        return;
+    }
+    let table = FunctionTable::of(&ir.functions);
+    let rows = ir
+        .functions
+        .iter()
+        .zip(facts)
+        .filter_map(|(function, facts)| {
+            let key = keys.remove(&function.name)?;
+            let abi = context.function_linkage_abi(&function.name)?;
+            if facts.contract.is_none() || function.is_extern {
+                return None;
+            }
+            let mut callables = CallableMetadata::default();
+            let has_gpu_operations = callables.extend_function(function, &table);
+            facts.callables = Some(Arc::new(callables));
+            if has_gpu_operations {
+                return None;
+            }
+            Some((
+                key,
+                Arc::new(RetainedApplicationSource {
+                    prepared: NativePreparedSource {
+                        facts: facts.clone(),
+                        abi: abi.clone(),
+                    },
+                }),
+            ))
+        })
+        .collect::<Vec<_>>();
+    resident.retain_application_sources(rows);
 }
 
 #[derive(PartialEq, Eq)]
@@ -393,8 +508,14 @@ pub(crate) fn prepare_addressed_native_application<'a>(
                     request.log_prefix,
                 )?
             {
-                let application =
-                    prepare_application(program, request, selection, retained, object_cache)?;
+                let application = prepare_application(
+                    program,
+                    request,
+                    selection,
+                    retained,
+                    object_cache,
+                    resident,
+                )?;
                 if timing_enabled() {
                     eprintln!(
                         "MOLT_BACKEND_TIMING: addressed stdlib admission retained elapsed_us={}",
@@ -418,6 +539,12 @@ pub(crate) fn prepare_addressed_native_application<'a>(
         return materialize_and_prepare(program, request, None);
     }
     let mut record = None;
+    let app_keys = source_keys(
+        &program,
+        &selection.application,
+        molt_backend::passes::max_function_ops(),
+        &request,
+    );
     let mut inputs = Some(selection.inputs);
     let target = request.target_triple;
     let mut observe = |partition: &PreparedStdlibPartition, names| {
@@ -429,12 +556,13 @@ pub(crate) fn prepare_addressed_native_application<'a>(
             names,
         ));
     };
-    let result = materialize_and_prepare(program, request, Some(&mut observe))?;
+    let mut result = materialize_and_prepare(program, request, Some(&mut observe))?;
     if let Some(record) = record
         && let Some(cache) = result.1.object_cache.as_ref()
         && cache.executable_unchanged()?
     {
         *retained = resident.install_stdlib(Arc::new(record));
+        publish_application_sources(&result.0, &mut result.1, app_keys, resident);
     }
     Ok(result)
 }
@@ -490,23 +618,54 @@ fn prepare_application<'a>(
     selection: Selection,
     retained: &RetainedStdlibPartition,
     object_cache: NativeObjectCache,
+    resident: &DaemonCache,
 ) -> io::Result<(SimpleIR, NativeApplicationArtifactOptions<'a>)> {
+    struct ApplicationRow {
+        declaration: FunctionIR,
+        facts: NativeSourceFunction,
+        retained: Option<(ResolvedBody, Arc<RetainedApplicationSource>)>,
+    }
+
     let callable_manifest = selection.callable_manifest(&program)?;
     let archive = Path::new(request.stdlib_archive_path.expect("admitted archive"));
     let limit = molt_backend::passes::max_function_ops();
     let original_len = program.declarations().len();
     let mut occupied = selection.occupied;
-    let mut originals = Vec::<(FunctionId, FunctionIR)>::new();
+    let mut keys = source_keys(&program, &selection.application, limit, &request);
+    let snapshots = resident
+        .application_sources(keys.values().copied())
+        .collect::<BTreeMap<_, _>>();
+    let mut originals = BTreeMap::new();
     let mut chunks = Vec::new();
-    let mut body_facts = Vec::new();
     let mut resident_decodes = 0;
-    let app_bodies = selection
-        .application
-        .into_iter()
-        .map(|id| program.take_body(id).map(|body| (id, body)))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(io::Error::other)?;
-    let app_bodies = request_parallel_map(app_bodies, |(id, body)| {
+    let mut unopened = 0;
+    let mut misses = Vec::new();
+    for id in selection.application {
+        let header = &program.declarations()[id.index()];
+        let hit = keys
+            .get(header.symbol())
+            .and_then(|key| snapshots.get(key))
+            .map(|snapshot| {
+                keys.remove(header.symbol());
+                (header.header(), Arc::clone(snapshot))
+            });
+        let body = program.take_body(id).map_err(io::Error::other)?;
+        if let Some((declaration, snapshot)) = hit {
+            unopened += 1;
+            originals.insert(
+                id,
+                ApplicationRow {
+                    declaration,
+                    facts: snapshot.prepared.facts.clone(),
+                    retained: Some((body, snapshot)),
+                },
+            );
+        } else {
+            misses.push((id, body));
+        }
+    }
+    let opened = misses.len();
+    let app_bodies = request_parallel_map(misses, |(id, body)| {
         body.materialize()
             .map(|(function, origin)| (id, function, origin))
     });
@@ -521,52 +680,108 @@ fn prepare_application<'a>(
         );
         let mut facts = NativeSourceFunction::default();
         facts.record_split(split.outcome, limit);
-        body_facts.push(facts);
-        originals.push((id, split.body));
+        originals.insert(
+            id,
+            ApplicationRow {
+                declaration: split.body,
+                facts,
+                retained: None,
+            },
+        );
         for chunk in split.chunks {
-            chunks.push((FunctionId::from_index(original_len + chunks.len()), chunk));
+            chunks.push((
+                FunctionId::from_index(original_len + chunks.len()),
+                ApplicationRow {
+                    declaration: chunk,
+                    facts: NativeSourceFunction::default(),
+                    retained: None,
+                },
+            ));
         }
     }
-    body_facts.resize(
-        originals.len() + chunks.len(),
-        NativeSourceFunction::default(),
+    let (rows, externs) = project_document_rows(
+        originals.into_iter().chain(chunks).collect(),
+        |id| {
+            let declaration = &program.declarations()[id.index()];
+            retained
+                .declarations
+                .get(declaration.symbol())
+                .unwrap_or(declaration)
+                .external_provider()
+                .expect("admitted provider declaration")
+        },
+        |row, remap| {
+            if let Some((body, _)) = &mut row.retained {
+                body.remap_callees(remap);
+            } else {
+                for op in &mut row.declaration.ops {
+                    op.callee = op.callee.map(&mut *remap);
+                }
+            }
+        },
     );
-    originals.extend(chunks);
-    let functions = project_document(originals, |id| {
-        let declaration = &program.declarations()[id.index()];
-        retained
-            .declarations
-            .get(declaration.symbol())
-            .unwrap_or(declaration)
-            .external_provider()
-            .expect("admitted provider declaration")
-    });
+    let mut body_facts = Vec::with_capacity(rows.len() + externs.len());
+    let mut retained_rows = BTreeMap::new();
+    let functions = rows
+        .into_iter()
+        .map(|row| {
+            let mut facts = row.facts;
+            if let Some((body, snapshot)) = row.retained {
+                facts = facts.with_addressed_body(body);
+                retained_rows.insert(row.declaration.name.clone(), snapshot);
+            }
+            body_facts.push(facts);
+            row.declaration
+        })
+        .chain(externs)
+        .collect::<Vec<_>>();
     let table = FunctionTable::of(&functions);
     let definitions: Vec<_> = functions.iter().filter(|row| !row.is_extern).collect();
+    let fresh_definitions: Vec<_> = definitions
+        .iter()
+        .copied()
+        .filter(|row| !retained_rows.contains_key(&row.name))
+        .collect();
     let (link, carriers_reused) = NativeBackendModuleContext::prepare_linkage_sources(
-        &definitions,
+        &fresh_definitions,
         &table,
         CompilationCache::open_backend_namespace().as_mut(),
     );
     for (facts, source) in body_facts
         .iter_mut()
         .zip(&functions)
-        .filter_map(|(facts, function)| (!function.is_extern).then_some(facts))
+        .filter_map(|(facts, function)| {
+            (!function.is_extern && !retained_rows.contains_key(&function.name)).then_some(facts)
+        })
         .zip(&link)
     {
         facts.contract = source.facts.contract;
     }
     body_facts.resize(functions.len(), NativeSourceFunction::default());
-    let linkage_dependencies = NativeBatchObjectJob::dependency_names(
+    let mut linkage_dependencies = NativeBatchObjectJob::dependency_names(
         &functions,
         Some(&callable_manifest),
         request.module_registry.as_ref(),
     );
+    for row in retained_rows.values() {
+        let callables = row
+            .prepared
+            .facts
+            .callables
+            .as_ref()
+            .expect("retained application callable facts");
+        linkage_dependencies.extend(callables.escaped_callable_targets.iter().cloned());
+    }
     let context = NativeBackendModuleContext::from_prepared_sources(
-        definitions
+        fresh_definitions
             .iter()
             .zip(&link)
-            .map(|(function, row)| (function.name.as_str(), row)),
+            .map(|(function, row)| (function.name.as_str(), row))
+            .chain(
+                retained_rows
+                    .iter()
+                    .map(|(name, row)| (name.as_str(), &row.prepared)),
+            ),
     )
     .join(
         retained
@@ -595,18 +810,18 @@ fn prepare_application<'a>(
                 (rows + 1, ops + program.operation_count(id))
             });
         eprintln!(
-            "MOLT_BACKEND_TIMING: addressed native bodies stdlib_rows={} stdlib_resident_unopened={} stdlib_resident_unopened_ops={unopened_ops} app_resident_decoded={} app_linkage_reused={}",
+            "MOLT_BACKEND_TIMING: addressed native bodies stdlib_rows={} stdlib_resident_unopened={} stdlib_resident_unopened_ops={unopened_ops} app_resident_decoded={} app_source_opened={opened} app_source_admitted={unopened} app_linkage_reused={}",
             selection.library.len(),
             unopened_library,
             resident_decodes,
-            carriers_reused
+            carriers_reused + unopened
         );
     }
     let ir = SimpleIR {
         functions,
         profile: program.profile,
     };
-    let options = NativeApplicationArtifactOptions {
+    let mut options = NativeApplicationArtifactOptions {
         terminal_batch_cache: None,
         object_cache: Some(object_cache),
         native_output_kind: request.native_output_kind,
@@ -619,5 +834,6 @@ fn prepare_application<'a>(
         module_context: Some(context),
         source_facts: Some(body_facts),
     };
+    publish_application_sources(&ir, &mut options, keys, resident);
     Ok((ir, options))
 }

@@ -729,14 +729,25 @@ pub struct NativeBackendModuleContext {
 /// Facts proved for a source row by whole-program linkage preparation.
 /// Symbol-preserving row projection may carry these facts along with the body.
 #[cfg(feature = "native-backend")]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct NativeSourceFunction {
     pub contract: Option<ResolvedFunctionIrContract>,
     pub(super) unsplittable_at: Option<usize>,
+    pub callables: Option<std::sync::Arc<molt_tir::trampolines::CallableMetadata>>,
+    pub(super) addressed_body: Option<std::sync::Arc<molt_ir::addressed_program::ResolvedBody>>,
 }
 
 #[cfg(feature = "native-backend")]
 impl NativeSourceFunction {
+    pub fn with_addressed_body(mut self, body: molt_ir::addressed_program::ResolvedBody) -> Self {
+        assert!(
+            self.contract.is_some() && self.callables.is_some(),
+            "deferred sources require resolved source and callable facts"
+        );
+        self.addressed_body = Some(std::sync::Arc::new(body));
+        self
+    }
+
     pub fn record_split(
         &mut self,
         outcome: Option<crate::passes::SourceSplitOutcome>,
@@ -816,7 +827,7 @@ impl NativeBackendModuleContext {
                 NativePreparedSource {
                     facts: NativeSourceFunction {
                         contract,
-                        unsplittable_at: None,
+                        ..NativeSourceFunction::default()
                     },
                     abi: NativeFunctionLinkageAbi {
                         source_signature,

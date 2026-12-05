@@ -108,6 +108,78 @@ fn current_provider_invalidates_closed_source_authority_without_opening_other_bo
     );
 }
 
+#[test]
+fn application_source_key_rebinds_layout_and_invalidates_provider_withdrawal() {
+    let resolve = |document: BackendIrDocument| {
+        AddressedProgram::from_compiler_document(document)
+            .unwrap()
+            .resolve(|_, _| unreachable!())
+            .unwrap()
+    };
+    let before = resolve(program(false));
+    let present = resolve(program(true));
+    let mut shifted = program(true);
+    shifted
+        .ir
+        .functions
+        .insert(1, function("unrelated", "app", Vec::new()));
+    let shifted = resolve(shifted);
+    let reader_before = FunctionId(1);
+    let reader_present = FunctionId(1);
+    let reader_shifted = FunctionId(2);
+    assert_eq!(before.digest(reader_before), present.digest(reader_present));
+    assert_ne!(
+        application_source_key(&before, reader_before),
+        application_source_key(&present, reader_present)
+    );
+    assert_ne!(
+        present.callees(reader_present).next(),
+        shifted.callees(reader_shifted).next()
+    );
+    assert_eq!(
+        application_source_key(&present, reader_present),
+        application_source_key(&shifted, reader_shifted)
+    );
+}
+
+#[test]
+fn profile_layout_rebinds_deferred_source_edges_before_a_local_miss() {
+    let document = program(true);
+    let wire = encode_complete_lease(&document).unwrap();
+    let admission =
+        AddressedProgram::from_msgpack_reader_keeping_wire(&mut wire.as_slice()).unwrap();
+    let stored: BTreeMap<_, _> = admission
+        .shipped_wire()
+        .map(|(digest, body)| (digest, body.clone()))
+        .collect();
+    let partial = encode_lease(&document, |_| false).unwrap();
+    let mut program = AddressedProgram::from_msgpack_reader_keeping_wire(&mut partial.as_slice())
+        .unwrap()
+        .resolve(|_, digest| stored.get(digest).cloned())
+        .unwrap();
+    let mut body = program.take_body(FunctionId(1)).unwrap();
+    let mut layout = SimpleIR {
+        functions: program
+            .declarations()
+            .iter()
+            .map(|row| row.header())
+            .collect(),
+        profile: Some(molt_backend::PgoProfileIR {
+            hot_functions: vec!["optional".into(), "reader".into()],
+            ..Default::default()
+        }),
+    };
+    molt_backend::passes::apply_profile_order_with(&mut layout, |order, map| {
+        assert_eq!(order, &[0, 3, 1, 2]);
+        body.remap_callees(|id| map[id.index()].unwrap());
+    });
+    let (source, origin) = body.materialize().unwrap();
+    assert_eq!(origin, BodyOrigin::ResidentWire);
+    assert_eq!(source.name, layout.functions[2].name);
+    let rebound = source.ops[0].callee.unwrap();
+    assert_eq!(layout.functions[rebound.index()].name, "optional");
+}
+
 impl RetainedStdlibPartition {
     pub(crate) fn fixture(authority: [u8; 32]) -> Self {
         let mut original = program(false);
