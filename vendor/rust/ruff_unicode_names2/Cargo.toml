@@ -12,7 +12,7 @@ license = "(MIT OR Apache-2.0) AND Unicode-DFS-2016"
 phf = { version = "0.14.0", default-features = false }
 
 [build-dependencies]
-ruff_unicode_names2_generator = { git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
+ruff_unicode_names2_generator = { version = "=0.0.23", git = "https://github.com/astral-sh/ruff", rev = "a7ba68b4919e56b6af949a42b2da38fe4eec67a9" }
 
 [lib]
 name = "unicode_names2"
