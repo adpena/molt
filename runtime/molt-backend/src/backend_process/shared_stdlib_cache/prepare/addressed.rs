@@ -607,6 +607,7 @@ fn prepare_application<'a>(
         profile: program.profile,
     };
     let options = NativeApplicationArtifactOptions {
+        terminal_batch_cache: None,
         object_cache: Some(object_cache),
         native_output_kind: request.native_output_kind,
         target_triple: request.target_triple,

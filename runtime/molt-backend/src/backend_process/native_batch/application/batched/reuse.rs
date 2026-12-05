@@ -50,6 +50,8 @@ impl ApplicationPlanRecord {
         // request to the batch archive producer. The store and log sink cannot
         // affect that producer's objects.
         let NativeApplicationArtifactOptions {
+            #[cfg(molt_backend_daemon)]
+                terminal_batch_cache: _,
             object_cache: _,
             code_slots,
             native_output_kind: _,

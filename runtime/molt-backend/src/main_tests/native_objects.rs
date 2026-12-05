@@ -229,6 +229,8 @@ fn native_artifact_test_options(
     kind: NativeArtifactKind,
 ) -> NativeApplicationArtifactOptions<'static> {
     NativeApplicationArtifactOptions {
+        #[cfg(molt_backend_daemon)]
+        terminal_batch_cache: None,
         object_cache: None,
         code_slots: Default::default(),
         native_output_kind: kind,

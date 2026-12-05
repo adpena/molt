@@ -5,6 +5,8 @@ use super::super::super::stable_native_batches;
 pub(super) struct NativeApplicationBatchPlan {
     pub(super) archive: molt_backend::NativeTerminalArchive,
     pub(super) batches: Vec<Vec<molt_backend::TerminalObjectRow>>,
+    #[cfg(any(test, molt_backend_daemon))]
+    pub(super) ordinary_batches: usize,
 }
 
 impl NativeApplicationBatchPlan {
@@ -35,11 +37,15 @@ impl NativeApplicationBatchPlan {
                 batch_ops_budget,
             )
         };
+        #[cfg(any(test, molt_backend_daemon))]
+        let ordinary_batches = batches.len();
         batches.extend(literal_cell_partitions);
-        Ok(Self { archive, batches })
-    }
-    pub(super) fn total_batches(&self) -> usize {
-        self.batches.len()
+        Ok(Self {
+            archive,
+            batches,
+            #[cfg(any(test, molt_backend_daemon))]
+            ordinary_batches,
+        })
     }
 }
 
@@ -135,6 +141,14 @@ mod tests {
     fn archive_provider_edit_matches_fresh_terminal_jobs() {
         use molt_backend::tir::cache::CompilationCache;
         use molt_backend::tir::pipeline_cache::TirCacheLocation;
+        use molt_ir::backend_environment::{BackendEnv, NativeCodegenEnvironment};
+
+        use super::super::jobs::{
+            materialize_native_application_batch_jobs, ordinary_terminal_batch_input,
+        };
+        use super::super::run::ApplicationBatchJob;
+        use crate::backend_process::NativeArtifactKind;
+        use crate::backend_process::native_batch::NativeApplicationArtifactOptions;
 
         let cache_dir = std::env::temp_dir().join(format!(
             "molt-native-archive-provider-edit-{}",
@@ -146,7 +160,14 @@ mod tests {
             "/tests/fixtures/checked_provider.json"
         )))
         .unwrap();
-        let run = |mut ir: SimpleIR, directory: &std::path::Path| {
+        let environment = NativeCodegenEnvironment::from_lookup(|_| Ok(None)).unwrap();
+        let changed_environment = NativeCodegenEnvironment::from_lookup(|key| {
+            Ok((key == BackendEnv::MOLT_LLVM_OPT_LEVEL).then(|| "O1".to_owned()))
+        })
+        .unwrap();
+        let run = |mut ir: SimpleIR,
+                   directory: &std::path::Path,
+                   worker_environment: &NativeCodegenEnvironment| {
             ir.resolve_function_references().unwrap();
             let mut carriers = CompilationCache::open(directory.join("carriers"));
             let (context, facts) = SimpleBackend::prepare_module_context_with_source_facts(
@@ -172,21 +193,81 @@ mod tests {
                 .map(|row| row.declaration.name.as_str())
                 .collect();
             assert!(definitions.contains("molt_main") && definitions.contains("square"));
-            plan.batches
-                .into_iter()
-                .map(|rows| {
-                    let terminal = plan.archive.project(rows).unwrap();
-                    let names = molt_backend::NativeBackendModuleContext::object_dependencies(
-                        &terminal.declarations,
-                    );
-                    let context = plan.archive.linkage.project_object_dependencies(&names);
-                    rmp_serde::to_vec_named(&(terminal, context)).unwrap()
+            let certificates = plan
+                .batches
+                .iter()
+                .enumerate()
+                .map(|(index, rows)| {
+                    (index > 0 && index < plan.ordinary_batches).then(|| {
+                        let input = ordinary_terminal_batch_input(
+                            &plan.archive,
+                            rows,
+                            None,
+                            worker_environment,
+                        )
+                        .unwrap();
+                        rmp_serde::to_vec_named(&input).unwrap()
+                    })
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let mut options = NativeApplicationArtifactOptions {
+                #[cfg(molt_backend_daemon)]
+                terminal_batch_cache: None,
+                object_cache: None,
+                code_slots: backend.code_slots.take().unwrap_or_default(),
+                native_output_kind: NativeArtifactKind::Archive,
+                target_triple: None,
+                stdlib_split_enabled: true,
+                app_callable_manifest: Some(std::mem::take(&mut plan.archive.callables)),
+                log_prefix: "test",
+                module_registry: backend.module_registry.take(),
+                module_context: None,
+                source_facts: None,
+            };
+            let prepared = materialize_native_application_batch_jobs(
+                directory,
+                plan,
+                &mut options,
+                worker_environment,
+                100,
+            )
+            .unwrap();
+            let envelopes = prepared
+                .batches
+                .into_iter()
+                .enumerate()
+                .map(|(index, batch)| match batch {
+                    ApplicationBatchJob::Build(spec) => {
+                        assert_eq!(spec.job.emit_app_callable_resolver, index == 0);
+                        if certificates[index].is_some() {
+                            assert!(spec.job.code_slots.is_none());
+                            assert!(spec.job.app_callable_manifest.is_none());
+                            assert!(spec.job.module_registry.is_none());
+                        }
+                        spec.job.encode().unwrap()
+                    }
+                    #[cfg(molt_backend_daemon)]
+                    ApplicationBatchJob::Retained { .. } => {
+                        unreachable!("no native object cache exists in this fixture")
+                    }
+                })
+                .collect::<Vec<_>>();
+            (certificates, envelopes)
         };
 
-        let cold = run(baseline.clone(), &cache_dir);
-        assert_eq!(run(baseline.clone(), &cache_dir), cold);
+        let cold = run(baseline.clone(), &cache_dir, &environment);
+        assert_eq!(run(baseline.clone(), &cache_dir, &environment), cold);
+        let other_env = run(baseline.clone(), &cache_dir, &changed_environment);
+        assert!(cold.0.iter().any(Option::is_some));
+        for (old, new) in cold.0.iter().zip(&other_env.0) {
+            if old.is_some() {
+                assert_ne!(
+                    old, new,
+                    "worker environment must invalidate its certificate"
+                );
+            }
+        }
+        assert!(cold.1.iter().zip(&other_env.1).all(|(old, new)| old != new));
         let mut edited = baseline.clone();
         let provider = &mut edited.functions[1];
         let multiply = provider
@@ -195,10 +276,23 @@ mod tests {
             .find(|op| op.kind == molt_ir::OpKind::Mul)
             .unwrap();
         multiply.kind = molt_ir::OpKind::Add;
-        let warm = run(edited.clone(), &cache_dir);
-        assert_ne!(warm, cold);
-        assert_eq!(run(edited, &cache_dir.join("fresh")), warm);
-        assert_eq!(run(baseline, &cache_dir), cold);
+        let warm = run(edited.clone(), &cache_dir, &environment);
+        assert_eq!(cold.0.len(), warm.0.len());
+        let mut changed_ordinary_envelopes = 0;
+        for (((old_input, new_input), old_job), new_job) in
+            cold.0.iter().zip(&warm.0).zip(&cold.1).zip(&warm.1)
+        {
+            if old_input.is_some() && new_input.is_some() && old_job != new_job {
+                changed_ordinary_envelopes += 1;
+                assert_ne!(
+                    old_input, new_input,
+                    "changed worker job must invalidate its terminal certificate"
+                );
+            }
+        }
+        assert!(changed_ordinary_envelopes > 0);
+        assert_eq!(run(edited, &cache_dir.join("fresh"), &environment), warm);
+        assert_eq!(run(baseline, &cache_dir, &environment), cold);
         let _ = std::fs::remove_dir_all(cache_dir);
     }
 

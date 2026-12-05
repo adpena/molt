@@ -3,11 +3,12 @@ use super::backend_selection::NativeCodegenBackend;
 use super::compile_driver::{NativeCodegenProgram, backend_timing_enabled};
 use super::module_metadata::NativeFinalBody;
 use super::*;
-use crate::tir::drop_phase::ArchiveTerminalLeaf;
+use crate::tir::drop_phase::{
+    ArchiveTerminalBody, TerminalFunctionDependencies, terminal_wire_digest,
+};
 use molt_ir::FunctionId;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::linkage_abi::{NativeFunctionLinkageAbi, ReturnAvailability};
-use molt_ir::tir::ops::OpCode;
 
 /// The same commitment names the provider's hidden definition and every import.
 /// Its fields are in the independently content-addressed object inputs.
@@ -63,7 +64,16 @@ struct TerminalBody {
 
 enum TerminalWire {
     Encoded(Vec<u8>),
-    Cached(ArchiveTerminalLeaf),
+    Cached(ArchiveTerminalBody),
+}
+
+impl TerminalWire {
+    fn digest(&self) -> [u8; 32] {
+        match self {
+            Self::Encoded(wire) => terminal_wire_digest(wire),
+            Self::Cached(body) => body.wire_digest(),
+        }
+    }
 }
 
 impl AsRef<[u8]> for TerminalWire {
@@ -159,10 +169,7 @@ impl NativeTerminalArchive {
         partitions
     }
 
-    pub fn project(
-        &mut self,
-        definitions: Vec<TerminalObjectRow>,
-    ) -> Result<NativeTerminalObject, String> {
+    fn imports(&self, definitions: &[TerminalObjectRow]) -> Result<BTreeSet<FunctionId>, String> {
         let locals: BTreeSet<_> = definitions.iter().map(|row| row.id).collect();
         if locals.len() != definitions.len() {
             return Err("duplicate terminal object definition".into());
@@ -187,8 +194,78 @@ impl NativeTerminalArchive {
             }
             imports.extend(body.references.difference(&locals).copied());
         }
-        let mut declarations = Vec::with_capacity(locals.len() + imports.len());
-        let mut bodies = Vec::with_capacity(locals.len() + imports.len());
+        Ok(imports)
+    }
+
+    /// The ordinary worker's exact bodies, checked entries and projected
+    /// linkage before creating its job. The metadata-owner job has more inputs.
+    pub fn ordinary_batch_input<'a>(
+        &'a self,
+        definitions: &[TerminalObjectRow],
+    ) -> Result<impl serde::Serialize + 'a, String> {
+        let mut names = BTreeSet::new();
+        let imports = self.imports(definitions)?;
+        let definitions = definitions
+            .iter()
+            .map(|row| {
+                // The definitions slice commits to definition role. Project
+                // clears the extern bit for these same headers.
+                let declaration = &self.externs[row.id.index()];
+                names.insert(declaration.name.clone());
+                let body = self.bodies[row.id.index()]
+                    .as_ref()
+                    .expect("validated terminal body");
+                (declaration, body.wire.digest(), self.checked.get(&row.id))
+            })
+            .collect::<Vec<_>>();
+        let imports = imports
+            .into_iter()
+            .map(|id| {
+                let declaration = &self.externs[id.index()];
+                self.validate_import(id)?;
+                names.insert(declaration.name.clone());
+                Ok((declaration, self.checked.get(&id)))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((
+            &self.target,
+            definitions,
+            imports,
+            self.linkage.project_object_dependencies(&names),
+        ))
+    }
+
+    /// The verified object mapping now owns these wires' results.
+    pub fn discard_retained_batch(&mut self, definitions: &[TerminalObjectRow]) {
+        for row in definitions {
+            self.bodies[row.id.index()]
+                .take()
+                .expect("admitted batch owns its terminal body");
+        }
+    }
+
+    fn validate_import(&self, id: FunctionId) -> Result<(), String> {
+        let header = &self.externs[id.index()];
+        let abi = self
+            .linkage
+            .function_linkage_abi(&header.name)
+            .ok_or_else(|| format!("terminal import `{}` has no provider ABI", header.name))?;
+        if abi.checked_raw_return() && !self.checked.contains_key(&id) {
+            return Err(format!(
+                "terminal import `{}` requires a program-private checked provider",
+                header.name
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn project(
+        &mut self,
+        definitions: Vec<TerminalObjectRow>,
+    ) -> Result<NativeTerminalObject, String> {
+        let imports = self.imports(&definitions)?;
+        let mut declarations = Vec::with_capacity(definitions.len() + imports.len());
+        let mut bodies = Vec::with_capacity(definitions.len() + imports.len());
         let mut checked = Vec::new();
         for row in &definitions {
             let mut header = self.externs[row.id.index()].clone();
@@ -200,17 +277,9 @@ impl NativeTerminalArchive {
         }
         for id in imports {
             let header = &self.externs[id.index()];
-            let abi = self
-                .linkage
-                .function_linkage_abi(&header.name)
-                .ok_or_else(|| format!("terminal import `{}` has no provider ABI", header.name))?;
+            self.validate_import(id)?;
             if let Some(provider) = self.checked.get(&id) {
                 checked.push((FunctionId::from_index(declarations.len()), provider.clone()));
-            } else if abi.checked_raw_return() {
-                return Err(format!(
-                    "terminal import `{}` requires a program-private checked provider",
-                    header.name
-                ));
             }
             declarations.push(header.clone());
         }
@@ -289,50 +358,41 @@ impl SimpleBackend {
             }
         }
         if backend_timing_enabled() {
-            let archived_leaves = functions.archive_leaf_count();
+            let archived_bodies = functions.archive_body_count();
             eprintln!(
-                "MOLT_BACKEND_TIMING: archive parent analyzed carriers for {} of {} defined bodies; {archived_leaves} terminal leaf wires retained",
+                "MOLT_BACKEND_TIMING: archive parent analyzed carriers for {} of {} defined bodies; {archived_bodies} terminal wires retained without parent decoding",
                 functions.analyzed_carrier_count(),
-                functions.bodies().count() + archived_leaves,
+                functions.bodies().count() + archived_bodies,
             );
         }
         let mut definitions = Vec::new();
         let mut checked = BTreeMap::new();
         let mut bodies: Vec<_> = (0..table.len()).map(|_| None).collect();
+        let timing = backend_timing_enabled();
+        let mut retained_referenced = 0usize;
+        let mut retained_referenced_bytes = 0usize;
         for (id, body) in functions.into_archive_functions() {
-            let (wire, operations, references, literal_cell_providers) = match body {
+            let (wire, operations, dependencies) = match body {
                 NativeFinalBody::Materialized(body) => {
                     let bytes = molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table)?;
-                    let mut references = BTreeSet::new();
-                    let mut literal_cell_providers = BTreeSet::new();
-                    for op in body.tir.blocks.values().flat_map(|block| &block.ops) {
-                        if let Some(callee) = op.callee {
-                            references.insert(callee);
-                            if op.opcode == OpCode::StringLiteralCellReady && table.defines(callee)
-                            {
-                                literal_cell_providers.insert(callee);
-                            }
-                        }
-                    }
                     (
                         TerminalWire::Encoded(bytes),
                         body.tir.operation_count(),
-                        references,
-                        literal_cell_providers.into_iter().collect(),
+                        TerminalFunctionDependencies::of_body(&body.tir),
                     )
                 }
-                NativeFinalBody::CachedLeaf(leaf) => {
+                NativeFinalBody::CachedBody(mut body) => {
                     assert!(
                         !origins.contains_key(&id),
                         "private providers require terminal carriers"
                     );
-                    let operations = leaf.operations();
-                    (
-                        TerminalWire::Cached(leaf),
-                        operations,
-                        BTreeSet::new(),
-                        Vec::new(),
-                    )
+                    let operations = body.operations();
+                    let dependencies = body.take_dependencies();
+                    if timing && !dependencies.references.is_empty() {
+                        retained_referenced += 1;
+                        retained_referenced_bytes += body.wire().len();
+                    }
+                    (TerminalWire::Cached(body), operations, dependencies)
                 }
             };
             if let Some(origin) = origins.remove(&id) {
@@ -356,8 +416,12 @@ impl SimpleBackend {
             let mut declaration = externs[id.index()].clone();
             declaration.is_extern = false;
             bodies[id.index()] = Some(TerminalBody {
-                references,
-                literal_cell_providers,
+                references: dependencies.references,
+                literal_cell_providers: dependencies
+                    .literal_cells
+                    .into_iter()
+                    .filter(|&id| table.defines(id))
+                    .collect(),
                 wire,
             });
             definitions.push(TerminalObjectRow {
@@ -365,6 +429,11 @@ impl SimpleBackend {
                 declaration,
                 operations,
             });
+        }
+        if timing {
+            eprintln!(
+                "MOLT_BACKEND_TIMING: archive parent retained reference-bearing terminal wires bodies={retained_referenced} bytes={retained_referenced_bytes}"
+            );
         }
         Ok(NativeTerminalArchive {
             target,

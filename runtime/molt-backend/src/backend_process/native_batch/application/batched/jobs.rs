@@ -9,6 +9,13 @@ use super::super::super::{
     batch_external_function_names,
 };
 use super::plan::NativeApplicationBatchPlan;
+use super::run::ApplicationBatchJob;
+
+pub(super) struct PreparedApplicationJobs {
+    pub(super) batches: Vec<ApplicationBatchJob>,
+    #[cfg(molt_backend_daemon)]
+    pub(super) terminal_publications: Vec<([u8; 32], [u8; 32])>,
+}
 
 pub(super) fn materialize_native_application_batch_jobs(
     tmp_dir: &Path,
@@ -16,10 +23,48 @@ pub(super) fn materialize_native_application_batch_jobs(
     options: &mut NativeApplicationArtifactOptions<'_>,
     codegen_environment: &NativeCodegenEnvironment,
     batch_ops_budget: usize,
-) -> io::Result<Vec<NativeBatchJobSpec>> {
+) -> io::Result<PreparedApplicationJobs> {
     let total_batches = plan.batches.len();
-    let mut batch_specs: Vec<NativeBatchJobSpec> = Vec::new();
+    let mut batches = Vec::with_capacity(total_batches);
+    #[cfg(molt_backend_daemon)]
+    let mut terminal_publications = Vec::new();
+    #[cfg(molt_backend_daemon)]
+    let mut retained = 0;
     for (batch_idx, batch_funcs) in plan.batches.into_iter().enumerate() {
+        // The first batch owns the current resolver, slots and registry.
+        // The literal-cell partitions follow the ordinary batches.
+        #[cfg(molt_backend_daemon)]
+        let terminal_key = if batch_idx > 0
+            && batch_idx < plan.ordinary_batches
+            && let (Some(resident), Some(cache)) =
+                (options.terminal_batch_cache, options.object_cache.as_ref())
+        {
+            let key = ordinary_terminal_batch_input(
+                &plan.archive,
+                &batch_funcs,
+                options.target_triple,
+                codegen_environment,
+            )
+            .ok()
+            .map(|input| cache.terminal_application_batch_key(&input))
+            .transpose()?;
+            if let Some(key) = key
+                && let Some(input_key) = resident.native_terminal_batch(key)
+                && let Some((object, origin)) = cache.admit(&input_key)?
+            {
+                plan.archive.discard_retained_batch(&batch_funcs);
+                batches.push(ApplicationBatchJob::Retained {
+                    key: input_key,
+                    object,
+                    origin,
+                });
+                retained += 1;
+                continue;
+            }
+            key
+        } else {
+            None
+        };
         log_native_application_batch(
             options.log_prefix,
             batch_idx,
@@ -46,9 +91,7 @@ pub(super) fn materialize_native_application_batch_jobs(
                 None
             },
             external_function_names,
-            // The resolver-emitting batch is the main application object;
-            // it also owns the module registry blob. Init functions in
-            // sibling batches resolve through Import relocations at link.
+            // The resolver-emitting batch owns the module registry blob.
             module_registry: if batch_idx == 0 {
                 options.module_registry.take()
             } else {
@@ -61,14 +104,43 @@ pub(super) fn materialize_native_application_batch_jobs(
             .as_ref()
             .map(|cache| cache.input_key(&job))
             .transpose()?;
-        batch_specs.push(NativeBatchJobSpec {
+        #[cfg(molt_backend_daemon)]
+        if let (Some(key), Some(input_key)) = (terminal_key, input_key) {
+            terminal_publications.push((key, input_key));
+        }
+        batches.push(ApplicationBatchJob::Build(Box::new(NativeBatchJobSpec {
             input_key,
             job_name: format!("batch_{batch_idx}.msgpack"),
             job,
             object_path: batch_path,
-        });
+        })));
     }
-    Ok(batch_specs)
+    #[cfg(molt_backend_daemon)]
+    if retained > 0 {
+        eprintln!(
+            "{}: retained {retained} native application objects before worker job projection",
+            options.log_prefix
+        );
+    }
+    Ok(PreparedApplicationJobs {
+        batches,
+        #[cfg(molt_backend_daemon)]
+        terminal_publications,
+    })
+}
+
+#[cfg(any(test, molt_backend_daemon))]
+pub(super) fn ordinary_terminal_batch_input<'a>(
+    archive: &'a molt_backend::NativeTerminalArchive,
+    rows: &'a [molt_backend::TerminalObjectRow],
+    target_triple: Option<&'a str>,
+    environment: &'a NativeCodegenEnvironment,
+) -> Result<impl serde::Serialize + 'a, String> {
+    Ok((
+        archive.ordinary_batch_input(rows)?,
+        target_triple,
+        environment,
+    ))
 }
 
 fn log_native_application_batch(

@@ -1,7 +1,7 @@
 use super::*;
 use crate::stdlib_modules::{is_user_owned_function, partition_user_owned_functions};
 #[cfg(feature = "native-backend")]
-use crate::tir::drop_phase::ArchiveTerminalLeaf;
+use crate::tir::drop_phase::ArchiveTerminalBody;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::ir::ResolvedFunctionIrContract;
 #[cfg(feature = "native-backend")]
@@ -143,7 +143,7 @@ struct NativeFinalRow {
 )]
 pub(super) enum NativeFinalBody {
     Materialized(NativeFinalFunction),
-    CachedLeaf(ArchiveTerminalLeaf),
+    CachedBody(ArchiveTerminalBody),
 }
 
 #[cfg(feature = "native-backend")]
@@ -166,21 +166,21 @@ impl NativeFinalRow {
     fn materialized(&self) -> Option<&NativeFinalFunction> {
         match self.body.as_ref()? {
             NativeFinalBody::Materialized(body) => Some(body),
-            NativeFinalBody::CachedLeaf(_) => None,
+            NativeFinalBody::CachedBody(_) => None,
         }
     }
 
     fn materialized_mut(&mut self) -> Option<&mut NativeFinalFunction> {
         match self.body.as_mut()? {
             NativeFinalBody::Materialized(body) => Some(body),
-            NativeFinalBody::CachedLeaf(_) => None,
+            NativeFinalBody::CachedBody(_) => None,
         }
     }
 
     fn into_materialized(self) -> Option<NativeFinalFunction> {
         match self.body? {
             NativeFinalBody::Materialized(body) => Some(body),
-            NativeFinalBody::CachedLeaf(_) => panic!("archive wire needs its archive consumer"),
+            NativeFinalBody::CachedBody(_) => panic!("archive wire needs its archive consumer"),
         }
     }
 
@@ -200,8 +200,8 @@ impl NativeFinalRow {
 
     fn externalize(&mut self, source: &mut FunctionIR) {
         assert!(
-            !matches!(self.body, Some(NativeFinalBody::CachedLeaf(_))),
-            "archive leaf has a frozen object owner"
+            !matches!(self.body, Some(NativeFinalBody::CachedBody(_))),
+            "retained archive body has a frozen object owner"
         );
         // The body goes away, so keep its local ABI for clients without a
         // frozen provider row. Ordinary archive planning never needs it.
@@ -338,13 +338,13 @@ impl NativeFinalFunctions {
         ir: SimpleIR,
         typed: Vec<(bool, crate::tir::TirFunction)>,
     ) -> Self {
-        Self::from_final_tir_with_archive_leaves(ir, typed, BTreeMap::new())
+        Self::from_final_tir_with_archive_bodies(ir, typed, BTreeMap::new())
     }
 
-    pub(super) fn from_final_tir_with_archive_leaves(
+    pub(super) fn from_final_tir_with_archive_bodies(
         mut ir: SimpleIR,
         typed: Vec<(bool, crate::tir::TirFunction)>,
-        mut archive_leaves: BTreeMap<molt_ir::FunctionId, ArchiveTerminalLeaf>,
+        mut archive_bodies: BTreeMap<molt_ir::FunctionId, ArchiveTerminalBody>,
     ) -> Self {
         assert_eq!(ir.functions.len(), typed.len(), "final document row count");
         let rows = ir
@@ -380,8 +380,8 @@ impl NativeFinalFunctions {
                 let source_signature = source
                     .function_signature()
                     .expect("admitted source signature");
-                let body = match archive_leaves.remove(&molt_ir::FunctionId::from_index(index)) {
-                    Some(leaf) => NativeFinalBody::CachedLeaf(leaf),
+                let body = match archive_bodies.remove(&molt_ir::FunctionId::from_index(index)) {
+                    Some(body) => NativeFinalBody::CachedBody(body),
                     None => NativeFinalBody::Materialized(NativeFinalFunction {
                         tir: body,
                         source_signature,
@@ -396,8 +396,8 @@ impl NativeFinalFunctions {
             })
             .collect();
         assert!(
-            archive_leaves.is_empty(),
-            "an archive leaf must occupy a local row"
+            archive_bodies.is_empty(),
+            "a retained archive body must occupy a local row"
         );
         Self { ir, rows }
     }
@@ -696,10 +696,10 @@ impl NativeFinalFunctions {
             })
     }
 
-    pub(super) fn archive_leaf_count(&self) -> usize {
+    pub(super) fn archive_body_count(&self) -> usize {
         self.rows
             .iter()
-            .filter(|row| matches!(row.body, Some(NativeFinalBody::CachedLeaf(_))))
+            .filter(|row| matches!(row.body, Some(NativeFinalBody::CachedBody(_))))
             .count()
     }
 

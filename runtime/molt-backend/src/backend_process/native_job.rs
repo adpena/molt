@@ -167,13 +167,16 @@ impl ResolvedJobTarget {
                     PreparedProgram::Addressed(document) => {
                         let (resident, retained_stdlib) =
                             resident.expect("addressed job has resident custody");
-                        super::shared_stdlib_cache::prepare_addressed_native_application(
-                            *document,
-                            request,
-                            resident,
-                            retained_stdlib,
-                        )
-                        .map_err(|error| error.to_string())?
+                        let (ir, mut options) =
+                            super::shared_stdlib_cache::prepare_addressed_native_application(
+                                *document,
+                                request,
+                                resident,
+                                retained_stdlib,
+                            )
+                            .map_err(|error| error.to_string())?;
+                        options.terminal_batch_cache = Some(resident);
+                        (ir, options)
                     }
                 };
 
