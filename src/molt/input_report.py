@@ -872,7 +872,7 @@ def report_build_products(
     products: Mapping[str, str],
     *,
     publication_tokens: Mapping[Path, StatToken] | None = None,
-) -> None:
+) -> dict[str, object]:
     """Report the files a successful build published beside its selected output.
 
     ``products`` maps each result artifact role to its absolute path, as the
@@ -889,6 +889,7 @@ def report_build_products(
         _SINK.build_products(payload)
     else:
         _worker_log([WorkerFactKind.BUILD_PRODUCTS, payload])
+    return payload
 
 
 def report_build_result_json(result: str) -> None:

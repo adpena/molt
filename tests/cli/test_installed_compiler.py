@@ -1160,41 +1160,33 @@ def test_installation_diagnostics_distinguish_copies_from_aliases(
 
 
 @pytest.mark.parametrize("command", ["run", "deploy"])
-def test_installed_public_wrapper_cold_then_cache_hit_owns_admission(
-    installation, tmp_path, monkeypatch, command
-):
+def test_installed_public_wrapper_uses_sealed_build_driver(
+    installation: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
     import subprocess
-    from molt.cli import (
-        build_inputs,
-        cache_fingerprints,
-        compiler_identity,
-        wrapper_build,
-    )
+    from molt.cli import cache_fingerprints, compiler_identity, wrapper_build
+    from tests.build_record_launcher import reported_launch_products
 
     project = tmp_path / "guest"
     project.mkdir()
     entry = project / "app.py"
     entry.write_text("VALUE = 1\n", encoding="utf-8")
-    (project / "pyproject.toml").write_text(
-        '[project]\nname="guest"\nversion="0.1.0"\n', encoding="utf-8"
-    )
     output = project / "compiled-program"
-    monkeypatch.setattr(cache_fingerprints, "_compiler_root", lambda: installation)
+    monkeypatch.setattr(wrapper_build, "compiler_source_root", lambda: installation)
     monkeypatch.setattr(
-        wrapper_build, "_wrapper_build_default_binary_path", lambda resolved: output
+        wrapper_build, "installed_distribution_root", lambda _root: installation.parent
     )
-    scans = []
-    verify_sources = distribution.InstalledCompiler.verify_sources
-
-    def sources(compiler):
-        scans.append(compiler.source_root)
-        return verify_sources(compiler)
-
-    monkeypatch.setattr(distribution.InstalledCompiler, "verify_sources", sources)
+    compiler = distribution.installed_compiler(installation)
+    assert compiler is not None
+    launcher = installation.parent / compiler.launcher["path"]
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("installed wrapper must not discover developer inputs")
+        raise AssertionError("installed run must leave source admission to its build")
 
+    monkeypatch.setattr(distribution.InstalledCompiler, "verify_sources", forbidden)
     monkeypatch.setattr(compiler_identity, "backend_build_admission", forbidden)
     monkeypatch.setattr(cache_fingerprints, "_backend_source_paths", forbidden)
     monkeypatch.setattr(cache_fingerprints, "_frontend_tooling_source_paths", forbidden)
@@ -1209,7 +1201,7 @@ def test_installed_public_wrapper_cold_then_cache_hit_owns_admission(
             "data": {
                 "output": str(output),
                 "consumer_output": str(output),
-                "artifacts": {"native": str(output)},
+                "build_products": reported_launch_products(output),
             },
         }
         return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
@@ -1217,17 +1209,6 @@ def test_installed_public_wrapper_cold_then_cache_hit_owns_admission(
     monkeypatch.setattr(wrapper_build, "_run_completed_command", compile_child)
 
     def run_wrapper():
-        resolved, error = build_inputs._resolve_wrapper_build_entry(
-            file_path=str(entry),
-            module=None,
-            project_root=project,
-            json_output=True,
-            command=command,
-            build_args=[],
-            env={},
-            source_cwd=project,
-        )
-        assert error is None and resolved is not None
         return wrapper_build._run_wrapper_build(
             file_path=str(entry),
             module=None,
@@ -1237,25 +1218,15 @@ def test_installed_public_wrapper_cold_then_cache_hit_owns_admission(
             json_output=True,
             command=command,
             verbose=False,
-            resolved_build_entry=resolved,
         )
 
-    # No manually opened fingerprint transaction or root pre-admission: this is
-    # the shared public run/deploy consumer, including its real manifest lookup.
-    cold, _, error = run_wrapper()
-    assert error is None and cold is not None and len(children) == 1
-    assert scans == [installation, installation]  # pre-child and fresh post-child
-    scans.clear()
-    warm, duration, error = run_wrapper()
-    assert error is None and warm is not None and duration == 0
-    assert len(children) == 1 and scans == [installation]
-    assert warm.consumer_output == output
-    # A new public operation must still reject mutated release executable bytes.
-    installed = distribution.installed_compiler(installation)
-    assert installed is not None
-    metadata = installed.binary.stat()
-    installed.binary.write_bytes(b"changed!")
-    os.utime(installed.binary, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    contract, _, error = run_wrapper()
+    assert error is None and contract is not None
+    assert children == [[str(launcher), "build", "--json", str(entry)]]
+    contract.verify_launch(output)
+    metadata = launcher.stat()
+    launcher.write_bytes(b"changed!")
+    os.utime(launcher, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
     rejected, _, error = run_wrapper()
     assert rejected is None and error is not None and len(children) == 1
 

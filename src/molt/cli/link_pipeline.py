@@ -392,10 +392,20 @@ def _prepare_native_link(
         ),
     ]
     reported_link_inputs: dict[Path, StatToken] | None = None
-    recording_result = json_output and input_report.active()
+    recording_result = json_output
     if recording_result:
         observed = {}
-        for path in (output_obj, stub_path, resolved_runtime_lib, *shared_images):
+        for path in (
+            output_obj,
+            stub_path,
+            resolved_runtime_lib,
+            *shared_images,
+            *(
+                path
+                for artifact in staged_external_native_artifacts
+                for path in (artifact.staged_path, artifact.staged_manifest_path)
+            ),
+        ):
             token = input_report.stat_token(path)
             if token is None:
                 input_report.refuse(f"unstable reported native link input {path}")

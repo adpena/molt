@@ -48,6 +48,37 @@ def _run_node(script: str, tmp_path: Path) -> None:
     assert run.returncode == 0, run.stderr
 
 
+def test_node_checks_the_launch_manifest_bytes_it_opens(tmp_path: Path) -> None:
+    module = tmp_path / "linked.wasm"
+    module.write_bytes(EMPTY_WASM_MODULE)
+    manifest = write_wasm_execution_manifest(tmp_path, linked=module)
+    _run_node(
+        "const runner = "
+        + json.dumps(str(ROOT / "wasm/run_wasm.js"))
+        + ";\nconst manifestPath = "
+        + json.dumps(str(manifest))
+        + ";\n"
+        + r"""
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const {resolveWasmPaths} = require(runner);
+const original = fs.readFileSync(manifestPath);
+const manifestSha256 = crypto.createHash('sha256').update(original).digest('hex');
+assert.equal(resolveWasmPaths({manifestPath, manifestSha256}).linkedBuffer.length, 8);
+const replacement = manifestPath + '.replacement';
+fs.writeFileSync(replacement, Buffer.concat([original, Buffer.from('\n')]));
+fs.renameSync(replacement, manifestPath);
+assert.equal(resolveWasmPaths({manifestPath}).linkedBuffer.length, 8);
+assert.throws(
+  () => resolveWasmPaths({manifestPath, manifestSha256}),
+  /WASM launch manifest changed after publication/,
+);
+""",
+        tmp_path,
+    )
+
+
 def test_host_stream_constructors_box_capacity_and_retire_unpublished_handles(
     tmp_path: Path,
 ) -> None:

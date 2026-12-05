@@ -1563,7 +1563,7 @@ def _prepare_non_native_build_result_in_generation(
             published_products = deployment_plan.build_products(
                 output_wasm, link_fingerprint_path
             )
-            if input_report.active():
+            if json_output or input_report.active():
                 raw = application_observation.identity
                 product_paths = tuple(
                     path for path in published_products.values() if path != output_wasm

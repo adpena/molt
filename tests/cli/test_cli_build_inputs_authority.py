@@ -37,7 +37,6 @@ _BUILD_INPUT_NAMES = (
     "_resolve_build_entry",
     "_resolve_build_entry_selector",
     "_resolve_entry_module",
-    "_resolve_wrapper_build_entry",
     "_configured_build_entry_selector",
     "_entry_value_looks_like_path",
     "_entry_search_root",

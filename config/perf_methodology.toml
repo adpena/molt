@@ -118,8 +118,8 @@ schema = "molt-perf-methodology-v1"
 # v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
 # Wasm source diagnostics precede runtime validator admission. Dedicated Node
 # phase timings accept a closed, successful child between RSS samples.
-version = 213
-content_sha256 = "2ee3d5fedd74d746c6c4afcc319878fac49c1ff4ec3a766823f1b082101c7c58"
+version = 214
+content_sha256 = "b43516bf49fd52bba6a6433413d300e5e8bdf86e511536bb03382a5d39216f22"
 
 [[methodology]]
 path = "tools/safe_run.py"

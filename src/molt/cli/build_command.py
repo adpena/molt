@@ -54,7 +54,7 @@ def _admit_import_graph_reuse(request: BuildRequest) -> bool:
 def _early_cutoff_request(request: BuildRequest) -> bool:
     """Whether this request's build may be recorded for reuse.
 
-    A native binary build or a qualifying WASM build (`_wasm_cutoff_request`)
+    A native binary or JIT build or a qualifying WASM build (`_wasm_cutoff_request`)
     with the cache enabled qualifies. Its actual output selection comes from
     the recorded layout, never from a guessed entry name or project root. A
     request that publishes anything beyond its recorded product family, or
@@ -65,7 +65,7 @@ def _early_cutoff_request(request: BuildRequest) -> bool:
     return not (
         not (native or _wasm_cutoff_request(request))
         or not request.cache
-        or request.emit not in ((None, "bin") if native else (None,))
+        or request.emit not in ((None, "bin", "jit") if native else (None,))
         or request.emit_ir is not None
         or (native and (request.linked or request.linked_output is not None))
         or request.snapshot

@@ -11,10 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from molt.cli import build_inputs, wrapper_build
+from molt.cli import build_inputs
 from molt.cli import build_request_resolution as selection
 from molt.cli.entrypoint_parser import _build_entrypoint_parser
-from molt.target_python import _parse_target_python_version
 
 
 @pytest.mark.parametrize("flag", [[], ["-P"], ["--safe-path"]])
@@ -603,13 +602,8 @@ def test_entry_roots_receive_canonical_last_flag_and_config(monkeypatch, tmp_pat
     monkeypatch.setattr(
         build_inputs, "_resolve_build_entry", lambda **kw: (captured.update(kw), None)
     )
-    build_inputs._resolve_wrapper_build_entry(
-        file_path="main.py",
-        module=None,
-        project_root=tmp_path,
-        json_output=False,
-        command="run",
-        build_args=[
+    request = selection.resolve_build_arguments(
+        [
             "--no-respect-pythonpath",
             "--respect-pythonpath",
             "--lib-path=a",
@@ -619,101 +613,20 @@ def test_entry_roots_receive_canonical_last_flag_and_config(monkeypatch, tmp_pat
             "--python-version",
             "3.12",
         ],
-        env={},
-    )
-    assert captured["respect_pythonpath"] is True
-    assert captured["lib_paths"] == ["a", "b", "cfg"]
-    assert captured["target_python"].short == "3.12"
-
-
-def test_actual_cache_and_admission_consumers_use_effective_target(
-    monkeypatch, tmp_path
-):
-    source = tmp_path / "main.py"
-    source.write_text("pass\n", encoding="utf-8")
-    request = selection.resolve_build_arguments(
-        ["--target=native", "--target=wasm"],
-        file_path=str(source),
+        file_path="main.py",
         module=None,
         project_root=tmp_path,
         env={},
     )
-    entry = SimpleNamespace(
-        source_path=source,
-        entry_module="main",
-        target_python=_parse_target_python_version("3.12"),
-        external_module_roots=(),
-        program_module_roots=(),
-    )
-    observed = []
-    monkeypatch.setattr(
-        wrapper_build,
-        "_resolve_import_admission_policy",
-        lambda **kw: (observed.append(kw["target"]), None),
-    )
-    assert (
-        wrapper_build._wrapper_build_dependency_fingerprints(
-            resolved_build_entry=entry,
-            request=request,
-            build_args=[],
-            env={},
-            project_root=tmp_path,
-        )
-        is None
-    )
-    assert [target_name(item) for item in observed] == ["wasm"]
-    monkeypatch.setattr(
-        wrapper_build,
-        "_wrapper_build_dependency_fingerprints",
-        lambda **kw: ([], {"image": {}}),
-    )
-    monkeypatch.setattr(wrapper_build, "_cache_tooling_fingerprint", lambda: "tooling")
-    features = []
-    cpus = []
-    monkeypatch.setattr(
-        wrapper_build,
-        "_cache_fingerprint",
-        lambda **kw: (
-            features.append(kw["backend_features"]),
-            cpus.append(kw["rust_cpu"]),
-            "backend",
-        )[-1],
-    )
-    result = wrapper_build._wrapper_build_cache_input(
-        resolved_build_entry=entry,
+    build_inputs._resolve_request_entry(
         request=request,
-        build_args=[],
-        env={},
         project_root=tmp_path,
+        json_output=False,
+        command="build",
     )
-    assert result is not None
-    assert features == [("native-backend", "llvm")]
-    assert result[0]["request"]["target"] == "wasm"
-    # The canonical policy preserves baseline CPU for a non-native target.
-    from molt.cli.rust_cpu_policy import RustCpuPolicy
-
-    result = wrapper_build._wrapper_build_cache_input(
-        resolved_build_entry=entry,
-        request=request,
-        build_args=[],
-        env={"MOLT_PERF_PROFILE": "native-arch"},
-        project_root=tmp_path,
-    )
-    assert result is not None
-    assert cpus == [RustCpuPolicy.BASELINE, RustCpuPolicy.BASELINE]
-
-    # Identical argv/source identity cannot reuse a differently resolved profile.
-    from dataclasses import replace
-
-    changed = wrapper_build._wrapper_build_cache_input(
-        resolved_build_entry=entry,
-        request=replace(request, profile="dev"),
-        build_args=[],
-        env={"MOLT_PERF_PROFILE": "native-arch"},
-        project_root=tmp_path,
-    )
-    assert changed is not None
-    assert changed[1] != result[1]
+    assert captured["respect_pythonpath"] is True
+    assert captured["lib_paths"] == ["a", "b", "cfg"]
+    assert captured["target_python"].short == "3.12"
 
 
 @pytest.mark.parametrize(
@@ -1043,11 +956,6 @@ def test_run_capability_temporary_custody(monkeypatch, tmp_path, route, failure)
     monkeypatch.setattr(scripts, "materialize_capability_input", materialize)
     monkeypatch.setattr(scripts, "_base_env", lambda *a, **kw: {})
     monkeypatch.setattr(scripts, "_find_project_root", lambda p: tmp_path)
-    monkeypatch.setattr(
-        scripts._build_inputs,
-        "_resolve_wrapper_build_entry",
-        lambda **kw: (object(), None),
-    )
 
     def build(**kw):
         assert created[0].exists()
@@ -1092,11 +1000,6 @@ def test_deploy_preserves_caller_owned_capability_file(monkeypatch, tmp_path, ra
     policy.write_text('{"allow": []}', encoding="utf-8")
     monkeypatch.setattr(scripts, "_base_env", lambda *a, **kw: {})
     monkeypatch.setattr(scripts, "_find_project_root", lambda p: tmp_path)
-    monkeypatch.setattr(
-        scripts._build_inputs,
-        "_resolve_wrapper_build_entry",
-        lambda **kw: (object(), None),
-    )
 
     def build(**kw):
         assert policy.read_text(encoding="utf-8") == '{"allow": []}'

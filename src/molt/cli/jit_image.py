@@ -30,7 +30,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from molt import file_publication
+from molt import artifact_publication, file_publication
+from molt.durable_file_identity import StatToken
+from molt.input_report import stat_token
 from molt.cli.native_launch_abi_generated import (
     JIT_IMAGE_MARKER,
     JIT_RUNNER_IMAGE_FLAG,
@@ -93,7 +95,7 @@ def publish_jit_image(
     runner: Path,
     header: Mapping[str, Any],
     program: Path,
-) -> None:
+) -> StatToken:
     """Write the image for ``program`` and publish it at ``destination`` atomically.
 
     A prepared application contains only local function bodies.
@@ -126,7 +128,18 @@ def publish_jit_image(
             handle.write(str(counted.count).rjust(_LENGTH_WIDTH, "0").encode("ascii"))
             handle.flush()
             os.fsync(handle.fileno())
-        file_publication.durable_namespace_replace(staged, destination)
+        published: StatToken | None = None
+
+        def observe_commit() -> None:
+            nonlocal published
+            published = stat_token(destination)
+
+        artifact_publication.publish_validated_outputs(
+            [(staged, destination)], observe_commit=observe_commit
+        )
+        if published is None:
+            raise ValueError("JIT image publication changed before observation")
+        return published
     except BaseException:
         staged.unlink(missing_ok=True)
         raise

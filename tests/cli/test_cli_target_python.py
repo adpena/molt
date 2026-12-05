@@ -1,9 +1,7 @@
 from tests.application_entry_support import fixture_application_entries
 from molt import compiled_symbols
-from molt.cli.build_request import BuildRequest
 import ast
 from collections import namedtuple
-from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -13,8 +11,6 @@ from molt.cli.build_output_layout import _runtime_facts_target
 from molt.cli import backend_cache_setup as cli_backend_cache_setup
 from molt.cli import backend_ir as cli_backend_ir
 from molt.cli import build_inputs as cli_build_inputs
-from molt.cli import wrapper_build as cli_wrapper_build
-from molt.cli.rust_cpu_policy import RustCpuPolicy
 from molt.cli import models as cli_models
 from molt.cli import output as cli_output
 from molt import target_python as molt_target_python
@@ -216,19 +212,24 @@ def test_target_python_rejects_unsupported_project_floor(tmp_path: Path) -> None
         )
 
 
-def test_wrapper_build_entry_uses_python_version_build_arg(tmp_path: Path) -> None:
+def test_build_entry_uses_python_version_build_arg(tmp_path: Path) -> None:
+    from molt.cli.build_request_resolution import resolve_build_arguments
+
     source_path = tmp_path / "main.py"
     source_path.write_text("print('ok')\n", encoding="utf-8")
-
-    entry, error = cli_build_inputs._resolve_wrapper_build_entry(
+    request = resolve_build_arguments(
+        ["--python-version", "3.12"],
         file_path=str(source_path),
         module=None,
         project_root=tmp_path,
-        json_output=True,
-        command="run",
-        build_args=["--python-version", "3.12"],
+        env={},
     )
-
+    entry, error = cli_build_inputs._resolve_request_entry(
+        request=request,
+        project_root=tmp_path,
+        json_output=True,
+        command="build",
+    )
     assert error is None
     assert entry is not None
     assert entry.target_python.short == "3.12"
@@ -272,184 +273,6 @@ def test_backend_cache_variant_changes_with_target_python() -> None:
     assert py312 != py314
     assert "target_python=py312" in py312
     assert "target_python=py314" in py314
-
-
-def test_wrapper_cache_manifest_input_changes_with_target_python(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    source_path = tmp_path / "main.py"
-    source_path.write_text("print('ok')\n", encoding="utf-8")
-    captured_targets: list[str] = []
-
-    def dependency_fingerprints(*, resolved_build_entry, **_kwargs):
-        captured_targets.append(resolved_build_entry.target_python.tag)
-        return [], {"image": {}}
-
-    # This witnesses version propagation into the real cache input, not a
-    # cross-version parse or a cold scan of the complete stdlib/tooling closure.
-    # The real closure consumer has its own binary-image integration witnesses.
-    monkeypatch.setattr(
-        cli_wrapper_build,
-        "_wrapper_build_dependency_fingerprints",
-        dependency_fingerprints,
-    )
-
-    def runtime_fingerprint(
-        *,
-        env: Mapping[str, str] | None,
-        backend_features: Sequence[str] | None,
-        rust_cpu: RustCpuPolicy,
-        include_runtime_sources: bool = True,
-    ) -> str:
-        assert env == {}
-        # `run` builds the release profile, whose default backend is LLVM.
-        assert backend_features == ("native-backend", "llvm")
-        assert rust_cpu is RustCpuPolicy.BASELINE
-        assert include_runtime_sources
-        return "runtime"
-
-    monkeypatch.setattr(cli_wrapper_build, "_cache_fingerprint", runtime_fingerprint)
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "frontend"
-    )
-    monkeypatch.setattr(
-        cli_build_inputs,
-        "_parse_source_for_target",
-        lambda source, *, filename, target_python: ast.parse(
-            source,
-            filename=filename,
-        ),
-    )
-
-    entry312, error312 = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=str(source_path),
-        module=None,
-        project_root=tmp_path,
-        json_output=True,
-        command="run",
-        build_args=["--python-version", "3.12"],
-    )
-    entry314, error314 = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=str(source_path),
-        module=None,
-        project_root=tmp_path,
-        json_output=True,
-        command="run",
-        build_args=["--python-version", "3.14"],
-    )
-
-    assert error312 is None
-    assert error314 is None
-    assert entry312 is not None
-    assert entry314 is not None
-
-    payload312, key312 = cli_wrapper_build._wrapper_build_cache_input(
-        request=BuildRequest(
-            file_path=None,
-            stdlib_profile="auto",
-            python_version=entry312.target_python.short,
-        ),
-        resolved_build_entry=entry312,
-        build_args=["--python-version", "3.12"],
-        env={},
-        project_root=tmp_path,
-    ) or ({}, "")
-    payload314, key314 = cli_wrapper_build._wrapper_build_cache_input(
-        request=BuildRequest(
-            file_path=None,
-            stdlib_profile="auto",
-            python_version=entry314.target_python.short,
-        ),
-        resolved_build_entry=entry314,
-        build_args=["--python-version", "3.14"],
-        env={},
-        project_root=tmp_path,
-    ) or ({}, "")
-
-    assert payload312["target_python"] == "py312"
-    assert payload314["target_python"] == "py314"
-    assert captured_targets == ["py312", "py314"]
-    assert key312 != key314
-
-
-def test_wrapper_cache_key_binds_the_child_build_rust_cpu_policy(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    source_path = tmp_path / "main.py"
-    source_path.write_text("print('ok')\n", encoding="utf-8")
-    monkeypatch.setattr(
-        cli_wrapper_build,
-        "_wrapper_build_dependency_fingerprints",
-        lambda **_kwargs: ([], {"image": {}}),
-    )
-    policies: list[RustCpuPolicy] = []
-
-    def runtime_fingerprint(
-        *,
-        env: Mapping[str, str] | None,
-        backend_features: Sequence[str] | None,
-        rust_cpu: RustCpuPolicy,
-        include_runtime_sources: bool = True,
-    ) -> str:
-        assert include_runtime_sources
-        policies.append(rust_cpu)
-        return f"runtime-{rust_cpu.value}"
-
-    monkeypatch.setattr(cli_wrapper_build, "_cache_fingerprint", runtime_fingerprint)
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "frontend"
-    )
-    monkeypatch.setattr(
-        cli_build_inputs,
-        "_parse_source_for_target",
-        lambda source, *, filename, target_python: ast.parse(source, filename=filename),
-    )
-
-    def key(env: dict[str, str], build_args: list[str]) -> str | None:
-        entry, error = cli_build_inputs._resolve_wrapper_build_entry(
-            file_path=str(source_path),
-            module=None,
-            project_root=tmp_path,
-            json_output=True,
-            command="run",
-            build_args=build_args,
-        )
-        assert error is None and entry is not None
-        from molt.cli.build_request_resolution import resolve_build_arguments
-
-        cache_input = cli_wrapper_build._wrapper_build_cache_input(
-            request=resolve_build_arguments(
-                build_args,
-                file_path=str(source_path),
-                module=None,
-                project_root=tmp_path,
-                env=env,
-            ),
-            resolved_build_entry=entry,
-            build_args=build_args,
-            env=env,
-            project_root=tmp_path,
-        )
-        return None if cache_input is None else cache_input[1]
-
-    native_arch = {"MOLT_PERF_PROFILE": "native-arch"}
-    baseline = key({}, [])
-    native = key(native_arch, [])
-    llvm = key(native_arch, ["--target", "llvm"])
-
-    # The child build compiles a host-CPU runtime under native-arch, so its
-    # cached binary must never answer a baseline request (HF-60).
-    assert policies == [
-        RustCpuPolicy.BASELINE,
-        RustCpuPolicy.NATIVE,
-        RustCpuPolicy.NATIVE,
-    ]
-    assert baseline is not None and native is not None and baseline != native
-    assert llvm is not None
-    # The child rejects an unknown value before it builds; nothing is cached.
-    assert key({"MOLT_PERF_PROFILE": "native"}, []) is None
 
 
 def test_backend_ir_bootstraps_target_python_without_sys_import(tmp_path: Path) -> None:

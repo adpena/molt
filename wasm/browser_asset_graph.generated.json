@@ -311,14 +311,14 @@
         {
           "column": 20,
           "kind": "require",
-          "line": 459,
+          "line": 476,
           "request": "./socket_abi_generated.js",
           "target": "socket_abi_generated.js"
         },
         {
           "column": 98,
           "kind": "require",
-          "line": 457,
+          "line": 474,
           "request": "./synthetic_errno_generated.js",
           "target": "synthetic_errno_generated.js"
         },
@@ -381,7 +381,7 @@
         {
           "column": 32,
           "kind": "require",
-          "line": 458,
+          "line": 475,
           "request": "node:util",
           "target": "node:util"
         },
@@ -437,7 +437,7 @@
         "wasm_abi_generated.json"
       ],
       "role": "node",
-      "sha256": "4384b5d04e30f95e595a7e11f9c0e53bf443403957218939f7d81a43618cb12d",
+      "sha256": "a9e8f6df2f124486b806f9d234e6dbf7ad92a35453a12dd181ae05bff0bb4546",
       "source_type": "script"
     },
     "runtime_lifecycle.js": {

@@ -21,6 +21,7 @@ from molt.cli import output as cli_output
 from molt.cli import build_command as cli_build_command
 from molt.cli import arg_helpers as cli_arg_helpers
 from molt.cli.build_request import BuildRequest
+from tests.build_record_launcher import reported_launch_products
 
 
 def test_prepare_build_config_uses_dev_runtime_profile_for_dev_builds(
@@ -237,6 +238,7 @@ def test_nested_build_keeps_platform_profile_and_forwards_build_profile(
         data={
             "output": str(output_binary),
             "consumer_output": str(output_binary),
+            "build_products": reported_launch_products(output_binary),
         },
     )
     build_cmds: list[list[str]] = []
@@ -253,10 +255,9 @@ def test_nested_build_keeps_platform_profile_and_forwards_build_profile(
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: project)
     monkeypatch.setattr(wrapper_build, "_run_completed_command", fake_subprocess_run)
-    # Profile forwarding owns neither import closure computation nor cache
-    # publication. Exercise an uncacheable entry; the real closure/cache
-    # contracts live in test_cli_binary_image_closure and import-collection tests.
-    monkeypatch.setattr(wrapper_build, "_wrapper_build_cache_input", lambda **_: None)
+    monkeypatch.setattr(
+        wrapper_build, "_build_driver", lambda: (sys.executable, "-m", "molt.cli")
+    )
 
     def fake_run_program(cmd: list[str], **_kwargs: object) -> _TimedResult:
         run_cmds.append(list(cmd))

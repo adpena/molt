@@ -1059,39 +1059,6 @@ def _prepare_build_inputs(
     ), None
 
 
-def _resolve_wrapper_build_entry(
-    *,
-    file_path: str | None,
-    module: str | None,
-    project_root: Path,
-    json_output: bool,
-    command: str,
-    build_args: Sequence[str] = (),
-    env: Mapping[str, str] | None = None,
-    source_cwd: Path | None = None,
-) -> tuple[_ResolvedBuildEntry | None, _CliFailure | None]:
-    from molt.cli.build_request_resolution import resolve_build_arguments
-
-    try:
-        request = resolve_build_arguments(
-            build_args,
-            file_path=file_path,
-            module=module,
-            project_root=project_root,
-            env=os.environ if env is None else env,
-        )
-    except ValueError as exc:
-        return None, _fail(str(exc), json_output, command=command)
-    return _resolve_request_entry(
-        request=request,
-        project_root=project_root,
-        json_output=json_output,
-        command=command,
-        env=env,
-        source_cwd=source_cwd,
-    )
-
-
 def _resolve_request_entry(
     *,
     request: BuildRequest,

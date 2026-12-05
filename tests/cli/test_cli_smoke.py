@@ -799,6 +799,75 @@ def test_cli_rebuild_without_changes_finishes_from_its_record(tmp_path: Path) ->
 
 
 @pytest.mark.long_pole
+def test_cli_run_reuses_and_invalidates_the_build_record(tmp_path: Path) -> None:
+    from molt.file_hashing import DIGEST_RACY_WINDOW_NS
+    from tests.build_record_launcher import stage_cli_launcher
+
+    launcher, pythonpath = stage_cli_launcher(tmp_path / "launcher")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        "[project]\nname = 'launch-proof'\n", encoding="utf-8"
+    )
+    source = project / "app.py"
+    source.write_text(
+        "from run_provider import answer\nprint(answer)\n", encoding="utf-8"
+    )
+    early, late = tmp_path / "early", tmp_path / "late"
+    early.mkdir()
+    late.mkdir()
+    provider = late / "run_provider.py"
+    provider.write_text("answer = 'late'\n", encoding="utf-8")
+    output = tmp_path / "run-output"
+    env = {
+        **_base_env(),
+        "PYTHONPATH": pythonpath,
+        "MOLT_HERMETIC_MODULE_ROOTS": "1",
+        "MOLT_MODULE_ROOTS": os.pathsep.join(map(str, (early, late))),
+    }
+    args = [
+        str(launcher),
+        "run",
+        "--verbose",
+        "--build-arg=--verbose",
+        f"--build-arg=--output={output}",
+        str(source),
+    ]
+
+    def invoke(answer: str) -> str:
+        result = run_cli_test_process(
+            args,
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=_cli_timeout(),
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == f"{answer}\n", result.stderr
+        return result.stderr
+
+    time.sleep(DIGEST_RACY_WINDOW_NS / 1e9 + 0.1)
+    cold = invoke("late")
+    assert "Build record: no record" in cold, cold
+    ready = invoke("late")
+    if "Build record: hit" not in ready:
+        ready = invoke("late")
+    assert "Build record: hit" in ready, ready
+    before = output.read_bytes()
+
+    provider.write_text("answer = 'edit'\n", encoding="utf-8")
+    edited = invoke("edit")
+    assert "Build record: file changed" in edited, edited
+    assert output.read_bytes() != before
+
+    (early / provider.name).write_text("answer = 'shadow'\n", encoding="utf-8")
+    shadowed = invoke("shadow")
+    assert "Build record: listing changed" in shadowed, shadowed
+    assert not output.with_name(f"{output.name}.molt-run-cache.json").exists()
+
+
+@pytest.mark.long_pole
 def test_cli_compare_json(tmp_path: Path) -> None:
     script = tmp_path / "hello.py"
     script.write_text("print('ok')\n", encoding="utf-8")

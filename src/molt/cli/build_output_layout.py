@@ -543,6 +543,7 @@ def _resolve_build_output_layout(
             bin_root / f"{output_base}_molt{JIT_IMAGE_SUFFIX}",
             out_dir=out_dir_path,
             project_root=project_root,
+            record_output=BuildOutputRole.PRIMARY,
         )
     else:
         output_obj = artifacts_root / f"output{artifact_suffix}"

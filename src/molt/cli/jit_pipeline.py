@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import os
 import subprocess
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from molt import input_report
+from molt.durable_file_identity import StatToken
 from molt.backend_environment import (
     prepare_backend_debug_artifact_dir,
     request_environment_inputs,
@@ -34,8 +35,10 @@ from molt.cli.backend_execution import (
 from molt.cli.backend_ir_transport import BackendIrProgram
 from molt.cli.build_request import BuildProfile
 from molt.cli.build_results import (
+    _build_cache_info,
     _build_common_build_json_data,
     _emit_build_result_json,
+    _report_build_products,
 )
 from molt.cli.command_runtime import _run_completed_command
 from molt.cli.jit_image import publish_jit_image
@@ -64,6 +67,7 @@ from molt.native_target import (
     resolve_native_target_spec,
 )
 from molt.process_environment import ProcessEnvironment
+from molt.temporary_artifacts import OwnedTemporaryDirectory
 
 
 def jit_image_header(
@@ -209,8 +213,8 @@ def _run_jit_pipeline(
         # full selection still carries artifact/storage ownership inputs;
         # request_environment_inputs intentionally omits those host settings.
         prepare_backend_debug_artifact_dir(backend_operation_environment)
-        with tempfile.TemporaryDirectory(
-            prefix=".jit-prepare-", dir=image.parent
+        with OwnedTemporaryDirectory.for_publication(
+            image, purpose="jit-prepare"
         ) as scratch:
             stage = Path(scratch)
             lease = _write_backend_ir_lease(prepared_build_roots.project_root, program)
@@ -290,8 +294,25 @@ def _run_jit_pipeline(
                 "program_data": str(program_data),
                 "program_data_generation": image_generation_witness(program_data),
             }
+            products = {
+                "jit_image": image,
+                "runner": runner,
+                "runtime_image": runtime_image,
+                "stdlib_image": stdlib_image.path,
+                "program_data": program_data,
+                "callable_symbols": binding.callable_symbols.path,
+            }
+            tokens: dict[Path, StatToken] = {}
+            for path in products.values():
+                if path != image:
+                    token = input_report.stat_token(path)
+                    if token is None:
+                        raise ValueError(f"Unstable JIT launch product {path}")
+                    tokens[path] = token
             prepared_frontend_pipeline_bundle.module_source_catalog.validate()
-            publish_jit_image(image, runner=runner, header=header, program=prepared)
+            tokens[image] = publish_jit_image(
+                image, runner=runner, header=header, program=prepared
+            )
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         return _fail(
             f"Cannot publish the JIT image: {exc}", json_output, command="build"
@@ -306,7 +327,7 @@ def _run_jit_pipeline(
         resolved_capability_policy=prepared_build_config.resolved_capability_policy,
         capabilities_source=prepared_build_config.capabilities_source,
         sysroot_path=prepared_build_roots.sysroot_path,
-        cache_info={},
+        cache_info=_build_cache_info(enabled=cache, hit=False),
         emit_mode=output_layout.emit_mode,
         profile=profile,
         native_arch_perf_enabled=(
@@ -315,14 +336,10 @@ def _run_jit_pipeline(
     )
     data["consumer_output"] = str(image)
     data["messages"] = [f"Prepared JIT image {image}"]
-    data["artifacts"] = {
-        "jit_image": str(image),
-        "runner": str(runner),
-        "runtime_image": str(runtime_image),
-        "stdlib_image": str(stdlib_image.path),
-        "program_data": str(program_data),
-        "callable_symbols": str(binding.callable_symbols.path),
-    }
+    data["artifacts"] = {role: str(path) for role, path in products.items()}
+    data["build_products"] = _report_build_products(
+        image, image, data["artifacts"], publication_tokens=tokens
+    )
     return _emit_build_result_json(
         data=data,
         warnings=prepared_build_preamble.warnings,

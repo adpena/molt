@@ -31,11 +31,11 @@ from tools.command_execution import CommandExecutor  # noqa: E402
 from tools import proof_plan  # noqa: E402
 from molt.cargo_execution_policy import proof_command_timeout_seconds  # noqa: E402
 from molt.cli.build_inputs import _collect_env_overrides  # noqa: E402
-from molt.cli.env_paths import _base_env  # noqa: E402
+from molt.cli.env_paths import _base_env, _compiler_child_env  # noqa: E402
 from molt.cli.project_roots import _find_project_root  # noqa: E402
 from molt.cli.script_commands import _apply_run_capability_policy  # noqa: E402
 from molt.cli.wrapper_build import _parse_wrapper_build_contract_payload  # noqa: E402
-from molt.process_environment import ProcessEnvironment  # noqa: E402
+from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder  # noqa: E402
 from molt.dx import artifact_root  # noqa: E402
 from tests.resource_enforcement_witnesses import (  # noqa: E402
     ResourceWitness,
@@ -71,8 +71,9 @@ def run_build_environment(
 ) -> tuple[Path, ProcessEnvironment]:
     project_root = _find_project_root(source.resolve())
     environment = _base_env(project_root, source.resolve(), molt_root=compiler_root)
-    environment.update(overrides)
-    environment.update(_collect_env_overrides(str(source)))
+    selected_overrides = ProcessEnvironmentBuilder(overrides)
+    selected_overrides.update(_collect_env_overrides(str(source)))
+    environment.update(selected_overrides)
     error = _apply_run_capability_policy(
         environment,
         capabilities=None,
@@ -81,7 +82,11 @@ def run_build_environment(
     )
     if error is not None:
         raise ValueError(error)
-    return project_root, ProcessEnvironment(environment)
+    return project_root, _compiler_child_env(
+        ProcessEnvironment(environment),
+        molt_root=compiler_root,
+        overrides=selected_overrides,
+    )
 
 
 def wasm_build_command(

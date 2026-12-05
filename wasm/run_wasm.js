@@ -148,6 +148,7 @@ const resolveManifestModulePath = (manifestPath, descriptor, label) => {
 
 const resolveWasmPaths = ({
   manifestPath = null,
+  manifestSha256 = null,
   argv2 = process.argv[2],
   env = process.env,
   moduleDir = __dirname,
@@ -160,7 +161,12 @@ const resolveWasmPaths = ({
       'run_wasm.js accepts a runtime manifest path, not a module path; pass manifest.json',
     );
   }
-  const manifest = requireMoltDeploymentManifest(JSON.parse(fs.readFileSync(selectedManifestPath, 'utf8')));
+  const manifestBytes = fs.readFileSync(selectedManifestPath);
+  if (manifestSha256 !== null &&
+      crypto.createHash('sha256').update(manifestBytes).digest('hex') !== manifestSha256) {
+    throw new Error('WASM launch manifest changed after publication');
+  }
+  const manifest = requireMoltDeploymentManifest(JSON.parse(manifestBytes.toString('utf8')));
   if (manifest.mode !== 'linked' && manifest.mode !== 'split-runtime') {
     throw new Error(`runtime manifest has unsupported mode: ${String(manifest.mode)}`);
   }
@@ -187,18 +193,29 @@ const resolveWasmPaths = ({
 };
 
 const resolveRunnerArguments = (argv) => {
-  if (argv[0] !== '--guest-stderr') {
-    return { manifestPath: argv[0], guestArgs: argv.slice(1), guestStderrPath: null };
+  let guestStderrPath = null;
+  if (argv[0] === '--guest-stderr') {
+    if (!argv[1] || argv[2] !== '--' || !argv[3]) {
+      throw new Error(
+        'usage: run_wasm.js --guest-stderr PATH -- MANIFEST [guest arguments]',
+      );
+    }
+    guestStderrPath = argv[1];
+    argv = argv.slice(3);
   }
-  if (!argv[1] || argv[2] !== '--' || !argv[3]) {
-    throw new Error(
-      'usage: run_wasm.js --guest-stderr PATH -- MANIFEST [guest arguments]',
-    );
+  let manifestSha256 = null;
+  if (argv[0] === '--manifest-sha256') {
+    if (!argv[2] || !/^[0-9a-f]{64}$/.test(argv[1] || '')) {
+      throw new Error('WASM launch requires a manifest and SHA-256');
+    }
+    manifestSha256 = argv[1];
+    argv = argv.slice(2);
   }
   return {
-    manifestPath: argv[3],
-    guestArgs: argv.slice(4),
-    guestStderrPath: argv[1],
+    manifestPath: argv[0],
+    manifestSha256,
+    guestArgs: argv.slice(1),
+    guestStderrPath,
   };
 };
 
@@ -236,8 +253,8 @@ const openGuestStderr = (capturePath, identity = null) => {
   }
 };
 
-const initWasmAssets = (manifestPath) => {
-  const resolved = resolveWasmPaths({ argv2: manifestPath });
+const initWasmAssets = (manifestPath, manifestSha256) => {
+  const resolved = resolveWasmPaths({ argv2: manifestPath, manifestSha256 });
   runtimeManifest = resolved.manifest;
   runtimeManifestPath = resolved.manifestPath;
   wasmPath = resolved.wasmPath;
@@ -5454,7 +5471,7 @@ const runMain = async () => {
       };
     }
     traceMark('runMain:assets:enter');
-    initWasmAssets(invocation.manifestPath);
+    initWasmAssets(invocation.manifestPath, invocation.manifestSha256);
     traceMark('runMain:init');
     const outputMetadata = parseWasmMetadata(wasmBuffer, {
       exportFunctionSignatures: false,

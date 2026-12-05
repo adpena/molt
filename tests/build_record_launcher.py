@@ -57,6 +57,25 @@ class LauncherHit:
     use_stamp: Path | None
 
 
+def reported_launch_products(
+    consumer: Path, products: dict[str, Path] | None = None
+) -> dict[str, object]:
+    """Model a structured build result using the real product reporter."""
+    from molt.input_report import report_build_products, stat_token
+
+    selected = products if products is not None else {"native": consumer}
+    tokens = {}
+    for path in selected.values():
+        token = stat_token(path)
+        assert token is not None, path
+        tokens[path] = token
+    return report_build_products(
+        os.fspath(consumer),
+        {role: os.fspath(path) for role, path in selected.items()},
+        publication_tokens=tokens,
+    )
+
+
 def _launcher_binary(name: str) -> Path:
     """Build one launcher target with the checkout's Cargo target."""
     if os.name == "nt":

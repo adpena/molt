@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from molt.compilation_target import admit_target
 
-from molt.cli.build_request import BuildRequest
 from molt.cli.models import ImportScanAdmission
 
 
@@ -24,7 +23,6 @@ from molt.cli import frontend_pipeline as cli_frontend_pipeline
 from molt.cli.import_graph_record import _ReplayLocations, _redirects
 from molt.cli import module_graph as cli_module_graph
 from molt.cli import module_resolution as cli_module_resolution
-from molt.cli import wrapper_build as cli_wrapper_build
 from molt.cli.cache_keys import FunctionDigests
 from molt.cli import function_records
 from molt.cli.config_resolution import resolve_include_modules
@@ -776,105 +774,6 @@ def test_project_config_include_module_keeps_compile_scope_in_image_closure(
     assert "pkg.runtime.ops_cpu" in import_plan.declared_root_modules
     assert "unreferenced" not in import_plan.known_modules
     assert import_plan.direct_call_modules <= import_plan.known_modules
-
-
-def test_wrapper_build_cache_input_uses_include_module_closure_plan(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "compiler"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tooling"
-    )
-    entry = tmp_path / "app.py"
-    package = tmp_path / "pkg"
-    runtime = package / "runtime"
-    runtime.mkdir(parents=True)
-    entry.write_text("value = 'entry'\n", encoding="utf-8")
-    (package / "__init__.py").write_text("value = 'pkg'\n", encoding="utf-8")
-    (runtime / "__init__.py").write_text("value = 'runtime'\n", encoding="utf-8")
-    (runtime / "ops_cpu.py").write_text(
-        "import base64\nVALUE = base64.b64encode\n", encoding="utf-8"
-    )
-    resolved, error = _resolve_entry(tmp_path, file_path=str(entry))
-    assert error is None
-    assert resolved is not None
-
-    cache_input = cli_wrapper_build._wrapper_build_cache_input(
-        request=BuildRequest(
-            file_path=None,
-            stdlib_profile="auto",
-            python_version=resolved.target_python.short,
-            include_modules=("pkg.runtime.ops_cpu",),
-        ),
-        resolved_build_entry=resolved,
-        build_args=["--target", "native", "--include-module=pkg.runtime.ops_cpu"],
-        env={},
-        project_root=tmp_path,
-    )
-
-    assert cache_input is not None
-    payload, _cache_key = cache_input
-    modules = {
-        item["module"]
-        for item in payload["module_sources"]
-        if item["kind"] == "python_source"
-    }
-    assert {"app", "pkg.runtime.ops_cpu", "base64"}.issubset(modules)
-    assert payload["binary_image"]["entry_module"] == "app"
-    closure = payload["binary_image_closure"]
-    assert closure["image"] == payload["binary_image"]
-    assert closure["image"]["root_modules"] == ["app", "pkg.runtime.ops_cpu"]
-    assert {"app", "pkg.runtime.ops_cpu", "base64"}.issubset(closure["known_modules"])
-    assert closure["compile_modules"] == closure["known_modules"]
-    assert "pkg.runtime.ops_cpu" in closure["declared_root_modules"]
-
-
-@pytest.mark.parametrize(
-    "policy_env",
-    [
-        {"MOLT_CAPABILITIES": "fs.read"},
-        {"MOLT_RESOURCE_MAX_MEMORY": "1MB"},
-        {"MOLT_AUDIT_ENABLED": "1", "MOLT_AUDIT_SINK": "jsonl"},
-        {"MOLT_IO_MODE": "virtual"},
-    ],
-)
-def test_wrapper_complete_binary_cache_tracks_policy_with_same_source_graph(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    policy_env: dict[str, str],
-) -> None:
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "compiler"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tooling"
-    )
-    entry = tmp_path / "app.py"
-    entry.write_text("value = 7\n", encoding="utf-8")
-    resolved, error = _resolve_entry(tmp_path, file_path=str(entry))
-    assert error is None and resolved is not None
-    base_env = {"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""}
-    common = dict(
-        request=BuildRequest(file_path=None, stdlib_profile="auto"),
-        resolved_build_entry=resolved,
-        build_args=["--target", "native"],
-        project_root=tmp_path,
-    )
-    base = cli_wrapper_build._wrapper_build_cache_input(env=base_env, **common)
-    changed = cli_wrapper_build._wrapper_build_cache_input(
-        env={**base_env, **policy_env}, **common
-    )
-    assert base is not None and changed is not None
-    base_payload, base_key = base
-    changed_payload, changed_key = changed
-    assert base_payload["module_sources"] == changed_payload["module_sources"]
-    assert (
-        base_payload["binary_image_closure"] == changed_payload["binary_image_closure"]
-    )
-    assert base_key != changed_key
 
 
 def test_build_diagnostics_emits_final_binary_image_closure(

@@ -28,6 +28,7 @@ import msgspec
 
 from molt import build_record_schema_generated as _schema
 from molt import file_publication, input_report
+from molt.build_products import BuildProducts
 from molt.durable_file_identity import (
     StatToken,
 )
@@ -65,70 +66,6 @@ def _file_sha256(path: Path | str) -> str | None:
         return stable_file_sha256(Path(path), label="build record input")
     except (OSError, ValueError):
         return None
-
-
-def _record_path(value: object) -> Path:
-    if not isinstance(value, str) or not value or "\0" in value:
-        raise ValueError("invalid recorded path")
-    path = Path(value)
-    if not path.is_absolute():
-        raise ValueError("recorded path is not absolute")
-    return path
-
-
-@dataclass(frozen=True, slots=True)
-class BuildProducts:
-    """The files a successful build published beside its selected output.
-
-    ``products`` maps each result artifact role to the absolute path the
-    result promises; ``consumer`` names the product a user runs. A WASM build
-    publishes a family (module, linked module, deployment manifest, optimizer
-    attestation); its record is current only while every member keeps the
-    token the build left. Structured native builds also bind the files
-    named by their result. Human-readable native builds use the selected
-    output alone.
-    """
-
-    consumer: Path
-    products: tuple[tuple[str, Path], ...]
-    publication_tokens: tuple[tuple[Path, StatToken], ...] = ()
-
-    @classmethod
-    def from_payload(cls, value: object) -> BuildProducts:
-        if not isinstance(value, dict) or set(value) not in (
-            {"consumer", "products"},
-            {"consumer", "products", "publication_tokens"},
-        ):
-            raise ValueError("invalid build products")
-        raw = value["products"]
-        if not isinstance(raw, dict) or not raw:
-            raise ValueError("build products must name at least one file")
-        products = []
-        for role, path in sorted(raw.items()):
-            if not isinstance(role, str) or not role:
-                raise ValueError("invalid build product role")
-            products.append((role, _record_path(path)))
-        consumer = _record_path(value["consumer"])
-        paths = {path for _role, path in products}
-        if consumer not in paths:
-            raise ValueError("build consumer is not one of its products")
-        tokens: tuple[tuple[Path, StatToken], ...] = ()
-        if "publication_tokens" in value:
-            raw_tokens = value["publication_tokens"]
-            if not isinstance(raw_tokens, dict):
-                raise ValueError("invalid build publication tokens")
-            tokens = tuple(
-                sorted(
-                    (_record_path(path), StatToken.from_payload(token))
-                    for path, token in raw_tokens.items()
-                )
-            )
-            if {path for path, _token in tokens} != paths:
-                raise ValueError("build publication tokens do not cover its products")
-        return cls(consumer, tuple(products), tokens)
-
-    def paths(self) -> tuple[Path, ...]:
-        return tuple(path for _role, path in self.products)
 
 
 @dataclass

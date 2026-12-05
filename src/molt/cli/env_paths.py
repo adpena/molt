@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from molt.typed_cache import typed_cache
 
-from molt.process_environment import ProcessEnvironmentBuilder
+from collections.abc import Mapping
+from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder
 
 import os
 from pathlib import Path
@@ -82,6 +83,20 @@ def _base_env(
     if molt_root is not None:
         env.setdefault(MOLT_SOURCE_ROOT_ENV, str(molt_root))
     return env
+
+
+def _compiler_child_env(
+    env: ProcessEnvironment, *, molt_root: Path, overrides: Mapping[str, str]
+) -> ProcessEnvironment:
+    """Use the compiler checkout and caller paths for Python startup."""
+    caller_pythonpath = ProcessEnvironment(overrides, rule=env.rule).get(
+        "PYTHONPATH", os.environ.get("PYTHONPATH", "")
+    )
+    paths = dict.fromkeys(
+        (*caller_pythonpath.split(os.pathsep), str(molt_root / "src"))
+    )
+    paths.pop("", None)
+    return env.updated({"PYTHONPATH": os.pathsep.join(paths)})
 
 
 @typed_cache(maxsize=128)

@@ -31,11 +31,12 @@ def test_cli_module_graph_core_authority_is_single_home() -> None:
         assert marker not in cli_source
 
 
-def test_wrapper_build_cache_uses_module_graph_core_directly() -> None:
+def test_wrapper_defers_graph_and_cache_authority_to_the_build() -> None:
     source = inspect.getsource(wrapper_build)
     assert "cli._ModuleResolutionCache" not in source
     assert "cli._source_content_sha256" not in source
     assert "cli._stdlib_root_path" not in source
     assert "cli._discover_module_graph" not in source
     assert "_discover_module_graph(" not in source
-    assert "_prepare_entry_module_graph(" in source
+    assert "_prepare_entry_module_graph(" not in source
+    assert ".molt-run-cache.json" not in source

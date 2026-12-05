@@ -495,6 +495,9 @@ def test_cli_wrapper_build_uses_default_memory_guard(
         monkeypatch, "subprocess", subprocess, COMMAND_RUNTIME, run=fail_raw_run
     )
 
+    monkeypatch.setattr(
+        cli_wrapper_build, "_build_driver", lambda: (sys.executable, "-m", "molt.cli")
+    )
     contract, duration, error = cli_wrapper_build._run_wrapper_build(
         file_path=str(entry),
         module=None,
@@ -854,7 +857,8 @@ def test_cli_cross_run_uses_cross_memory_guard(
     timing: bool,
     returncode: int,
 ) -> None:
-    from molt.cli import build_inputs as cli_build_inputs
+    from molt.build_products import BuildProducts
+    from tests.build_record_launcher import reported_launch_products
 
     project = tmp_path / "project"
     project.mkdir()
@@ -864,9 +868,6 @@ def test_cli_cross_run_uses_cross_memory_guard(
     artifact.write_text("", encoding="utf-8")
     manifest = project / "manifest.json"
     manifest.write_text("{}", encoding="utf-8")
-
-    class BuildEntry:
-        source_path = entry
 
     build_calls: list[dict[str, object]] = []
     run_calls: list[dict[str, object]] = []
@@ -879,6 +880,11 @@ def test_cli_cross_run_uses_cross_memory_guard(
                 consumer_output=artifact,
                 bundle_root=None,
                 artifacts={"linked_wasm": artifact, "manifest": manifest},
+                products=BuildProducts.from_payload(
+                    reported_launch_products(
+                        artifact, {"linked_wasm": artifact, "manifest": manifest}
+                    )
+                ),
             ),
             0.01,
             None,
@@ -909,12 +915,6 @@ def test_cli_cross_run_uses_cross_memory_guard(
         script_commands,
         "compiler_source_root",
         lambda: ROOT,
-        raising=True,
-    )
-    monkeypatch.setattr(
-        cli_build_inputs,
-        "_resolve_wrapper_build_entry",
-        lambda **kwargs: (BuildEntry(), None),
         raising=True,
     )
     monkeypatch.setattr(

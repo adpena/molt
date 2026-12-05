@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from molt.process_environment import ProcessEnvironment
-from molt.compilation_target import TargetKind
 
 import json
 import hashlib
@@ -88,47 +87,20 @@ def test_cargo_git_reference_and_path_precedence(tmp_path, reference, source):
 
 
 @pytest.mark.parametrize("command", ["run", "deploy"])
-@pytest.mark.parametrize("stage", ["before", "after"])
-def test_wrapper_converts_compiler_identity_rejection(
-    tmp_path, monkeypatch, capsys, command, stage
-):
-    entry = SimpleNamespace(
-        image_scope="project", target_python="3.12", entry_source="source"
-    )
+def test_wrapper_converts_launch_identity_rejection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    def reject() -> None:
+        raise ValueError("Installed launcher differs from its release manifest")
 
-    def resolve_entry(*, request, **kw):
-        assert request.target is TargetKind.NATIVE
-        return entry, None
-
+    monkeypatch.setattr(wrapper_build, "_build_driver", reject)
     monkeypatch.setattr(
-        wrapper_build._build_inputs, "_resolve_request_entry", resolve_entry
+        wrapper_build, "_run_completed_command", lambda *a, **kw: pytest.fail("spawned")
     )
-    calls = 0
-    launches = []
-
-    def reject(**kw):
-        nonlocal calls
-        calls += 1
-        if stage == "after" and calls == 1:
-            return {}, "initial"
-        raise compiler_identity.CompilerIdentityError("reachable dependency is missing")
-
-    monkeypatch.setattr(wrapper_build, "_wrapper_build_cache_input", reject)
-    monkeypatch.setattr(
-        wrapper_build, "_read_wrapper_build_cache_contract", lambda **kw: None
-    )
-
-    def launch(command, **kw):
-        launches.append(command)
-        return subprocess.CompletedProcess(command, 0, "{}", "")
-
-    monkeypatch.setattr(wrapper_build, "_run_completed_command", launch)
-    monkeypatch.setattr(
-        wrapper_build,
-        "_parse_wrapper_build_contract_payload",
-        lambda *args, **kw: (SimpleNamespace(), None),
-    )
-    result = wrapper_build._run_wrapper_build(
+    contract, _, error = wrapper_build._run_wrapper_build(
         file_path=str(tmp_path / "app.py"),
         module=None,
         build_args=[],
@@ -137,14 +109,11 @@ def test_wrapper_converts_compiler_identity_rejection(
         json_output=True,
         command=command,
         verbose=False,
-        resolved_build_entry=entry,
     )
-    assert result[0] is None and result[2] is not None
-    assert calls == (1 if stage == "before" else 2)
-    assert len(launches) == (0 if stage == "before" else 1)
-    output = capsys.readouterr().out
-    assert "reachable dependency is missing" in output
-    assert "Traceback" not in output
+    assert contract is None and error is not None
+    outcome = json.loads(capsys.readouterr().out)
+    assert outcome["command"] == command
+    assert outcome["errors"] == ["Installed launcher differs from its release manifest"]
 
 
 def test_daemon_dispatch_converts_compiler_identity_rejection(

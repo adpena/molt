@@ -22,6 +22,7 @@ from pathlib import Path
 from collections.abc import Mapping
 from typing import Any, cast
 from molt.temporary_artifacts import OwnedTemporaryDirectory
+from molt.toolchain_identity import stable_regular_file_identity
 from molt.source_root import compiler_source_root
 from molt.cli import build_inputs as _build_inputs
 from molt.browser_asset_closure import (
@@ -60,7 +61,7 @@ from molt.cli.command_runtime import (
     _CROSS_MEMORY_GUARD_PREFIX,
     _DIFF_MEMORY_GUARD_PREFIX,
 )
-from molt.cli.env_paths import _base_env
+from molt.cli.env_paths import _base_env, _compiler_child_env
 from molt.cli.build_request import BuildProfile
 from molt.cli.run_tier import (
     DEFAULT_RUN_TIER,
@@ -265,28 +266,13 @@ def _run_script_cross(
         Path(file_path).resolve() if file_path else None,
         molt_root=molt_root,
     )
-    if file_path:
-        env.update(_build_inputs._collect_env_overrides(file_path))
+    overrides = _build_inputs._collect_env_overrides(file_path) if file_path else {}
+    env.update(overrides)
     try:
         if build_profile is not None and not _build_args_has_profile_flag(build_args):
             build_args.extend(["--build-profile", build_profile])
     except ValueError as exc:
         return _fail(str(exc), json_output, command="run")
-    resolved_build_entry, resolved_build_entry_error = (
-        _build_inputs._resolve_wrapper_build_entry(
-            file_path=file_path,
-            module=module,
-            project_root=project_root,
-            json_output=json_output,
-            command="run",
-            build_args=build_args,
-            env=env,
-            source_cwd=project_root,
-        )
-    )
-    if resolved_build_entry_error is not None:
-        return resolved_build_entry_error
-    assert resolved_build_entry is not None
     if trusted:
         env["MOLT_CAPABILITY_TIER"] = MAXIMUM_BUILTIN_CAPABILITY_TIER
     capability_error = _apply_run_capability_policy(
@@ -337,12 +323,11 @@ def _run_script_cross(
             file_path=file_path,
             module=module,
             build_args=build_args,
-            env=env,
+            env=_compiler_child_env(env, molt_root=molt_root, overrides=overrides),
             project_root=project_root,
             json_output=json_output,
             command="run",
             verbose=verbose,
-            resolved_build_entry=resolved_build_entry,
             memory_guard_prefix=_CROSS_MEMORY_GUARD_PREFIX,
         )
     finally:
@@ -369,7 +354,7 @@ def _run_script_cross(
             or not application.is_file()
             or not manifest.is_file()
             or any(path is None or not path.is_file() for path in runtime)
-            or build_contract.consumer_output.resolve() != application.resolve()
+            or build_contract.consumer_output != application
         ):
             return _fail(
                 "WASM run requires the selected deployment artifacts and manifest "
@@ -378,8 +363,22 @@ def _run_script_cross(
                 command="run",
             )
         assert wasm_host_command is not None
+        try:
+            products = build_contract.verify_launch(
+                application, manifest, *(path for path in runtime if path is not None)
+            )
+            expected = dict(products.publication_tokens)[manifest]
+            manifest_identity = stable_regular_file_identity(
+                manifest, label="WASM launch manifest"
+            )
+            if manifest_identity.stat_token() != expected:
+                raise ValueError(f"WASM manifest changed after publication: {manifest}")
+        except (OSError, ValueError) as exc:
+            return _fail(str(exc), json_output, command="run")
         run_cmd = [
             *wasm_host_command,
+            "--manifest-sha256",
+            manifest_identity.sha256,
             str(manifest),
             *script_args,
         ]
@@ -461,24 +460,9 @@ def _deploy(
         Path(file_path).resolve() if file_path else None,
         molt_root=molt_root,
     )
-    if file_path:
-        env.update(_build_inputs._collect_env_overrides(file_path))
+    overrides = _build_inputs._collect_env_overrides(file_path) if file_path else {}
+    env.update(overrides)
     env = ProcessEnvironment(env)
-    resolved_build_entry, resolved_build_entry_error = (
-        _build_inputs._resolve_wrapper_build_entry(
-            file_path=file_path,
-            module=module,
-            project_root=project_root,
-            json_output=json_output,
-            command="deploy",
-            build_args=build_cmd_args,
-            env=env,
-            source_cwd=project_root,
-        )
-    )
-    if resolved_build_entry_error is not None:
-        return resolved_build_entry_error
-    assert resolved_build_entry is not None
 
     # Construct build command
     if platform == "cloudflare":
@@ -510,12 +494,11 @@ def _deploy(
         file_path=file_path,
         module=module,
         build_args=build_cmd_args,
-        env=env,
+        env=_compiler_child_env(env, molt_root=molt_root, overrides=overrides),
         project_root=project_root,
         json_output=json_output,
         command="deploy",
         verbose=verbose,
-        resolved_build_entry=resolved_build_entry,
         memory_guard_prefix=_CROSS_MEMORY_GUARD_PREFIX,
     )
     if build_error is not None:
@@ -629,30 +612,15 @@ def run_script(
         Path(file_path).resolve() if file_path else None,
         molt_root=molt_root,
     )
-    if environment_overrides:
-        env.update(environment_overrides)
+    overrides = ProcessEnvironmentBuilder(environment_overrides or {})
     if file_path:
-        env.update(_build_inputs._collect_env_overrides(file_path))
+        overrides.update(_build_inputs._collect_env_overrides(file_path))
+    env.update(overrides)
     try:
         if build_profile is not None and not _build_args_has_profile_flag(build_args):
             build_args.extend(["--build-profile", build_profile])
     except ValueError as exc:
         return _fail(str(exc), json_output, command="run")
-    resolved_build_entry, resolved_build_entry_error = (
-        _build_inputs._resolve_wrapper_build_entry(
-            file_path=file_path,
-            module=module,
-            project_root=project_root,
-            json_output=json_output,
-            command="run",
-            build_args=build_args,
-            env=env,
-            source_cwd=project_root,
-        )
-    )
-    if resolved_build_entry_error is not None:
-        return resolved_build_entry_error
-    assert resolved_build_entry is not None
     if trusted:
         env["MOLT_CAPABILITY_TIER"] = MAXIMUM_BUILTIN_CAPABILITY_TIER
     capability_error = _apply_run_capability_policy(
@@ -696,12 +664,11 @@ def run_script(
             file_path=file_path,
             module=module,
             build_args=build_args,
-            env=env,
+            env=_compiler_child_env(env, molt_root=molt_root, overrides=overrides),
             project_root=project_root,
             json_output=json_output,
             command="run",
             verbose=verbose,
-            resolved_build_entry=resolved_build_entry,
             memory_guard_prefix=_CLI_MEMORY_GUARD_PREFIX,
         )
     finally:
@@ -714,31 +681,40 @@ def run_script(
         return build_error
     assert build_contract is not None
     start_receipt: Path | None = None
-    if tier is RunTier.JIT:
-        image = build_contract.consumer_output
-        runner = build_contract.artifacts.get("runner")
-        if runner is None or not runner.is_file() or not image.is_file():
-            return _fail(
-                f"The JIT build published no runnable image at {image}.",
-                json_output,
-                command="run",
+    image = build_contract.consumer_output
+    try:
+        if tier is RunTier.JIT:
+            required = (
+                "runner",
+                "runtime_image",
+                "stdlib_image",
+                "program_data",
+                "callable_symbols",
             )
-        start_receipt = Path(tempfile.mkdtemp(prefix="molt-jit-start-")) / "started"
-        program_command = jit_runner_argv(
-            str(runner),
-            str(image),
-            script_args,
-            start_receipt=str(start_receipt),
-        )
-    else:
-        output_binary = _resolve_binary_output(str(build_contract.consumer_output))
-        if output_binary is None:
-            return _fail(
-                f"Compiled binary not found at {build_contract.consumer_output}.",
-                json_output,
-                command="run",
+            if any(name not in build_contract.artifacts for name in required):
+                raise ValueError(
+                    f"The JIT build published no runnable image at {image}."
+                )
+            paths = tuple(build_contract.artifacts[name] for name in required)
+            build_contract.verify_launch(image, *paths)
+            build_contract.renew_images(required, env)
+            start_receipt = Path(tempfile.mkdtemp(prefix="molt-jit-start-")) / "started"
+            program_command = jit_runner_argv(
+                str(paths[0]), str(image), script_args, start_receipt=str(start_receipt)
             )
-        program_command = [str(output_binary), *script_args]
+        else:
+            build_contract.verify_launch(image)
+            build_contract.renew_images(
+                tuple(
+                    name
+                    for name in ("runtime_image", "stdlib_image")
+                    if name in build_contract.artifacts
+                ),
+                env,
+            )
+            program_command = [str(image), *script_args]
+    except (OSError, ValueError) as exc:
+        return _fail(str(exc), json_output, command="run")
     try:
         return _run_program(
             program_command,

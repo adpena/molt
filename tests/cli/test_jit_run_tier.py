@@ -781,13 +781,12 @@ def test_a_jit_image_names_the_cache_root_the_cli_resolved(
     assert root() == str(work / "relative-cache")
 
 
-def test_a_cache_hit_renews_every_store_entry_a_jit_start_reads(
+def test_launch_renews_every_store_entry_a_jit_start_reads(
     monkeypatch, tmp_path: Path
 ) -> None:
     """A JIT start reads its runner, its runtime image and the runtime's
     callable-symbol table, each in its own product store entry (HF-390). A
-    cache hit renews all three; the runtime entry is the one no other use
-    renews, so its eviction must be a miss, not a failed start."""
+    launch renews all entries. A later launch rejects an evicted generation."""
     import hashlib
     import json
 
@@ -838,44 +837,29 @@ def test_a_cache_hit_renews_every_store_entry_a_jit_start_reads(
         path.write_bytes(path.name.encode())
     image = tmp_path / "app_molt.jit"
     image.write_bytes(b"image")
-    monkeypatch.setattr(
-        wrapper_build,
-        "_wrapper_build_default_consumer_path",
-        lambda entry, *, tier: image,
-    )
+    from molt.build_products import BuildProducts
     from molt.dx import product_store_dir
     from molt.source_root import compiler_source_root
+    from tests.build_record_launcher import reported_launch_products
 
     assert product_store_dir(compiler_source_root(), os.environ) == root.parent
-    wrapper_build._wrapper_build_cache_manifest_path(image).write_text(
-        json.dumps(
-            {
-                "version": wrapper_build._WRAPPER_BUILD_CACHE_SCHEMA_VERSION,
-                "cache_key": "key",
-                "consumer_output": str(image),
-                "binary_sha256": hashlib.sha256(b"image").hexdigest(),
-                "output": str(image),
-                "artifacts": {name: str(path) for name, (_s, path) in files.items()},
-            }
-        ),
-        encoding="utf-8",
+    artifacts = {role: path for role, (_store, path) in files.items()}
+    products = BuildProducts.from_payload(
+        reported_launch_products(image, {"jit": image, **artifacts})
     )
-
-    def hit():
-        return wrapper_build._read_wrapper_build_cache_contract(
-            resolved_build_entry=None,
-            cache_input=({}, "key"),
-            tier=RunTier.JIT,
-        )
-
-    assert hit() is not None
+    launch = wrapper_build._WrapperBuildContract(
+        image, image, None, artifacts, products
+    )
+    launch.verify_launch(image, *artifacts.values())
+    launch.renew_images(tuple(artifacts), ProcessEnvironment(os.environ))
     for store, _path in files.values():
         ledger = json.loads((store.root / ".product-store.json").read_text("utf-8"))
         key = _path.relative_to(store.root).parts[0]
         assert key in ledger["last_used"], store.kind
     # Eviction (idle or `molt cache evict`) removes the entry and its record.
     assert runtime.evict(identity)
-    assert hit() is None
+    with pytest.raises(ValueError, match="changed after publication"):
+        launch.verify_launch(image, *artifacts.values())
 
 
 @pytest.mark.parametrize("location", ["owned", "external", "blocked"])
@@ -891,6 +875,7 @@ def test_jit_publication_binds_selected_scratch_before_the_runner_can_write(
     )
     from molt.cli import backend_execution, jit_pipeline
     from molt.cli.rust_cpu_policy import RustCpuPolicy
+    from molt.input_report import stat_token
 
     compiler = tmp_path / "compiler"
     compiler.mkdir()
@@ -909,6 +894,10 @@ def test_jit_publication_binds_selected_scratch_before_the_runner_can_write(
         (artifacts / "tmp").write_text("not a scratch directory", encoding="utf-8")
     binding = transport_codegen_binding(tmp_path / "runtime")
     published = []
+    for name in ("runner", "runtime.dylib", "stdlib.dylib", "program.dylib"):
+        (tmp_path / name).write_bytes(b"jit product fixture")
+    binding.callable_symbols.path.parent.mkdir(parents=True, exist_ok=True)
+    binding.callable_symbols.path.write_bytes(b"symbol fixture")
 
     def publish(image, *, header, **kwargs):
         effective = header["backend_environment"]
@@ -925,6 +914,10 @@ def test_jit_publication_binds_selected_scratch_before_the_runner_can_write(
         selected.mkdir(parents=True)
         (selected / "object.o").write_bytes(b"runner scratch")
         published.append(image)
+        image.write_bytes(b"jit image")
+        token = stat_token(image)
+        assert token is not None
+        return token
 
     monkeypatch.setattr(jit_pipeline, "publish_jit_image", publish)
     monkeypatch.setattr(

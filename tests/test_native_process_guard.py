@@ -192,11 +192,6 @@ def test_prepared_native_environment_matches_actual_run_policy(
     )
     root = preparation._REPO_ROOT
     monkeypatch.setattr(script_commands, "compiler_source_root", lambda: root)
-    monkeypatch.setattr(
-        script_commands._build_inputs,
-        "_resolve_wrapper_build_entry",
-        lambda **kwargs: (object(), None),
-    )
     observed = {}
 
     def stop_at_build(**kwargs):

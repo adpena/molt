@@ -742,9 +742,19 @@ bootstrap admission and before starting the final compiler:
   compiler without a record handoff. `--verbose` reports the reason for a
   miss or refusal.
 
-Routes without the launcher (`python -m molt.cli build`, the batch server,
-`wrapper_build`'s `--json` builds) run the full build. Windows takes the full
-build path while the stat-token and realpath ports remain open under HF-1040.
+`molt run` sends the selected file or module and the effective build arguments
+to its installation's launcher. On a hit the structured response carries the
+same consumer and product family the build reported under its publication
+fence. On a miss the build resolves the entry, resolves imports and publishes
+the product family. The wrapper checks that the requested native image, JIT
+image or Wasm deployment belongs to that family before invoking it. It does
+so with the build's publication facts alone. The compiler child starts with
+the compiler's source path and caller-selected Python paths. The guest retains
+the runtime's existing project search paths.
+
+Direct Python builds, the batch server and source-only Python environments
+without a native launcher run the full build. Windows takes the full build
+path while the stat-token and realpath ports remain open under HF-1040.
 
 Before the 2026-11-30 admission repairs, 20 interleaved unchanged builds per side
 on macOS arm64 through editable-install

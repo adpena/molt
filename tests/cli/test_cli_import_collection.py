@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tests.build_record_launcher import reported_launch_products
 from tests.application_entry_support import fixture_application_entries
 
 from molt.compiler_analysis.python_function_kind import FunctionKind
@@ -11879,21 +11880,6 @@ def test_external_native_artifact_output_custody_rejects_unpublished_outputs(
         assert detail in error_message
         if package_detail is not None:
             assert package_detail in error_message
-
-
-def test_wrapper_build_cache_semantic_env_tracks_external_static_packages() -> None:
-    semantic_env = cli_wrapper_build._wrapper_build_cache_semantic_env(
-        {
-            "MOLT_EXTERNAL_STATIC_PACKAGES": "nativepkg",
-            "MOLT_MODULE_ROOTS": "/tmp/site",
-            "IGNORED": "value",
-        }
-    )
-
-    assert semantic_env == {
-        "MOLT_EXTERNAL_STATIC_PACKAGES": "nativepkg",
-        "MOLT_MODULE_ROOTS": "/tmp/site",
-    }
 
 
 def test_frontend_known_modules_do_not_authorize_unknown_children() -> None:
@@ -25905,19 +25891,9 @@ def test_build_cli_keeps_deploy_stdlib_profile_auto_intent(
     ]
 
 
-def _fix_wrapper_compiler_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fix the compiler identity the wrapper's cache key binds.
-
-    These tests check the build contract a wrapper reads back, not the host's
-    backend toolchain: since 8a59c7ce36 a default (release) build selects LLVM,
-    whose admission needs the managed LLVM toolchain the unit runner lacks.
-    The cache-input tests fix the same two fingerprints.
-    """
+def _fix_wrapper_build_driver(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
+        cli_wrapper_build, "_build_driver", lambda: (sys.executable, "-m", "molt.cli")
     )
 
 
@@ -25981,6 +25957,7 @@ def test_run_script_uses_build_resolved_entry_for_package_override_file(
         data={
             "output": str(output_binary),
             "consumer_output": str(output_binary),
+            "build_products": reported_launch_products(output_binary),
         },
     )
 
@@ -25999,7 +25976,7 @@ def test_run_script_uses_build_resolved_entry_for_package_override_file(
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
@@ -26018,9 +25995,12 @@ def test_run_script_uses_build_resolved_entry_for_package_override_file(
     assert Path(run_cmds[0][0]).name == "pkg_molt"
 
 
+@pytest.mark.parametrize("competing_publication", [False, True])
 def test_run_script_uses_build_json_output_for_binary_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    competing_publication: bool,
 ) -> None:
     project = tmp_path / "project"
     project.mkdir()
@@ -26038,6 +26018,7 @@ def test_run_script_uses_build_json_output_for_binary_path(
         data={
             "output": str(consumer_output),
             "consumer_output": str(consumer_output),
+            "build_products": reported_launch_products(consumer_output),
         },
     )
     build_cmds: list[list[str]] = []
@@ -26048,6 +26029,10 @@ def test_run_script_uses_build_json_output_for_binary_path(
     ) -> subprocess.CompletedProcess[str]:
         del kwargs
         build_cmds.append(list(cmd))
+        if competing_publication:
+            replacement = consumer_output.with_name("replacement")
+            replacement.write_bytes(b"another successful build")
+            replacement.replace(consumer_output)
         return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
 
     def fake_run_command(cmd: list[str], **kwargs: object) -> _TimedResult:
@@ -26057,7 +26042,7 @@ def test_run_script_uses_build_json_output_for_binary_path(
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
@@ -26071,7 +26056,6 @@ def test_run_script_uses_build_json_output_for_binary_path(
         json_output=False,
     )
 
-    assert rc == 0
     assert build_cmds == [
         [
             sys.executable,
@@ -26082,7 +26066,13 @@ def test_run_script_uses_build_json_output_for_binary_path(
             str(entry),
         ]
     ]
-    assert run_cmds == [[str(consumer_output)]]
+    if competing_publication:
+        assert rc != 0
+        assert run_cmds == []
+        assert "Build product changed after publication" in capsys.readouterr().err
+    else:
+        assert rc == 0
+        assert run_cmds == [[str(consumer_output)]]
 
 
 def test_run_script_replays_build_messages_and_warnings_in_non_json_mode(
@@ -26106,6 +26096,7 @@ def test_run_script_replays_build_messages_and_warnings_in_non_json_mode(
         data={
             "output": str(consumer_output),
             "consumer_output": str(consumer_output),
+            "build_products": reported_launch_products(consumer_output),
             "messages": [f"Successfully built {consumer_output}"],
             "compile_diagnostics": {"total_sec": 0.125, "module_count": 1},
         },
@@ -26120,7 +26111,7 @@ def test_run_script_replays_build_messages_and_warnings_in_non_json_mode(
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
@@ -26174,7 +26165,7 @@ def test_run_script_surfaces_nested_build_error_detail_in_non_json_mode(
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
@@ -26191,725 +26182,6 @@ def test_run_script_surfaces_nested_build_error_detail_in_non_json_mode(
     assert "Linking failed" in captured.err
     assert "ld: unresolved symbol" in captured.err
     assert "backend retry log" in captured.err
-
-
-def test_run_wrapper_build_ignores_legacy_mtime_binary_without_manifest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    entry = project / "demo.py"
-    entry.write_text("print('ok')\n", encoding="utf-8")
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
-    xdg_root = tmp_path / "xdg"
-    cache_root = tmp_path / "cache"
-    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_root))
-    monkeypatch.setenv("MOLT_CACHE", str(cache_root))
-    _clear_molt_home_caches()
-
-    path_digest = hashlib.sha256(str(entry.resolve()).encode("utf-8")).hexdigest()[:16]
-    stale_bin = xdg_root / "molt" / "home" / "bin" / f"{entry.stem}_{path_digest}_molt"
-    stale_bin.parent.mkdir(parents=True)
-    stale_bin.write_bytes(b"stale-native")
-    future_ns = entry.stat().st_mtime_ns + 1_000_000_000
-    os.utime(stale_bin, ns=(future_ns, future_ns))
-
-    resolved, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=str(entry),
-        module=None,
-        project_root=project,
-        json_output=True,
-        command="run",
-        build_args=["--target", "wasm"],
-        env={},
-        source_cwd=project,
-    )
-    assert error is None
-    assert resolved is not None
-    built = tmp_path / "built.wasm"
-    built.write_bytes(b"wasm")
-    payload = cli_output.json_payload(
-        "build",
-        "ok",
-        data={
-            "output": str(built),
-            "consumer_output": str(built),
-            "artifacts": {"wasm": str(built)},
-        },
-    )
-    seen_cmds: list[list[str]] = []
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        del kwargs
-        seen_cmds.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-
-    contract, duration, error_code = cli_wrapper_build._run_wrapper_build(
-        file_path=str(entry),
-        module=None,
-        build_args=["--target", "wasm"],
-        env=ProcessEnvironment({}),
-        project_root=project,
-        json_output=True,
-        command="run",
-        verbose=False,
-        resolved_build_entry=resolved,
-    )
-
-    assert error_code is None
-    assert duration >= 0.0
-    assert contract is not None
-    assert contract.consumer_output == built
-    assert seen_cmds
-
-
-def _run_wrapper_in_new_source_operation(**kwargs):
-    """Match run/deploy: resolve one fresh entry before each wrapper operation."""
-    resolved, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=kwargs["file_path"],
-        module=kwargs["module"],
-        project_root=kwargs["project_root"],
-        json_output=kwargs["json_output"],
-        command=kwargs["command"],
-        build_args=kwargs["build_args"],
-        env=kwargs["env"],
-        source_cwd=kwargs["project_root"],
-    )
-    assert error is None and resolved is not None
-    return cli_wrapper_build._run_wrapper_build(**kwargs, resolved_build_entry=resolved)
-
-
-def test_run_wrapper_build_manifest_tracks_args_and_source_hash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    entry = project / "demo.py"
-    entry.write_text("print(1)\n", encoding="utf-8")
-    original = entry.stat()
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-
-    resolved, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=str(entry),
-        module=None,
-        project_root=project,
-        json_output=True,
-        command="run",
-        build_args=[],
-    )
-    assert error is None
-    assert resolved is not None
-    cached_bin = cli_wrapper_build._wrapper_build_default_binary_path(resolved)
-    payload = cli_output.json_payload(
-        "build",
-        "ok",
-        data={
-            "output": str(cached_bin),
-            "consumer_output": str(cached_bin),
-            "artifacts": {},
-        },
-    )
-    seen_cmds: list[list[str]] = []
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        del kwargs
-        seen_cmds.append(list(cmd))
-        cached_bin.parent.mkdir(parents=True, exist_ok=True)
-        cached_bin.write_bytes(f"binary-{len(seen_cmds)}".encode("ascii"))
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    common_kwargs = {
-        "file_path": str(entry),
-        "module": None,
-        "env": {},
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "verbose": False,
-    }
-
-    first, first_duration, first_error = _run_wrapper_in_new_source_operation(
-        build_args=[],
-        **common_kwargs,
-    )
-    assert first_error is None
-    assert first_duration >= 0.0
-    assert first is not None
-    assert len(seen_cmds) == 1
-
-    second, second_duration, second_error = _run_wrapper_in_new_source_operation(
-        build_args=[],
-        **common_kwargs,
-    )
-    assert second_error is None
-    assert second_duration == 0.0
-    assert second is not None
-    assert len(seen_cmds) == 1
-
-    third, third_duration, third_error = _run_wrapper_in_new_source_operation(
-        build_args=["--target", "wasm"],
-        **common_kwargs,
-    )
-    assert third_error is None
-    assert third_duration >= 0.0
-    assert third is not None
-    assert len(seen_cmds) == 2
-
-    _rewrite_preserving_mtime(entry, "print(2)\n", original)
-    fourth, fourth_duration, fourth_error = _run_wrapper_in_new_source_operation(
-        build_args=[],
-        **common_kwargs,
-    )
-    assert fourth_error is None
-    assert fourth_duration >= 0.0
-    assert fourth is not None
-    assert len(seen_cmds) == 3
-
-
-@pytest.mark.long_pole
-def test_run_wrapper_build_manifest_tracks_imported_source_hash(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    entry = project / "demo.py"
-    entry.write_text("import helper\nprint(helper.VALUE)\n", encoding="utf-8")
-    helper = project / "helper.py"
-    helper.write_text("VALUE = 1\n", encoding="utf-8")
-    original_helper = helper.stat()
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-
-    resolved, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=str(entry),
-        module=None,
-        project_root=project,
-        json_output=True,
-        command="run",
-        build_args=[],
-    )
-    assert error is None
-    assert resolved is not None
-    cached_bin = cli_wrapper_build._wrapper_build_default_binary_path(resolved)
-    payload = cli_output.json_payload(
-        "build",
-        "ok",
-        data={
-            "output": str(cached_bin),
-            "consumer_output": str(cached_bin),
-            "artifacts": {},
-        },
-    )
-    seen_cmds: list[list[str]] = []
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        del kwargs
-        seen_cmds.append(list(cmd))
-        cached_bin.parent.mkdir(parents=True, exist_ok=True)
-        cached_bin.write_bytes(f"binary-{len(seen_cmds)}".encode("ascii"))
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    common_kwargs = {
-        "file_path": str(entry),
-        "module": None,
-        "build_args": [],
-        "env": {},
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "verbose": False,
-    }
-
-    first, first_duration, first_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert first_error is None
-    assert first_duration >= 0.0
-    assert first is not None
-    assert len(seen_cmds) == 1
-
-    second, second_duration, second_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert second_error is None
-    assert second_duration == 0.0
-    assert second is not None
-    assert len(seen_cmds) == 1
-
-    _rewrite_preserving_mtime(helper, "VALUE = 2\n", original_helper)
-    third, third_duration, third_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert third_error is None
-    assert third_duration >= 0.0
-    assert third is not None
-    assert len(seen_cmds) == 2
-
-
-def test_run_wrapper_build_manifest_caches_module_entries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    package = project / "demo"
-    package.mkdir()
-    entry = package / "__main__.py"
-    entry.write_text("print(1)\n", encoding="utf-8")
-    original = entry.stat()
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-
-    resolved, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=None,
-        module="demo",
-        project_root=project,
-        json_output=True,
-        command="run",
-        build_args=[],
-        source_cwd=project,
-    )
-    assert error is None
-    assert resolved is not None
-    cached_bin = cli_wrapper_build._wrapper_build_default_binary_path(resolved)
-    payload = cli_output.json_payload(
-        "build",
-        "ok",
-        data={
-            "output": str(cached_bin),
-            "consumer_output": str(cached_bin),
-            "artifacts": {},
-        },
-    )
-    seen_cmds: list[list[str]] = []
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        del kwargs
-        seen_cmds.append(list(cmd))
-        cached_bin.parent.mkdir(parents=True, exist_ok=True)
-        cached_bin.write_bytes(f"binary-{len(seen_cmds)}".encode("ascii"))
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    common_kwargs = {
-        "file_path": None,
-        "module": "demo",
-        "build_args": [],
-        "env": {},
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "verbose": False,
-    }
-
-    first, first_duration, first_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert first_error is None
-    assert first_duration >= 0.0
-    assert first is not None
-    assert len(seen_cmds) == 1
-
-    second, second_duration, second_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert second_error is None
-    assert second_duration == 0.0
-    assert second is not None
-    assert len(seen_cmds) == 1
-
-    _rewrite_preserving_mtime(entry, "print(2)\n", original)
-    third, third_duration, third_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert third_error is None
-    assert third_duration >= 0.0
-    assert third is not None
-    assert len(seen_cmds) == 2
-
-
-@pytest.mark.long_pole
-@pytest.mark.parametrize("changed_source", ["entry", "dependency"])
-@pytest.mark.parametrize("prior_receipt", [False, True], ids=["empty", "existing"])
-def test_run_wrapper_build_rejects_child_time_source_mutation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    changed_source: str,
-    prior_receipt: bool,
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    entry = project / "demo.py"
-    entry.write_bytes(b"import helper\nprint(helper.VALUE + 0)\n")
-    helper = project / "helper.py"
-    helper.write_bytes(b"VALUE = 0\n")
-    source = entry if changed_source == "entry" else helper
-    source_zero = source.read_bytes()
-    source_a = source_zero.replace(b"0", b"1")
-    source_b = source_zero.replace(b"0", b"2")
-    original = source.stat()
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
-    )
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-
-    resolved, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=str(entry),
-        module=None,
-        project_root=project,
-        json_output=True,
-        command="run",
-        build_args=[],
-        env={},
-        source_cwd=project,
-    )
-    assert error is None and resolved is not None
-    cached_bin = cli_wrapper_build._wrapper_build_default_binary_path(resolved)
-    manifest_path = cli_wrapper_build._wrapper_build_cache_manifest_path(cached_bin)
-    payload = cli_output.json_payload(
-        "build",
-        "ok",
-        data={
-            "output": str(cached_bin),
-            "consumer_output": str(cached_bin),
-            "artifacts": {},
-        },
-    )
-    child_sources: list[bytes] = []
-    mutate_in_child = False
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        del kwargs
-        observed = source.read_bytes()
-        child_sources.append(observed)
-        cached_bin.parent.mkdir(parents=True, exist_ok=True)
-        cached_bin.write_bytes(b"compiled:" + observed)
-        if mutate_in_child:
-            source.write_bytes(source_b)
-            os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    common_kwargs = {
-        "file_path": str(entry),
-        "module": None,
-        "build_args": [],
-        "env": {},
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "verbose": False,
-    }
-    prior_bytes = None
-    if prior_receipt:
-        contract, _, error_code = _run_wrapper_in_new_source_operation(**common_kwargs)
-        assert error_code is None and contract is not None
-        prior_bytes = manifest_path.read_bytes()
-
-    source.write_bytes(source_a)
-    os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
-    mutate_in_child = True
-    capsys.readouterr()
-    contract, duration, error_code = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert contract is None and error_code == 2 and duration >= 0.0
-    diagnostic = json.loads(capsys.readouterr().out)
-    assert diagnostic["status"] == "error"
-    assert diagnostic["data"]["returncode"] == 2
-    assert "Build inputs changed" in diagnostic["errors"][0]
-    assert child_sources == ([source_zero] if prior_receipt else []) + [source_a]
-    assert source.read_bytes() == source_b
-    assert source.stat().st_size == original.st_size
-    assert source.stat().st_mtime_ns == original.st_mtime_ns
-    assert cached_bin.read_bytes() == b"compiled:" + source_a
-    if prior_bytes is None:
-        assert not manifest_path.exists()
-    else:
-        assert manifest_path.read_bytes() == prior_bytes
-
-    mutate_in_child = False
-    recovered, _, recovered_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert recovered_error is None and recovered is not None
-    assert cached_bin.read_bytes() == b"compiled:" + source_b
-    assert child_sources == (
-        ([source_zero] if prior_receipt else []) + [source_a, source_b]
-    )
-    receipt = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert receipt["version"] == cli_wrapper_build._WRAPPER_BUILD_CACHE_SCHEMA_VERSION
-    assert (
-        receipt["binary_sha256"] == hashlib.sha256(b"compiled:" + source_b).hexdigest()
-    )
-    source_receipt = next(
-        item
-        for item in receipt["input"]["module_sources"]
-        if Path(item["path"]) == source.resolve()
-    )
-    assert source_receipt["source_sha256"] == hashlib.sha256(source_b).hexdigest()
-    if changed_source == "entry":
-        assert receipt["input"]["source_sha256"] == hashlib.sha256(source_b).hexdigest()
-    cached, cached_duration, cached_error = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert cached_error is None and cached is not None and cached_duration == 0.0
-    assert len(child_sources) == (3 if prior_receipt else 2)
-
-
-@pytest.mark.parametrize("entry_kind", ["file", "module"])
-def test_wrapper_cache_input_rejects_expired_source_admission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    entry_kind: str,
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    if entry_kind == "module":
-        package = project / "demo"
-        package.mkdir()
-        entry = package / "__main__.py"
-        file_path, module = None, "demo"
-    else:
-        entry = project / "demo.py"
-        file_path, module = str(entry), None
-    source_a, source_b = b"import first_\n", b"import second\n"
-    entry.write_bytes(source_a)
-    (project / "first_.py").write_bytes(b"VALUE = 1\n")
-    (project / "second.py").write_bytes(b"VALUE = 2\n")
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
-    )
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-    resolve_kwargs = {
-        "file_path": file_path,
-        "module": module,
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "build_args": [],
-        "source_cwd": project,
-    }
-    admitted, error = cli_build_inputs._resolve_wrapper_build_entry(**resolve_kwargs)
-    assert error is None and admitted is not None
-    assert admitted.entry_snapshot is not None
-    assert admitted.entry_snapshot.content == source_a
-    original = entry.stat()
-    entry.write_bytes(source_b)
-    os.utime(entry, ns=(original.st_atime_ns, original.st_mtime_ns))
-    assert entry.stat().st_size == original.st_size
-    assert entry.stat().st_mtime_ns == original.st_mtime_ns
-
-    with pytest.raises(cli_module_source.PythonSourceChangedError, match="custody"):
-        cli_wrapper_build._wrapper_build_cache_input(
-            request=BuildRequest(
-                file_path=None,
-                stdlib_profile="auto",
-                python_version=admitted.target_python.short,
-            ),
-            resolved_build_entry=admitted,
-            build_args=[],
-            env={},
-            project_root=project,
-        )
-    fresh, fresh_error = cli_build_inputs._resolve_wrapper_build_entry(**resolve_kwargs)
-    assert fresh_error is None and fresh is not None
-    assert fresh.entry_snapshot is not None
-    assert fresh.entry_snapshot.content == source_b
-    current_input = cli_wrapper_build._wrapper_build_cache_input(
-        request=BuildRequest(
-            file_path=None,
-            stdlib_profile="auto",
-            python_version=fresh.target_python.short,
-        ),
-        resolved_build_entry=fresh,
-        build_args=[],
-        env={},
-        project_root=project,
-    )
-    assert current_input is not None
-    input_payload, _ = current_input
-    assert input_payload["source_sha256"] == hashlib.sha256(source_b).hexdigest()
-    reachable = input_payload["binary_image_closure"]["entry_reachable_modules"]
-    assert "second" in reachable and "first_" not in reachable
-
-
-@pytest.mark.parametrize("failed_stage", ["binary_hash", "receipt_write"])
-def test_run_wrapper_build_reports_cache_publication_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    failed_stage: str,
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    entry = project / "demo.py"
-    entry.write_bytes(b"print(1)\n")
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
-    )
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-    resolved, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=str(entry),
-        module=None,
-        project_root=project,
-        json_output=True,
-        command="run",
-        build_args=[],
-        env={},
-        source_cwd=project,
-    )
-    assert error is None and resolved is not None
-    cached_bin = cli_wrapper_build._wrapper_build_default_binary_path(resolved)
-    manifest_path = cli_wrapper_build._wrapper_build_cache_manifest_path(cached_bin)
-    payload = cli_output.json_payload(
-        "build",
-        "ok",
-        data={
-            "output": str(cached_bin),
-            "consumer_output": str(cached_bin),
-            "artifacts": {},
-        },
-    )
-    child_sources: list[bytes] = []
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        del kwargs
-        child_sources.append(entry.read_bytes())
-        cached_bin.parent.mkdir(parents=True, exist_ok=True)
-        cached_bin.write_bytes(b"compiled:" + child_sources[-1])
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    common_kwargs = {
-        "file_path": str(entry),
-        "module": None,
-        "build_args": [],
-        "env": {},
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "verbose": False,
-    }
-    first, _, first_error = _run_wrapper_in_new_source_operation(**common_kwargs)
-    assert first_error is None and first is not None
-    prior_receipt = manifest_path.read_bytes()
-    entry.write_bytes(b"print(2)\n")
-
-    def fail_publication(*args: object, **kwargs: object) -> None:
-        raise OSError(f"injected {failed_stage} denial")
-
-    monkeypatch.setattr(
-        cli_wrapper_build,
-        "_sha256_file"
-        if failed_stage == "binary_hash"
-        else "_write_cached_json_object",
-        fail_publication,
-    )
-    capsys.readouterr()
-    contract, duration, error_code = _run_wrapper_in_new_source_operation(
-        **common_kwargs
-    )
-    assert contract is None and error_code == 2 and duration >= 0.0
-    diagnostic = json.loads(capsys.readouterr().out)
-    assert diagnostic["status"] == "error"
-    assert diagnostic["data"]["returncode"] == 2
-    message = diagnostic["errors"][0]
-    assert "wrapper cache publication failed" in message
-    assert str(manifest_path) in message and str(cached_bin) in message
-    assert f"injected {failed_stage} denial" in message
-    assert child_sources == [b"print(1)\n", b"print(2)\n"]
-    assert cached_bin.read_bytes() == b"compiled:print(2)\n"
-    assert manifest_path.read_bytes() == prior_receipt
 
 
 def test_run_script_cross_respects_pythonpath_for_module_artifact_resolution(
@@ -26944,15 +26216,19 @@ def test_run_script_cross_respects_pythonpath_for_module_artifact_resolution(
     def fake_run_completed_command(
         cmd: list[str], **kwargs: object
     ) -> subprocess.CompletedProcess[str]:
-        del kwargs
         seen_cmds.append(list(cmd))
         if cmd[:4] == [sys.executable, "-m", "molt.cli", "build"]:
+            env = cast(ProcessEnvironment, kwargs["env"])
+            assert env["PYTHONPATH"].split(os.pathsep) == [
+                str(pythonpath_root),
+                str(ROOT / "src"),
+            ]
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
@@ -27007,6 +26283,7 @@ def test_run_script_cross_wasm_honors_build_json_output(
     runtime = out_dir / "molt_runtime.wasm"
     manifest = out_dir / "manifest.json"
     wasm_bytes = _wasm_exporting_i64_unary_symbol("molt_main")
+    output_wasm.write_bytes(wasm_bytes)
 
     def module_descriptor(path: Path) -> dict[str, object]:
         path.write_bytes(wasm_bytes)
@@ -27038,6 +26315,9 @@ def test_run_script_cross_wasm_honors_build_json_output(
             "output": str(output_wasm),
             "consumer_output": str(application),
             "artifacts": artifacts,
+            "build_products": reported_launch_products(
+                application, {role: Path(value) for role, value in artifacts.items()}
+            ),
         },
     )
     seen_cmds: list[list[str]] = []
@@ -27051,8 +26331,12 @@ def test_run_script_cross_wasm_honors_build_json_output(
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         # The Node process itself is outside this wrapper contract. Check
         # that its input is the same byte-bound manifest returned by the build.
-        assert Path(cmd[2]) == manifest
-        selected = json.loads(Path(cmd[2]).read_text(encoding="utf-8"))
+        assert cmd[2:4] == [
+            "--manifest-sha256",
+            hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        ]
+        assert Path(cmd[4]) == manifest
+        selected = json.loads(Path(cmd[4]).read_text(encoding="utf-8"))
         assert selected == manifest_payload
         for member in selected["modules"].values():
             content = (manifest.parent / member["path"]).read_bytes()
@@ -27062,12 +26346,7 @@ def test_run_script_cross_wasm_honors_build_json_output(
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    monkeypatch.setattr(
-        cli_wrapper_build,
-        "_wrapper_build_cache_input",
-        lambda **kwargs: pytest.fail("WASM does not publish a wrapper cache entry"),
-    )
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
@@ -27114,6 +26393,8 @@ def test_run_script_cross_wasm_honors_build_json_output(
     assert seen_cmds[1] == [
         str(node_path),
         str(ROOT / "wasm" / "run_wasm.js"),
+        "--manifest-sha256",
+        hashlib.sha256(manifest.read_bytes()).hexdigest(),
         str(manifest),
         "--sample",
         "value",
@@ -27210,7 +26491,7 @@ def test_deploy_cloudflare_uses_build_json_bundle_root(
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
@@ -28820,7 +28101,7 @@ def test_compare_uses_build_profile_flag_for_nested_build(
 
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
     monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_compiler_identity(monkeypatch)
+    _fix_wrapper_build_driver(monkeypatch)
     monkeypatch.setattr(
         cli_commands,
         "resolve_python_selector",
@@ -34112,168 +33393,6 @@ def test_external_native_package_symbol_closure_rejects_runtime_authority_collis
     )
 
 
-@pytest.mark.parametrize("drift_phase", ["before_cache", "during_child"])
-@pytest.mark.parametrize("prior_receipt", [False, True], ids=["empty", "existing"])
-def test_run_wrapper_build_rejects_original_module_selector_drift(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    drift_phase: str,
-    prior_receipt: bool,
-) -> None:
-    project = tmp_path / "project"
-    source_root = project / "src"
-    source_root.mkdir(parents=True)
-    entry = source_root / "app.py"
-    original_bytes = b"print('original')\n"
-    entry.write_bytes(original_bytes)
-    original_stat = entry.stat()
-    shadow = project / "app.py"
-    shadow_bytes = b"print('shadow')\n"
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "selector-drift"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(project)
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-    child_env = {"MOLT_HERMETIC_MODULE_ROOTS": "1"}
-    resolve_kwargs = {
-        "file_path": None,
-        "module": "app",
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "build_args": [],
-        "env": child_env,
-        "source_cwd": project,
-    }
-    admitted, error = cli_build_inputs._resolve_wrapper_build_entry(**resolve_kwargs)
-    assert error is None and admitted is not None
-    assert admitted.source_path == entry.resolve()
-    assert (
-        cli_wrapper_build._wrapper_build_cache_input(
-            request=BuildRequest(
-                file_path=None,
-                stdlib_profile="auto",
-                python_version=admitted.target_python.short,
-            ),
-            resolved_build_entry=admitted,
-            build_args=[],
-            env=child_env,
-            project_root=project,
-        )
-        is not None
-    )
-    cached_bin = cli_wrapper_build._wrapper_build_default_binary_path(admitted)
-    manifest_path = cli_wrapper_build._wrapper_build_cache_manifest_path(cached_bin)
-    child_entries: list[Path] = []
-    child_outputs: list[Path] = []
-    shadow_in_child = False
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        assert kwargs["cwd"] == project
-        assert kwargs["env"] == child_env
-        assert cmd[cmd.index("--module") + 1] == "app"
-        if shadow_in_child:
-            shadow.write_bytes(shadow_bytes)
-        selected, selection_error = cli_build_inputs._resolve_wrapper_build_entry(
-            **resolve_kwargs
-        )
-        assert selection_error is None and selected is not None
-        expected = shadow if shadow_in_child else entry
-        assert selected.source_path == expected.resolve()
-        child_entries.append(selected.source_path)
-        output = cli_wrapper_build._wrapper_build_default_binary_path(selected)
-        child_outputs.append(output)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(b"compiled:" + selected.source_path.read_bytes())
-        payload = cli_output.json_payload(
-            "build",
-            "ok",
-            data={
-                "output": str(output),
-                "consumer_output": str(output),
-                "artifacts": {},
-            },
-        )
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    common_kwargs = {
-        "file_path": None,
-        "module": "app",
-        "build_args": [],
-        "env": child_env,
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "verbose": False,
-    }
-    prior_bytes = None
-    if prior_receipt:
-        baseline, _, baseline_error = _run_wrapper_in_new_source_operation(
-            **common_kwargs
-        )
-        assert baseline_error is None and baseline is not None
-        prior_bytes = manifest_path.read_bytes()
-        assert child_entries == [entry.resolve()]
-        if drift_phase == "during_child":
-            # Miss the valid old receipt without changing any admitted source.
-            cached_bin.write_bytes(b"binary-replaced-before-build")
-
-    capsys.readouterr()
-    if drift_phase == "before_cache":
-        shadow.write_bytes(shadow_bytes)
-        contract, duration, error_code = cli_wrapper_build._run_wrapper_build(
-            **common_kwargs, resolved_build_entry=admitted
-        )
-        assert duration == 0.0
-    else:
-        shadow_in_child = True
-        contract, duration, error_code = _run_wrapper_in_new_source_operation(
-            **common_kwargs
-        )
-        assert duration >= 0.0
-    assert contract is None and error_code == 2
-    diagnostic = json.loads(capsys.readouterr().out)
-    assert diagnostic["status"] == "error"
-    assert diagnostic["data"]["returncode"] == 2
-    assert "changed" in diagnostic["errors"][0].lower()
-    assert child_entries == (
-        ([entry.resolve()] if prior_receipt else [])
-        + ([shadow.resolve()] if drift_phase == "during_child" else [])
-    )
-    assert entry.read_bytes() == original_bytes
-    assert entry.stat().st_size == original_stat.st_size
-    assert entry.stat().st_mtime_ns == original_stat.st_mtime_ns
-    assert shadow.read_bytes() == shadow_bytes
-    fresh, fresh_error = cli_build_inputs._resolve_wrapper_build_entry(**resolve_kwargs)
-    assert fresh_error is None and fresh is not None
-    assert fresh.source_path == shadow.resolve()
-    if prior_bytes is None:
-        assert not manifest_path.exists()
-    else:
-        assert manifest_path.read_bytes() == prior_bytes
-    if drift_phase == "during_child":
-        assert child_outputs[-1].read_bytes() == b"compiled:" + shadow_bytes
-        rejected_manifest = cli_wrapper_build._wrapper_build_cache_manifest_path(
-            child_outputs[-1]
-        )
-        if rejected_manifest != manifest_path:
-            assert not rejected_manifest.exists()
-
-
 def test_run_wrapper_build_anchors_relative_file_before_child_project_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -34283,33 +33402,10 @@ def test_run_wrapper_build_anchors_relative_file_before_child_project_cwd(
     entry = caller / "demo.py"
     entry.write_bytes(b"print('caller')\n")
     (project / "demo.py").write_bytes(b"print('wrong-project-relative-entry')\n")
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "relative-selector"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
     monkeypatch.chdir(caller)
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-    child_env = {"MOLT_HERMETIC_MODULE_ROOTS": "1"}
-    admitted, error = cli_build_inputs._resolve_wrapper_build_entry(
-        file_path=os.fspath(Path("demo.py").absolute()),
-        module=None,
-        project_root=project,
-        json_output=True,
-        command="run",
-        build_args=[],
-        env=child_env,
-        source_cwd=project,
-    )
-    assert error is None and admitted is not None
-    assert admitted.source_path == entry.resolve()
-    output = cli_wrapper_build._wrapper_build_default_binary_path(admitted)
+    _fix_wrapper_build_driver(monkeypatch)
+    child_env = ProcessEnvironment({"MOLT_HERMETIC_MODULE_ROOTS": "1"})
+    output = project / "program"
     child_entries: list[Path] = []
 
     def fake_run_completed_command(
@@ -34317,34 +33413,22 @@ def test_run_wrapper_build_anchors_relative_file_before_child_project_cwd(
     ) -> subprocess.CompletedProcess[str]:
         assert kwargs["cwd"] == project
         assert kwargs["env"] == child_env
-        assert Path(cmd[-1]).is_absolute()
-        assert Path(cmd[-1]) == entry.absolute()
-        selected, selection_error = cli_build_inputs._resolve_wrapper_build_entry(
-            file_path=cmd[-1],
-            module=None,
-            project_root=project,
-            json_output=True,
-            command="run",
-            build_args=[],
-            env=child_env,
-            source_cwd=project,
-        )
-        assert selection_error is None and selected is not None
-        child_entries.append(selected.source_path)
-        assert selected.source_path == entry.resolve()
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(b"compiled:" + selected.source_path.read_bytes())
+        child_entries.append(Path(cmd[-1]))
+        output.write_bytes(b"published")
         payload = cli_output.json_payload(
             "build",
             "ok",
-            data={"output": str(output), "consumer_output": str(output)},
+            data={
+                "output": str(output),
+                "build_products": reported_launch_products(output),
+            },
         )
         return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
 
     monkeypatch.setattr(
         cli_wrapper_build, "_run_completed_command", fake_run_completed_command
     )
-    contract, _, error_code = cli_wrapper_build._run_wrapper_build(
+    contract, _, error = cli_wrapper_build._run_wrapper_build(
         file_path="demo.py",
         module=None,
         build_args=[],
@@ -34353,114 +33437,10 @@ def test_run_wrapper_build_anchors_relative_file_before_child_project_cwd(
         json_output=True,
         command="run",
         verbose=False,
-        resolved_build_entry=admitted,
     )
-    assert error_code is None and contract is not None
-    assert child_entries == [entry.resolve()]
+    assert error is None and contract is not None
+    assert child_entries == [entry.absolute()]
     assert contract.consumer_output == output
-    manifest_path = cli_wrapper_build._wrapper_build_cache_manifest_path(output)
-    receipt = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert Path(receipt["input"]["source_path"]) == entry.resolve()
-    assert (
-        receipt["input"]["source_sha256"]
-        == hashlib.sha256(entry.read_bytes()).hexdigest()
-    )
-
-
-def test_run_wrapper_build_uses_explicit_child_module_roots_over_ambient(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project = tmp_path / "project"
-    selected_root = project / "src"
-    selected_root.mkdir(parents=True)
-    entry = selected_root / "app.py"
-    entry.write_bytes(b"print('child-root')\n")
-    ambient_root = tmp_path / "ambient"
-    ambient_root.mkdir()
-    ambient_entry = ambient_root / "app.py"
-    ambient_entry.write_bytes(b"print('ambient-root')\n")
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "explicit-root"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(project)
-    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
-    monkeypatch.setenv("MOLT_MODULE_ROOTS", str(ambient_root))
-    _clear_molt_home_caches()
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_fingerprint", lambda **_kwargs: "runtime-a"
-    )
-    monkeypatch.setattr(
-        cli_wrapper_build, "_cache_tooling_fingerprint", lambda: "tool-a"
-    )
-    child_env = {
-        "MOLT_MODULE_ROOTS": str(selected_root),
-        "MOLT_HERMETIC_MODULE_ROOTS": "1",
-    }
-    resolve_kwargs = {
-        "file_path": None,
-        "module": "app",
-        "project_root": project,
-        "json_output": True,
-        "command": "run",
-        "build_args": [],
-        "source_cwd": project,
-    }
-    ambient, ambient_error = cli_build_inputs._resolve_wrapper_build_entry(
-        **resolve_kwargs
-    )
-    assert ambient_error is None and ambient is not None
-    assert ambient.source_path == ambient_entry.resolve()
-    admitted, error = cli_build_inputs._resolve_wrapper_build_entry(
-        **resolve_kwargs, env=child_env
-    )
-    assert error is None and admitted is not None
-    assert admitted.source_path == entry.resolve()
-    output = cli_wrapper_build._wrapper_build_default_binary_path(admitted)
-    child_entries: list[Path] = []
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        assert kwargs["cwd"] == project
-        assert kwargs["env"] == child_env
-        assert os.environ["MOLT_MODULE_ROOTS"] == str(ambient_root)
-        selected, selection_error = cli_build_inputs._resolve_wrapper_build_entry(
-            **resolve_kwargs, env=child_env
-        )
-        assert selection_error is None and selected is not None
-        child_entries.append(selected.source_path)
-        assert selected.source_path == entry.resolve()
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(b"compiled:" + selected.source_path.read_bytes())
-        payload = cli_output.json_payload(
-            "build",
-            "ok",
-            data={"output": str(output), "consumer_output": str(output)},
-        )
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    contract, _, error_code = _run_wrapper_in_new_source_operation(
-        file_path=None,
-        module="app",
-        build_args=[],
-        env=child_env,
-        project_root=project,
-        json_output=True,
-        command="run",
-        verbose=False,
-    )
-    assert error_code is None and contract is not None
-    assert child_entries == [entry.resolve()]
-    assert contract.consumer_output == output
-    assert os.environ["MOLT_MODULE_ROOTS"] == str(ambient_root)
-    manifest_path = cli_wrapper_build._wrapper_build_cache_manifest_path(output)
-    receipt = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert Path(receipt["input"]["source_path"]) == entry.resolve()
-    assert receipt["input"]["semantic_env"]["MOLT_MODULE_ROOTS"] == str(selected_root)
 
 
 @pytest.mark.parametrize(

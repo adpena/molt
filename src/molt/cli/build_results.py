@@ -123,14 +123,14 @@ def _build_cache_info(
     *,
     enabled: bool,
     hit: bool,
-    cache_key: str | None,
-    function_cache_key: str | None,
-    cache_path: Path | None,
-    function_cache_path: Path | None,
-    cache_hit_tier: str | None,
-    backend_daemon_cached: bool | None,
-    backend_daemon_cache_tier: str | None,
-    backend_daemon_config_digest: str | None,
+    cache_key: str | None = None,
+    function_cache_key: str | None = None,
+    cache_path: Path | None = None,
+    function_cache_path: Path | None = None,
+    cache_hit_tier: str | None = None,
+    backend_daemon_cached: bool | None = None,
+    backend_daemon_cache_tier: str | None = None,
+    backend_daemon_config_digest: str | None = None,
 ) -> dict[str, Any]:
     cache_info: dict[str, Any] = {"enabled": enabled, "hit": hit}
     if cache_key:
@@ -769,14 +769,17 @@ def _emit_native_link_result(
                 and reported_link_inputs is not None
                 and binary_token is not None
             ):
-                _report_build_products(
+                tokens = {**reported_link_inputs, output_binary: binary_token}
+                data["build_products"] = _report_build_products(
                     output_binary,
                     output_binary,
-                    data["artifacts"],
-                    publication_tokens={
-                        **reported_link_inputs,
-                        output_binary: binary_token,
+                    None,
+                    published_products={
+                        role: Path(path)
+                        for role, path in data["artifacts"].items()
+                        if Path(path) in tokens
                     },
+                    publication_tokens=tokens,
                 )
             data["observed_toolchain"] = _observed_build_toolchain(
                 backend_bin=backend_bin,
@@ -866,28 +869,25 @@ def _report_build_products(
     *,
     published_products: Mapping[str, Path] | None = None,
     publication_tokens: Mapping[Path, StatToken] | None = None,
-) -> None:
+) -> dict[str, object] | None:
     """Report the published family a recorded build must find unchanged.
 
     A deployment supplies its complete publication plan. Simpler outputs
     report their artifact map.
     """
-    if not input_report.active():
-        return
     if published_products is not None:
-        input_report.report_build_products(
+        return input_report.report_build_products(
             os.fspath(consumer_output or output),
             {role: os.fspath(path) for role, path in published_products.items()},
             publication_tokens=publication_tokens,
         )
-        return
     products: dict[str, str] = {}
     for role, value in (artifacts or {"output": str(output)}).items():
         if not isinstance(value, str) or not os.path.isabs(value):
             input_report.refuse(f"build artifact {role} is not a published file")
-            return
+            return None
         products[role] = value
-    input_report.report_build_products(
+    return input_report.report_build_products(
         os.fspath(consumer_output or output),
         products,
         publication_tokens=publication_tokens,
@@ -949,8 +949,9 @@ def _emit_non_native_build_result(
             artifacts=artifacts,
         ),
     )
+    products = None
     if custody_error is None and diagnostics_error is None:
-        _report_build_products(
+        products = _report_build_products(
             output,
             consumer_output,
             artifacts,
@@ -991,6 +992,8 @@ def _emit_non_native_build_result(
             data["bundle_root"] = str(bundle_root)
         if success_messages and diagnostics_error is None and custody_error is None:
             data["messages"] = list(success_messages)
+        if products is not None and publication_tokens is not None:
+            data["build_products"] = products
         if artifacts is not None:
             data["artifacts"] = dict(artifacts)
         if extra_fields is not None:
