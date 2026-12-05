@@ -5573,6 +5573,20 @@ pytest_select = [
 
 # --- Rust toolchain authority -------------------------------------------
 [[rule]]
+name = "cargo-lock-consistency"
+toolchains = ["python", "rustc", "cargo"]
+commit = true
+description = "Check locked resolution across all workspaces when Cargo dependencies change."
+globs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "**/Cargo.toml",
+  "**/Cargo.lock",
+  "tools/check_cargo_locks.py",
+]
+gates = ["python tools/check_cargo_locks.py"]
+
+[[rule]]
 name = "rust-toolchain"
 toolchains = ["python"]
 description = "Rust version/edition authority: manifests, root toolchain, CI pins, and local installed tools."
