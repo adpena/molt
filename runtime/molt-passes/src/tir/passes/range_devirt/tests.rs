@@ -1,5 +1,6 @@
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
+use crate::tir::numeric_facts::INLINE_INT47_HI;
 use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -584,6 +585,56 @@ fn devirt_follows_the_iterator_through_header_arguments() {
     // producer while the header still threads it.
     assert!(ops.iter().any(|op| op.results == [range_obj]));
     assert!(ops.iter().any(|op| op.results == [iter_val]));
+}
+
+#[test]
+fn indexed_ranges_need_uniform_bounds_and_keep_the_index_operation() {
+    for (first_bound, second_bound, stride, devirtualized) in [
+        (10, 10, 1, true),
+        (10, 10, 3, true),
+        (10, 11, 1, false),
+        (INLINE_INT47_HI, INLINE_INT47_HI, 2, false),
+    ] {
+        let (mut func, range, iterator) = build_carried_range_loop();
+        let second_stop = func.fresh_value();
+        let second_range = func.fresh_value();
+        let index = func.fresh_value();
+        let selected = func.fresh_value();
+        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        entry.ops[1]
+            .attrs
+            .insert("value".into(), AttrValue::Int(first_bound));
+        entry.ops[2]
+            .attrs
+            .insert("value".into(), AttrValue::Int(stride));
+        let mut second = entry.ops[3].clone();
+        second.results = vec![second_range];
+        second.operands[1] = second_stop;
+        entry
+            .ops
+            .splice(4..4, [make_const(second_stop, second_bound), second]);
+        entry.ops[6].operands = vec![range, second_range];
+        let tuple = entry.ops[6].results[0];
+        entry.ops.splice(
+            7..7,
+            [
+                make_const(index, 1),
+                make_op(OpCode::Index, vec![tuple, index], vec![selected]),
+            ],
+        );
+        entry.ops[9].operands = vec![selected];
+
+        let stats = run(&mut func);
+        crate::tir::verify::verify_function(&func).expect("the indexed range loop verifies");
+        assert_eq!(stats.values_changed != 0, devirtualized);
+        let ops = || func.blocks.values().flat_map(|block| block.ops.iter());
+        assert_eq!(
+            ops().any(|op| op.opcode == OpCode::IterNextUnboxed),
+            !devirtualized
+        );
+        assert!(ops().any(|op| op.opcode == OpCode::Index && op.operands == [tuple, index]));
+        assert!(ops().any(|op| op.opcode == OpCode::GetIter && op.results == [iterator]));
+    }
 }
 
 #[test]

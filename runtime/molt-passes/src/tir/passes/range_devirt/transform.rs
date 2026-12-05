@@ -7,7 +7,7 @@ use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 use super::super::PassStats;
-use super::candidate::RangeLoopCandidate;
+use super::candidate::{RangeBounds, RangeLoopCandidate};
 
 /// Devirtualize one range loop. The step's item becomes a header counter
 /// that starts at the range's start on every entry and advances by the step
@@ -20,6 +20,22 @@ pub(super) fn apply_transform(
     c: &RangeLoopCandidate,
     stats: &mut PassStats,
 ) -> (BlockId, TirOp) {
+    let [start_val, stop_val, step_val] = match c.bounds {
+        RangeBounds::Constructor { arguments, .. } => arguments,
+        RangeBounds::UniformTuple(values) => values.map(|value| {
+            let id = func.fresh_value();
+            func.value_types.insert(id, TirType::I64);
+            let mut literal = TirOp::new(OpCode::ConstInt, vec![], vec![id]);
+            literal.attrs.insert("value".into(), AttrValue::Int(value));
+            func.blocks
+                .get_mut(&func.entry_block)
+                .expect("function entry")
+                .ops
+                .push(literal);
+            stats.ops_added += 1;
+            id
+        }),
+    };
     let step = &c.step;
     let counter = step.item;
     let cond = step.done;
@@ -42,7 +58,7 @@ pub(super) fn apply_transform(
             callee: None,
             dialect: Dialect::Molt,
             opcode: cmp_opcode,
-            operands: vec![counter, c.stop_val],
+            operands: vec![counter, stop_val],
             results: vec![cond],
             attrs: AttrDict::default(),
             source_span: span,
@@ -97,7 +113,7 @@ pub(super) fn apply_transform(
         let carried = if latches.contains(&pred) {
             next
         } else {
-            c.start_val
+            start_val
         };
         func.blocks
             .get_mut(&pred)
@@ -109,10 +125,10 @@ pub(super) fn apply_transform(
                 }
             });
     }
-    // A unit step stops at the bound itself: in the body the exact-int
-    // induction variable is short of it, so the next value never passes it.
+    // A unit step stops at the bound itself. An indexed selection also proved
+    // the entire counter interval, including the update after its last item.
     let mut attrs = AttrDict::default();
-    if matches!(c.step_const, 1 | -1) {
+    if matches!(c.step_const, 1 | -1) || matches!(c.bounds, RangeBounds::UniformTuple(_)) {
         attrs.insert("no_signed_wrap".to_string(), AttrValue::Bool(true));
     }
     stats.ops_added += 1;
@@ -124,7 +140,7 @@ pub(super) fn apply_transform(
             callee: None,
             dialect: Dialect::Molt,
             opcode: OpCode::Add,
-            operands: vec![counter, c.step_val],
+            operands: vec![counter, step_val],
             results: vec![next],
             attrs,
             source_span: None,
