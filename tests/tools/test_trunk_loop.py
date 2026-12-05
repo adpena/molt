@@ -106,7 +106,7 @@ class _Probe:
 
 
 def test_host_busy_reads_the_worker_lock_with_the_maintenance_probe() -> None:
-    host = type("Host", (), {"remote_dir": "/home/u/Molt/tmp/trunk-loop"})()
+    host = SimpleNamespace(remote_dir="/home/u/Molt/tmp/trunk-loop", is_windows=False)
     for answer, busy in (("busy", True), ("idle", False)):
         probe = _Probe(answer)
         assert trunk_loop.host_busy(host, probe) is busy
@@ -114,6 +114,17 @@ def test_host_busy_reads_the_worker_lock_with_the_maintenance_probe() -> None:
         assert 'flock -n "$lock" true' in probe.scripts[0]
         # Every worker slot's lock, not only the first slot's.
         assert "/home/u/Molt/tmp/trunk-loop/trunk-worker.*.lock" in probe.scripts[0]
+
+
+def test_host_busy_dispatches_to_the_native_windows_probe() -> None:
+    host = SimpleNamespace(remote_dir=r"C:\Molt's cache", is_windows=True)
+    probe = _Probe("busy")
+    assert trunk_loop.host_busy(host, probe)
+    assert "'C:\\Molt''s cache'" in probe.scripts[0]
+    assert "flock" not in probe.scripts[0]
+
+    with pytest.raises(ValueError, match="unexpected worker-slot probe result"):
+        trunk_loop.host_busy(host, _Probe("unknown"))
 
 
 def test_if_idle_stages_nothing_while_the_host_is_busy(
