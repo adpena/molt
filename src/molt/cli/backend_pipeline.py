@@ -177,6 +177,34 @@ def _run_backend_pipeline(
         }
     ir = prepared_backend_ir.ir
     function_digests = prepared_backend_ir.take_function_digests()
+    if prepared_build_preamble.diagnostics_enabled:
+        # Link preparation takes ownership of held initializer bodies. Inspect
+        # the original IR while its sources can still materialize them.
+        backend_ir_analysis_start = time.perf_counter()
+        backend_ir_analysis = (
+            _backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
+                project_root=prepared_build_roots.project_root,
+                ir=ir,
+                function_digests=function_digests,
+            )
+        )
+        record_binary_image_analysis(
+            "backend_ir",
+            backend_ir_analysis.payload,
+        )
+        prepared_frontend_run_ticket.frontend_parallel_details[
+            "backend_ir_binary_image_analysis_cache"
+        ] = {
+            "hit": backend_ir_analysis.cache_hit,
+            "key": backend_ir_analysis.cache_key[:16],
+            "path": str(backend_ir_analysis.cache_path),
+        }
+        prepared_frontend_run_ticket.frontend_parallel_details.setdefault(
+            "pipeline_stage_ms", {}
+        )["backend_ir_binary_image_analysis"] = round(
+            max(0.0, (time.perf_counter() - backend_ir_analysis_start) * 1000.0),
+            6,
+        )
     # The one addressed form of this IR every backend transport writes (HF-516).
     program = BackendIrProgram(ir, function_digests)
     required_link_features = prepared_backend_ir.required_link_features
@@ -282,32 +310,6 @@ def _run_backend_pipeline(
             target=TargetKind.WASI if wasm_target else output_layout.facts_target,
         )
     )
-    if prepared_build_preamble.diagnostics_enabled:
-        backend_ir_analysis_start = time.perf_counter()
-        backend_ir_analysis = (
-            _backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
-                project_root=prepared_build_roots.project_root,
-                ir=ir,
-                function_digests=function_digests,
-            )
-        )
-        record_binary_image_analysis(
-            "backend_ir",
-            backend_ir_analysis.payload,
-        )
-        prepared_frontend_run_ticket.frontend_parallel_details[
-            "backend_ir_binary_image_analysis_cache"
-        ] = {
-            "hit": backend_ir_analysis.cache_hit,
-            "key": backend_ir_analysis.cache_key[:16],
-            "path": str(backend_ir_analysis.cache_path),
-        }
-        prepared_frontend_run_ticket.frontend_parallel_details.setdefault(
-            "pipeline_stage_ms", {}
-        )["backend_ir_binary_image_analysis"] = round(
-            max(0.0, (time.perf_counter() - backend_ir_analysis_start) * 1000.0),
-            6,
-        )
     resolved_modules = frozenset(module_graph)
     backend_ir_lease: BackendIrLease | None = None
 
