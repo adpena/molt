@@ -3070,3 +3070,16 @@ behavior. The current Molt runtime diagnostic for negative n and None
 is a separate regression candidate. See the CPython implementations
 in [3.14's math module](https://github.com/python/cpython/blob/v3.14.10/Modules/mathmodule.c)
 and [3.15's integer math module](https://github.com/python/cpython/blob/v3.15.2/Modules/mathintegermodule.c).
+
+### Exact integer square root
+
+The `number.integer_sqrt` operation models `math.isqrt` on built-in exact
+integers. It returns the greatest natural number whose square does not
+exceed the input, and preserves the negative-integer `ValueError` and
+message. Lean checks the lower and upper square bounds. The replay wire
+limits integer magnitudes to 512 bits; the Lean arithmetic has no such
+limit. The CPython differential checks cover word boundaries, negative
+integers, and neighboring values around exact squares.
+
+This does not establish `__index__` admission, subtype or callback
+behavior, or native and Wasm runtime correspondence.
