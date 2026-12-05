@@ -870,7 +870,7 @@ impl<'t> Emitter<'t> {
         }
         let Some(names) = self.keyword_operands(keywords, &mut values)? else {
             let name = self.emit_value(OpKind::CallFunc, values, pos);
-            return Ok(Operand { name, home: None });
+            return Ok(Operand::owned(name));
         };
         let mut call = OpIR::new(OpKind::CallKeywords);
         let cold = call.cold_mut();

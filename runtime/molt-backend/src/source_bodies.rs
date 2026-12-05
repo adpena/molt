@@ -171,7 +171,24 @@ struct ClassNamespace<'a> {
 
 struct Operand {
     name: String,
+    /// The frame home this operand reads in place: a binding view.
     home: Option<usize>,
+    /// The operand becomes a binding view if the frontend removes optional
+    /// captures: a removable capture of a home read, or a phi that joins one.
+    /// This is the frontend's `borrows_binding`. A return must capture it,
+    /// because `trace_exit` releases the homes before `ret` reads the value.
+    borrows: bool,
+}
+
+impl Operand {
+    /// A value the body owns: neither a frame view nor a capture of one.
+    fn owned(name: String) -> Self {
+        Self {
+            name,
+            home: None,
+            borrows: false,
+        }
+    }
 }
 
 /// A joined returning branch has no normal successor, but its final wire
@@ -440,11 +457,11 @@ impl<'t> Emitter<'t> {
         let name = self.temp();
         op.out = Some(name.clone());
         self.effect(op, pos);
-        Operand { name, home: None }
+        Operand::owned(name)
     }
 
     fn exit(&mut self, operand: Operand, pos: Option<Position>) {
-        let value = if operand.home.is_some() {
+        let value = if operand.home.is_some() || operand.borrows {
             let mut capture = OpIR::new(OpKind::BindingAlias);
             capture.args = Some(vec![operand.name]);
             self.value(capture, pos)
@@ -817,7 +834,10 @@ impl<'t> Emitter<'t> {
         });
         let mut alias = OpIR::new(OpKind::BindingAlias);
         alias.args = Some(vec![value.name]);
-        Ok(self.value(alias, self.tree.position(id)))
+        Ok(Operand {
+            borrows: true,
+            ..self.value(alias, self.tree.position(id))
+        })
     }
 
     fn expression(&mut self, id: NodeId) -> Lowered<Operand> {
@@ -836,10 +856,11 @@ impl<'t> Emitter<'t> {
                 if name.as_ref() == "__class__"
                     && let Some(cell) = self.class_free_cell.clone()
                 {
-                    return Ok(Operand {
-                        name: self.runtime_call(RuntimeFn::CellGet, [cell], pos),
-                        home: None,
-                    });
+                    return Ok(Operand::owned(self.runtime_call(
+                        RuntimeFn::CellGet,
+                        [cell],
+                        pos,
+                    )));
                 }
                 let Some(&slot) = self.slots.get(name.as_ref()) else {
                     if self.callable_scope.is_some_and(|(scopes, owner)| {
@@ -867,6 +888,7 @@ impl<'t> Emitter<'t> {
                 Ok(Operand {
                     name: value,
                     home: Some(slot),
+                    borrows: false,
                 })
             }
             Node::Await { value } if self.stateful.is_some() => self.await_task(*value, pos),
@@ -896,9 +918,14 @@ impl<'t> Emitter<'t> {
                 self.push(OpIR::new(OpKind::Else), pos);
                 let alternate = self.captured_expression(*orelse)?;
                 self.push(OpIR::new(OpKind::EndIf), pos);
+                // As in the frontend, the join borrows when either arm does.
+                let borrows = value.borrows || alternate.borrows;
                 let mut merge = OpIR::new(OpKind::Phi);
                 merge.args = Some(vec![value.name, alternate.name]);
-                Ok(self.value(merge, None))
+                Ok(Operand {
+                    borrows,
+                    ..self.value(merge, None)
+                })
             }
             Node::Compare {
                 left,
@@ -1433,6 +1460,40 @@ mod tests {
             assert_eq!(
                 item.op.args.as_ref().unwrap().first(),
                 ops[index - 2].op.out.as_ref()
+            );
+        }
+    }
+
+    /// A conditional expression of two parameter reads joins two captures the
+    /// frontend may remove, which leaves a phi of frame views. The return
+    /// captures the phi with an alias that is not removable, so `ret` never
+    /// reads a view after `trace_exit` (the defect: drop insertion refused
+    /// `return left if flag else right`).
+    #[test]
+    fn a_returned_join_of_parameter_reads_is_captured_before_trace_exit() {
+        for source in [
+            "def choose(flag, left, right):\n    return left if flag else right\n",
+            "choose = lambda flag, left, right: left if flag else right\n",
+        ] {
+            let body = bodies(source, 15).admitted.pop().unwrap();
+            let ops = &body.ops;
+            let ret = ops.iter().rposition(|s| s.op.kind == OpKind::Ret).unwrap();
+            assert_eq!(ops[ret - 1].op.kind, OpKind::TraceExit, "{source}");
+            let alias = &ops[ret - 2].op;
+            assert_eq!(alias.kind, OpKind::BindingAlias, "{source}");
+            let phi = ops.iter().position(|s| s.op.kind == OpKind::Phi).unwrap();
+            assert_eq!(
+                alias.args.as_ref().unwrap().first(),
+                ops[phi].op.out.as_ref(),
+                "{source}"
+            );
+            assert_eq!(
+                ops[ret].op.args.as_ref().unwrap().first(),
+                alias.out.as_ref()
+            );
+            assert!(
+                body.captures.iter().all(|site| site.alias != ret - 2),
+                "the return's capture must not be removable: {source}"
             );
         }
     }
