@@ -717,6 +717,13 @@ performance admission remain open in the dependency buckets below.
 
 ## Release dependency and landing order
 
+The postsubmit executor runs admitted farm gates alongside Primary-only gates.
+Its single controller retains farm deferrals and the exact gate receipts before
+deciding main health. A cancelled or inconclusive attempt leaves the previous
+decisive verdict in force. Measure the overlap and artifact handoff on the same
+accepted workload before assigning more hosts or reusing receipts across phases
+(HF-605, HF-629). [Postsubmit mechanics](../design/landing_queue.md#postsubmit-mechanics)
+
 Land complete changed authorities as soon as their actual consumers pass. Keep
 one integration candidate, reconcile retained donor work against its current
 base, and delete each replaced internal path in that same migration. A broader

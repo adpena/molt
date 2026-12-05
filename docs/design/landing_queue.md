@@ -144,6 +144,12 @@ reads or fails on it; `queue status` prints its newest verdict line.
 `CandidateFailure` names each failed gate. A first-failure stop let a red static
 check hide every later gate; no run from 2026-11-01 to 2026-11-16 reached a
 Cargo gate (HF-937). A gate whose tests do not collect is reported and skipped.
+When the farm is enabled, the selected host's share runs concurrently with
+gates tied to Primary. The controller keeps the farm collector on its main
+thread to preserve remote cancellation custody. Work refused by the farm runs
+once through Primary's ordinary admission in `postsubmit-fallback`. The
+controller reads that share and the two initial shares before publishing one
+verdict for the exact head.
 Runner, custody and cancellation faults still stop at once. Heavy
 continuations retain completed gates and use numbered `postsubmit-rest-N`
 namespaces for cancelled or skipped work. Each continuation keeps its own
@@ -191,6 +197,10 @@ commands, and only RED orders later presubmits. An inconclusive run exits
 unsuccessfully and waits for an explicit `queue run`. LUCI Buildbucket makes
 the same split: FAILURE for the input, INFRA_FAILURE for the infrastructure
 (https://chromium.googlesource.com/infra/luci/luci-go/+/ad07866c5533/buildbucket/proto/common.proto).
+
+Health reporting keeps the most recent decisive verdict. Cancelled and
+inconclusive attempts stay visible in the receipt list while an earlier red
+continues to select its failing tests for a repair landing.
 
 Red receipts list every commit since the previous green as suspect. Restoration
 commands walk first parents newest first, using `git revert --no-edit -m 1` for
