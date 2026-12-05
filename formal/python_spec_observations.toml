@@ -2248,3 +2248,16 @@ description = "Observe loader method lookups before and after publication, fresh
 model = "formal/lean/MoltPython/Spec/ImportAdmission.lean"
 checker = "formal/tests/check_python_import_loader_transaction.py"
 next = "Replay in actual native and Wasm guests; arbitrary observer reentry, loader caches, and public method availability remain separate."
+
+[[fixtures]]
+path = "tests/differential/basic/float_int_compare_binary64.py"
+sha256 = "631831d26fb8721799dfcbebc087f525982546639ef121b290f9d71753344f47"
+
+[[fixtures.observations]]
+id = "number.float-int-binary64-comparison"
+reference_operation = "number.float_int_compare"
+reference_projection = true
+description = "Compare exact binary64 values with exact built-in integers in both orders, including boundary magnitudes and nonfinite cases."
+model = "formal/lean/MoltPython/Spec/FloatIntCompare.lean"
+checker = "formal/tests/check_python_float_int_compare_binary64.py"
+next = "Run the exact fixture on actual native and Wasm guests and prove runtime truncation, fraction sign, and lowering admission."

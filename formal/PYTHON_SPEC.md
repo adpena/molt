@@ -2986,3 +2986,22 @@ the import protocol in PEP 451. This does not model arbitrary registry
 changes, concurrent imports, custom descriptor failure or callback reentry, noncallable methods, missing
 legacy methods, a non-None create result, cached built-in loader types,
 standard loader method availability, or native/Wasm parity.
+
+### Exact float and integer comparison
+
+`number.float_int_compare` describes exact built-in Python integers compared
+with exact IEEE binary64 floats. The scoped fixture crosses sign, signed zero,
+subnormal and normal exponents, the 53-bit integer precision boundary, the
+largest finite values and infinities, and quiet NaN. Each row checks all six
+rich comparisons in both operand orders. The input bit patterns distinguish
+the zero signs; both have the same numeric order.
+
+A finite float is compared as a binary rational using only exact integer
+arithmetic, rather than converting the integer to a rounded float. Lean also
+checks the arithmetic rule used by a truncation-first comparison: if the
+integer parts agree, only the sign of a remainder smaller than one unit can
+decide the comparison. This does not validate production truncation, fractional
+sign extraction or compiler lane selection. Subclasses, reflected methods,
+non-binary64 floats, conversions, hashes and compiled backend parity are outside
+this observation. The reference is CPython's `float_richcompare` in
+`Objects/floatobject.c` at each pinned version.

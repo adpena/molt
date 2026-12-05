@@ -101,6 +101,7 @@ def main() -> None:
                          "check_python_bytearray_repeat.py",
                          "check_python_int_conversion.py",
                          "check_python_math_remainder.py",
+                         "check_python_float_int_compare_binary64.py",
                          "check_python_modular_power.py",
                          "check_python_power_dispatch.py",
                          "check_python_enumerate_protocol.py",
