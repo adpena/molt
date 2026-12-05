@@ -2135,3 +2135,16 @@ description = "Observe filter recipe identity, repeated acquisition and shared c
 model = "formal/lean/MoltPython/Spec/FilterProtocol.lean"
 checker = "formal/tests/check_python_filter_protocol.py"
 next = "Execute this exact fixture on the native and Wasm runtime; this reference comparison observes no pickle bytes."
+
+[[fixtures]]
+path = "tests/differential/basic/nested_delete_partial_effects.py"
+sha256 = "935be4bb44ee885b4e2c7babfd104740ec5652e57341395ebeb0b96fe52419a1"
+
+[[fixtures.observations]]
+id = "delete.nested-partial-effects"
+reference_operation = "syntax.nested_delete"
+reference_projection = true
+description = "Preserve recursive scalar and slice target order, failing-hook partial effects, and exception identity."
+model = "formal/lean/MoltPython/Spec/ControlProtocol.lean"
+checker = "formal/tests/check_python_nested_delete.py"
+next = "Run this exact fixture on native and Wasm; the bounded reference does not establish frontend or guest parity."

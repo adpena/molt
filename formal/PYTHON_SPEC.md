@@ -1711,6 +1711,8 @@ previous deletions or changes already made by the failing hook. The
 bounded oracle retains the original exception and records which targets
 remain live. See [Python's del statement](https://docs.python.org/3/reference/simple_stmts.html#the-del-statement).
 This is reference and frontend-order evidence, not a guest execution claim.
+The reference witness is also the differential program; it checks the exact
+order, original error and remaining targets for 28 scalar and slice cases.
 
 `control.handler_target` uses the existing cell authority to model the
 cleanup of `except ... as name` in a function. The binding is cleared
