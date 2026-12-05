@@ -39,6 +39,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Lock
+from types import MappingProxyType
 from typing import (
     Any,
     Callable,
@@ -76,20 +77,20 @@ from molt.cli.external_native import (
 from molt.cli.models import ModuleSyntaxErrorInfo
 from molt.cli.module_cache import _build_scoped_lowering_inputs
 from molt.cli.module_graph import (
-    _build_module_graph_metadata,
+    _build_frontend_module_costs,
     _materialize_import_plan,
     _prepare_entry_module_graph,
 )
 from molt.cli.module_dependencies import _reverse_module_dependencies
 from molt.cli.owner_scans import wire_owner_scan_premise
 from molt.cli.module_resolution import _ImportScanDiagnostics, _ModuleResolutionCache
+from molt.cli.module_stdlib_policy import _build_stdlib_like_module_flags
 from molt.cli.module_source import (
     PythonSourceChangedError,
     PythonSourceSnapshot,
     _ModuleSourceCatalog,
     _ModuleSourceLease,
 )
-from molt.compiler_analysis.python_imports import ModuleExecutionKind
 from molt.compiler_analysis.python_namespace_writes import (
     PythonOwnNamespaceWrites,
     python_package_name,
@@ -372,11 +373,12 @@ def _prepare_frontend_analysis(
                 module_path
             )
             filename = module_graph_metadata.logical_source_path_by_module[module_name]
-            source_text = snapshot.text_for_filename(filename)
             source_authorities[module_name].validate_generation(snapshot.sha256)
             module_source_leases[module_name] = _ModuleSourceLease.path_backed(
                 module_path, snapshot=snapshot
             )
+            # Even a refused source backs an import stub tied to these bytes.
+            source_text = snapshot.text_for_filename(filename)
             authority = source_authorities[module_name]
             is_package = module_is_package[module_name]
             source_request = syntax_facts.source_request(
@@ -576,29 +578,22 @@ def _prepare_frontend_analysis(
 
 def _prepare_frontend_lowering_config(
     *,
-    stdlib_root: Path,
+    analysis: _PreparedFrontendAnalysis,
     type_facts_path: str | None,
     type_hint_policy: TypeHintPolicy,
     module_graph: Mapping[str, Path],
-    scan_authority: _ModuleGraphScanAuthority | None,
     source_path: Path,
     json_output: bool,
     warnings: list[str],
-    module_deps: dict[str, set[str]],
-    module_dep_closures: dict[str, frozenset[str]],
-    has_back_edges: bool,
     known_modules: Collection[str],
     direct_call_modules: Collection[str],
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
-    entry_module: str,
-    entry_execution_kind: ModuleExecutionKind,
-    namespace_portions_by_module: Mapping[str, tuple[str, ...]],
-    module_source_catalog: _ModuleSourceCatalog,
     frontend_parallel_details: dict[str, Any],
     frontend_phase_timeout: float | None,
 ) -> tuple[_PreparedFrontendLoweringConfig | None, _CliFailure | None]:
+    module_source_catalog = analysis.module_source_catalog
     type_facts: TypeFacts | None = None
     # Source annotations are lowered by the frontend in their lexical context.
     # Ordinary builds must not synthesize whole-scope hints from assignments or
@@ -648,8 +643,8 @@ def _prepare_frontend_lowering_config(
     known_classes: dict[ClassId, ClassModel] = {}
     scoped_lowering_inputs = _build_scoped_lowering_inputs(
         module_graph,
-        module_deps=module_deps,
-        module_dep_closures=module_dep_closures,
+        module_deps=analysis.module_deps,
+        module_dep_closures=analysis.module_dep_closures,
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
         native_callable_exports=native_callable_exports,
@@ -659,22 +654,24 @@ def _prepare_frontend_lowering_config(
         ),
         type_facts=type_facts,
     )
-    module_graph_metadata = _build_module_graph_metadata(
-        module_graph,
-        scan_authority=scan_authority,
-        stdlib_root=stdlib_root,
-        entry_module=entry_module,
-        entry_execution_kind=entry_execution_kind,
-        namespace_portions_by_module=namespace_portions_by_module,
-        module_source_catalog=module_source_catalog,
-        module_deps=module_deps,
+    # Refused imports still need runtime provider metadata, but no source job.
+    source_jobs = module_graph.keys() - analysis.syntax_error_modules.keys()
+    frontend_module_costs = MappingProxyType(
+        _build_frontend_module_costs(
+            source_jobs,
+            module_graph=module_graph,
+            module_source_catalog=module_source_catalog,
+            module_deps=analysis.module_deps,
+        )
     )
-    frontend_module_costs = module_graph_metadata.frontend_module_costs
-    stdlib_like_by_module = module_graph_metadata.stdlib_like_by_module
-    assert frontend_module_costs is not None
-    assert stdlib_like_by_module is not None
-    frontend_module_costs_snapshot = dict(frontend_module_costs)
-    stdlib_like_by_module_snapshot = dict(stdlib_like_by_module)
+    stdlib_like_by_module = MappingProxyType(
+        _build_stdlib_like_module_flags(module_graph)
+    )
+    module_graph_metadata = replace(
+        analysis.module_graph_metadata,
+        frontend_module_costs=frontend_module_costs,
+        stdlib_like_by_module=stdlib_like_by_module,
+    )
 
     enable_phi = True
     # Module chunking splits a large module init into smaller callable pieces
@@ -696,7 +693,7 @@ def _prepare_frontend_lowering_config(
             )
     module_chunking = module_chunk_max_ops > 0
     frontend_parallel_config = _frontend_parallel._resolve_frontend_parallel_config(
-        module_count=len(module_graph),
+        module_count=len(source_jobs),
     )
     frontend_parallel_layers, frontend_parallel_worker_timings = (
         _frontend_parallel._initialize_frontend_parallel_details(
@@ -709,8 +706,8 @@ def _prepare_frontend_lowering_config(
         known_classes=known_classes,
         scoped_lowering_inputs=scoped_lowering_inputs,
         module_graph_metadata=module_graph_metadata,
-        frontend_module_costs=frontend_module_costs_snapshot,
-        stdlib_like_by_module=stdlib_like_by_module_snapshot,
+        frontend_module_costs=frontend_module_costs,
+        stdlib_like_by_module=stdlib_like_by_module,
         enable_phi=enable_phi,
         module_chunk_max_ops=module_chunk_max_ops,
         module_chunking=module_chunking,
@@ -1177,17 +1174,13 @@ def _prepare_frontend_stage_state(
         phase_starts["ir_lowering"] = time.perf_counter()
     prepared_frontend_lowering_config, prepared_frontend_lowering_config_error = (
         _prepare_frontend_lowering_config(
-            stdlib_root=stdlib_root,
+            analysis=prepared_frontend_analysis,
             type_facts_path=type_facts_path,
             type_hint_policy=type_hint_policy,
             module_graph=import_plan.module_graph,
-            scan_authority=import_plan.scan_authority,
             source_path=source_path,
             json_output=json_output,
             warnings=warnings,
-            module_deps=prepared_frontend_analysis.module_deps,
-            module_dep_closures=prepared_frontend_analysis.module_dep_closures,
-            has_back_edges=prepared_frontend_analysis.has_back_edges,
             known_modules=set(import_plan.known_modules),
             direct_call_modules=set(import_plan.direct_call_modules),
             native_callable_exports=(
@@ -1199,14 +1192,6 @@ def _prepare_frontend_stage_state(
             native_support_function_roots_by_module=(
                 import_plan.native_support_function_roots_by_module
             ),
-            entry_module=entry_module,
-            entry_execution_kind=(
-                import_plan.module_graph_metadata.module_execution_kind_by_module[
-                    entry_module
-                ]
-            ),
-            namespace_portions_by_module=import_plan.namespace_portions_by_module,
-            module_source_catalog=prepared_frontend_analysis.module_source_catalog,
             frontend_parallel_details=frontend_parallel_details,
             frontend_phase_timeout=frontend_phase_timeout,
         )

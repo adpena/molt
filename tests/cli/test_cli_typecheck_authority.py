@@ -10,9 +10,10 @@ from pathlib import Path
 import pytest
 
 import molt.cli as cli
-from molt.cli import frontend_pipeline, module_resolution, module_source, typecheck
+from molt.cli import frontend_pipeline, typecheck
 from molt.cli.output import CliFailure
 from molt.type_facts import TypeHintPolicy
+from tests.cli.frontend_test_support import prepare_entry_analysis
 from tests.process_guard_common import install_module_view, run_custody_subject_process
 from tests.python_environment_test_support import create_test_venv
 
@@ -39,29 +40,18 @@ def _prepare(
     warnings: list[str] = []
     details: dict[str, object] = {}
     config, failure = frontend_pipeline._prepare_frontend_lowering_config(
-        stdlib_root=module_resolution._stdlib_root_path(),
+        analysis=prepare_entry_analysis(source),
         type_facts_path=str(facts_path) if facts_path is not None else None,
         type_hint_policy=policy,
         module_graph={"entry": source},
         source_path=source,
         json_output=True,
         warnings=warnings,
-        module_deps={"entry": set()},
-        module_dep_closures={"entry": frozenset()},
-        has_back_edges=False,
         known_modules={"entry"},
         direct_call_modules={"entry"},
         native_callable_exports={},
-        entry_module="entry",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        module_source_catalog=module_source._build_module_source_catalog(
-            {"entry": source},
-            module_sources={"entry": source.read_text(encoding="utf-8")},
-        ),
         frontend_parallel_details=details,
         frontend_phase_timeout=None,
-        scan_authority=None,
     )
     return config, failure, warnings, details
 

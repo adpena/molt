@@ -986,17 +986,22 @@ def test_postsubmit_attributes_failures_in_its_farm_share(tmp_path: Path) -> Non
     assert queue._postsubmit_failures(tmp_path) == (real,)
 
 
-def test_postsubmit_routes_farm_admitted_gates_and_keeps_mac_cells_here(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("farm_failure", [None, "gate 1 failed"])
+def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, farm_failure: str | None
 ) -> None:
-    """With MOLT_LANDING_GATE_HOST set, every gate the farm OS admits runs there
-    with keep-going; a gate bound only to this host's cells stays; the farm's
-    logs are copied to output/farm and its failure is returned, not raised."""
-    from tools import molt_dev_queue as queue
-    from tools import trunk_landing
-    from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY
+    from threading import Event
+    from types import SimpleNamespace
+
+    from tools import molt_dev_policy, molt_dev_queue as queue, trunk_landing
+    from tools.driver_errors import CandidateFailure
+    from tools.molt_dev_gates import (
+        FARM_EVIDENCE_DIRECTORY,
+        POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
+    )
 
     neutral = SelectedGate("echo neutral", ("python",))
+    needs_tool = SelectedGate("echo needs-tool", ("python", "cargo"))
     mac_only = SelectedGate("echo mac", ("python",), cells=("portability.macos",))
     config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
     monkeypatch.setattr(
@@ -1005,10 +1010,31 @@ def test_postsubmit_routes_farm_admitted_gates_and_keeps_mac_cells_here(
         lambda self, host_os=None: frozenset({"portability.macos"}),
     )
     monkeypatch.setattr(trunk_landing, "host_os", lambda _repo, _host: "linux")
+    monkeypatch.setattr(
+        molt_dev_policy,
+        "select_landing_gates",
+        lambda *args, **kwargs: (
+            "policy",
+            config,
+            (),
+            [neutral, needs_tool, mac_only],
+            (),
+        ),
+    )
+    monkeypatch.setattr(queue, "prior_main", lambda *_args: None)
+    monkeypatch.setattr(queue, "queue_paths", lambda _repo: None)
+    monkeypatch.setattr(
+        queue,
+        "_driver",
+        lambda: SimpleNamespace(_assert_integration_source=lambda *_: None),
+    )
     logs = tmp_path / "collected"
     logs.mkdir()
     (logs / "gate-001.stdout.log").write_text("neutral\n", encoding="utf-8")
     sent = []
+    local_started = Event()
+    remote_started = Event()
+    local_runs = []
 
     def remote(
         repo: Path,
@@ -1018,25 +1044,49 @@ def test_postsubmit_routes_farm_admitted_gates_and_keeps_mac_cells_here(
         host: str,
         config: GateConfig,
     ) -> trunk_landing.RemoteRun:
+        assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], host))
-        return trunk_landing.RemoteRun([(1.0, "echo neutral")], logs, "gate 1 failed")
+        remote_started.set()
+        return trunk_landing.RemoteRun(
+            [(1.0, "echo neutral")], logs, farm_failure, (1,)
+        )
 
     monkeypatch.setattr(trunk_landing, "run_remote_keep_going", remote)
     output = tmp_path / "out"
     output.mkdir()
 
-    monkeypatch.delenv(trunk_landing.HOST_SETTING, raising=False)
-    assert queue._run_postsubmit_farm_share(
-        tmp_path, "c" * 40, [neutral, mac_only], config, output
-    ) == queue._FarmShare((), None)
-    assert sent == []
+    def run_local(
+        _git: object,
+        commit: str,
+        gates: list[SelectedGate],
+        _policy: str,
+        _config: GateConfig,
+        _cancelled: Callable[[], bool],
+        directory: Path,
+    ) -> tuple[dict[str, object], ...]:
+        assert commit == "c" * 40
+        local_runs.append((tuple(gates), directory))
+        if directory == output:
+            local_started.set()
+            assert remote_started.wait(3)
+        return ()
 
+    monkeypatch.setattr(queue, "_run_postsubmit_local_share", run_local)
     monkeypatch.setenv(trunk_landing.HOST_SETTING, "molt-gate")
-    share = queue._run_postsubmit_farm_share(
-        tmp_path, "c" * 40, [neutral, mac_only], config, output
-    )
-    assert sent == [("c" * 40, ["echo neutral"], "molt-gate")]
-    assert share == queue._FarmShare((neutral,), "gate 1 failed")
+    git = SimpleNamespace(repo=tmp_path)
+    if farm_failure:
+        with pytest.raises(CandidateFailure, match="farm postsubmit gates failed"):
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+    else:
+        assert (
+            queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+            == ()
+        )
+    assert sent == [("c" * 40, ["echo neutral", "echo needs-tool"], "molt-gate")]
+    assert local_runs == [
+        ((mac_only,), output),
+        ((needs_tool,), output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY),
+    ]
     assert (output / FARM_EVIDENCE_DIRECTORY / "gate-001.stdout.log").is_file()
 
 
@@ -16135,7 +16185,7 @@ def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
     assert molt_dev_policy.uncovered_red_tests(red, [gate]) == ()
 
 
-def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) -> None:
+def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) -> None:
     import json
     from types import SimpleNamespace
 
@@ -16161,6 +16211,11 @@ def test_main_red_failures_reads_only_a_red_newest_postsubmit(tmp_path: Path) ->
 
     assert queue.main_red_failures(paths) == ()
     record("a", "red", "2026-11-30T01:00:00+00:00", ["tests/test_x.py::test_y"])
+    record("cancelled", "cancelled", "2026-11-30T01:10:00+00:00", ["other::observed"])
+    record("inconclusive", "inconclusive", "2026-11-30T01:20:00+00:00", [])
     assert queue.main_red_failures(paths) == ("tests/test_x.py::test_y",)
+    assert "RED at a" in (queue.main_health_report(paths) or "")
     record("b", "green", "2026-11-30T02:00:00+00:00", [])
+    record("pending", "cancelled", "2026-11-30T02:10:00+00:00", [])
     assert queue.main_red_failures(paths) == ()
+    assert queue.main_health_report(paths) is None
