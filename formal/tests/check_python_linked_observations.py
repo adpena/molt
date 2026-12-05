@@ -293,6 +293,45 @@ def surrogatepass_projection(index):
     return fixture, op, key, "SurrogatePassWords.lean", names, inputs, expected, lambda row, _: {"bytes": row}
 
 
+def slice_materialization_projection(index):
+    op = "sequence.fast_materialization_failures"
+    key = "list.slice-materialization-error-custody"
+    fixture, lines = fixture_output(
+        index, "tests/differential/basic/list_slice_materialization_failures.py", op, key
+    )
+    selected = (
+        ("syntax", "first", "type", True),
+        ("syntax", "first", "lookup", True),
+        ("syntax", "second", "type", True),
+        ("syntax", "hint", "type", False),
+        ("syntax", "hint", "lookup", True),
+        ("syntax", "next", "type", False),
+        ("strided", "first", "type", True),
+        ("strided", "hint", "type", True),
+        ("strided", "next", "lookup", True),
+    )
+    names = [f"slice-failure {api} {stage} {error} {ambient}" for api, stage, error, ambient in selected]
+    if len(lines) != len(names) or any(
+        not line.startswith(name + " ") for name, line in zip(names, lines, strict=True)
+    ):
+        raise RuntimeError("list-slice fixture changed projected row coverage or order")
+    inputs = [
+        dict(api=api, stage=stage, error=error, ambient=ambient)
+        for api, stage, error, ambient in selected
+    ]
+
+    def project(row, _):
+        events, typ, message, same, cause, ambient, replaced, suppress, target = row
+        return {
+            "events": events, "exception": typ, "message": message, "same": same,
+            "explicit_cause": cause, "ambient_context": ambient,
+            "original_context": replaced, "suppress_context": suppress, "target": target,
+        }
+
+    expected = [project(ast.literal_eval(unique_suffix(lines, name + " ")), None) for name in names]
+    return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
@@ -300,7 +339,8 @@ def main():
     index = CapturedWitness.read(INDEX)
     groups = [boolean_projection(index), *translation_projection(index),
               partition_projection(index), affix_buffer_projection(index),
-              dict_missing_projection(index), tuple_slice_projection(index), surrogatepass_projection(index)]
+              dict_missing_projection(index), tuple_slice_projection(index),
+              surrogatepass_projection(index), slice_materialization_projection(index)]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:
@@ -319,7 +359,7 @@ def main():
             ])
             if op == AFFIX:
                 dependencies.append(SPECS / "BufferCustody.lean")
-            if op == "tuple.slice_identity":
+            if op in {"tuple.slice_identity", "sequence.fast_materialization_failures"}:
                 dependencies.append(SPECS / "SliceGeometry.lean")
             if op == "text.surrogatepass_encoding":
                 dependencies.append(SPECS / "AlignedTextSearch.lean")

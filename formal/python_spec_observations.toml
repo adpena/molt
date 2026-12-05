@@ -2070,3 +2070,16 @@ description = "Compare exact surrogate-pass byte streams for selected characters
 model = "formal/lean/MoltPython/Spec/SurrogatePassWords.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 next = "Run the exact fixture on compiled Molt. This reference projection does not cover strict encoding, decoding or indexing internals."
+
+[[fixtures]]
+path = "tests/differential/basic/list_slice_materialization_failures.py"
+sha256 = "991a71fc8025a445778aec7b1fff666b879458deaefedda8f4b4188086de09cc"
+
+[[fixtures.observations]]
+id = "list.slice-materialization-error-custody"
+reference_operation = "sequence.fast_materialization_failures"
+reference_projection = true
+description = "Compare selected contiguous and strided syntax failures, error identity and cause/context, and callback writes that remain visible."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run the Python syntax fixture on compiled Molt. Public C ABI replay is separate from this projection."

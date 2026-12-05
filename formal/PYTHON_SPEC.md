@@ -1583,6 +1583,12 @@ object, explicit cause, and active context. The oracle checks that callback
 writes remain visible even when replacement fails, and that a suppressed
 hint can lead to a later strided cardinality error.
 See [CPython's abstract sequence APIs](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).
+The linked Python differential fixture compares the visible exception and
+list state through initial acquisition, re-iteration, hint evaluation and
+production. It keeps error identity, explicit cause and active context in
+the projection rather than comparing only the class or message. This
+fixture is not an exercise of the Molt C ABI.
+
 
 `list.sort_custody` observes the temporarily detached receiver during key
 acquisition and key retirement. Clearing the untouched empty receiver
