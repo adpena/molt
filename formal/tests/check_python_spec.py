@@ -104,6 +104,7 @@ def main() -> None:
                          "check_python_math_gcd_lcm.py",
                          "check_python_math_remainder.py",
                          "check_python_set_pop.py",
+                         "check_python_binary_expandtabs.py",
                          "check_python_int_bit_measures.py",
                          "check_python_float_int_compare_binary64.py",
                          "check_python_modular_power.py",

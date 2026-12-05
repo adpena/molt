@@ -2309,3 +2309,15 @@ description = "Signed exact integer arguments reduce to nonnegative gcd and lcm 
 model = "formal/lean/MoltPython/Spec/GcdLcm.lean"
 checker = "formal/tests/check_python_math_gcd_lcm.py"
 next = "Run the exact fixture on product native and Wasm, and model Python __index__ admission and callbacks separately."
+
+[[fixtures]]
+path = "tests/differential/basic/binary_expandtabs_columns.py"
+sha256 = "39603f76b7cfa4f20ff48b7b0ea185370cdda55c08ac35437feda44275c56f0c"
+
+[[fixtures.observations]]
+id = "bytes-expandtabs-columns"
+reference_operation = "bytes.expandtabs_columns"
+description = "Exact bounded bytes and bytearray tab expansion by byte columns with CR/LF resets, result kind, and unchanged receiver."
+model = "formal/lean/MoltPython/Spec/BinaryExpandTabs.lean"
+checker = "formal/tests/check_python_binary_expandtabs.py"
+next = "Run the same value fixture natively and in Wasm; receiver dispatch, default arguments, overflow, and identity are separate."
