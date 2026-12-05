@@ -2044,3 +2044,16 @@ description = "Restore attributes in stored dictionary order, observe replacemen
 model = "formal/lean/MoltPython/Spec/ExceptionState.lean"
 checker = "formal/tests/check_python_exception_state.py"
 next = "Qualify the exact fixture on Cranelift, LLVM and Wasm; map callback lifetimes separately."
+
+[[fixtures]]
+path = "tests/differential/basic/tuple_slice_empty_identity.py"
+sha256 = "f8776bca3f66423ee7a6d0837d391d3b9163ecf0923992b5cf0df1ef05472be7"
+
+[[fixtures.observations]]
+id = "tuple.slice-receiver-and-callback-order"
+reference_operation = "tuple.slice_identity"
+reference_projection = true
+description = "Check when a slice returns its exact tuple receiver, when a subclass produces a base tuple, and how index callbacks stop on zero step or failure."
+model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run the exact tuple fixture on compiled Molt; singleton allocation custody remains separate from the linked projection."

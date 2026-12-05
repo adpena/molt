@@ -218,6 +218,40 @@ def dict_missing_projection(index):
     return fixture, DICT_MISSING, key, "DictKeyIdentity.lean", names, inputs, expected, project
 
 
+def tuple_slice_projection(index):
+    op, key = "tuple.slice_identity", "tuple.slice-receiver-and-callback-order"
+    fixture, lines = fixture_output(
+        index, "tests/differential/basic/tuple_slice_empty_identity.py", op, key
+    )
+    selected = (
+        ("empty-reverse", True, 0, None, None, -1, "none"),
+        ("empty-stride", True, 0, -100, 100, 2, "none"),
+        ("subclass-empty", False, 0, 0, 3, -1, "none"),
+        ("exact-nonempty", True, 3, -100, 100, 1, "none"),
+        ("subclass-full", False, 3, -100, 100, 1, "none"),
+        ("nonempty-to-empty", True, 3, 0, 0, 1, "none"),
+        ("empty-zero-step", True, 0, 0, 3, 0, "none"),
+        ("empty-index-error", True, 0, 0, 3, -1, "start"),
+    )
+    if tuple(line.split(" ", 2)[0:2] for line in lines) != tuple(
+        ["tuple-slice", case[0]] for case in selected
+    ):
+        raise RuntimeError("tuple slice observation coverage or order changed")
+    names, inputs, expected = [], [], []
+    for label, exact, size, start, stop, step, fault in selected:
+        names.append(label)
+        inputs.append(dict(exact=exact, size=size, start=start, stop=stop,
+                           step=step, wrapped=True, fault=fault))
+        trace, state = ast.literal_eval(unique_suffix(lines, f"tuple-slice {label} "))
+        expected.append({"trace": trace, "result": state})
+
+    def project(row, _):
+        trace, result = row
+        return {"trace": trace, "result": result}
+
+    return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
@@ -225,7 +259,7 @@ def main():
     index = CapturedWitness.read(INDEX)
     groups = [boolean_projection(index), *translation_projection(index),
               partition_projection(index), affix_buffer_projection(index),
-              dict_missing_projection(index)]
+              dict_missing_projection(index), tuple_slice_projection(index)]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:
@@ -244,6 +278,8 @@ def main():
             ])
             if op == AFFIX:
                 dependencies.append(SPECS / "BufferCustody.lean")
+            if op == "tuple.slice_identity":
+                dependencies.append(SPECS / "SliceGeometry.lean")
             record_reference_pass(executable, op, labels, expected, projected,
                                   [HERE, INDEX, fixture.path, *dependencies],
                                   executed_fixture=fixture.path, executed_fixture_sha256=fixture.digest,

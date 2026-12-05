@@ -1546,12 +1546,14 @@ eligibility. See [CPython OR binding reconciliation](https://github.com/python/c
 tuple and a subclass with visible iteration and length hooks. Slice
 index callbacks run in step, start, stop order; zero or a callback error
 prevents later conversion, and the original callback error escapes.
-The position calculation is shared with the buffer slice model. Only a
-simple normalized full slice of an exact tuple reuses the receiver; a
-tuple subclass produces a base tuple without calling its iteration or
-length override, and gathered items keep their original identities.
-The bounded corpus covers nonempty tuples and does not model tuple
-singleton internals, overridden subscription, or arbitrary index effects.
+The position calculation is shared with the buffer slice model. A normalized full forward slice of a nonempty exact tuple reuses the
+receiver. An empty slice returns the canonical empty tuple, so any valid
+slice of an exact empty receiver aliases it, including reverse and
+nonunit slices. An inherited tuple-subclass slice produces a base tuple
+without calling its iteration or length override. Gathered items keep
+their identities. The linked fixture checks selected cases and callback
+order; it does not model allocation internals, overridden subscription,
+or arbitrary index effects.
 See [CPython tuple subscription](https://github.com/python/cpython/blob/v3.15.2/Objects/tupleobject.c).
 
 `list.slice_rhs_custody` uses the same iterator entry rule as starred unpack.

@@ -263,11 +263,15 @@ def starredUnpackOutputs (inputs : List Lean.Json) : Except String (List Lean.Js
 
 private def reuseSliceTuple (exactTuple : Bool) (size : Nat)
     (normalized : SliceGeometry.Normalized) : Bool :=
-  exactTuple && SliceGeometry.wholeForward size normalized
+  -- An exact empty receiver in this source model is the canonical empty tuple.
+  exactTuple && (size == 0 || SliceGeometry.wholeForward size normalized)
 
 private theorem inherited_slice_cannot_return_subclass (size : Nat)
     (normalized : SliceGeometry.Normalized) :
     reuseSliceTuple false size normalized = false := rfl
+
+private theorem canonical_empty_exact_tuple_aliases (normalized : SliceGeometry.Normalized) :
+    reuseSliceTuple true 0 normalized = true := rfl
 
 private def tupleSliceProbe (row : Lean.Json) : Except String Lean.Json := do
   let exactTuple ← row.getObjValAs? Bool "exact"
@@ -278,7 +282,7 @@ private def tupleSliceProbe (row : Lean.Json) : Except String Lean.Json := do
   let wrapped ← row.getObjValAs? Bool "wrapped"
   let fault ← row.getObjValAs? String "fault"
   let args := [("step", step), ("start", start), ("stop", stop)]
-  if ![1, 3].contains size || !["none", "step", "start", "stop"].contains fault ||
+  if ![0, 1, 3].contains size || !["none", "step", "start", "stop"].contains fault ||
     (fault != "none" && (!wrapped || !(args.any fun (name, value) => name == fault && value.isSome)))
     then throw "unsupported tuple slice scenario"
   let mut events : List String := []

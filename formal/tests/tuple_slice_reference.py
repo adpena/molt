@@ -5,12 +5,12 @@ from itertools import product
 def cases():
     bounds = (None, -100, -1, 0, 1, 3, 100)
     for (exact, size, start, stop, step, wrapped) in product(
-        (False, True), (1, 3), bounds, bounds, (None, -2, -1, 0, 1, 2), (False, True),
+        (False, True), (0, 1, 3), bounds, bounds, (None, -2, -1, 0, 1, 2), (False, True),
     ):
         yield dict(exact=exact, size=size, start=start, stop=stop, step=step, wrapped=wrapped,
                    fault="none")
     for exact, size, step, fault in product(
-        (False, True), (1, 3), (-1, 0, 1), ("start", "stop", "step"),
+        (False, True), (0, 1, 3), (-1, 0, 1), ("start", "stop", "step"),
     ):
         yield dict(exact=exact, size=size, start=0, stop=3, step=step, wrapped=True, fault=fault)
 
