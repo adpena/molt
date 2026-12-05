@@ -2937,3 +2937,14 @@ native slot returning without an error. See [PEP 618](https://peps.python.org/pe
 and CPython's `zip_next`. This slice does not model iterator acquisition,
 reentrant strictness changes, cache ownership, finalizer order, or compiled
 correspondence.
+
+### Terminal custody in all and any
+
+`builtin.truth_fold` reuses the shared iterator slot outcomes and a single
+polarity-parameterized fold. The first deciding truth result leaves the tail
+unread. The iterator is released before terminal iterator StopIteration is
+cleared; a StopIteration from truth testing propagates by identity instead.
+Reference release is not the same as object finalization when an escaped
+alias or traceback owns the value. Acquisition failures are checked in the
+fixture, not modeled by this operation. The reference checks cover the
+listed bounded witnesses and do not establish compiled guest behavior.

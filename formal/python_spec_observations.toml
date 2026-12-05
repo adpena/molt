@@ -2209,3 +2209,16 @@ description = "Trace strict and ordinary zip steps, shared iterator cursors, ter
 model = "formal/lean/MoltPython/Spec/ZipProtocol.lean"
 checker = "formal/tests/check_python_zip_step.py"
 next = "Check compiled native and Wasm; reentrant cache custody and finalizer order are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/truth_fold_custody.py"
+sha256 = "7a3d1122db63780e589cf1a4470dd69341dbf4ae906ed6429e93853906023f11"
+
+[[fixtures.observations]]
+id = "builtin.truth_fold.terminal-custody"
+reference_operation = "builtin.truth_fold"
+reference_projection = true
+description = "Distinguish terminal iterator StopIteration, truth failure identity, and the order of owned-reference retirement for all and any."
+model = "formal/lean/MoltPython/Spec/TruthFold.lean"
+checker = "formal/tests/check_python_truth_fold.py"
+next = "Project the exact witness through actual Cranelift, LLVM and Wasm guest paths; the raw iteration policy and detached C error handling are not proven here."
