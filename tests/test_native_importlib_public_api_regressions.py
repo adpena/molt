@@ -20,7 +20,6 @@ _HELPERS = importlib.util.module_from_spec(_HELPER_SPEC)
 sys.modules[_HELPER_SPEC.name] = _HELPERS
 _HELPER_SPEC.loader.exec_module(_HELPERS)
 
-ARTIFACT_ROOT = _HELPERS.ARTIFACT_ROOT
 _build_native_binary_with_env = _HELPERS._build_native_binary_with_env
 _build_and_run_with_env = _HELPERS._build_and_run_with_env
 
@@ -62,7 +61,6 @@ def test_native_importlib_public_api_validation_matches_cpython(
         native_executable_name("importlib_public_api_validation"),
         source_relpath="importlib_public_api_validation.py",
         session_id=_HELPERS.NATIVE_BOOTSTRAP_SESSION_ID,
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
         extra_build_args=["--no-trusted"],
@@ -134,7 +132,6 @@ print('cache-hit', importlib.import_module('.', missing) is cached)
             native_executable_name("importlib_public_policy"),
             source_relpath="importlib_public_policy.py",
             session_id=_HELPERS.NATIVE_BOOTSTRAP_SESSION_ID,
-            cache_dir=ARTIFACT_ROOT / ".molt_cache",
             backend="cranelift",
             extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
             extra_build_args=[
@@ -209,7 +206,6 @@ def test_native_importlib_import_module_joined_singleton_name_returns_module(
         native_executable_name("importlib_import_module_joined_singleton_name"),
         source_relpath="importlib_import_module_joined_singleton_name.py",
         session_id="pytest-native-importlib-public-api-joined-name",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
         extra_build_args=[
@@ -454,7 +450,6 @@ print('selected-extension-cache', sys.modules[selected_name] is selected,
         native_executable_name("importlib_live_finder_protocol"),
         source_relpath="importlib_live_finder_protocol.py",
         session_id=_HELPERS.NATIVE_BOOTSTRAP_SESSION_ID,
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
         extra_build_args=["--no-trusted", "--stdlib-profile", "full"],
@@ -684,7 +679,6 @@ print('zip-modules-unpublished', archive_name not in sys.modules,
             native_executable_name("importlib_raw_filesystem_finders"),
             source_relpath="importlib_raw_filesystem_finders.py",
             session_id=_HELPERS.NATIVE_BOOTSTRAP_SESSION_ID,
-            cache_dir=ARTIFACT_ROOT / ".molt_cache",
             backend="cranelift",
             extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
             extra_build_args=[
@@ -748,7 +742,6 @@ print('child-ready', _molt_catalog_pkg.child.value == 298)
         native_executable_name("importlib_compiled_catalog"),
         source_relpath="importlib_compiled_catalog.py",
         session_id=_HELPERS.NATIVE_BOOTSTRAP_SESSION_ID,
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_files={
             "_molt_catalog_pkg/__init__.py": "print('package-exec')\nvalue = 297\n",
@@ -858,7 +851,6 @@ print('path-without-spec', metadata(loose), loose.value)
         native_executable_name("importlib_file_loader_package_path"),
         source_relpath="importlib_file_loader_package_path.py",
         session_id=_HELPERS.NATIVE_BOOTSTRAP_SESSION_ID,
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_files={
             "_molt_hf534_file_pkg/__init__.py": (

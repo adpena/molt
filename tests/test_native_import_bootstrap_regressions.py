@@ -36,9 +36,6 @@ def test_native_runtime_resolved_intrinsics_return_boxed_none(tmp_path: Path) ->
         source,
         "intrinsic_boxed_none",
         session_id=NATIVE_BOOTSTRAP_SESSION_ID,
-        cache_dir=Path(
-            os.environ.get("MOLT_CACHE", str(ARTIFACT_ROOT / ".molt_cache"))
-        ),
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -87,7 +84,6 @@ def _build_and_run(
         source,
         name,
         session_id=NATIVE_BOOTSTRAP_SESSION_ID,
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_env=(
             {"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""}
@@ -108,7 +104,6 @@ def _build_native_binary_with_env(
     name: str,
     *,
     session_id: str,
-    cache_dir: Path,
     backend: str,
     source_relpath: str | None = None,
     entry_module: str | None = None,
@@ -136,6 +131,7 @@ def _build_native_binary_with_env(
             path.write_text(contents, encoding="utf-8")
     src_path.write_text(source, encoding="utf-8")
 
+    # RunContext selects the shared cache. Each test keeps its own source and output.
     env = os.environ.copy()
     env["PYTHONPATH"] = str(SRC_DIR)
     env["MOLT_SESSION_ID"] = session_id
@@ -144,7 +140,6 @@ def _build_native_binary_with_env(
     diff_target_dir.mkdir(parents=True, exist_ok=True)
     env["CARGO_TARGET_DIR"] = str(target_dir)
     env["MOLT_DIFF_CARGO_TARGET_DIR"] = str(diff_target_dir)
-    env["MOLT_CACHE"] = str(cache_dir)
     env["MOLT_DIFF_ROOT"] = str(scratch_root(ROOT) / "diff")
     env["MOLT_DIFF_TMPDIR"] = str(scratch_root(ROOT))
     env["UV_CACHE_DIR"] = str(ARTIFACT_ROOT / ".uv-cache")
@@ -211,7 +206,6 @@ def test_native_entry_search_path_matches_cpython(tmp_path: Path, module: bool) 
         (source_root / relative).read_text(encoding="utf-8"),
         "entry_search_path",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-entry-search-path",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         source_relpath=relative,
         entry_module="probe_pkg" if module else None,
@@ -244,7 +238,6 @@ def _build_and_run_with_env(
     name: str,
     *,
     session_id: str,
-    cache_dir: Path,
     backend: str,
     source_relpath: str | None = None,
     entry_module: str | None = None,
@@ -258,7 +251,6 @@ def _build_and_run_with_env(
         source,
         name,
         session_id=session_id,
-        cache_dir=cache_dir,
         backend=backend,
         source_relpath=source_relpath,
         entry_module=entry_module,
@@ -358,7 +350,6 @@ def test_native_external_static_package_import_uses_staged_runtime_root_after_so
         "import nativepkg\nprint(nativepkg.VALUE)\n",
         "external_static_runtime_root",
         session_id=env["MOLT_SESSION_ID"],
-        cache_dir=Path(env["MOLT_CACHE"]),
         backend="cranelift",
         extra_env=env.updated({"MOLT_EXTERNAL_STATIC_PACKAGES": "nativepkg"}),
         extra_build_args=[
@@ -441,15 +432,14 @@ def _build_and_run_package_bootstrap(
     source: str,
     name: str,
     *,
-    cache_suffix: str,
+    session_suffix: str,
 ) -> subprocess.CompletedProcess[str]:
     """Build and run ``python -m pkg.main``; its output must equal CPython's."""
     run = _build_and_run_with_env(
         tmp_path,
         source,
         name,
-        session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-package-{cache_suffix}",
-        cache_dir=ARTIFACT_ROOT / f".molt_cache-package-{cache_suffix}",
+        session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-package-{session_suffix}",
         backend="cranelift",
         # ``python -m pkg.main``: the entry runs in package ``pkg``, so its
         # relative imports resolve (Lib/runpy.py:_run_module_as_main).
@@ -567,7 +557,6 @@ def test_native_weakref_dict_keys_do_not_compare_hash_mismatched_referents(
         ),
         "weakref_dict_hash_gate",
         session_id="pytest-native-bootstrap-weakref-hash-gate",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_env={"MOLT_STDLIB_PROFILE": "full"},
     )
@@ -687,7 +676,6 @@ def test_native_full_profile_importlib_machinery_sees_bootstrapped_sys_platform(
         ),
         "full_profile_importlib_machinery_sys_platform",
         session_id="pytest-native-bootstrap-full-importlib-machinery",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="cranelift",
         extra_build_args=["--stdlib-profile", "full"],
         run_timeout_secs=30,
@@ -700,13 +688,12 @@ def test_native_full_profile_importlib_machinery_sees_bootstrapped_sys_platform(
 def test_native_full_profile_import_threading_survives_split_frame_transport(
     tmp_path: Path, split_limit: str
 ) -> None:
-    cache_suffix = split_limit or "default"
+    session_suffix = split_limit or "default"
     run = _build_and_run_with_env(
         tmp_path,
         "import threading\nprint(threading.__name__)\n",
-        f"full_profile_import_threading_{cache_suffix}",
-        session_id=f"pytest-native-bootstrap-full-threading-{cache_suffix}",
-        cache_dir=ARTIFACT_ROOT / f".molt_cache-threading-split-{cache_suffix}",
+        f"full_profile_import_threading_{session_suffix}",
+        session_id=f"pytest-native-bootstrap-full-threading-{session_suffix}",
         backend="cranelift",
         extra_env={"MOLT_MAX_FUNCTION_OPS": split_limit},
         extra_build_args=["--stdlib-profile", "full"],
@@ -816,7 +803,6 @@ def test_native_types_bootstrap_payload_is_callable(tmp_path: Path) -> None:
         ),
         "types_bootstrap_payload_callable",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-types-bootstrap-payload",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-types-bootstrap-payload",
         backend="cranelift",
         run_timeout_secs=20,
     )
@@ -876,7 +862,6 @@ def test_native_types_bootstrap_descriptor_types_match_runtime_carriers(
         ),
         "types_bootstrap_descriptor_types",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-types-bootstrap-descriptors",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-types-bootstrap-descriptors",
         backend="cranelift",
         run_timeout_secs=20,
     )
@@ -904,7 +889,6 @@ def test_native_importlib_import_module_tkinter_after_find_spec_is_clean(
         ),
         "importlib_import_module_tkinter_after_find_spec",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-importlib-tkinter",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-importlib-tkinter",
         backend="cranelift",
         extra_build_args=["--stdlib-profile", "full"],
         run_timeout_secs=20,
@@ -927,7 +911,6 @@ def test_native_builtin_import_tkinter_after_find_spec_is_clean(tmp_path: Path) 
         ),
         "builtin_import_tkinter_after_find_spec",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-builtin-tkinter",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-builtin-tkinter",
         backend="cranelift",
         extra_build_args=["--stdlib-profile", "full"],
         run_timeout_secs=20,
@@ -951,7 +934,6 @@ def test_native_imported_module_dunder_getattr_handles_missing_attr(
         ),
         "module_dunder_getattr_missing_attr",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-module-dunder-getattr",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-module-dunder-getattr",
         backend="cranelift",
         extra_files={
             "probe_mod.py": (
@@ -982,7 +964,6 @@ def test_native_module_attr_dunder_getattr_preserves_raised_attribute_error(
         ),
         "module_attr_dunder_getattr_missing_attr",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-module-attr-dunder-getattr",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-module-attr-dunder-getattr",
         backend="cranelift",
         extra_files={
             "probe_mod.py": (
@@ -1010,7 +991,6 @@ def test_native_getattr_default_suppresses_module_dunder_attribute_error(
         ),
         "module_dunder_getattr_default",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-module-dunder-getattr-default",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-module-dunder-getattr-default",
         backend="cranelift",
         extra_files={
             "probe_mod.py": (
@@ -1040,7 +1020,6 @@ def test_native_local_function_raise_is_caught_by_try_except(tmp_path: Path) -> 
         ),
         "local_try_raise_caught",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-local-try-raise",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-local-try-raise",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -1067,7 +1046,6 @@ def test_native_module_try_except_assignment_survives_post_try_load(
         ),
         "module_try_except_assignment_post_load",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-module-try-except-assignment",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-module-try-except-assignment",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -1090,7 +1068,6 @@ def test_native_plain_function_metadata_survives_try_scope(tmp_path: Path) -> No
         ),
         "plain_function_metadata_inside_try",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-plain-function-metadata-inside-try",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-plain-function-metadata-inside-try",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -1118,7 +1095,6 @@ def test_native_plain_method_in_try_scope_is_callable(tmp_path: Path) -> None:
         ),
         "plain_method_inside_try_callable",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-plain-method-inside-try",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-plain-method-inside-try",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -1141,7 +1117,6 @@ def test_native_direct_raise_is_caught_by_try_except(tmp_path: Path) -> None:
         ),
         "direct_try_raise_caught",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-direct-try-raise",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-direct-try-raise",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -1191,7 +1166,6 @@ def test_native_try_multibase_class_statement_preserves_namespace(
         ),
         "try_multibase_class_statement_namespace",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-multibase-class-namespace",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-multibase-class-namespace",
         backend="cranelift",
         run_timeout_secs=20,
     )
@@ -1226,7 +1200,6 @@ def test_native_try_metaclass_preserves_namespace_dict(tmp_path: Path) -> None:
         ),
         "try_metaclass_preserves_namespace",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-try-metaclass-namespace",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-try-metaclass-namespace",
         backend="cranelift",
         run_timeout_secs=20,
     )
@@ -1369,7 +1342,6 @@ def test_native_local_from_import_direct_call_executes(tmp_path: Path) -> None:
         "from helper import ping\nping()\n",
         "local_from_import_direct_call",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-from-import-local",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-import-local",
         backend="cranelift",
         extra_files={
             "helper.py": "def ping():\n    print('ok')\n",
@@ -1385,7 +1357,6 @@ def test_native_relative_from_import_direct_call_executes(tmp_path: Path) -> Non
         "from .helper import ping\nping()\n",
         "relative_from_import_direct_call",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-from-import-relative",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-import-relative",
         backend="cranelift",
         source_relpath="pkg/main.py",
         entry_module="pkg.main",
@@ -1420,7 +1391,7 @@ def test_native_package_entry_bootstrap_tracks_module_identity(
             "print(os.__name__)\n"
         ),
         "package_entry_bootstrap_identity",
-        cache_suffix="identity",
+        session_suffix="identity",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [
@@ -1448,7 +1419,7 @@ def test_native_package_entry_direct_import_and_from_import_bindings_are_resolve
             "print(ping())\n"
         ),
         "package_entry_import_bindings",
-        cache_suffix="imports",
+        session_suffix="imports",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [
@@ -1466,7 +1437,6 @@ def test_native_from_import_package_export_wins_over_same_named_child_module(
         ("from pkg import value\nprint(value)\n"),
         "package_export_wins_over_child",
         session_id="pytest-native-bootstrap-from-export-vs-child",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-from-export-vs-child",
         backend="cranelift",
         source_relpath="main.py",
         extra_files={
@@ -1492,7 +1462,7 @@ def test_native_from_import_auto_imports_child_module_and_binds_parent_attr(
             "print(getattr(sys.modules['pkg'], 'helper') is helper)\n"
         ),
         "package_from_import_child_binding",
-        cache_suffix="from-child-binding",
+        session_suffix="from-child-binding",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [
@@ -1518,7 +1488,6 @@ def test_native_from_import_missing_child_reports_import_from_error(
         ),
         "package_from_import_missing_child",
         session_id="pytest-native-bootstrap-from-missing-child",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-from-missing-child",
         backend="cranelift",
         source_relpath="main.py",
         extra_files={"pkg/__init__.py": "VALUE = 1\n"},
@@ -1557,7 +1526,6 @@ def test_native_from_import_child_dependency_error_propagates(
         ),
         "package_from_import_child_dependency_error",
         session_id="pytest-native-bootstrap-from-child-dependency-error",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-from-child-dependency-error",
         backend="cranelift",
         source_relpath="main.py",
         extra_files={
@@ -1596,7 +1564,7 @@ def test_native_package_entry_alias_imports_and_sys_modules_identity_are_resolve
             "print(ping_alias())\n"
         ),
         "package_entry_alias_identity",
-        cache_suffix="aliases",
+        session_suffix="aliases",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [
@@ -1644,7 +1612,7 @@ def test_native_import_transaction_unifies_public_import_surfaces(
             "print(getattr(sys.modules['pkg'], 'helper') is helper)\n"
         ),
         "package_entry_import_transaction_identity",
-        cache_suffix="import-transaction",
+        session_suffix="import-transaction",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == ["pkg.helper"] + ["True"] * 8
@@ -1777,7 +1745,6 @@ def test_native_importlib_dynamic_source_failure_does_not_commit_partial_module(
         ),
         "importlib_dynamic_source_fail_closed",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-importlib-dynamic-source-fail",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-importlib-dynamic-source-fail",
         backend="cranelift",
         extra_files={
             "runtime_site/dynamic_unsupported.py": (
@@ -1821,7 +1788,7 @@ def test_native_package_entry_alias_imports_preserve_os_and_sys_identity(
             "print(helper_alias.__package__)\n"
         ),
         "package_entry_alias_imports_os_sys",
-        cache_suffix="os-sys-aliases",
+        session_suffix="os-sys-aliases",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [
@@ -1850,7 +1817,7 @@ def test_native_package_entry_class_import_alias_preserves_metadata_and_identity
             "print(HelperAlias().describe())\n"
         ),
         "package_entry_class_import_alias_metadata",
-        cache_suffix="class-alias",
+        session_suffix="class-alias",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [
@@ -1877,7 +1844,7 @@ def test_native_package_entry_submodule_alias_import_preserves_package_identity(
             "print(describe_leaf_alias())\n"
         ),
         "package_entry_submodule_alias_identity",
-        cache_suffix="submodule-alias",
+        session_suffix="submodule-alias",
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [
@@ -1917,7 +1884,6 @@ def test_native_package_main_entrypoint_preserves_main_module_identity(
         source,
         "package_main_entrypoint_identity",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-package-main",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-main",
         backend="cranelift",
         source_relpath="pkg/__main__.py",
         entry_module="pkg",
@@ -1971,7 +1937,6 @@ def test_native_top_level_alias_imports_preserve_os_sys_identity(
         ),
         "top_level_alias_identity",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-top-level-alias",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-top-level-alias",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -2002,7 +1967,6 @@ def test_native_module_hasattr_missing_uses_seeded_module_name_metadata(
         ),
         "module_hasattr_seeded_name_metadata",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-module-hasattr",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-module-hasattr",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -2033,7 +1997,6 @@ def test_native_llvm_json_loads_with_kwonly_defaults_executes(tmp_path: Path) ->
         ),
         "llvm_json_loads_kwonly_defaults",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-llvm",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache",
         backend="llvm",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -2292,7 +2255,6 @@ def test_native_functools_cached_property_descriptor_survives_class_lifetime(
         ),
         "functools_cached_property_descriptor_survives_class_lifetime",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-cached-property-class-lifetime",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-cached-property-class-lifetime",
         backend="cranelift",
         extra_build_args=["--rebuild", "--no-cache"],
     )
@@ -2373,7 +2335,6 @@ def test_native_ctypes_tinygrad_scalar_surface_uses_intrinsic_coercion(
         ),
         "ctypes_tinygrad_scalar_surface",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-ctypes-tinygrad-scalar",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-ctypes-tinygrad-scalar",
         backend="cranelift",
         extra_build_args=[
             "--capabilities",
@@ -2453,7 +2414,6 @@ def test_native_ctypes_scalar_numeric_protocol_matches_cpython_shape(
         ),
         "ctypes_scalar_numeric_protocol",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-ctypes-scalar-numeric-protocol",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-ctypes-scalar-numeric-protocol",
         backend="cranelift",
         extra_build_args=[
             "--capabilities",
@@ -2572,7 +2532,6 @@ def test_native_os_env_snapshot_executes(tmp_path: Path) -> None:
             "os_env_snapshot_allowed" if allowed else "os_env_snapshot_denied",
             source_relpath="os_env_snapshot.py",
             session_id=NATIVE_BOOTSTRAP_SESSION_ID,
-            cache_dir=ARTIFACT_ROOT / ".molt_cache",
             backend="cranelift",
             extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
             extra_build_args=build_args,
@@ -3272,7 +3231,6 @@ def test_native_import_typing_optional_is_clean(tmp_path: Path) -> None:
         ),
         "import_typing_optional",
         session_id="pytest-native-bootstrap-typing",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-typing",
         backend="cranelift",
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -3377,7 +3335,6 @@ def test_native_repo_package_imports_include_molt_parent_package(
         ("from molt.gpu.tensor import Tensor\nprint('ok')\n"),
         "import_molt_gpu_tensor",
         session_id="pytest-native-bootstrap-package-import",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-import",
         backend="cranelift",
         extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
         extra_build_args=["--no-trusted", "--capabilities", "env.read"],
@@ -3417,7 +3374,6 @@ def test_native_load_safetensors_multi_entry_is_clean(tmp_path: Path) -> None:
         ),
         "load_safetensors_multi_entry",
         session_id="pytest-native-bootstrap-safetensors",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-safetensors",
         backend="cranelift",
         extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
         extra_build_args=["--no-trusted", "--capabilities", "env.read,fs.read"],
@@ -3441,7 +3397,6 @@ def test_native_load_safetensors_mapping_get_returns_tensor_and_default(
         ),
         "load_safetensors_mapping_get",
         session_id="pytest-native-bootstrap-safetensors-get",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-safetensors-get",
         backend="cranelift",
         extra_env={"MOLT_CAPABILITY_TIER": "none", "MOLT_CAPABILITIES": ""},
         extra_build_args=["--no-trusted", "--capabilities", "env.read,fs.read"],
@@ -3853,7 +3808,6 @@ def test_native_package_init_try_guard_uses_nameerror_lookup(tmp_path: Path) -> 
         ("import guardpkg\nprint(guardpkg.__NUMPY_SETUP__)\nprint(guardpkg.state)\n"),
         "package_init_try_guard_nameerror",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-package-init-guard",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-init-guard",
         backend="cranelift",
         extra_files={
             "guardpkg/__init__.py": (
@@ -4134,7 +4088,6 @@ def test_native_itertools_repeat_is_runtime_type(tmp_path: Path) -> None:
         ),
         "itertools_repeat_runtime_type",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-itertools-repeat-type",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-itertools-repeat-type",
         backend="cranelift",
         extra_build_args=["--stdlib-profile", "full", "--rebuild", "--no-cache"],
     )
@@ -4367,7 +4320,6 @@ def test_native_import_bedrock_packages_cycle_and_dynamic_import(
         ),
         "import_bedrock_packages_cycle_dynamic",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-import-bedrock",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-import-bedrock",
         backend="cranelift",
         extra_files={
             "pkg/__init__.py": "BASE = 5\n",
@@ -4403,7 +4355,6 @@ def test_native_import_bedrock_sys_modules_identity(tmp_path: Path) -> None:
         ("import pkg.sub\nimport sys\nprint(sys.modules['pkg.sub'] is pkg.sub)\n"),
         "import_bedrock_sys_modules_identity",
         session_id=f"{NATIVE_BOOTSTRAP_SESSION_ID}-import-bedrock-sys",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-import-bedrock",
         backend="cranelift",
         extra_files={
             "pkg/__init__.py": "BASE = 5\n",
