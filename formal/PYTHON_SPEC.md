@@ -2841,6 +2841,14 @@ str subclass hook bypass, contiguous or released views, and the absence of
 coercion through `__str__` or `__bytes__`.
 [CPython source](https://github.com/python/cpython/blob/v3.15.2/Objects/bytesobject.c)
 and [PEP 688](https://peps.python.org/pep-0688/) anchor the buffer boundary.
+The linked differential program binds 11 public call traces to this same model.
+Its replay checks declared raw input units and the observed argument type,
+exact diagnostic class and message before normalization, callback order,
+and exception identity. This also
+distinguishes provider release after malformed data from a failed acquisition
+and distinguishes release from a subclass constructor. The reference result
+does not establish Molt guest behavior.
+
 Unusual native exporters, finalizer effects of a failing release, class
 metatype overrides, allocation failure, and actual Molt dispatch remain
 outside this reference model. This is not compiled guest evidence.

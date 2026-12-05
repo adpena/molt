@@ -2083,3 +2083,16 @@ description = "Compare selected contiguous and strided syntax failures, error id
 model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 next = "Run the Python syntax fixture on compiled Molt. Public C ABI replay is separate from this projection."
+
+[[fixtures]]
+path = "tests/differential/basic/bytes_fromhex_buffer_custody.py"
+sha256 = "cff673905363b6b195405eb2e5aed7f30388fca7cbc10e26343917744221ac70"
+
+[[fixtures.observations]]
+id = "bytes.fromhex-buffer-and-constructor"
+reference_operation = "bytes.fromhex_protocol"
+reference_projection = true
+description = "Compare public decoding, error precedence and identity, provider release, and bytes or bytearray subclass construction across actual admitted CPython versions."
+model = "formal/lean/MoltPython/Spec/BytesFromHex.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run the linked fixture on real native and Wasm guests and verify provider rejection and constructor custody by version."

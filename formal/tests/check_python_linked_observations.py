@@ -543,6 +543,106 @@ def slice_materialization_projection(replay):
     return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
 
 
+def fromhex_projection(replay):
+    op, key = "bytes.fromhex_protocol", "bytes.fromhex-buffer-and-constructor"
+    fixture, lines = replay.output(
+        "tests/differential/basic/bytes_fromhex_buffer_custody.py", op, key
+    )
+    selected = (
+        ("space-and-subclass-hooks", "B", "str_sub", [9, 65, 56, 11, 65, 98, 12], "S"),
+        ("intrabyte-whitespace", "bytes", "str", [65, 9, 66], "str"),
+        ("wide-before-grammar", "bytes", "str", [120, 233], "str"),
+        ("dangling-nibble", "bytearray", "str", [65], "str"),
+        ("bytes-admission", "bytes", "bytes", [49, 50], "bytes"),
+        ("provider-before-constructor", "A", "provider", [65, 66], "Provider"),
+        ("provider-after-bad-grammar", "A", "provider", [90, 90], "Provider"),
+        ("provider-original-exception", "B", "provider_raises", [], "Provider"),
+        ("constructor-original-exception", "raises", "str", [65, 66], "str"),
+        (
+            "noncontiguous-buffer",
+            "bytes",
+            "noncontiguous",
+            [65, 48, 66, 48],
+            "memoryview",
+        ),
+        ("released-buffer", "bytes", "released", [65, 66], "memoryview"),
+    )
+    names = [entry[0] for entry in selected]
+    if len(lines) != len(names) or any(
+        not line.startswith(name + " ") for name, line in zip(names, lines, strict=True)
+    ):
+        raise RuntimeError("fromhex fixture changed row coverage or order")
+
+    minor = sys.version_info.minor
+    inputs, expected = [], []
+    for label, receiver, kind, units, argname in selected:
+        geometry, trace, exc, msg, same, result, value = ast.literal_eval(
+            unique_suffix(lines, label + " ")
+        )
+        if geometry != (receiver, kind, argname, tuple(units)):
+            raise RuntimeError(f"unexpected fromhex fixture geometry: {label}")
+        modeled_units = units[::2] if kind == "noncontiguous" else units
+        inputs.append(
+            {
+                "minor": minor,
+                "receiver": receiver,
+                "input": kind,
+                "units": modeled_units,
+            }
+        )
+        error = None
+        if same is True and exc == "RuntimeError" and msg == "buffer callback failed":
+            error = {"kind": exc, "same": True}
+        elif same is False and exc is not None:
+            if exc == "ValueError" and isinstance(msg, str):
+                prefix = "non-hexadecimal number found in fromhex() arg at position "
+                offset = msg.removeprefix(prefix)
+                if (
+                    msg.startswith(prefix)
+                    and offset.isascii()
+                    and offset.isdecimal()
+                    and offset == str(int(offset))
+                ):
+                    error = {"kind": "ValueError:position", "index": int(offset)}
+                elif (
+                    msg
+                    == "fromhex() arg must contain an even number of hexadecimal digits"
+                ):
+                    error = {"kind": "ValueError:odd"}
+                elif msg == "operation forbidden on released memoryview object":
+                    error = {"kind": "ValueError:released"}
+            elif exc == "TypeError":
+                expected_type = (
+                    "fromhex() argument must be str, not " + argname
+                    if minor < 14
+                    else "fromhex() argument must be str or bytes-like, not " + argname
+                )
+                if msg == expected_type:
+                    error = {"kind": "TypeError:argument"}
+            elif (
+                exc == "BufferError"
+                and msg == "memoryview: underlying buffer is not C-contiguous"
+            ):
+                error = {"kind": "BufferError:contiguity"}
+        if (exc is not None and error is None) or (
+            exc is None and (msg is not None or same is not False)
+        ):
+            raise RuntimeError(f"unexpected fromhex diagnostic: {label}: {exc}: {msg}")
+        expected.append(
+            {"trace": trace, "error": error, "result": result, "value": value}
+        )
+    return (
+        fixture,
+        op,
+        key,
+        "BytesFromHex.lean",
+        names,
+        inputs,
+        expected,
+        lambda row, _: row,
+    )
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit(
@@ -560,6 +660,7 @@ def main():
         tuple_slice_projection(replay),
         surrogatepass_projection(replay),
         slice_materialization_projection(replay),
+        fromhex_projection(replay),
     ]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
