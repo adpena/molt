@@ -11,8 +11,8 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graphmap::DiGraphMap;
 
 use super::{
-    CatalogLookup, CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramModule,
-    ProgramScanCache, SourceAdmission, SourceObservation,
+    CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramModule, ProgramScanCache,
+    SourceAdmission, SourceObservation,
 };
 use crate::closed_world::premise::PolicyReadLog;
 use crate::closed_world::scan::{LoweringImportInventory, LoweringImportObligation};
@@ -272,12 +272,7 @@ impl ProgramScanCache {
         let mut open_imports = BTreeMap::new();
         let mut provider_queries = BTreeMap::new();
         let mut catalog_reads = BTreeMap::new();
-        let mut lookup = CatalogLookup {
-            names: &catalog.names,
-            leaf_names: &catalog.leaf_names,
-            providers: &catalog.providers,
-            reads: Some(&mut catalog_reads),
-        };
+        let mut lookup = catalog.lookup(Some(&mut catalog_reads));
         let ranks: BTreeMap<_, _> = ordered
             .iter()
             .enumerate()

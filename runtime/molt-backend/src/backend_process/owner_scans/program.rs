@@ -31,7 +31,23 @@ struct Input {
     entry_members: Bits<3>,
     members: Bits<3>,
 }
+
+#[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
+mod filesystem;
 impl Input {
+    fn module<'a>(&'a self, policy: &'a UnitPolicy<'a>) -> ProgramModule<'a, 'a> {
+        ProgramModule {
+            name: &self.name,
+            source: &self.source,
+            context: ModuleContext {
+                module_name: self.context.as_deref(),
+                is_package: self.package,
+            },
+            policy,
+            opaque_activation_sources: self.opaque.as_deref(),
+        }
+    }
+
     fn policy<'a>(&'a self, target: TargetMinor, platform: Option<&'a str>) -> UnitPolicy<'a> {
         UnitPolicy {
             callback: &self.callback,
@@ -137,6 +153,16 @@ impl OwnerSession {
         target: TargetMinor,
         id: ModuleId,
     ) -> Result<Arc<Input>, String> {
+        self.program_input_from_source(row, target, id, None)
+    }
+
+    fn program_input_from_source(
+        &mut self,
+        row: &wire::ProgramSourceInput,
+        target: TargetMinor,
+        id: ModuleId,
+        file: Option<&CapturedSource>,
+    ) -> Result<Arc<Input>, String> {
         let input = &row.source;
         if row.name.is_empty()
             || !is_sha256(&input.key)
@@ -151,9 +177,11 @@ impl OwnerSession {
         {
             return Err("invalid complete source revision".into());
         }
-        let (revision, _) = self
-            .revisions
-            .acquire(target, input)
+        let acquired = match file {
+            Some(file) => self.revisions.acquire_captured(target, input, file),
+            None => self.revisions.acquire(target, input),
+        };
+        let (revision, _) = acquired
             .map_err(|e| format!("source admission for {}: {e:?}", row.name))?
             .ok_or_else(|| format!("source snapshot unavailable: {}", row.name))?;
         let namespace = revision
@@ -404,21 +432,7 @@ impl OwnerSession {
             .collect::<Vec<_>>();
         let modules = policies
             .iter()
-            .map(|(m, p)| {
-                (
-                    m.id,
-                    ProgramModule {
-                        name: &m.name,
-                        source: &m.source,
-                        context: ModuleContext {
-                            module_name: m.context.as_deref(),
-                            is_package: m.package,
-                        },
-                        policy: p,
-                        opaque_activation_sources: m.opaque.as_deref(),
-                    },
-                )
-            })
+            .map(|(input, policy)| (input.id, input.module(policy)))
             .collect::<Vec<_>>();
         let catalog = ProgramCatalog::with_slots(modules.iter().map(|(id, module)| (*id, module)))
             .and_then(|catalog| catalog.with_provider_reads(resolver.catalog(find_input)))
@@ -775,7 +789,7 @@ fn project<'a>(program: &SettledProgram, input_for: impl Fn(&str) -> &'a Input) 
 mod tests {
     use super::*;
 
-    fn source(name: &str, text: &str) -> wire::ProgramSourceInput {
+    pub(super) fn source(name: &str, text: &str) -> wire::ProgramSourceInput {
         wire::ProgramSourceInput {
             name: name.into(),
             source: wire::SyntaxFactsSource {

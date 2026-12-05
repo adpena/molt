@@ -449,6 +449,14 @@ tracked Python at any migration revision. The counter reads Git blobs through
 Git's line-counting diff and uses that revision's generator manifest. Each
 file belongs to one row. Lines include comments, docstrings and blanks.
 
+Migration changes must have zero or negative net tracked Python lines across
+the repository. Count generated projections, tests and tooling as well as the
+shipping package. Report shipping and authored counts alongside that total.
+When removing a producer requires adding more Python elsewhere, extend the
+cut to retire its callers, adapters or duplicate data before landing it.
+Use ordinary build and run witnesses that fail if the retired producer is
+called. The process census records which entry points still start CPython.
+
 | Python owner at `e642d6d5c5` | Hand-maintained files | Hand-maintained lines | Generated lines |
 | --- | ---: | ---: | ---: |
 | Frontend visitors | 25 | 15,897 | 0 |
@@ -754,6 +762,33 @@ request and produce the same result. A resident command carries one request
 and a result. Lowering and codegen use the typed values already in that
 operation.
 
+`molt run` submits the same build transaction as `molt build` and consumes its
+verified executable or JIT launch bundle. The build record owns reuse and the
+input stability fence, including negative provider lookups and the retained
+files a JIT launch reads. The command owns guest arguments, launch policy and
+rendering. Cutover removes the wrapper's pre-build discovery, post-build
+discovery and `.molt-run-cache.json` together. Exercise a source edit, a new
+higher-priority provider, and an input changed during compilation through the
+ordinary command. Test that a record hit skips discovery and linking, and that
+a rejected publication leaves the previous executable intact.
+
+Resolve runtime providers against the target's ordered search paths. Use
+Astral's resolver for Python packages and namespace portions after applying
+Molt's source, stdlib and native-provider selection. Keep its Salsa database
+with the compiler operation and synchronize changed filesystem inputs before
+advancing a revision. Each importer's lookup records the selected outcome,
+including absence. A file read supplies both the raw-byte checksum used for
+publication and the normalized syntax key used to share the parse. Validate
+replay through the build-record reader. Both discovery and subsequent lowering
+consume the retained source and provider identities.
+
+The source capture retains the file's generation from the open descriptor and
+its path. The build-record fence can compare the generation and the captured
+digest without opening that file a second time. It still validates directory,
+listing, and negative lookup rows. Source decoding uses the standard library's
+Rust codec registry and generated CPython charmaps. Thus a byte-only edit can
+invalidate publication while continuing to share the same syntax tree.
+
 A source request starts from the admitted target policy, entry and build
 record. The shared record reader checks the request key, source generations
 and positive and negative lookup observations. Source admission can reuse
@@ -768,8 +803,22 @@ search ancestor directories after a miss. Use the confident query for the
 filesystem question where independent runtime controls agree. Molt's target
 policy supplies the compiled native providers and dynamic import obligations.
 Bind retained answers to the importer, source generation and ordered search
-context. Qualify lookup shadowing, namespace portions, case, package replacement
-and withdrawal before replacing ordinary build discovery. [Pinned ty resolver](https://github.com/astral-sh/ruff/blob/a7ba68b4919e56b6af949a42b2da38fe4eec67a9/crates/ty_module_resolver/src/resolve.rs#L157-L197)
+context. Admit package ancestors in order and activate their source initializers
+even when the requested child is absent. Namespace portions supply the ancestor
+without an initializer. Qualify lookup shadowing, namespace portions, case,
+package replacement and withdrawal before replacing ordinary build discovery. [Pinned ty resolver](https://github.com/astral-sh/ruff/blob/a7ba68b4919e56b6af949a42b2da38fe4eec67a9/crates/ty_module_resolver/src/resolve.rs#L157-L197)
+
+The hosted resolver uses the admitted ordered roots and the target's provider
+policy. Protected package roots apply to the complete package, including absent
+children. A native artifact, runtime-supplied module or target exclusion can
+satisfy the existing catalog without opening a source path. For an installed
+source, check the admitted inventory digest against the same raw capture that
+feeds the parser. Stable physical generations keep their captures across edits.
+Keep logical module slots stable across byte changes and give a different
+native artifact or namespace-portions result its own generation. Check the
+observed providers and associate opened inputs with the same publication
+certificate used by the build record. The ordinary pipeline still needs to
+consume this staged arrangement.
 
 Lowering inventory consumes the admitted graph and the same Rust source view
 used by syntax facts. It includes dormant definitions that can be lowered,

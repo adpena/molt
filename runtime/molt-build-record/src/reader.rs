@@ -99,6 +99,67 @@ fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// The physical generation supplying one compiler source. Only a stable read
+/// of the opened descriptor and its pathname can construct this witness.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SourceCapture {
+    path: PathBuf,
+    token: StatToken,
+    device: u64,
+    sha256: [u8; 32],
+}
+
+impl SourceCapture {
+    pub fn read(path: &Path) -> io::Result<(Self, Vec<u8>)> {
+        let changed = || io::Error::other("source changed during capture");
+        let file = open_regular(path)?;
+        let initial = file.metadata()?;
+        let token = metadata_token(&initial).ok_or_else(changed)?;
+        let mut bytes = Vec::new();
+        let mut reader = file.take(token.size.saturating_add(1));
+        reader.read_to_end(&mut bytes)?;
+        let device = initial.dev();
+        let same = |metadata: Metadata| {
+            metadata.dev() == device && metadata_token(&metadata).as_ref() == Some(&token)
+        };
+        if bytes.len() as u64 != token.size
+            || !same(reader.get_ref().metadata()?)
+            || !same(fs::metadata(path)?)
+        {
+            return Err(changed());
+        }
+        let sha256 = Sha256::digest(&bytes).into();
+        Ok((
+            Self {
+                path: path.into(),
+                token,
+                device,
+                sha256,
+            },
+            bytes,
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn sha256(&self) -> &[u8; 32] {
+        &self.sha256
+    }
+
+    /// Fence the same physical source generation at build publication.
+    pub fn is_current(&self) -> bool {
+        self.current(&self.path)
+    }
+
+    fn current(&self, path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|metadata| {
+            metadata.dev() == self.device && metadata_token(&metadata).as_ref() == Some(&self.token)
+        })
+    }
+}
+
 /// The SHA-256 of a regular file whose open handle and pathname held still.
 fn stable_sha256(path: &Path, current: &StatToken) -> Option<[u8; 32]> {
     let mut file = open_regular(path).ok()?;
@@ -225,7 +286,13 @@ impl Row<'_> {
     }
 
     /// The miss this row reports, or None while it holds.
-    fn changed(&self, paths: &[PathBuf], cwd: &Path, memo: &mut LstatMemo) -> Option<MissKind> {
+    fn changed(
+        &self,
+        paths: &[PathBuf],
+        cwd: &Path,
+        memo: &mut LstatMemo,
+        captures: &BTreeMap<&Path, &SourceCapture>,
+    ) -> Option<MissKind> {
         let Some(path) = paths.get(self.path() as usize) else {
             return Some(MissKind::Unreadable);
         };
@@ -238,6 +305,15 @@ impl Row<'_> {
         };
         match self {
             Row::File(row) => {
+                if let Some(capture) = captures.get(path.as_path()) {
+                    let holds = capture.token.size == row.token.size
+                        && row
+                            .sha256
+                            .as_ref()
+                            .is_some_and(|digest| &**digest == capture.sha256())
+                        && capture.current(path);
+                    return (!holds).then_some(MissKind::FileChanged);
+                }
                 let current = stat_token(path);
                 let digest_holds = || {
                     row.sha256.as_ref().is_some_and(|expected| {
@@ -276,7 +352,12 @@ impl Row<'_> {
 const WORKERS: usize = 8;
 
 /// Check every row over scoped threads; the lowest changed index and its kind.
-fn first_changed_row(rows: &[Row<'_>], paths: &[PathBuf], cwd: &Path) -> Option<(usize, MissKind)> {
+fn first_changed_row(
+    rows: &[Row<'_>],
+    paths: &[PathBuf],
+    cwd: &Path,
+    captures: &BTreeMap<&Path, &SourceCapture>,
+) -> Option<(usize, MissKind)> {
     let lowest = AtomicU32::new(u32::MAX);
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -296,7 +377,7 @@ fn first_changed_row(rows: &[Row<'_>], paths: &[PathBuf], cwd: &Path) -> Option<
                         if index as u32 > lowest.load(Ordering::Relaxed) {
                             return None;
                         }
-                        if let Some(kind) = row.changed(paths, cwd, &mut memo) {
+                        if let Some(kind) = row.changed(paths, cwd, &mut memo, captures) {
                             lowest.fetch_min(index as u32, Ordering::Relaxed);
                             return Some((index, kind));
                         }
@@ -353,6 +434,14 @@ impl BuildInputCertificate {
     }
 
     pub fn validate(&self, cwd: &Path) -> Result<(), Miss> {
+        self.validate_observations(cwd, &BTreeMap::new())
+    }
+
+    fn validate_observations(
+        &self,
+        cwd: &Path,
+        captures: &BTreeMap<&Path, &SourceCapture>,
+    ) -> Result<(), Miss> {
         let record = &self.record;
         let rows: Vec<Row<'_>> = record
             .files
@@ -362,7 +451,7 @@ impl BuildInputCertificate {
             .chain(record.probes.iter().map(Row::Probe))
             .chain(record.listings.iter().map(Row::Listing))
             .collect();
-        if let Some((index, kind)) = first_changed_row(&rows, &self.paths, cwd) {
+        if let Some((index, kind)) = first_changed_row(&rows, &self.paths, cwd, captures) {
             return Err(Miss::at(
                 kind,
                 self.paths
@@ -400,6 +489,44 @@ impl BuildInputCertificate {
             return Err(Miss::at(MissKind::ProductChanged, Some(consumer)));
         }
         self.validate(cwd)
+    }
+
+    /// Check that the compiler's source leases consumed the bytes recorded
+    /// for these paths, then revalidate the record's inputs. An unchanged
+    /// captured descriptor supplies the checksum without reading it again.
+    pub fn validate_source_captures<'a>(
+        &self,
+        cwd: &Path,
+        captures: impl IntoIterator<Item = &'a SourceCapture>,
+    ) -> Result<(), Miss> {
+        let mut pending = BTreeMap::new();
+        for capture in captures {
+            if let Some(previous) = pending.insert(capture.path(), capture)
+                && previous != capture
+            {
+                return Err(Miss::at(MissKind::FileChanged, Some(capture.path())));
+            }
+        }
+        let mut matched = BTreeMap::new();
+        for row in &self.record.files {
+            let Some(path) = self.paths.get(row.path as usize) else {
+                return Err(Miss::at(MissKind::Unreadable, None));
+            };
+            let anchored;
+            let path = if path.is_absolute() {
+                path.as_path()
+            } else {
+                anchored = cwd.join(path);
+                &anchored
+            };
+            if let Some(capture) = pending.remove(path) {
+                matched.insert(capture.path(), capture);
+            }
+        }
+        if let Some((&path, _)) = pending.first_key_value() {
+            return Err(Miss::at(MissKind::FileChanged, Some(path)));
+        }
+        self.validate_observations(cwd, &matched)
     }
 }
 
@@ -922,6 +1049,19 @@ mod tests {
         let certificate = BuildInputCertificate::read_published(&record_path, &key, &digest)
             .expect("same record and request");
         assert_eq!(certificate.validate(&scratch.0), Ok(()));
+        let (captured, bytes) = SourceCapture::read(&source).expect("capture source");
+        assert_eq!(bytes, b"value = 17\n");
+        assert_eq!(
+            certificate.validate_source_captures(&scratch.0, [&captured]),
+            Ok(())
+        );
+        let unrelated = scratch.0.join("unrelated.py");
+        fs::write(&unrelated, &bytes).expect("unrecorded source");
+        let (unrecorded, _) = SourceCapture::read(&unrelated).expect("capture unrecorded source");
+        assert_eq!(
+            certificate.validate_source_captures(&scratch.0, [&unrecorded]),
+            Err(Miss::at(MissKind::FileChanged, Some(&unrelated)))
+        );
 
         record.quiet = !record.quiet;
         let replacement = scratch.0.join("replacement.record");
@@ -937,13 +1077,27 @@ mod tests {
 
         fs::write(&absent, b"value = 42\n").expect("provider added");
         assert_eq!(
-            certificate.validate(&scratch.0),
+            certificate.validate_source_captures(&scratch.0, [&captured]),
             Err(Miss::at(MissKind::LookupChanged, Some(&absent)))
         );
         fs::remove_file(&absent).expect("provider withdrawn");
         assert_eq!(certificate.validate(&scratch.0), Ok(()));
 
+        let equal = imports.join("equal.py");
+        fs::write(&equal, &bytes).expect("equivalent replacement");
+        fs::rename(&equal, &source).expect("publish equivalent replacement");
+        assert_eq!(certificate.validate(&scratch.0), Ok(()));
+        assert_eq!(
+            certificate.validate_source_captures(&scratch.0, [&captured]),
+            Err(Miss::at(MissKind::FileChanged, Some(&source)))
+        );
+
         fs::write(&source, b"value = 42\n").expect("same-size new source");
+        let (different, _) = SourceCapture::read(&source).expect("capture different source");
+        assert_eq!(
+            certificate.validate_source_captures(&scratch.0, [&different]),
+            Err(Miss::at(MissKind::FileChanged, Some(&source)))
+        );
         assert_eq!(
             certificate.validate(&scratch.0),
             Err(Miss::at(MissKind::FileChanged, Some(&source)))

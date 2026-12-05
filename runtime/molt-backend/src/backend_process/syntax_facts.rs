@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +27,7 @@ use molt_discovery::namespace_summary::{
 };
 use molt_discovery::symtable::SymtableErrorKind;
 use molt_discovery::{ModuleNames, TargetMinor};
+use molt_ir::content_digest::bytes_to_lower_hex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -210,10 +211,7 @@ pub(super) fn text_key(text: &str) -> String {
 }
 
 pub(super) fn content_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    bytes_to_lower_hex(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]
@@ -312,17 +310,64 @@ pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<Cow<'_, str>> {
     if let Some(text) = &source.text {
         return Some(Cow::Borrowed(text));
     }
-    let mut bytes = fs::read(source.path.as_deref()?).ok()?;
-    if bytes.starts_with(b"\xef\xbb\xbf") {
-        bytes.drain(..3);
+    let file = CapturedSource::read(Path::new(source.path.as_deref()?)).ok()?;
+    (file.syntax_key == source.key).then_some(Cow::Owned(file.text))
+}
+
+/// One regular-file read supplies both the build-record byte identity and the
+/// language's text identity. A BOM or newline edit can reuse the parsed tree
+/// while invalidating the previous build-record input.
+pub(super) struct CapturedSource {
+    pub(super) syntax_key: String,
+    pub(super) text: String,
+}
+
+impl CapturedSource {
+    pub(super) fn read(path: &Path) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        molt_artifact_publish::open_regular_artifact(path)?.read_to_end(&mut bytes)?;
+        let file_digest = Sha256::digest(&bytes).into();
+        Self::decode(bytes, &file_digest)
     }
-    let decoded = String::from_utf8(bytes).ok()?;
-    let text = if decoded.contains('\r') {
-        decoded.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        decoded
-    };
-    (text_key(&text) == source.key).then_some(Cow::Owned(text))
+
+    pub(super) fn decode(bytes: Vec<u8>, file_digest: &[u8; 32]) -> io::Result<Self> {
+        #[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
+        {
+            let (text, same_file_bytes) = molt_stdlib_text::tokenize::decode_source(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            Ok(Self::normalized(text, same_file_bytes, file_digest))
+        }
+        #[cfg(not(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32"))))]
+        {
+            let mut bytes = bytes;
+            let has_bom = bytes.starts_with(b"\xef\xbb\xbf");
+            if has_bom {
+                bytes.drain(..3);
+            }
+            let decoded = String::from_utf8(bytes)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            Ok(Self::normalized(decoded, !has_bom, file_digest))
+        }
+    }
+
+    pub(super) fn normalized(
+        decoded: String,
+        same_file_bytes: bool,
+        file_digest: &[u8; 32],
+    ) -> Self {
+        let has_cr = decoded.as_bytes().contains(&b'\r');
+        let text = if has_cr {
+            decoded.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            decoded
+        };
+        let syntax_key = if !same_file_bytes || has_cr {
+            text_key(&text)
+        } else {
+            bytes_to_lower_hex(file_digest)
+        };
+        Self { syntax_key, text }
+    }
 }
 
 fn compute(

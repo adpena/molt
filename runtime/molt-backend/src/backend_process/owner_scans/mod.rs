@@ -23,7 +23,7 @@ use molt_ir::addressed_program::FunctionDigest;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::protocol::schema_generated as wire;
-use super::syntax_facts::{is_sha256, source_text, text_key};
+use super::syntax_facts::{CapturedSource, is_sha256, source_text, text_key};
 use transfer::SourceKeys;
 
 fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, String> {
@@ -182,6 +182,26 @@ impl SourceRevisions {
         target: TargetMinor,
         input: &wire::SyntaxFactsSource,
     ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
+        self.acquire_with(target, input, || source_text(input))
+    }
+
+    fn acquire_captured(
+        &mut self,
+        target: TargetMinor,
+        input: &wire::SyntaxFactsSource,
+        captured: &CapturedSource,
+    ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
+        self.acquire_with(target, input, || {
+            (captured.syntax_key == input.key).then_some(std::borrow::Cow::Borrowed(&captured.text))
+        })
+    }
+
+    fn acquire_with<'text>(
+        &mut self,
+        target: TargetMinor,
+        input: &wire::SyntaxFactsSource,
+        read: impl FnOnce() -> Option<std::borrow::Cow<'text, str>>,
+    ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
         let mut slot = SourceView::of(input, target);
         let installed = |slot: &SourceView| {
             self.slots
@@ -193,7 +213,7 @@ impl SourceRevisions {
             let path = std::mem::replace(&mut slot.slot, SourceSlot::Inline(input.key.clone()));
             if !installed(&slot) {
                 slot.slot = path;
-                let Some(text) = source_text(input) else {
+                let Some(text) = read() else {
                     return Ok(None);
                 };
                 let source = if slot.support_roots.is_empty() {

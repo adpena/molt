@@ -13,6 +13,8 @@ pub mod catalog_generated;
 pub mod closed_world;
 pub mod effects_generated;
 pub mod facts;
+#[cfg(all(feature = "filesystem", not(target_arch = "wasm32")))]
+pub mod filesystem;
 pub mod lexical;
 pub mod lower;
 pub mod mask;

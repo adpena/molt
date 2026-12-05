@@ -59,12 +59,33 @@ pub struct SettledProgram {
     catalog_reads: Arc<CatalogReads>,
 }
 
+pub struct PendingProvider<'a> {
+    pub importer: ModuleId,
+    pub name: &'a str,
+    /// A reached import can start the provider's initializer. A publication
+    /// lookup alone only asks for binding information.
+    pub reached_by_import: bool,
+}
+
 impl SettledProgram {
     pub fn demand(&self) -> &DemandDiscovery {
         &self.demand
     }
     pub fn source(&self, module: ModuleId) -> Option<&SettledSource> {
         self.sources.get(&module).map(Arc::as_ref)
+    }
+
+    /// Include reads issued by callable publication as well as unit imports.
+    pub fn pending_providers(&self) -> impl Iterator<Item = PendingProvider<'_>> {
+        self.catalog_reads.iter().flat_map(|(&importer, reads)| {
+            reads.iter().filter_map(move |(name, read)| {
+                (read.answer == SourceAdmission::RequiresResolver).then_some(PendingProvider {
+                    importer,
+                    name,
+                    reached_by_import: read.reached_by_import,
+                })
+            })
+        })
     }
 
     fn admissible(&self, catalog: &ProgramCatalog<'_, '_, '_>) -> bool {
@@ -197,8 +218,7 @@ impl ProgramScanCache {
                 catalog_reads
                     .values()
                     .flat_map(BTreeMap::values)
-                    .copied()
-                    .filter_map(SourceAdmission::source),
+                    .filter_map(|read| read.answer.source()),
             )
             .collect();
         let sources = touched
