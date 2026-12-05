@@ -1045,6 +1045,7 @@ def _assert_bundle_record_requires_admission(
         ),
         consumer=len(paths) - 1,
         quiet=False,
+        result_json=None,
         products=(),
         files=(),
         directories=(),

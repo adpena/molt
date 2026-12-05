@@ -121,13 +121,13 @@ reader with the actual Python writer's records; no Python key or replay
 implementation remains. Their shared types come from
 `runtime/build_record_schema.toml`.
 
-**JSON requests are not recorded.** A `--json` build always runs the
-pipeline. The JSON record machinery (typed native and WASM results, root and
-product-store claims, their replay) served only this reuse and was deleted on
-2026-11-29 so that the record has one plain schema the native launcher reads
-(HF-250 design, decision D2). JSON reuse returns with the Rust driver (HF-982);
-the `--json` builders (`wrapper_build`, the repl, contract preparation, the
-batch server) never reached the launcher.
+**Structured build results.** A successful `molt build --json` can publish its
+already rendered report with the same typed record that admits input and output
+generations. The launcher checks that the report names only recorded artifacts
+and the selected consumer. It reports the build-record hit and omits diagnostic
+streams and daemon activity from the original execution. Requests for fresh
+diagnostics still execute. Internal consumers that call Python directly continue
+through their existing driver path.
 
 **Python startup.** [CPython's site hook](https://github.com/python/cpython/blob/v3.12.15/Lib/site.py)
 runs before the user command. Molt's existing hook classifies test invocations
@@ -353,9 +353,8 @@ The structured result preserves the compiler identity and original emission
 provenance of the raw module. When a required link selected the linked binary
 as primary, the result also retains that binary's identity. Artifact labels,
 consumer paths and split-bundle roots come from the verified publication.
-The same artifact projection serves fresh results and replay. JSON builds retain lock-check skip notices through the ordinary pipeline;
-JSON result replay remains outside this native launcher slice. Precompile, diagnostics and explicit
-link-input capture still execute their pipelines. Deployment source files,
+The same artifact projection serves fresh results and replay. Precompile,
+diagnostics and explicit link-input capture still execute their pipelines. Deployment source files,
 tooling closure and admitted link inputs are reported on final-link reuse as
 well as fresh links. The compiler's
 stdlib archive is a derived link product, like the application object. Its
@@ -377,7 +376,7 @@ runtime inputs derive, and its retention ledger is rewritten on every use.
 Measurements: [user_compile_latency.md](user_compile_latency.md).
 
 **Refusals.** No record for targets other than native and the default `wasm`
-target, for JSON or WASM precompile requests,
+target, for WASM precompile requests,
 or for requests that request unrecorded additional products or measurements
 (diagnostics, IR, native linked output, snapshots, audit logs), BOLT,
 file-naming inputs whose loaders do not report (type facts, PGO profiles,
@@ -712,8 +711,9 @@ bootstrap admission and before starting the final compiler:
   names the miss, and later rows may be skipped on a miss. Output and product
   generations are fenced again at the decision. A record published more than
   a day ago is a miss, allowing the ordinary build to schedule maintenance.
-  An environment-launcher hit prints the success line when visible, renews the
-  environment use stamp at most hourly when present, and starts no process.
+  An environment-launcher hit returns the structured result or prints the
+  success line when visible, renews the environment use stamp at most hourly
+  when present, and starts no process.
   Record mtime renewal retains its admitted regular-file handle; use-stamp
   renewal opens nonblocking without following a symlink and fences identity.
   Replacing a pathname with a FIFO cannot block either renewal.

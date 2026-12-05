@@ -84,8 +84,9 @@ class BuildProducts:
     result promises; ``consumer`` names the product a user runs. A WASM build
     publishes a family (module, linked module, deployment manifest, optimizer
     attestation); its record is current only while every member keeps the
-    token the build left. A native binary build publishes only its selected
-    output and reports no family.
+    token the build left. Structured native builds also bind the files
+    named by their result. Human-readable native builds use the selected
+    output alone.
     """
 
     consumer: Path
@@ -157,6 +158,7 @@ class InputLedger:
         default_factory=dict
     )
     products: BuildProducts | None = None
+    result_json: str | None = None
     import_topologies: dict[int, ImportTopologyEvidence] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _reads: dict[ReadReceiptId, str | None] = field(default_factory=dict, repr=False)
@@ -297,6 +299,12 @@ class InputLedger:
             if self.products is not None and self.products != products:
                 self.refusals.append("build published conflicting products")
             self.products = products
+
+    def build_result_json(self, result: str, /) -> None:
+        with self._lock:
+            if self.result_json is not None:
+                self.refusals.append("build published more than one structured result")
+            self.result_json = result
 
     def racy_inputs(self) -> list[str]:
         """Inputs whose content changed within the racy window of the
@@ -821,6 +829,7 @@ def write_record(
         output_token=_wire_token(output_token),
         consumer=table.intern(consumer),
         quiet=not progress.success_is_visible(),
+        result_json=ledger.result_json,
         products=tuple(products),
         files=tuple(
             _schema.FileRow(

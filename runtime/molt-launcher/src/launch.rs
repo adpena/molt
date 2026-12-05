@@ -418,7 +418,11 @@ fn check_record(
     let miss = match check(&record, &key, cwd) {
         Verdict::Hit(hit) => {
             cache.verify_current().map_err(RecordMiss::Uncovered)?;
-            if !hit.quiet {
+            if let Some(result) = &hit.result_json {
+                if writeln!(io::stdout().lock(), "{result}").is_err() {
+                    return Ok(1);
+                }
+            } else if !hit.quiet {
                 let mut stderr = io::stderr().lock();
                 let message = [
                     b"Successfully built ".as_slice(),

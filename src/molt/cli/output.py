@@ -18,9 +18,16 @@ def success(message: str, *, file: TextIO | None = None) -> None:
         print(message, file=file, flush=True)
 
 
+def write_json_payload(payload: dict[str, Any]) -> str:
+    """Write one response and return its exact encoding."""
+    encoded = json.dumps(payload)
+    print(encoded, flush=True)
+    return encoded
+
+
 def emit_json(payload: dict[str, Any], json_output: bool) -> None:
     if json_output:
-        print(json.dumps(payload), flush=True)
+        write_json_payload(payload)
 
 
 def json_payload(

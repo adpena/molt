@@ -173,6 +173,8 @@ class FactSink(Protocol):
 
     def build_products(self, products: object, /) -> None: ...
 
+    def build_result_json(self, result: str, /) -> None: ...
+
     def build_stage(self, stage: Path, /) -> None: ...
 
 
@@ -887,6 +889,12 @@ def report_build_products(
         _SINK.build_products(payload)
     else:
         _worker_log([WorkerFactKind.BUILD_PRODUCTS, payload])
+
+
+def report_build_result_json(result: str) -> None:
+    """Report the already rendered success from the parent build process."""
+    if _SINK is not None:
+        _SINK.build_result_json(result)
 
 
 def report_build_stage(stage: Path) -> None:

@@ -753,15 +753,21 @@ def test_input_capture_never_cuts_off_a_fresh_observation(
     assert len(calls) == 2, "every capture must produce fresh input observations"
 
 
-def test_a_json_request_never_cuts_off(project: Path) -> None:
-    # A JSON result is not recorded; only human requests reuse a record.
-    plain = build_command._early_cutoff_request(
-        BuildRequest(file_path=str(project / "app.py"))
-    )
-    structured = build_command._early_cutoff_request(
-        BuildRequest(file_path=str(project / "app.py"), json_output=True)
-    )
-    assert plain and not structured
+def test_structured_builds_are_eligible_for_recording(project: Path) -> None:
+    request = BuildRequest(file_path=str(project / "app.py"), json_output=True)
+    assert build_command._early_cutoff_request(request)
+
+
+@pytest.mark.parametrize(
+    "variable",
+    ["MOLT_BACKEND_TIMING", "MOLT_FRONTEND_TIMINGS", "MOLT_TRACE_NATIVE_LINK"],
+)
+def test_structured_record_cannot_replace_requested_observation(
+    project: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.setenv(variable, "1")
+    request = BuildRequest(file_path=str(project / "app.py"), json_output=True)
+    assert not build_command._early_cutoff_request(request)
 
 
 def test_json_without_a_recorded_result_still_runs_the_compiler(
@@ -839,7 +845,7 @@ def _fake_wasm_build(
             manifest.write_text(f"manifest of {source}", encoding="utf-8")
             attestation.write_text(f"optimizer for {source}", encoding="utf-8")
             if report_products:
-                build_results._report_non_native_products(
+                build_results._report_build_products(
                     module,
                     linked,
                     {
@@ -882,7 +888,7 @@ def _fake_wasm_build(
         )
         assert consumer is not None
         if report_products:
-            build_results._report_non_native_products(
+            build_results._report_build_products(
                 module,
                 consumer,
                 plan.artifacts(),

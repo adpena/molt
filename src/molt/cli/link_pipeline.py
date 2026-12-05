@@ -24,7 +24,8 @@ import traceback
 from pathlib import Path
 from typing import Collection, Sequence
 
-from molt import file_publication
+from molt import file_publication, input_report
+from molt.durable_file_identity import StatToken
 from molt.artifact_publication import discard_staged_output
 from molt.capability_manifest import ResolvedRuntimePolicy
 from molt.cli import link_fingerprints
@@ -86,6 +87,8 @@ class _PreparedNativeLink:
     link_process: subprocess.CompletedProcess[str]
     strip_after_link: bool
     shared_images: tuple[Path, ...] = ()
+    reused_binary_token: StatToken | None = None
+    reported_link_inputs: dict[Path, StatToken] | None = None
     link_selection: tuple[Path, Path] | None = None
     link_input_artifacts: dict[str, tuple[Path, Path]] | None = None
     link_input_observation: CompilationInputRecord | None = None
@@ -384,6 +387,18 @@ def _prepare_native_link(
             else ()
         ),
     ]
+    reported_link_inputs: dict[Path, StatToken] | None = None
+    recording_result = json_output and input_report.active()
+    if recording_result:
+        observed = {}
+        for path in (output_obj, stub_path, resolved_runtime_lib, *shared_images):
+            token = input_report.stat_token(path)
+            if token is None:
+                input_report.refuse(f"unstable reported native link input {path}")
+                break
+            observed[path] = token
+        else:
+            reported_link_inputs = observed
     try:
         link_fingerprint = link_fingerprints._link_fingerprint(
             project_root=project_root,
@@ -405,10 +420,17 @@ def _prepare_native_link(
             json_output,
             command="build",
         )
+    reused_binary_token: StatToken | None = None
+
+    def observe_match() -> None:
+        nonlocal reused_binary_token
+        reused_binary_token = input_report.stat_token(output_binary)
+
     link_skipped = link_fingerprints._link_outputs_match(
         outputs=link_outputs,
         fingerprint=link_fingerprint,
         receipt_path=link_fingerprint_path,
+        observe_match=observe_match if recording_result else None,
     )
     # BOLT replaces the linked image with a post-link transformed artifact.
     # Always recreate the unoptimized, relocation-bearing input before another
@@ -680,6 +702,8 @@ def _prepare_native_link(
             link_plan.policy.symbol_strip is NativeSymbolStrip.AFTER_LINK
         ),
         shared_images=shared_images,
+        reused_binary_token=reused_binary_token if link_skipped else None,
+        reported_link_inputs=reported_link_inputs,
         link_input_artifacts=link_input_artifacts,
         link_input_observation=link_input_observation,
         link_selection=(link_selection_candidate, selection_output)

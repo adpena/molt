@@ -52,6 +52,7 @@ fn main() {
         output_token: stat_token(&output).expect("output token"),
         consumer: parent,
         quiet: false,
+        result_json: None,
         products: Vec::new(),
         files: Vec::new(),
         directories: Vec::new(),

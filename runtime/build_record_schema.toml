@@ -217,6 +217,7 @@ fields = [
   { name = "listings", type = "[ListingRow]" },
   { name = "use_stamp", type = "bytes?", doc = "The environment's checkout-state use stamp a hit renews, never creates." },
   { name = "maintained_at_ns", type = "i64", doc = "Successful record publication time; one-day expiry lets the ordinary build schedule maintenance." },
+  { name = "result_json", type = "str?", doc = "The successful structured build response, bound to the recorded output family." },
 ]
 
 [[struct]]

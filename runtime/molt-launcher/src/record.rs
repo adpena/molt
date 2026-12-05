@@ -5,6 +5,7 @@
 //! Python process starts. A hit needs every row to hold; the lowest changed row
 //! decides the miss, independent of thread timing (I5).
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -13,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::realpath::{LstatMemo, ProbeOutcome, resolved_probe};
@@ -29,6 +31,7 @@ use crate::schema_generated::{
 pub struct Hit {
     pub consumer: PathBuf,
     pub quiet: bool,
+    pub result_json: Option<String>,
     pub use_stamp: Option<PathBuf>,
 }
 
@@ -492,6 +495,15 @@ fn check_before_close(
     if !(0..=MAINTENANCE_INTERVAL_NS).contains(&now.saturating_sub(record.maintained_at_ns)) {
         return miss(MissKind::MaintenanceDue, None);
     }
+    let result_json = match record.result_json.as_deref() {
+        Some(text) => {
+            let Some(rendered) = render_build_result(text, output, consumer, record, paths) else {
+                return miss(MissKind::Unreadable, Some(record_path));
+            };
+            Some(rendered)
+        }
+        None => None,
+    };
     before_close();
     // A different build can publish a journal-free atomic replacement while
     // input validation runs. Fence every published generation at the decision.
@@ -519,11 +531,126 @@ fn check_before_close(
     Verdict::Hit(Hit {
         consumer: consumer.clone(),
         quiet: record.quiet,
+        result_json,
         use_stamp: record
             .use_stamp
             .as_ref()
             .map(|stamp| PathBuf::from(std::ffi::OsStr::from_bytes(stamp))),
     })
+}
+
+type ReportMetadata = serde_json::Map<String, Value>;
+
+#[derive(Deserialize, Serialize)]
+enum ReportVersion {
+    #[serde(rename = "1.0")]
+    V1,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+enum RecordedCommand {
+    Build(BuildReport),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum BuildReport {
+    Ok {
+        schema_version: ReportVersion,
+        errors: [String; 0],
+        data: BuildReportData,
+        #[serde(flatten)]
+        metadata: ReportMetadata,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+struct BuildReportData {
+    output: PathBuf,
+    consumer_output: PathBuf,
+    artifacts: BTreeMap<String, PathBuf>,
+    cache: BuildReportCache,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<BuildReportLink>,
+    #[serde(flatten)]
+    metadata: ReportMetadata,
+}
+
+#[derive(Deserialize, Serialize)]
+struct BuildReportCache {
+    hit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hit_tier: Option<BuildCacheTier>,
+    #[serde(flatten)]
+    metadata: ReportMetadata,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BuildCacheTier {
+    Module,
+    Function,
+    BuildRecord,
+}
+
+#[derive(Deserialize, Serialize)]
+struct BuildReportLink {
+    skipped: bool,
+    #[serde(flatten)]
+    metadata: ReportMetadata,
+}
+
+/// Replay a complete build report after admitting its recorded products.
+fn render_build_result(
+    text: &str,
+    output: &Path,
+    consumer: &Path,
+    record: &BuildRecord,
+    paths: &[PathBuf],
+) -> Option<String> {
+    let mut result: RecordedCommand = serde_json::from_str(text).ok()?;
+    let RecordedCommand::Build(BuildReport::Ok { data, .. }) = &mut result;
+    let published = |path: &Path| {
+        path == output
+            || record.products.iter().any(|row| {
+                paths
+                    .get(row.path as usize)
+                    .is_some_and(|entry| entry == path)
+            })
+    };
+    if !published(&data.output)
+        || data.consumer_output != consumer
+        || !data.artifacts.values().all(|path| published(path))
+    {
+        return None;
+    }
+    data.cache.hit = true;
+    data.cache.hit_tier = Some(BuildCacheTier::BuildRecord);
+    for field in ["daemon", "path", "function_path"] {
+        data.cache.metadata.remove(field);
+    }
+    data.metadata.remove("stdout");
+    data.metadata.remove("stderr");
+    if let Some(link) = &mut data.link {
+        link.skipped = true;
+    }
+    // Python's command readers split on Unicode line separators. Match the
+    // fresh JSON encoder's treatment of those code points.
+    let report = serde_json::to_string(&result).ok()?;
+    if !report.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
+        return Some(report);
+    }
+    let mut escaped = String::with_capacity(report.len());
+    for character in report.chars() {
+        match character {
+            '\u{85}' => escaped.push_str(r"\u0085"),
+            '\u{2028}' => escaped.push_str(r"\u2028"),
+            '\u{2029}' => escaped.push_str(r"\u2029"),
+            _ => escaped.push(character),
+        }
+    }
+    Some(escaped)
 }
 
 #[cfg(test)]
@@ -579,6 +706,7 @@ mod tests {
             output_token: stat_token(output).expect("output token"),
             consumer: output_id,
             quiet: false,
+            result_json: None,
             products: Vec::<ProductRow>::new(),
             files: vec![FileRow {
                 path: source_id,
@@ -604,6 +732,69 @@ mod tests {
             use_stamp: None,
             maintained_at_ns: now_ns(),
         }
+    }
+
+    #[test]
+    fn structured_result_only_replays_for_its_admitted_product_generation() {
+        let scratch = Scratch::new("structured-result");
+        let root = scratch.0;
+        let output = root.join("application");
+        let source = root.join("source.py");
+        let record_path = root.join("record");
+        fs::write(&output, "binary").expect("output");
+        fs::write(&source, "print(1)").expect("source");
+        fs::write(&record_path, "").expect("reserve record path");
+        let key = [10; 32];
+        let mut record = record_for(&root, &output, &source, key);
+        let report = serde_json::json!({
+            "schema_version": "1.0",
+            "command": "build",
+            "status": "ok",
+            "errors": [],
+            "data": {
+                "output": output,
+                "consumer_output": output,
+                "artifacts": {"binary": output},
+                "cache": {"hit": false, "daemon": {"cached": false}},
+                "link": {"skipped": false},
+                "stderr": "fresh link only",
+                "entry": "source\u{2028}name.py"
+            }
+        });
+        record.result_json = Some(report.to_string());
+        fs::write(&record_path, rmp_serde::to_vec(&record).unwrap()).unwrap();
+        let Verdict::Hit(hit) = check(&record_path, &key, &root) else {
+            panic!("matching structured report should hit");
+        };
+        let replayed = hit.result_json.expect("structured report");
+        assert!(replayed.contains(r"\u2028"));
+        let result: serde_json::Value = serde_json::from_str(&replayed).unwrap();
+        assert_eq!(result["data"]["cache"]["hit_tier"], "build_record");
+        assert_eq!(result["data"]["cache"]["hit"], true);
+        assert_eq!(result["data"]["link"]["skipped"], true);
+        assert!(result["data"]["cache"].get("daemon").is_none());
+        assert!(result["data"].get("stderr").is_none());
+
+        let mut mismatched = report;
+        mismatched["data"]["artifacts"]["unrecorded"] = serde_json::json!(source);
+        record.result_json = Some(mismatched.to_string());
+        fs::write(&record_path, rmp_serde::to_vec(&record).unwrap()).unwrap();
+        assert!(matches!(
+            check(&record_path, &key, &root),
+            Verdict::Miss(Miss {
+                kind: MissKind::Unreadable,
+                ..
+            })
+        ));
+
+        fs::write(&output, "other generation").expect("replace binary");
+        assert!(matches!(
+            check(&record_path, &key, &root),
+            Verdict::Miss(Miss {
+                kind: MissKind::OutputChanged,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -693,6 +884,7 @@ mod tests {
             Verdict::Hit(Hit {
                 consumer: output.clone(),
                 quiet: false,
+                result_json: None,
                 use_stamp: None
             })
         );

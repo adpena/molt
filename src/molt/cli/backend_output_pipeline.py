@@ -637,6 +637,8 @@ def _emit_backend_pipeline_outputs(
         link_input_artifacts=prepared_native_link.link_input_artifacts,
         link_input_observation=prepared_native_link.link_input_observation,
         shared_images=prepared_native_link.shared_images,
+        reused_binary_token=prepared_native_link.reused_binary_token,
+        reported_link_inputs=prepared_native_link.reported_link_inputs,
         validate_inputs=validate_inputs,
         finalize_inputs=validate_inputs,
     )

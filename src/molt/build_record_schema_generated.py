@@ -10,7 +10,7 @@ import msgspec
 
 # The SHA-256 of the schema TOML; a record and its key bind it.
 SCHEMA_DIGEST: Final = bytes.fromhex(
-    "e20a83c0da67a4a445a5c265725d54deca47c2eb383f5b38e7ce906d84e62115"
+    "485c6bae5eacb1eb8f277894a29327d5e0eb0c634f6b653b836ce27f9596a930"
 )
 # The path field value that names no path.
 NO_PATH: Final = 0xFFFFFFFF
@@ -227,6 +227,8 @@ class BuildRecord(
     use_stamp: bytes | None
     # Successful record publication time; one-day expiry lets the ordinary build schedule maintenance.
     maintained_at_ns: I64
+    # The successful structured build response, bound to the recorded output family.
+    result_json: str | None
 
 
 class Handoff(

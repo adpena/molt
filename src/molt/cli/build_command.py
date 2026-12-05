@@ -24,10 +24,11 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from molt.backend_environment import CodegenSelection
+from molt.backend_environment import CodegenSelection, compilation_diagnostics_requested
 from molt import build_record as _build_record
 from molt import input_report as _input_report
 from molt.input_report import BuildOutputRole
+from molt.cli.backend_diagnostics import _env_requests_backend_diagnostics
 from molt.cli.build_request import BuildRequest
 from molt.cli.output import fail as _fail
 from molt.default_paths import _default_molt_cache
@@ -64,9 +65,6 @@ def _early_cutoff_request(request: BuildRequest) -> bool:
     return not (
         not (native or _wasm_cutoff_request(request))
         or not request.cache
-        # A JSON result is not recorded: its reuse returns with the Rust
-        # driver (HF-982); the native launcher answers human requests.
-        or request.json_output
         or request.emit not in ((None, "bin") if native else (None,))
         or request.emit_ir is not None
         or (native and (request.linked or request.linked_output is not None))
@@ -87,6 +85,10 @@ def _early_cutoff_request(request: BuildRequest) -> bool:
         or (isinstance(capabilities, str) and Path(capabilities).exists())
         # `ty` under the trust policy is never cached as a compiler proof.
         or request.type_hint_policy == "trust"
+        or compilation_diagnostics_requested()
+        or _env_requests_backend_diagnostics(os.environ)
+        or "MOLT_FRONTEND_TIMINGS" in os.environ
+        or os.environ.get("MOLT_TRACE_NATIVE_LINK") == "1"
         or os.environ.get("MOLT_BUILD_DIAGNOSTICS")
         or os.environ.get("MOLT_BUILD_DIAGNOSTICS_FILE")
         or os.environ.get("MOLT_CLI_PROFILE", "").strip()
@@ -260,6 +262,12 @@ def _record_build(
         output = ledger.output_selections.get(BuildOutputRole.PRIMARY)
         if output is None:
             return "output selection was not reported"
+        if request.json_output and (
+            ledger.result_json is None
+            or ledger.products is None
+            or not ledger.products.publication_tokens
+        ):
+            return "structured result and its products were not reported"
         if request.target is not TargetKind.NATIVE and ledger.products is None:
             return "WASM products were not reported"
         if output.output != request.output:
@@ -289,7 +297,12 @@ def _record_build(
             _excluded_read_roots(request),
             published_outputs=(
                 output.path,
-                *(() if ledger.products is None else ledger.products.paths()),
+                *(
+                    ledger.products.paths()
+                    if ledger.products is not None
+                    and request.target is not TargetKind.NATIVE
+                    else ()
+                ),
             ),
         )
         return _build_record.write_record(record, key, ledger, output=output)

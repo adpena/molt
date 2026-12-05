@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from molt import input_report
 from molt.cli.link_input_observation import CompilationInputRecord
 
 from molt.backend_protocol import BackendEmissionOrigin
@@ -55,7 +56,7 @@ from molt.cli.native_link_plan import native_strip_flags
 from molt.native_target import resolve_native_target_spec
 from molt.native_artifact_header import read_macho_code_signature
 from molt.native_target_shape import NativeObjectFormat
-from molt.cli.output import emit_json as _emit_json
+from molt.cli.output import write_json_payload
 from molt.cli.output import json_payload as _json_payload
 from molt.cli import link_fingerprints, progress
 
@@ -262,7 +263,13 @@ def _emit_build_result_json(
         warnings=list(warnings),
         errors=list(errors) or ([diagnostics_error] if diagnostics_error else []),
     )
-    _emit_json(payload, json_output)
+    if json_output:
+        encoded = write_json_payload(payload)
+        if result == 0 and input_report.active():
+            from molt.cli.lockfiles import replayable_lock_notices
+
+            if replayable_lock_notices(warnings) is not None:
+                input_report.report_build_result_json(encoded)
     return result
 
 
@@ -468,6 +475,7 @@ def _finalize_native_link_candidate(
     link_selection: tuple[Path, Path] | None = None,
     link_input_artifacts: dict[str, tuple[Path, Path]] | None = None,
     validate_inputs: Callable[[], None] | None = None,
+    observe_commit: Callable[[], None] | None = None,
 ) -> str | None:
     """Finalize and validate a private candidate before atomic publication."""
     try:
@@ -542,6 +550,7 @@ def _finalize_native_link_candidate(
                         ),
                     },
                     receipt=receipt,
+                    observe_commit=observe_commit,
                     retire_previous_outputs_under=output_binary.parent
                     if receipt is not None
                     else None,
@@ -619,6 +628,8 @@ def _emit_native_link_result(
     emission_origin: BackendEmissionOrigin | None = None,
     link_input_observation: CompilationInputRecord | None = None,
     shared_images: tuple[Path, ...] = (),
+    reused_binary_token: StatToken | None = None,
+    reported_link_inputs: Mapping[Path, StatToken] | None = None,
 ) -> int:
     def emit_finalization_failure(message: str) -> int:
         diagnostics_payload, diagnostics_error = _emit_build_diagnostics_if_present(
@@ -661,6 +672,12 @@ def _emit_native_link_result(
         # BOLT plans retain symbols and relocations until the optimized image
         # has been validated and published, then strip in the BOLT executor.
         candidate = link_candidate or output_binary
+        binary_token = reused_binary_token
+
+        def observe_commit() -> None:
+            nonlocal binary_token
+            binary_token = input_report.stat_token(output_binary)
+
         if candidate != output_binary:
             if finalize_error := _finalize_native_link_candidate(
                 candidate=candidate,
@@ -668,6 +685,9 @@ def _emit_native_link_result(
                 target_triple=target_triple,
                 strip=strip_after_link,
                 validate_inputs=validate_inputs,
+                observe_commit=observe_commit
+                if reported_link_inputs is not None
+                else None,
                 link_selection=link_selection,
                 link_input_artifacts=link_input_artifacts,
                 receipt=link_fingerprints.FinalLinkReceiptRequest.from_fingerprint(
@@ -743,6 +763,20 @@ def _emit_native_link_result(
             if shared_images:
                 data["artifacts"].update(
                     zip(("runtime_image", "stdlib_image"), map(str, shared_images))
+                )
+            if (
+                diagnostics_error is None
+                and reported_link_inputs is not None
+                and binary_token is not None
+            ):
+                _report_build_products(
+                    output_binary,
+                    output_binary,
+                    data["artifacts"],
+                    publication_tokens={
+                        **reported_link_inputs,
+                        output_binary: binary_token,
+                    },
                 )
             data["observed_toolchain"] = _observed_build_toolchain(
                 backend_bin=backend_bin,
@@ -825,7 +859,7 @@ def _emit_native_link_result(
     return link_process.returncode
 
 
-def _report_non_native_products(
+def _report_build_products(
     output: Path,
     consumer_output: Path | None,
     artifacts: Mapping[str, Any] | None,
@@ -838,8 +872,6 @@ def _report_non_native_products(
     A deployment supplies its complete publication plan. Simpler outputs
     report their artifact map.
     """
-    from molt import input_report
-
     if not input_report.active():
         return
     if published_products is not None:
@@ -855,7 +887,11 @@ def _report_non_native_products(
             input_report.refuse(f"build artifact {role} is not a published file")
             return
         products[role] = value
-    input_report.report_build_products(os.fspath(consumer_output or output), products)
+    input_report.report_build_products(
+        os.fspath(consumer_output or output),
+        products,
+        publication_tokens=publication_tokens,
+    )
 
 
 def _emit_non_native_build_result(
@@ -914,7 +950,7 @@ def _emit_non_native_build_result(
         ),
     )
     if custody_error is None and diagnostics_error is None:
-        _report_non_native_products(
+        _report_build_products(
             output,
             consumer_output,
             artifacts,

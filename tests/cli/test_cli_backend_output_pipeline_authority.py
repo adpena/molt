@@ -282,7 +282,10 @@ def terminal_build(
         # test_link_fingerprints; this seam supplies deterministic work costs.
         phases["link"] = clock.now
         clock.now += 5.0
-        return SimpleNamespace(
+        return cli_backend_output_pipeline._link_pipeline._PreparedNativeLink(
+            link_cmd=["linker"],
+            linker_hint=None,
+            normalized_target=None,
             link_process=subprocess.CompletedProcess(
                 ["linker"],
                 7 if state.failure == "link" else 0,
