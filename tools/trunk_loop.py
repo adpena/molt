@@ -27,7 +27,7 @@ import traceback
 from collections.abc import Callable, Iterator, Mapping
 from enum import StrEnum
 from types import FrameType, MappingProxyType
-from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, TypedDict
 import zipfile
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -910,20 +910,6 @@ def acknowledge(raw: str) -> tuple[int, ProcessProbe | None]:
     return result["ProcessId"], ProcessProbe.parse(rest) if rest.strip() else None
 
 
-def is_ancestor(commit: str, descendant: str, repo: Path) -> bool:
-    result = authorities()._guarded_run(
-        ["git", "-C", str(repo), "merge-base", "--is-ancestor", commit, descendant],
-        cwd=repo,
-        timeout=180,
-    )
-    if result.returncode not in (0, 1):
-        raise RuntimeError(
-            f"git merge-base --is-ancestor {commit} {descendant}: exit "
-            f"{result.returncode}\n{result.stderr[-4000:]}"
-        )
-    return result.returncode == 0
-
-
 def checked(argv: list[str], *, cwd: Path = _REPO_ROOT, timeout: int = 180) -> str:
     result = authorities()._guarded_run(argv, cwd=cwd, timeout=timeout)
     if result.returncode:
@@ -1007,12 +993,13 @@ def selected_host(
 # Executed with the SUBJECT's interpreter/import path and policy, never imported
 # into the controller interpreter. The descriptor is data, not a second selector.
 DESCRIBE = r"""
-import dataclasses,json,pathlib,sys
+import dataclasses,json,os,pathlib,sys
 root=pathlib.Path.cwd()
 sys.path[:0]=[str(root),str(root/'src')]
 from tools.proof_plan import ProofPlan,_topological_commands
 from tools.toolchain_env import selected_toolchains
-from molt.tool_releases import tool_release,host_asset
+from molt.dx import DX_ENV_KEYS,canonical_toolchain_root
+from molt.tool_releases import discover_tool,tool_release,host_asset
 plan=ProofPlan.load()
 explicit=sys.argv[1:2]==['--toolchains']
 cells=[] if explicit else sys.argv[1:]
@@ -1020,10 +1007,14 @@ commands={c.id:c for cell in cells for c in _topological_commands(plan,command_i
 names=sys.argv[2:] if explicit else selected_toolchains(plan,commands=cells,family=None,matrix_cell=None,toolchains=[])
 policies={p.name:p for p in plan.toolchain_policies}
 tools={}
+env={key:value for key,value in os.environ.items() if key not in DX_ENV_KEYS}
+tool_root=canonical_toolchain_root(root,env,require_exists=False)
 def release(name):
     if name in tools:return
     r=tool_release(name,root)
-    tools[name]={'release':r.name,'asset':dataclasses.asdict(host_asset(r))}
+    asset=host_asset(r)
+    installed=discover_tool(r,tool_root) if name!='uv' else None
+    tools[name]={'asset':dataclasses.asdict(asset),'installed':installed is not None and installed.asset==asset}
     if r.runtime:release(r.runtime)
 for name in names:
     p=policies[name]
@@ -1054,43 +1045,55 @@ def describe(
     return result
 
 
-def seed_inputs(descriptor: dict, transport, local: Path) -> list[dict]:
-    from molt.dx import canonical_toolchain_root
-    from molt.tool_releases import provision_archive
+class ToolSeed(TypedDict):
+    name: str
+    asset: dict[str, object]
+    file: str | None
 
-    cache = (
-        canonical_toolchain_root(_REPO_ROOT, require_exists=False)
-        / "toolchains"
-        / "downloads"
-        / "sha256"
-    )
-    seeds = []
+
+def seed_inputs(
+    descriptor: dict, transport: cross_run.Transport, local: Path
+) -> list[ToolSeed]:
+    import shutil
+
+    from molt.dx import canonical_toolchain_root
+    from molt.tool_releases import open_pinned_archive, provision_archive
+
+    cache = None
+    seeds: list[ToolSeed] = []
     for name, item in descriptor["releases"].items():
         if name == "uv":
             continue  # Official host prerequisite; never ship our own uv binary.
         asset = item["asset"]
+        if item["installed"] is True:
+            seeds.append({"name": name, "asset": asset, "file": None})
+            continue
+        if cache is None:
+            cache = (
+                canonical_toolchain_root(_REPO_ROOT, require_exists=False)
+                / "toolchains"
+                / "downloads"
+                / "sha256"
+            )
+        leaf = asset["sha256"] + ".archive"
+        copy = local / leaf
+        if copy.exists():
+            seeds.append({"name": name, "asset": asset, "file": leaf})
+            continue
         archive = provision_archive(
             url=asset["url"],
             size=asset["size"],
             sha256=asset["sha256"],
             downloads=cache / asset["sha256"] / str(asset["size"]),
         )
-        # Transfer a per-run copy with a content-addressed name; keep the cache
-        # immutable while scp observes it. Host verifies against SUBJECT pins.
-        leaf = asset["sha256"] + ".archive"
-        copy = local / leaf
-        from molt.tool_releases import open_pinned_archive
-        import shutil
-
-        if not copy.exists():
-            with (
-                open_pinned_archive(
-                    archive, size=asset["size"], sha256=asset["sha256"]
-                ) as source,
-                copy.open("xb") as dest,
-            ):
-                shutil.copyfileobj(source.stream, dest)
-            transport.push([copy])
+        with (
+            open_pinned_archive(
+                archive, size=asset["size"], sha256=asset["sha256"]
+            ) as source,
+            copy.open("xb") as dest,
+        ):
+            shutil.copyfileobj(source.stream, dest)
+        transport.push([copy])
         seeds.append({"name": name, "asset": asset, "file": leaf})
     return seeds
 
@@ -1259,6 +1262,57 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
     return record_path
 
 
+def source_bundle_base(
+    repo: Path, host: cross_run.Host, transport: cross_run.SSHTransport, controller: str
+) -> str | None:
+    from tools.molt_dev_queue import LAST_GREEN_REF
+
+    # Both subject and controller are served by the controller's history.
+    # The host can have objects past its checkout HEAD from earlier runs.
+    git = ["git", "-C", str(repo)]
+    parent = checked([*git, "rev-list", "--parents", "-1", controller]).split()[1:2]
+    green = checked(
+        [
+            *git,
+            "for-each-ref",
+            "--merged",
+            controller,
+            "--format=%(refname) %(objectname)",
+            LAST_GREEN_REF,
+        ]
+    ).splitlines()
+    qualified = [
+        row.removeprefix(LAST_GREEN_REF + " ")
+        for row in green
+        if row.startswith(LAST_GREEN_REF + " ")
+    ]
+    candidates = [controller, *parent, *qualified]
+    remote = transport.shell_command(
+        remote_argv(
+            host,
+            [
+                "git",
+                "-C",
+                host.checkout,
+                "rev-list",
+                "--ignore-missing",
+                "--no-walk=unsorted",
+                "HEAD",
+                *candidates,
+            ],
+        )
+    ).splitlines()
+    if not remote or not re.fullmatch(r"[0-9a-f]{40}", remote[0]):
+        raise ValueError("cannot bind canonical checkout donor")
+    if any(revision not in candidates for revision in remote[1:]):
+        raise ValueError("host reported an unexpected Git donor")
+    if controller in remote:
+        return None
+    base = next((revision for revision in candidates if revision in remote), remote[0])
+    checked([*git, "cat-file", "-e", base + "^{commit}"])
+    return base
+
+
 def _prepare_launch(
     args,
     host,
@@ -1274,18 +1328,9 @@ def _prepare_launch(
     subject, controller = record["commit"], record["controller_commit"]
     checkout, control = record["checkout"], record["controller"]
     transport.prepare()
-    remote_head = transport.shell_command(
-        remote_argv(host, ["git", "-C", host.checkout, "rev-parse", "HEAD"])
-    )
-    if not re.fullmatch(r"[0-9a-f]{40}", remote_head):
-        raise ValueError("cannot bind canonical checkout donor")
-    checked(["git", "-C", str(repo), "cat-file", "-e", remote_head + "^{commit}"])
-    # A host whose checkout already contains the subject and the controller
-    # needs no bundle, and git refuses to create an empty one.
+    base = source_bundle_base(repo, host, transport, controller)
     bundle: Path | None = None
-    if not all(
-        is_ancestor(commit, remote_head, repo) for commit in (subject, controller)
-    ):
+    if base is not None:
         bundle = run_root / "source.bundle"
         checked(
             [
@@ -1296,7 +1341,7 @@ def _prepare_launch(
                 "create",
                 str(bundle),
                 "HEAD",
-                "^" + remote_head,
+                "^" + base,
             ],
             timeout=600,
         )
@@ -2136,6 +2181,7 @@ def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     from molt import checkout_provisioning
     from molt.dx import canonical_toolchain_root
     from molt.tool_releases import (
+        discover_tool,
         provision_archive,
         provision_tool,
         tool_release,
@@ -2160,14 +2206,24 @@ def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
         asset = host_asset(release)
         if asdict(asset) != seed["asset"]:
             raise ValueError("transferred asset does not match the subject's manifest")
-        archive = provision_archive(
-            url=asset.url,
-            size=asset.size,
-            sha256=asset.sha256,
-            downloads=tool_root / "toolchains" / "downloads",
-            source=stage / seed["file"],
-        )
-        installed = provision_tool(release, tool_root, downloads=archive.parent)
+        leaf = seed["file"]
+        if leaf is None:
+            installed = discover_tool(release, tool_root)
+            if installed is None or installed.asset != asset:
+                raise ValueError(
+                    f"resident {release.name} changed before worker admission"
+                )
+        else:
+            if leaf != asset.sha256 + ".archive":
+                raise ValueError("tool seed does not name its pinned archive")
+            archive = provision_archive(
+                url=asset.url,
+                size=asset.size,
+                sha256=asset.sha256,
+                downloads=tool_root / "toolchains" / "downloads",
+                source=stage / leaf,
+            )
+            installed = provision_tool(release, tool_root, downloads=archive.parent)
         if release.runtime is None:
             env["PATH"] = (
                 str(installed.executable.parent) + os.pathsep + env.get("PATH", "")

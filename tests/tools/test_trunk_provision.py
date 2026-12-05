@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 import io
 import json
 import os
@@ -558,6 +558,64 @@ def test_worker_capacity_boundary_precedes_tool_installation(
         trunk_loop.provision(record, stage, 0)
 
 
+@pytest.mark.parametrize("resident", [True, False])
+def test_worker_readmits_the_reported_resident_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resident: bool
+) -> None:
+    from molt import checkout_provisioning, disk_capacity, dx, tool_releases
+
+    tool_root = tmp_path / "tools"
+    release = SimpleNamespace(name="tool", runtime=None)
+    asset = tool_releases.ToolAsset(
+        "host", "https://example.org/tool.zip", 42, "0" * 64
+    )
+    executable = tool_root / "bin" / "tool"
+    installation = SimpleNamespace(asset=asset, executable=executable)
+    record = {
+        "checkout": str(tmp_path / "subject"),
+        "host": {},
+        "seeds": [{"name": "tool", "asset": asdict(asset), "file": None}],
+    }
+    monkeypatch.setattr(trunk_loop, "worker_environment", lambda *_: {})
+    monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_a, **_kw: tool_root)
+    monkeypatch.setattr(
+        disk_capacity, "require_build_capacity", lambda *_a, **_kw: None
+    )
+    monkeypatch.setattr(tool_releases, "tool_release", lambda *_: release)
+    monkeypatch.setattr(tool_releases, "host_asset", lambda _: asset)
+
+    def discover(
+        actual_release: SimpleNamespace, actual_root: Path
+    ) -> SimpleNamespace | None:
+        assert actual_release is release and actual_root == tool_root
+        return installation if resident else None
+
+    def ensure(
+        _kind: checkout_provisioning.CheckoutInputName,
+        _checkout: Path,
+        env: dict[str, str],
+        **_kwargs: object,
+    ) -> None:
+        assert env["PATH"].split(os.pathsep)[0] == str(executable.parent)
+        raise RuntimeError("reached environment provisioning")
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("a resident tool must not fetch or install")
+
+    monkeypatch.setattr(tool_releases, "discover_tool", discover)
+    monkeypatch.setattr(tool_releases, "provision_archive", unexpected)
+    monkeypatch.setattr(tool_releases, "provision_tool", unexpected)
+    monkeypatch.setattr(
+        checkout_provisioning, "ensure", ensure if resident else unexpected
+    )
+    if resident:
+        with pytest.raises(RuntimeError, match="reached environment provisioning"):
+            trunk_loop.provision(record, tmp_path / "stage", 0)
+    else:
+        with pytest.raises(ValueError, match="changed before worker admission"):
+            trunk_loop.provision(record, tmp_path / "stage", 0)
+
+
 def test_wsl_scripts_cross_windows_only_on_stdin(monkeypatch):
     transport = cross_run.SSHTransport(host_named("molt-gate"))
     calls = []
@@ -892,35 +950,52 @@ def test_worker_refuses_a_path_that_selects_another_uv(tmp_path):
             trunk_loop.require_pinned_uv(path, str(pinned), "macmini")
 
 
-def test_run_ships_no_bundle_when_the_host_has_both_commits(tmp_path):
-    """Provision checks out the commit it provisions, so the host often holds
-    the run's subject and controller already; git refuses an empty bundle
-    (macmini, 2026-11-04)."""
+def test_source_bundle_reuses_objects_uploaded_to_an_older_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tests.process_guard_common import run_custody_subject_process
+    from tools.molt_dev_queue import LAST_GREEN_REF
 
     repo = tmp_path / "repo"
     repo.mkdir()
+    worker = tmp_path / "worker"
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
     run_custody_subject_process([*git, "init", "-q"], check=True)
-    commits = []
-    for message in ("first", "second"):
-        run_custody_subject_process(
-            [*git, "commit", "-q", "--allow-empty", "-m", message], check=True
-        )
-        commits.append(
-            run_custody_subject_process(
-                [*git, "rev-parse", "HEAD"],
-                check=True,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-            ).stdout.strip()
-        )
-    first, second = commits
-    assert trunk_loop.is_ancestor(first, second, repo)
-    assert trunk_loop.is_ancestor(second, second, repo)
-    assert not trunk_loop.is_ancestor(second, first, repo)
 
+    def run(argv: list[str]) -> str:
+        return run_custody_subject_process(
+            argv, check=True, capture_output=True, text=True, encoding="utf-8"
+        ).stdout.strip()
+
+    commits = []
+    for message in ("first", "second", "third", "fourth"):
+        run([*git, "commit", "-q", "--allow-empty", "-m", message])
+        commits.append(run([*git, "rev-parse", "HEAD"]))
+        run([*git, "branch", message])
+        if message == "first":
+            run(["git", "clone", "-q", "--no-local", str(repo), str(worker)])
+    first, second, third, fourth = commits
+    run([*git, "update-ref", LAST_GREEN_REF, second])
+    host = replace(host_named("macmini"), checkout=str(worker))
+    transport = SimpleNamespace(shell_command=run)
+    monkeypatch.setattr(trunk_loop, "remote_argv", lambda _host, argv: argv)
+    assert trunk_loop.source_bundle_base(repo, host, transport, fourth) == first
+
+    for ref, donor, expected in (
+        ("second", first, second),
+        ("third", second, third),
+        ("fourth", third, None),
+    ):
+        bundle = tmp_path / (ref + ".bundle")
+        run([*git, "bundle", "create", str(bundle), ref, "^" + donor])
+        run(["git", "-C", str(worker), "bundle", "verify", str(bundle)])
+        run(["git", "-C", str(worker), "bundle", "unbundle", str(bundle)])
+        assert run(["git", "-C", str(worker), "rev-parse", "HEAD"]) == first
+        assert trunk_loop.source_bundle_base(repo, host, transport, fourth) == expected
+
+
+def test_prepare_checkouts_uploads_only_a_selected_bundle(tmp_path: Path) -> None:
+    second = "2" * 40
     host = host_named("macmini")
 
     class Transport:
