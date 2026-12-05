@@ -2096,3 +2096,16 @@ description = "Compare public decoding, error precedence and identity, provider 
 model = "formal/lean/MoltPython/Spec/BytesFromHex.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 next = "Run the linked fixture on real native and Wasm guests and verify provider rejection and constructor custody by version."
+
+[[fixtures]]
+path = "tests/differential/basic/enumerate_reduction_custody.py"
+sha256 = "6875a737c17434c51b80f7dd4447caa500c9d30d929221630e780f0b59b8b87f"
+
+[[fixtures.observations]]
+id = "enumerate.reduce-shared-source-separate-cursors"
+reference_operation = "builtin.enumerate_reduction"
+reference_projection = true
+description = "Compare native Python recipe class, retained argument tuple freshness, shared iterator source progress, separate next counters, and versioned descriptor signature."
+model = "formal/lean/MoltPython/Spec/EnumerateProtocol.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run the exact differential fixture on native and linked Wasm. Attached runtime, binary targets, and pickle bytes remain separate."

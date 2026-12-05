@@ -643,6 +643,74 @@ def fromhex_projection(replay):
     )
 
 
+def enumerate_reduction_projection(replay):
+    op = "builtin.enumerate_reduction"
+    key = "enumerate.reduce-shared-source-separate-cursors"
+    fixture, lines = replay.output(
+        "tests/differential/basic/enumerate_reduction_custody.py", op, key
+    )
+    alternate = [
+        (True, ("item", 7)),
+        (False, ("item", 8)),
+        (True, ("item", 9)),
+        (True, ("item", 10)),
+    ]
+    resume = [
+        (False, ("stop", 42)),
+        (True, ("fail", None)),
+        (False, ("item", 7)),
+        (True, ("item", 8)),
+    ]
+    mixed = [("item", 1), ("stop", 4), ("fail", None), ("item", 2)]
+    selected = (
+        ("exact-unaltered", 0, False, [], alternate),
+        ("exact-signed-crossing", (1 << 63) - 2, False, [("item", 1)], alternate),
+        ("derived-mixed-warmup", 700, True, mixed, resume),
+        ("derived-positive-bigint", 1 << 100, True, [], resume),
+        ("exact-negative-bigint", -(1 << 100), False, mixed, alternate),
+        ("derived-stop-zero", 0, True, [("stop", 0)], resume),
+    )
+    names = [row[0] for row in selected]
+    if len(lines) != len(names) or any(
+        not line.startswith(name + " ") for name, line in zip(names, lines, strict=True)
+    ):
+        raise RuntimeError("enumerate reduction coverage or row order changed")
+
+    def wire(event):
+        kind, value = event
+        return {"kind": kind} if kind == "fail" else {"kind": kind, "payload": value}
+
+    inputs, expected = [], []
+    for label, index, subclass, warm, schedule in selected:
+        declared, result = ast.literal_eval(unique_suffix(lines, label + " "))
+        canonical = (index, subclass, warm, schedule)
+        if repr(declared) != repr(canonical):
+            raise RuntimeError(f"unexpected enumerate reduction fixture input: {label}")
+        inputs.append(
+            {
+                "minor": sys.version_info.minor,
+                "index": index,
+                "subclass": subclass,
+                "warmup": [wire(event) for event in warm],
+                "schedule": [
+                    {"original": original, **wire(event)}
+                    for original, event in schedule
+                ],
+            }
+        )
+        expected.append(result)
+    return (
+        fixture,
+        op,
+        key,
+        "EnumerateProtocol.lean",
+        names,
+        inputs,
+        expected,
+        lambda row, _: row,
+    )
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit(
@@ -661,6 +729,7 @@ def main():
         surrogatepass_projection(replay),
         slice_materialization_projection(replay),
         fromhex_projection(replay),
+        enumerate_reduction_projection(replay),
     ]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"

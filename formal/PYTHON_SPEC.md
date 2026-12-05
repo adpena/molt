@@ -1966,6 +1966,12 @@ the two wrappers share source progress but advance their own counters.
 The executable cases compare exact and subclass constructors, signed-word
 crossings, wide counters, original source errors, and the versioned
 descriptor signature. They do not cover pickle bytes or compiled parity.
+The linked differential fixture exercises both wrapper identities on one
+observed source, keeps the reduction argument objects alive to check
+freshness, and includes stop/error recovery without incrementing the
+unsuccessful wrapper. It shares this model and is not a guest execution
+or a general serialization proof.
+
 
 
 ### Async iteration boundaries
