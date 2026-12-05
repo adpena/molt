@@ -1,6 +1,6 @@
 //! Resident execution discovery stages, using the hosted filesystem resolver.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -707,21 +707,19 @@ impl OwnerSession {
             return Err(error);
         }
         let product = publish()?;
-        if self.revisions.slots.len() > staged.sources.sources.len() {
-            // Successful revisions withdraw parsed files unreachable in this
-            // graph. The unchanged path need not build a second path index.
-            let paths = staged
-                .sources
-                .sources
-                .values()
-                .map(|(_, capture)| capture.path())
-                .collect::<BTreeSet<_>>();
-            self.revisions.slots.retain(|view, _| {
-                view.target == staged.sources.target
-                    && matches!(&view.slot, super::SourceSlot::Path(path)
-                        if paths.contains(Path::new(path)))
-            });
-        }
+        // Several module names can share a parsed file. Keep the accepted
+        // physical paths and parsed generations instead of counting names.
+        let sources = staged
+            .sources
+            .sources
+            .values()
+            .map(|(input, capture)| (capture.path(), Arc::as_ptr(&input.source)))
+            .collect::<HashSet<_>>();
+        self.revisions.slots.retain(|view, revision| {
+            view.target == staged.sources.target
+                && matches!(&view.slot, super::SourceSlot::Path(path)
+                    if sources.contains(&(Path::new(path), Arc::as_ptr(&revision.source))))
+        });
         self.filesystem.admitted = Some(staged.sources);
         Ok(product)
     }
@@ -1632,6 +1630,7 @@ mod tests {
                 .unwrap_err(),
             "filesystem graph has been superseded"
         );
+        assert_eq!(session.revisions.slots.len(), 2);
         assert_eq!(
             session.filesystem.admitted.as_ref().unwrap().sources["provider"]
                 .1
