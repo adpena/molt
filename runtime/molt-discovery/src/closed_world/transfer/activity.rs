@@ -282,6 +282,11 @@ impl<'a> Evaluator<'a> {
             return false;
         }
         let _ = identities;
+        // A cut child (HF-1042) unions the origins of nested contents; its
+        // origins are a may-set and never name the value itself.
+        if results.get(result).cut {
+            return false;
+        }
         let origins = results.keys(results.get(result).source_origins).to_vec();
         let [origin] = origins.as_slice() else {
             return false;

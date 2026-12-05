@@ -274,6 +274,11 @@ pub struct ResultData {
     pub class_call_proofs: u8,
     pub publication_release_stable: bool,
     pub recursively_stable: bool,
+    /// A cut child (HF-1042): the summary of a subtree truncated at
+    /// [`MAX_RESULT_HEIGHT`]. It stores no `element` or `items`; iterating or
+    /// indexing it yields itself, and it carries every identity and
+    /// provenance fact of the subtree it replaced.
+    pub cut: bool,
 }
 
 /// The constructor arguments of `StaticExpressionResult`. `Default` is
@@ -303,11 +308,18 @@ pub struct Fields {
     pub scalar_kinds: KindSet,
     /// `_publication_release_stable`: `None` derives it from the graph.
     pub publication_release_stable: Option<bool>,
+    /// Only [`Results::cut_of`] creates a cut; `fields_of` carries it so a
+    /// rebuilt cut stays one. See [`ResultData::cut`].
+    pub(crate) cut: bool,
 }
 
 /// One analysis's results and the sets they reference.
 pub struct Results {
     results: Interner<ResultData>,
+    /// Structural height of each result, by `ResultId` index: 0 without
+    /// children, else 1 + the tallest `element` or item. Derived from the
+    /// children, so it lives beside the arena and stays out of hashing.
+    heights: Vec<u8>,
     key_sets: Interner<Box<[SourceKey]>>,
     deferred_sets: Interner<Box<[Deferred]>>,
     items: Interner<Rc<[Item]>>,
@@ -332,6 +344,7 @@ impl Results {
         let empty_deferred = deferred_sets.intern(Box::default());
         let mut results = Self {
             results: Interner::default(),
+            heights: Vec::new(),
             key_sets,
             deferred_sets,
             items: Interner::default(),
@@ -371,6 +384,7 @@ impl Results {
             class_call_proofs: 0,
             scalar_kinds: KindSet::EMPTY,
             publication_release_stable: None,
+            cut: false,
         }
     }
 
@@ -400,6 +414,7 @@ impl Results {
             class_call_proofs: data.class_call_proofs,
             scalar_kinds: data.scalar_kinds,
             publication_release_stable: Some(data.publication_release_stable),
+            cut: data.cut,
         }
     }
 
@@ -506,7 +521,32 @@ impl Results {
     /// Panics where Python raises `ValueError`: scalar alternatives outside
     /// the exact scalar kinds, or conflicting with a singleton kind. Both are
     /// analysis defects, never source properties.
-    pub fn make(&mut self, fields: Fields) -> ResultId {
+    pub fn make(&mut self, mut fields: Fields) -> ResultId {
+        assert!(
+            !fields.cut || fields.element.is_none() && fields.items.is_none(),
+            "a cut child stores no element or items"
+        );
+        let mut height = self.children_height(fields.element, fields.items);
+        if height > MAX_RESULT_HEIGHT {
+            // Keep the top levels and cut each subtree at the boundary.
+            // Children are already within the bound, so only the boundary
+            // layer is rebuilt.
+            let below = MAX_RESULT_HEIGHT - 1;
+            fields.element = fields.element.map(|child| self.truncate(child, below));
+            fields.items = fields.items.map(|items| {
+                let truncated: Vec<Item> = self
+                    .item_list(items)
+                    .iter()
+                    .map(|item| Item {
+                        result: self.truncate(item.result, below),
+                        expanded: item.expanded,
+                    })
+                    .collect();
+                self.intern_items(truncated)
+            });
+            height = self.children_height(fields.element, fields.items);
+            debug_assert!(height <= MAX_RESULT_HEIGHT);
+        }
         let mut kind = fields.kind;
         let mut scalar_kinds = fields.scalar_kinds;
         assert!(
@@ -608,8 +648,95 @@ impl Results {
             class_call_proofs: fields.class_call_proofs,
             publication_release_stable,
             recursively_stable,
+            cut: fields.cut,
         };
-        self.results.intern(data)
+        let id = self.results.intern(data);
+        if id.index() == self.heights.len() {
+            self.heights.push(height);
+        }
+        id
+    }
+
+    /// 0 without children, else 1 + the tallest child.
+    fn children_height(&self, element: Option<ResultId>, items: Option<Items>) -> u8 {
+        let element = element.map(|child| self.heights[child.index()]);
+        let items = items.and_then(|items| {
+            self.items
+                .get(items)
+                .iter()
+                .map(|item| self.heights[item.result.index()])
+                .max()
+        });
+        element.max(items).map_or(0, |tallest| tallest + 1)
+    }
+
+    /// `result` with every subtree below `depth` levels replaced by its cut.
+    fn truncate(&mut self, result: ResultId, depth: u8) -> ResultId {
+        if self.heights[result.index()] <= depth {
+            return result;
+        }
+        if depth == 0 {
+            return self.cut_of(&[result]);
+        }
+        let mut fields = self.fields_of(result);
+        fields.element = fields.element.map(|child| self.truncate(child, depth - 1));
+        fields.items = fields.items.map(|items| {
+            let truncated: Vec<Item> = self
+                .item_list(items)
+                .iter()
+                .map(|item| Item {
+                    result: self.truncate(item.result, depth - 1),
+                    expanded: item.expanded,
+                })
+                .collect();
+            self.intern_items(truncated)
+        });
+        self.make(fields)
+    }
+
+    /// The cut child that summarizes `results` and everything they contain
+    /// (HF-1042): unknown kind and exact facts, every possible value symbol
+    /// beside `OTHER`, and every provenance fact. It is above each result it
+    /// replaces in every field's order, so cutting is a widening, and the
+    /// cut of a cut adds nothing (idempotent).
+    pub(crate) fn cut_of(&mut self, results: &[ResultId]) -> ResultId {
+        if let [single] = results
+            && self.get(*single).cut
+        {
+            return *single;
+        }
+        let mut identities = OTHER_IDENTITY;
+        let mut keys = Vec::new();
+        let mut deferred = Vec::new();
+        let mut exposes_module_globals = false;
+        let mut pending = results.to_vec();
+        let mut seen = BTreeSet::new();
+        while let Some(result) = pending.pop() {
+            if !seen.insert(result.index()) {
+                continue;
+            }
+            let data = self.get(result);
+            identities |= data.identities & !super::truth::non_symbol_identities();
+            // `make` folds each child's exposed sets into its container's, so
+            // the subtree's provenance is the root's own and exposed sets.
+            keys.extend_from_slice(self.keys(data.source_origins));
+            keys.extend_from_slice(self.keys(data.exposed_source_origins));
+            deferred.extend_from_slice(self.deferred_set(data.deferred));
+            deferred.extend_from_slice(self.deferred_set(data.exposed_deferred));
+            exposes_module_globals |= data.exposes_module_globals;
+            pending.extend(data.element);
+            if let Some(items) = data.items {
+                pending.extend(self.items.get(items).iter().map(|item| item.result));
+            }
+        }
+        let mut fields = self.fields();
+        fields.identities = identities;
+        fields.string_witnesses = StringWitnesses::Saturated;
+        fields.source_origins = self.intern_keys(keys);
+        fields.deferred = self.intern_deferred(deferred);
+        fields.exposes_module_globals = exposes_module_globals;
+        fields.cut = true;
+        self.make(fields)
     }
 
     /// `StaticExpressionResult.scalar(value, evaluation_required=...)`.
@@ -639,6 +766,20 @@ impl Results {
         self.make(fields)
     }
 }
+
+/// The tallest result `make` builds (HF-1042). A loop that nests a value in
+/// itself (`x = (x,)`) adds one level per fixpoint round; past this height
+/// the boundary subtrees become cut children, so the lattice has finite
+/// height and `solve_values` converges. It must stay well under that
+/// solver's round budget.
+///
+/// Census (2026-12-05, every top-level function, no cut): CPython 3.12.16
+/// Lib, 4,551 functions and 1,230,666 results: heights 0-3 hold 99.87% and
+/// the tallest real result is 4 (29 results); the rest is the self-nesting
+/// chains of `gettext.py` and `os.py` growing one level per round. Molt's
+/// stdlib, 2,988 functions and 781,447 results: tallest 2. Eight is twice
+/// the observed maximum.
+pub(crate) const MAX_RESULT_HEIGHT: u8 = 8;
 
 /// Values that expose the current module's global namespace.
 const GLOBAL_NAMESPACE_IDENTITIES: IdentityMask = PythonIdentity::CURRENT_GLOBALS
