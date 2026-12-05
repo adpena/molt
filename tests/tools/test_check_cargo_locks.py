@@ -4,6 +4,28 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tools import check_cargo_locks
+from tools.molt_dev_policy import GateConfig
+
+
+def test_dependency_changes_select_lock_resolution_before_commit() -> None:
+    root = check_cargo_locks.ROOT
+    manifest = root / "tools/proof_plan.toml"
+    config = GateConfig.parse(
+        manifest.read_text(encoding="utf-8"), str(manifest), root=root
+    )
+    command = "python tools/check_cargo_locks.py"
+    for path in (
+        "Cargo.toml",
+        "Cargo.lock",
+        "runtime/molt-discovery/Cargo.toml",
+        "runtime/molt-backend/fuzz/Cargo.lock",
+    ):
+        gates, _ = config.select([path])
+        assert [
+            (gate.command, gate.commit) for gate in gates if gate.command == command
+        ] == [(command, True)]
+    gates, _ = config.select(["runtime/molt-discovery/src/closed_world/program.rs"])
+    assert all(gate.command != command for gate in gates)
 
 
 def _fake_cargo(monkeypatch, *, stale: set[str]) -> list[list[str]]:
