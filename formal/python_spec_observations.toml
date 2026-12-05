@@ -2285,3 +2285,15 @@ description = "Frexp emits exact signed binary64 mantissa and integer exponent, 
 model = "formal/lean/MoltPython/Spec/FloatFrexp.lean"
 checker = "formal/tests/check_python_math_frexp_binary64.py"
 next = "Run native and Wasm witnesses independently, distinguishing transport of binary64 bit patterns from arithmetic; scalar conversion and signaling NaNs are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/set_pop_unordered_observation.py"
+sha256 = "d78e9fd404d1f47c3d583f912daf51ded4a7f2bb232db07fcac74014117c4031"
+
+[[fixtures.observations]]
+id = "set.pop-unordered-removal"
+reference_operation = "set.pop_observation"
+description = "Pop removes its chosen resident exact integer and no other value, or raises the empty-set KeyError without mutation. No prescribed set order."
+model = "formal/lean/MoltPython/Spec/SetPop.lean"
+checker = "formal/tests/check_python_set_pop.py"
+next = "Run the exact order-independent fixture on native and Wasm; object identity and subclass behavior are separate."
