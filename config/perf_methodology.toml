@@ -118,8 +118,9 @@ schema = "molt-perf-methodology-v1"
 # v192: Add native ABI measurement, direct C references and expanded Imre instruction workloads.
 # Wasm source diagnostics precede runtime validator admission. Dedicated Node
 # phase timings accept a closed, successful child between RSS samples.
-version = 214
-content_sha256 = "b43516bf49fd52bba6a6433413d300e5e8bdf86e511536bb03382a5d39216f22"
+# v215: Use Rust source-refusal diagnostics before native or Wasm target setup.
+version = 215
+content_sha256 = "9853ae6f1704ed54f17a14695c4772a9c52590c2d662cb4eb59a6f4b3960c9cf"
 
 [[methodology]]
 path = "tools/safe_run.py"
