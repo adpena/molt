@@ -383,10 +383,10 @@ mod tests {
             .unwrap()
             .unwrap();
         for (published, mut original) in old.iter().zip(baseline.functions) {
-            let encoded: Vec<_> = published
-                .assembly
-                .as_bytes()
-                .chunks_exact(2)
+            let (pairs, remainder) = published.assembly.as_bytes().as_chunks::<2>();
+            assert!(remainder.is_empty());
+            let encoded: Vec<_> = pairs
+                .iter()
                 .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect();
             let (_, header): (serde::de::IgnoredAny, serde_json::Value) =
