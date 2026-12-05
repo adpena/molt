@@ -60,6 +60,29 @@ independent evidence. Use an independently obtained snapshot and resolved
 edges; the checker compares reachability on that input only. A regulated
 wire format must also bind canonical bytes and the snapshot identity.
 
+## Check the inner value solver's finite-height obligation
+
+The [solve-budget lemmas](lean/MoltPython/Discovery/SolveBudget.lean) are
+separate from graph reachability. A successful bounded checked solve is at
+a fixed point. A finite bound on a semantic state rank and a strict rank
+increase for every unequal sweep are sufficient for completion. Budget
+includes one final unchanged sweep. A monotone transfer also preserves the
+invariant that the starting state is below any chosen reference fixed
+point; only reuse seeds that actually satisfy that premise.
+
+Neither monotonicity, a bound of 64, nor completeness of the Rust solver's
+dependencies follows from the presence of joins. This model does not prove
+those properties for result identities, memo clearing or deferred effects.
+The executable ring is a synthetic counterexample to treating a fixed
+cap as universally sufficient, not a reproduction of a product failure.
+
+From `formal/lean`:
+
+```sh
+lake build +MoltPython.Discovery.SolveBudget
+lake env lean --run ../tests/DiscoverySolveBudgetSmoke.lean
+```
+
 ## Make the theorem apply to the product
 
 The next evidence is a versioned receipt from the actual Rust discovery entry

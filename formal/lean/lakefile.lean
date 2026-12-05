@@ -128,7 +128,8 @@ lean_lib MoltPython where
              `MoltPython.Spec.SliceGeometry,
              `MoltPython.Spec.BufferGeometry,
              `MoltPython.Spec.FieldReceipt,
-             `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt]
+             `MoltPython.Discovery.Reachability, `MoltPython.Discovery.Receipt,
+             `MoltPython.Discovery.SolveBudget]
 
 @[default_target]
 lean_lib MoltLowering where
