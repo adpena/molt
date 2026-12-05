@@ -58,6 +58,49 @@ fn module_stage_shape(module: &TirModule) -> ModuleStageAuditShape {
     }
 }
 
+/// Debug builds: which functions met the async-work coverage contract
+/// (`async_work_poll::check_coverage`) before a module transform. A function
+/// that met it and stops meeting it fails under the transform's name, so the
+/// later consumer (generator fusion) never has to guess the culprit. Release
+/// builds and targets without pending-call polls record nothing.
+struct CoverageWitness(Option<Vec<bool>>);
+
+impl CoverageWitness {
+    fn record(module: &TirModule, tti: &TargetInfo) -> Self {
+        Self(
+            (cfg!(debug_assertions) && tti.supports_pending_call_eval_breaker_poll()).then(|| {
+                module
+                    .functions
+                    .iter()
+                    .map(|func| super::passes::async_work_poll::check_coverage(func).is_ok())
+                    .collect()
+            }),
+        )
+    }
+
+    /// Clones a transform appends are new rows: only rows that existed and
+    /// met the contract are checked.
+    fn check(&self, module: &TirModule, transform: &str) {
+        let Some(held) = &self.0 else { return };
+        for (func, held) in module.functions.iter().zip(held) {
+            if super::pass_manager::trace_func_enabled(&func.name) {
+                eprintln!(
+                    "[TIR-CONTRACT] {} after module transform {transform}: async_work_coverage before={held} now={:?}",
+                    func.name,
+                    super::passes::async_work_poll::check_coverage(func)
+                );
+            }
+            if *held && let Err(site) = super::passes::async_work_poll::check_coverage(func) {
+                panic!(
+                    "[TIR] module transform '{transform}' broke async-work coverage of {:?}: {}",
+                    func.name,
+                    site.describe(func)
+                );
+            }
+        }
+    }
+}
+
 fn emit_module_stage_audit(
     stage: &str,
     module: &TirModule,
@@ -138,6 +181,7 @@ pub fn run_module_pipeline(
 ) -> ModulePhaseOutcome {
     let audit_start = Instant::now();
     emit_module_stage_audit("start", module, None, audit_start.elapsed().as_millis());
+    let coverage = CoverageWitness::record(module, tti);
 
     // Bind keyword calls of proven callees at compile time (HF-670) before
     // any whole-program consumer reads a call's shape: a bound call is an
@@ -155,6 +199,7 @@ pub fn run_module_pipeline(
         Some(binding.changed.len()),
         audit_start.elapsed().as_millis(),
     );
+    coverage.check(module, "call_binding");
 
     // Whole-program type flow (design 78, slice 3): specialize each proven
     // call's callee per exact argument context before the call graph, so the
@@ -173,6 +218,7 @@ pub fn run_module_pipeline(
         Some(flow.changed.len()),
         audit_start.elapsed().as_millis(),
     );
+    coverage.check(module, "type_flow");
     if report_type_flow {
         let mut text = format!(
             "[type-flow] module '{}': {} context(s), {} clone(s), {} site(s) specialized, {} result(s) typed, {} integer result(s) bounded\n",
@@ -256,6 +302,7 @@ pub fn run_module_pipeline(
         Some(elided.len()),
         audit_start.elapsed().as_millis(),
     );
+    coverage.check(module, "frame_elision");
 
     let call_graph = CallGraph::build(module);
     emit_module_stage_audit(
@@ -317,6 +364,7 @@ pub fn run_module_pipeline(
         Some(inline_stats.changed_functions.len()),
         audit_start.elapsed().as_millis(),
     );
+    coverage.check(module, "inliner");
     // Observability (mirrors TIR_OPT_STATS): the per-module inliner outcome, so
     // an unexpectedly-inert activation is visible instead of silently zero.
     if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1") {

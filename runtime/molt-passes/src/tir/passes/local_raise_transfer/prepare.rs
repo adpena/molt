@@ -287,7 +287,7 @@ mod tests {
         crate::tir::exception_regions::verify_exception_regions(&f).unwrap();
         let mut am = crate::tir::analysis::AnalysisManager::new();
         super::super::super::async_work_poll::run(&mut f, &mut am);
-        assert!(super::super::super::async_work_poll::is_materialized(&f));
+        assert!(super::super::super::async_work_poll::check_coverage(&f).is_ok());
         let mut synchronous = base.clone();
         assert_eq!(
             super::super::run(&mut synchronous, &TargetInfo::mlir_release_fast()).ops_added,

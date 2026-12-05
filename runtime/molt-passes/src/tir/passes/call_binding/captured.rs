@@ -21,6 +21,8 @@ struct Binding {
     target: FunctionId,
     sources: Vec<ParameterSource>,
     entry: Vec<ParameterCustody>,
+    /// Operations after the call, through its observation, each arm copies.
+    observed: usize,
 }
 
 fn published_function(op: &TirOp) -> Option<(ValueId, (FunctionId, PythonSignature))> {
@@ -42,6 +44,7 @@ enum Refusal {
     EntryShape,
     Arguments(molt_ir::call_binding::BindingRefusal),
     Custody,
+    Observation(super::expand::ObservationShape),
 }
 
 impl Refusal {
@@ -51,6 +54,7 @@ impl Refusal {
             Self::EntryShape => "the physical entry has a closure or different arity".into(),
             Self::Arguments(why) => why.describe(),
             Self::Custody => "the physical entry and supplied values have different custody".into(),
+            Self::Observation(shape) => shape.describe().into(),
         }
     }
 }
@@ -146,24 +150,38 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
                     }
                     continue;
                 }
-                let (sources, entry) =
-                    match fixed_entry(op, supplied.len(), signature, &rows[target.index()].1) {
-                        Ok(bound) => bound,
-                        Err(why) => {
-                            if let Some(diagnostics) = &mut report {
-                                let line = line();
-                                writeln!(
-                                    diagnostics,
-                                    "{} line {line}: captured {} stays generic: {}",
-                                    body.name,
-                                    rows[target.index()].1.name,
-                                    why.describe()
-                                )
-                                .expect("write to string");
-                            }
-                            continue;
+                let admitted = fixed_entry(op, supplied.len(), signature, &rows[target.index()].1)
+                    .and_then(|(sources, entry)| {
+                        // Defaults expand the call into two arms; each arm
+                        // needs its own copy of the call's observation.
+                        let observed = if sources
+                            .iter()
+                            .all(|s| matches!(s, ParameterSource::Supplied(_)))
+                        {
+                            0
+                        } else {
+                            super::expand::observation_prefix(body, block_id, index)
+                                .map_err(Refusal::Observation)?
+                        };
+                        Ok((sources, entry, observed))
+                    });
+                let (sources, entry, observed) = match admitted {
+                    Ok(bound) => bound,
+                    Err(why) => {
+                        if let Some(diagnostics) = &mut report {
+                            let line = line();
+                            writeln!(
+                                diagnostics,
+                                "{} line {line}: captured {} stays generic: {}",
+                                body.name,
+                                rows[target.index()].1.name,
+                                why.describe()
+                            )
+                            .expect("write to string");
                         }
-                    };
+                        continue;
+                    }
+                };
                 if let Some(diagnostics) = &mut report {
                     let line = line();
                     let defaults = sources
@@ -190,6 +208,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
                     target: *target,
                     sources,
                     entry,
+                    observed,
                 });
             }
         }
@@ -206,6 +225,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
         target,
         sources,
         entry,
+        observed,
     } in planned
     {
         let body = &mut rows[caller].1;
@@ -221,7 +241,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
             call.attrs
                 .remove(molt_ir::tir::call_targets::RUNTIME_CANDIDATE_ATTR);
         } else {
-            expand::expand(body, block, index, target, &sources, &entry);
+            expand::expand(body, block, index, target, &sources, &entry, observed);
         }
     }
     written

@@ -12,6 +12,73 @@ use molt_ir::tir::types::TirType;
 use molt_ir::tir::values::TirValue;
 use molt_ir::{FunctionId, OpKind};
 
+use crate::tir::passes::check_exception_elim::classify::RaiseFacts;
+use crate::tir::passes::exception_observation::{
+    PostOperationObservation, post_operation_observation,
+};
+
+/// How many operations after the call, up to and including its exception
+/// observation, each call arm copies. The expansion puts the bound call and
+/// the original call on disjoint paths into one join. An observation left in
+/// the join would serve two calls across a merge, which the observation
+/// walker refuses (`exception_observation::post_operation_observation`), so
+/// async-work coverage would no longer hold. Each arm instead keeps its own
+/// copy of the observation, as block cloning copies a call with its check.
+pub(super) fn observation_prefix(
+    func: &TirFunction,
+    block: BlockId,
+    index: usize,
+) -> Result<usize, ObservationShape> {
+    let predecessors = crate::tir::dominators::build_pred_map(func);
+    let raise = RaiseFacts::of(func);
+    let Some(observation) = post_operation_observation(func, block, index, &predecessors, &raise)
+    else {
+        return Ok(0);
+    };
+    let PostOperationObservation::Check(observed_block, observed_index) = observation else {
+        return Err(ObservationShape::DeferredFinally);
+    };
+    if observed_block != block {
+        return Err(ObservationShape::LaterBlock);
+    }
+    let ops = &func.blocks[&block].ops;
+    let result = ops[index].results[0];
+    // A copied operation may neither define a value (two definitions) nor
+    // read the call's result (each arm holds its own result until the join).
+    if ops[index + 1..=observed_index]
+        .iter()
+        .any(|op| !op.results.is_empty() || op.operands.contains(&result))
+    {
+        return Err(ObservationShape::DefinesOrReadsResult);
+    }
+    Ok(observed_index - index)
+}
+
+/// Why a captured call's observation cannot be copied into both arms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ObservationShape {
+    /// The observation is a deferred `finally` observer, not a check.
+    DeferredFinally,
+    /// The observation lies past the call's block.
+    LaterBlock,
+    /// An operation before the observation defines a value or reads the
+    /// call's result.
+    DefinesOrReadsResult,
+}
+
+impl ObservationShape {
+    pub(super) fn describe(self) -> &'static str {
+        match self {
+            Self::DeferredFinally => "its exception observation is a deferred finally observer",
+            Self::LaterBlock => "its exception observation lies past the call's block",
+            Self::DefinesOrReadsResult => {
+                "an operation before its exception observation defines a value or reads the result"
+            }
+        }
+    }
+}
+
+/// `observed`: the length `observation_prefix` admitted.
 pub(super) fn expand(
     func: &mut TirFunction,
     block: BlockId,
@@ -19,9 +86,11 @@ pub(super) fn expand(
     target: FunctionId,
     sources: &[ParameterSource],
     parameter_custody: &[ParameterCustody],
+    observed: usize,
 ) {
     let ops = &mut func.blocks.get_mut(&block).expect("selected block").ops;
-    let rest = ops.split_off(index + 1);
+    let mut rest = ops.split_off(index + 1);
+    let observation: Vec<TirOp> = rest.drain(..observed).collect();
     let original = ops.pop().expect("the selected source call");
     let input = original.operands[0];
     let result = original.results[0];
@@ -126,13 +195,16 @@ pub(super) fn expand(
         .get_mut(&probe_block)
         .expect("final resolved probe");
     direct.ops.push(fast_call);
+    direct.ops.extend(observation.iter().cloned());
     direct.terminator = branch(join, vec![direct_value]);
+    let mut slow_ops = vec![slow_call];
+    slow_ops.extend(observation);
     func.blocks.insert(
         slow,
         TirBlock {
             id: slow,
             args: vec![],
-            ops: vec![slow_call],
+            ops: slow_ops,
             terminator: branch(join, vec![slow_value]),
         },
     );

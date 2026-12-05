@@ -661,8 +661,22 @@ pub(crate) fn check_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
     Ok(())
 }
 
-pub(crate) fn is_materialized(func: &TirFunction) -> bool {
-    check_coverage(func).is_ok()
+impl UncoveredPoll {
+    /// The uncovered site with its operation, for a diagnostic.
+    pub(crate) fn describe(self, func: &TirFunction) -> String {
+        match self {
+            Self::Call { block, op_index } => {
+                let op = &func.blocks[&block].ops[op_index];
+                format!(
+                    "call {:?} (runtime {:?}) at {block:?} op {op_index} (source span {:?}) has no async-work observation",
+                    op.opcode, op.runtime, op.source_span
+                )
+            }
+            Self::Latch { block, header } => {
+                format!("latch {block:?} into loop header {header:?} has no async-work poll")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]

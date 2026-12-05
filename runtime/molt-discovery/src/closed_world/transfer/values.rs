@@ -52,23 +52,33 @@ impl<'a> Evaluator<'a> {
     pub(super) fn solve_values(&mut self, results: &mut Results) {
         let table = self.table;
         let ssa = table.graphs[self.scope.index()].ssa();
+        let mut changing = Vec::new();
         for _round in 0..64 {
-            let mut changed = false;
+            changing.clear();
             self.forget_expressions();
             for &value in &ssa.order {
                 let next = self.evaluate_value(results, ssa, value);
                 let slot = &mut self.memo[value.index()];
                 if *slot != Some(next) {
                     *slot = Some(next);
-                    changed = true;
+                    changing.push(value);
                 }
             }
             self.binding_releases(results);
-            if !changed {
+            if changing.is_empty() {
                 return;
             }
         }
-        panic!("the unit's values did not reach a fixpoint in 64 rounds");
+        let scope = self.tree.source_key(table.scopes.scope(self.scope).node);
+        let changing: Vec<_> = changing
+            .iter()
+            .take(4)
+            .map(|value| &ssa.values[value.index()])
+            .collect();
+        panic!(
+            "the unit's values did not reach a fixpoint in 64 rounds: scope at {}:{}, still changing {:?}",
+            scope.line, scope.col, changing
+        );
     }
 
     /// `PythonIterationFact` of every loop this scope runs, once the

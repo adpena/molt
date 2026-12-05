@@ -430,3 +430,123 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     assert_eq!(generic.source_site(), Some(site));
     assert!(!generic.proven_target());
 }
+
+/// A caller of `provider.f(x, memo=<default>)` through an init-once captured
+/// cell, with the call's marked async-work observation either in the call's
+/// block or past an unconditional edge.
+fn observed_captured_call(observation_in_next_block: bool) -> Vec<(bool, TirFunction)> {
+    use molt_ir::ir::GlobalSlotRef;
+    use molt_ir::tir::blocks::{Terminator, TirBlock};
+
+    let mut shape = two_args();
+    shape.positional_defaults = 1;
+    let mut callee = TirFunction::new(
+        "provider.f".into(),
+        vec![TirType::DynBox; 2],
+        TirType::DynBox,
+        FunctionReturnAbi::Value,
+    );
+    callee.set_parameter_custody(&[Transferred, Transferred]);
+    let mut body = TirFunction::new(
+        "consumer.run".into(),
+        vec![TirType::DynBox],
+        TirType::DynBox,
+        FunctionReturnAbi::Value,
+    );
+    let captured = body.fresh_value();
+    body.value_types.insert(captured, TirType::DynBox);
+    let mut read = TirOp::new(OpCode::StaticCellLoad, vec![], vec![captured]);
+    read.callee = Some(FunctionId(0));
+    read.set_python_signature(Some(&shape));
+    read.set_global_slot(Some(&GlobalSlotRef {
+        module: "provider".into(),
+        index: 4,
+        cell: true,
+        init_once: true,
+    }));
+    let result = body.fresh_value();
+    body.value_types.insert(result, TirType::DynBox);
+    let mut call = TirOp::new(OpCode::Call, vec![captured, ValueId(0)], vec![result]);
+    call.origin = Some(OpKind::CallFunc);
+    call.set_argument_custody(&[Transferred, Transferred]);
+    let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
+    check.attrs.insert("value".into(), AttrValue::Int(7));
+    check
+        .attrs
+        .insert("async_work_poll".into(), AttrValue::Bool(true));
+    let entry = body.entry_block;
+    let ret = Terminator::Return {
+        values: vec![result],
+    };
+    if observation_in_next_block {
+        let next = body.fresh_block();
+        body.blocks.insert(
+            next,
+            TirBlock {
+                id: next,
+                args: vec![],
+                ops: vec![check],
+                terminator: ret,
+            },
+        );
+        let block = body.blocks.get_mut(&entry).unwrap();
+        block.ops.extend([read, call]);
+        block.terminator = Terminator::Branch {
+            target: next,
+            args: vec![],
+        };
+    } else {
+        let block = body.blocks.get_mut(&entry).unwrap();
+        block.ops.extend([read, call, check]);
+        block.terminator = ret;
+    }
+    vec![(true, callee), (false, body)]
+}
+
+/// HF-1044: the default-binding expansion puts the bound and the original
+/// call on disjoint arms into one join. Each arm keeps its own marked
+/// observation; none is left in the join, where it would serve two calls.
+#[test]
+fn each_captured_call_arm_keeps_its_own_async_work_observation() {
+    let mut rows = observed_captured_call(false);
+    assert_eq!(
+        bind_captured_calls(&mut rows).iter().collect::<Vec<_>>(),
+        [FunctionId(1)]
+    );
+    let body = &rows[1].1;
+    let mut arms = 0;
+    for block in body.blocks.values() {
+        let calls: Vec<_> = block
+            .ops
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| op.opcode == OpCode::Call)
+            .collect();
+        let polls = block
+            .ops
+            .iter()
+            .filter(|op| op.opcode == OpCode::CheckException && op.is_async_work_poll())
+            .count();
+        match calls.as_slice() {
+            [(index, _)] => {
+                arms += 1;
+                let next = &block.ops[index + 1];
+                assert_eq!(next.opcode, OpCode::CheckException);
+                assert!(next.is_async_work_poll());
+            }
+            [] => assert_eq!(polls, 0, "the join holds no shared observation"),
+            _ => panic!("one call per arm"),
+        }
+    }
+    assert_eq!(arms, 2);
+}
+
+/// An observation past the call's block cannot be copied into both arms
+/// without moving the edge between them: the call stays generic.
+#[test]
+fn a_captured_call_whose_observation_lies_past_its_block_stays_generic() {
+    let mut rows = observed_captured_call(true);
+    let before = rows[1].1.clone();
+    assert!(bind_captured_calls(&mut rows).is_empty());
+    assert_eq!(rows[1].1.blocks.len(), before.blocks.len());
+}

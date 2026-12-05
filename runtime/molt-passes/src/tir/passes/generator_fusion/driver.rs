@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::super::super::call_graph::CallGraph;
@@ -36,11 +37,18 @@ pub fn run_generator_fusion(
                 stats.refused_polls.push((f.name.clone(), refusal));
             }
             let linear = linear?;
-            if tti.supports_pending_call_eval_breaker_poll() {
-                assert!(
-                    super::super::async_work_poll::is_materialized(f),
-                    "generator fusion requires post-pipeline async-work observations in poll {:?}",
-                    f.name
+            if tti.supports_pending_call_eval_breaker_poll()
+                && let Err(site) = super::super::async_work_poll::check_coverage(f)
+            {
+                if backend_env::var(BackendEnv::MOLT_DUMP_IR).is_ok()
+                    || backend_env::var(BackendEnv::TIR_DUMP).is_ok()
+                {
+                    crate::tir::pass_manager::dump_tir_artifact(f, "fusion_uncovered", &[]);
+                }
+                panic!(
+                    "generator fusion requires post-pipeline async-work observations in poll {:?}: {}",
+                    f.name,
+                    site.describe(f)
                 );
             }
             Some((id, linear))
@@ -79,11 +87,13 @@ pub fn run_generator_fusion(
                 next_fusion_candidate(caller, &poll_bodies, &declined)
             };
             let Some(candidate) = candidate else { break };
-            if std::mem::take(&mut check_original) {
-                assert!(
-                    super::super::async_work_poll::is_materialized(&module.functions[caller_idx]),
-                    "generator fusion requires post-pipeline async-work observations in caller {:?}",
-                    caller_name
+            if std::mem::take(&mut check_original)
+                && let Err(site) =
+                    super::super::async_work_poll::check_coverage(&module.functions[caller_idx])
+            {
+                panic!(
+                    "generator fusion requires post-pipeline async-work observations in caller {caller_name:?}: {}",
+                    site.describe(&module.functions[caller_idx])
                 );
             }
             let Some(poll) = poll_bodies.get(&candidate.poll) else {

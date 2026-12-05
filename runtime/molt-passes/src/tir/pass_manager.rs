@@ -239,6 +239,11 @@ impl PassManager {
             capture_pass_facts.then(|| super::pass_delta::FactProfile::capture(func));
 
         let mut am = AnalysisManager::new();
+        // `None` in release builds; in debug builds, which post-pipeline
+        // contracts the IR met before the next pass. A contract the pipeline
+        // has not yet established blames no pass.
+        let mut held = cfg!(debug_assertions)
+            .then(|| Contract::ALL.map(|c| c.violation(func, &self.target_info).is_none()));
 
         for p in &self.passes {
             let before_delta = pass_delta_before.take();
@@ -289,6 +294,34 @@ impl PassManager {
             // CFG but declared OpsOnly/ReadOnly would diverge here.
             if verify_analysis {
                 assert_analyses_fresh(func, &mut am, p.name());
+            }
+
+            // Debug builds (the dev backend daemon and `cargo test`) check
+            // the IR contracts after every pass that may mutate: once the IR
+            // verifies, a pass that breaks it fails under its own name.
+            // Release builds keep the single post-pipeline check below.
+            if let Some(held) = held.as_mut()
+                && mutation_class != Mutates::ReadOnly
+            {
+                for (contract, held) in Contract::ALL.into_iter().zip(held.iter_mut()) {
+                    match contract.violation(func, &self.target_info) {
+                        Some((phase, message)) if *held => {
+                            if dump_tir {
+                                dump_tir_artifact(func, phase, &stats);
+                            }
+                            panic!("[TIR] pass '{}' {message}", p.name());
+                        }
+                        violation => *held = violation.is_none(),
+                    }
+                }
+                if trace_this {
+                    eprintln!(
+                        "[TIR-CONTRACT] {} after {}: structure={}",
+                        func.name,
+                        p.name(),
+                        held[0]
+                    );
+                }
             }
 
             if let Some(before) = before_delta {
@@ -930,7 +963,46 @@ fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pas
 // TIR dump artifact (moved verbatim from the legacy run_pipeline)
 // ---------------------------------------------------------------------------
 
-fn dump_tir_artifact(func: &TirFunction, phase: &str, stats: &[PassStats]) {
+/// A post-pipeline contract that debug builds check after every pass that
+/// may mutate. Each is tracked on its own, so a contract the pipeline
+/// establishes late blames no earlier pass.
+#[derive(Clone, Copy)]
+enum Contract {
+    /// `verify_function` and the exception-region verifier.
+    Structure,
+}
+
+impl Contract {
+    const ALL: [Self; 1] = [Self::Structure];
+
+    /// `None` when `func` meets the contract; otherwise the dump phase and
+    /// the diagnostic, worded to follow "pass 'NAME' ".
+    fn violation(self, func: &TirFunction, _tti: &TargetInfo) -> Option<(&'static str, String)> {
+        match self {
+            Self::Structure => {
+                if let Err(errors) = super::verify::verify_function(func) {
+                    return Some((
+                        "verify_error",
+                        format!("broke verification of '{}': {errors:?}", func.name),
+                    ));
+                }
+                super::exception_regions::verify_exception_regions(func)
+                    .err()
+                    .map(|diagnostics| {
+                        (
+                            "exception_region_error",
+                            format!(
+                                "broke exception-region verification of '{}': {diagnostics:?}",
+                                func.name
+                            ),
+                        )
+                    })
+            }
+        }
+    }
+}
+
+pub(crate) fn dump_tir_artifact(func: &TirFunction, phase: &str, stats: &[PassStats]) {
     let sanitized: String = func
         .name
         .chars()
@@ -1540,6 +1612,38 @@ mod tests {
         let mut func = exception_match_ref_without_reachable_pop_function();
         let pm = build_drop_pipeline(TargetInfo::native_release_fast());
         let _ = pm.run_inner(&mut func, true);
+    }
+
+    /// Debug builds verify after every mutating pass once the IR verifies, so
+    /// a pass that breaks a valid function is named, not "after optimization".
+    #[test]
+    #[should_panic(expected = "pass 'returns_undefined' broke verification of 'valid_input'")]
+    fn per_pass_verification_names_the_pass_that_breaks_valid_ir() {
+        let mut func = TirFunction::new(
+            "valid_input".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let entry = func.entry_block;
+        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        let tti = TargetInfo::native_release_fast();
+        assert!(
+            Contract::ALL
+                .iter()
+                .all(|c| c.violation(&func, &tti).is_none())
+        );
+        let breaks = pass("returns_undefined", Mutates::OpsOnly, |func, _, _| {
+            let entry = func.entry_block;
+            func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+                values: vec![ValueId(9_999)],
+            };
+            PassStats::default()
+        });
+        let keeps = pass("keeps_contracts", Mutates::OpsOnly, |_, _, _| {
+            PassStats::default()
+        });
+        PassManager::new(vec![keeps, breaks], tti).run(&mut func);
     }
 
     /// Parameter custody is a lifetime fact whose one consumer is the drop

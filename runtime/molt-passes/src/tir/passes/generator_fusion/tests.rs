@@ -519,9 +519,7 @@ fn fusion_rejects_unmaterialized_poll_before_mutating_the_module() {
         poll_fusion_refusal(module.ids[0], &module.functions[0], &cg),
         None
     );
-    assert!(!super::super::async_work_poll::is_materialized(
-        &module.functions[0]
-    ));
+    assert!(super::super::async_work_poll::check_coverage(&module.functions[0]).is_err());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast())
     }));
@@ -832,9 +830,7 @@ fn callback_free_poll_is_fused_by_module_driver() {
         poll_fusion_refusal(module.ids[0], &module.functions[0], &cg),
         None
     );
-    assert!(super::super::async_work_poll::is_materialized(
-        &module.functions[0]
-    ));
+    assert!(super::super::async_work_poll::check_coverage(&module.functions[0]).is_ok());
     let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
     assert_eq!(stats.frames_elided, 1);
     assert_eq!(stats.yield_sites_spliced, 1);
@@ -878,7 +874,7 @@ fn two_counter_consumers() -> (TirFunction, crate::tir::blocks::BlockId) {
 #[test]
 fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
     use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-    use crate::tir::passes::async_work_poll::is_materialized;
+    use crate::tir::passes::async_work_poll::check_coverage;
     let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
         "name":"counter_poll", "return_abi":"value", "params":["self"],
         "param_types":["i64"], "execution_context":"local",
@@ -960,7 +956,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let stats = run_generator_fusion(&mut module, &graph, &target);
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
         let caller = &module.functions[1];
-        assert!(is_materialized(caller));
+        assert!(check_coverage(caller).is_ok());
         assert!(
             !caller
                 .blocks
@@ -999,7 +995,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
             else_args: vec![],
         };
         crate::tir::verify::verify_function(&bypass).unwrap();
-        assert!(!is_materialized(&bypass));
+        assert!(check_coverage(&bypass).is_err());
     }
 }
 
@@ -1042,9 +1038,7 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
         let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
         let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
         assert_eq!(stats.frames_elided, if first_refuses { 1 } else { 2 });
-        assert!(super::super::async_work_poll::is_materialized(
-            &module.functions[1]
-        ));
+        assert!(super::super::async_work_poll::check_coverage(&module.functions[1]).is_ok());
         let caller = &module.functions[1];
         assert_eq!(
             caller
