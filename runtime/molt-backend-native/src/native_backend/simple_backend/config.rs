@@ -73,6 +73,17 @@ impl SimpleBackend {
         backend
     }
 
+    pub fn codegen_target(&self) -> crate::CodegenTarget {
+        #[cfg(feature = "llvm")]
+        {
+            self.llvm_target
+        }
+        #[cfg(not(feature = "llvm"))]
+        {
+            crate::CodegenTarget::Host
+        }
+    }
+
     /// The one native ISA constructor. Every code owner shares the target,
     /// CPU and optimization policy; only the relocation model follows where
     /// the code lives (`CodePlacement`).

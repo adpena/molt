@@ -1,12 +1,56 @@
-use molt_backend::{SimpleBackend, SimpleIR};
+use std::io;
+
+use molt_backend::{CodegenTarget, SimpleBackend, SimpleIR, TerminalObjectRow};
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 
 use super::super::super::stable_native_batches;
 
 pub(super) struct NativeApplicationBatchPlan {
     pub(super) archive: molt_backend::NativeTerminalArchive,
-    pub(super) batches: Vec<Vec<molt_backend::TerminalObjectRow>>,
+    pub(super) batches: Vec<NativeApplicationBatch>,
+}
+
+pub(super) struct NativeApplicationBatch {
+    pub(super) role: NativeApplicationBatchRole,
+    pub(super) rows: Vec<TerminalObjectRow>,
+}
+
+pub(super) enum NativeApplicationBatchRole {
+    Metadata(Vec<CompiledExecutionEntry>),
+    Ordinary,
+    LiteralAffinity,
+}
+
+impl NativeApplicationBatchRole {
+    pub(super) fn owns_metadata(&self) -> bool {
+        matches!(self, Self::Metadata(_))
+    }
+
     #[cfg(any(test, molt_backend_daemon))]
-    pub(super) ordinary_batches: usize,
+    pub(super) fn can_reuse_terminal_object(&self) -> bool {
+        matches!(self, Self::Ordinary)
+    }
+
+    pub(super) fn validate_definitions(
+        &self,
+        declarations: &[molt_ir::FunctionIR],
+    ) -> io::Result<()> {
+        if let Self::Metadata(entries) = self {
+            for entry in entries {
+                let name = entry.logical_symbol();
+                if !declarations
+                    .iter()
+                    .any(|row| row.name == name && !row.is_extern)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Wasm application metadata must define `{name}` locally"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl NativeApplicationBatchPlan {
@@ -27,31 +71,172 @@ impl NativeApplicationBatchPlan {
         let mut archive = backend
             .prepare_terminal_archive(ir, linkage, source_facts)
             .map_err(std::io::Error::other)?;
-        let literal_cell_partitions = archive.take_literal_cell_partitions();
-        let mut batches = if archive.definitions.is_empty() && !literal_cell_partitions.is_empty() {
-            Vec::new()
-        } else {
-            stable_native_batches(
-                std::mem::take(&mut archive.definitions),
-                batch_size,
-                batch_ops_budget,
-            )
-        };
-        #[cfg(any(test, molt_backend_daemon))]
-        let ordinary_batches = batches.len();
-        batches.extend(literal_cell_partitions);
-        Ok(Self {
-            archive,
-            batches,
-            #[cfg(any(test, molt_backend_daemon))]
-            ordinary_batches,
-        })
+        let affinity = archive.take_literal_cell_partitions();
+        let batches = application_batches(
+            backend.codegen_target(),
+            std::mem::take(&mut archive.definitions),
+            affinity,
+            batch_size,
+            batch_ops_budget,
+        )?;
+        Ok(Self { archive, batches })
     }
+}
+
+fn application_batches(
+    target: CodegenTarget,
+    mut ordinary: Vec<TerminalObjectRow>,
+    mut affinity: Vec<Vec<TerminalObjectRow>>,
+    batch_size: usize,
+    batch_ops_budget: usize,
+) -> io::Result<Vec<NativeApplicationBatch>> {
+    let mut batches = Vec::new();
+    let wrappers = target.wrapped_application_entries();
+    if !wrappers.is_empty() {
+        let owns_wrapped_entry = |row: &TerminalObjectRow| {
+            !row.declaration.is_extern
+                && wrappers
+                    .iter()
+                    .any(|(entry, _)| entry.logical_symbol() == row.declaration.name)
+        };
+        let mut rows: Vec<_> = ordinary
+            .extract_if(.., |row| owns_wrapped_entry(row))
+            .collect();
+        // The wrapped bodies and resolver link locally. If an entry touches a
+        // private literal cell, its entire affinity component moves with it.
+        for component in affinity.extract_if(.., |group| group.iter().any(owns_wrapped_entry)) {
+            rows.extend(component);
+        }
+        let mut entries = Vec::new();
+        for &(entry, required) in wrappers {
+            let name = entry.logical_symbol();
+            if rows
+                .iter()
+                .any(|row| row.declaration.name == name && !row.declaration.is_extern)
+            {
+                entries.push(entry);
+            } else if required {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Wasm application lacks the definition of required entry `{name}`"),
+                ));
+            }
+        }
+        batches.push(NativeApplicationBatch {
+            role: NativeApplicationBatchRole::Metadata(entries),
+            rows,
+        });
+    }
+
+    let ordinary = if ordinary.is_empty() && (!affinity.is_empty() || !batches.is_empty()) {
+        Vec::new()
+    } else {
+        stable_native_batches(ordinary, batch_size, batch_ops_budget)
+    };
+    let needs_metadata = batches.is_empty();
+    batches.extend(
+        ordinary
+            .into_iter()
+            .map(|rows| (NativeApplicationBatchRole::Ordinary, rows))
+            .chain(
+                affinity
+                    .into_iter()
+                    .map(|rows| (NativeApplicationBatchRole::LiteralAffinity, rows)),
+            )
+            .enumerate()
+            .map(|(index, (role, rows))| NativeApplicationBatch {
+                role: if needs_metadata && index == 0 {
+                    NativeApplicationBatchRole::Metadata(Vec::new())
+                } else {
+                    role
+                },
+                rows,
+            }),
+    );
+    Ok(batches)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry_definitions() -> Vec<TerminalObjectRow> {
+        use molt_ir::{FunctionIR, FunctionReturnAbi, OpIR, OpKind};
+
+        let mut ir = SimpleIR {
+            functions: [
+                molt_ir::PROGRAM_ENTRY_SYMBOL,
+                molt_ir::HOST_INIT_SYMBOL,
+                "small",
+                "unrelated",
+            ]
+            .map(|name| FunctionIR {
+                name: name.into(),
+                return_abi: FunctionReturnAbi::Void,
+                ops: vec![OpIR::new(OpKind::RetVoid)],
+                ..Default::default()
+            })
+            .into(),
+            profile: None,
+        };
+        ir.resolve_function_references().unwrap();
+        let linkage = SimpleBackend::prepare_module_context(&mut ir.functions);
+        let mut backend = SimpleBackend::new();
+        backend.program_scope = molt_backend::NativeProgramScope::ApplicationArchive;
+        backend
+            .prepare_terminal_archive(ir, linkage, None)
+            .unwrap()
+            .definitions
+    }
+
+    #[test]
+    fn wasm_archive_balances_after_assigning_local_entry_definitions() {
+        for target in [CodegenTarget::Wasm32Wasip1, CodegenTarget::Wasm32Unknown] {
+            let mut functions = entry_definitions();
+            let affinity = functions
+                .extract_if(.., |row| {
+                    matches!(row.declaration.name.as_str(), "molt_host_init" | "small")
+                })
+                .collect();
+            let plan = application_batches(target, functions, vec![affinity], 1, 1_000).unwrap();
+            let [metadata, ordinary] = plan.as_slice() else {
+                panic!("the wrapped entries and literal cell must share one job");
+            };
+            assert!(metadata.role.owns_metadata());
+            assert!(!metadata.role.can_reuse_terminal_object());
+            assert!(ordinary.role.can_reuse_terminal_object());
+            let declarations: Vec<_> = metadata
+                .rows
+                .iter()
+                .map(|row| row.declaration.clone())
+                .collect();
+            metadata.role.validate_definitions(&declarations).unwrap();
+            assert_eq!(declarations.len(), 3);
+            assert!(declarations.iter().any(|row| row.name == "small"));
+            assert_eq!(ordinary.rows[0].declaration.name, "unrelated");
+            assert!(
+                metadata
+                    .role
+                    .validate_definitions(
+                        &declarations
+                            .into_iter()
+                            .filter(|row| row.name != "molt_host_init")
+                            .collect::<Vec<_>>()
+                    )
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn wasm_archive_refuses_a_missing_required_entry_before_worker_projection() {
+        let mut functions = entry_definitions();
+        functions.retain(|row| row.declaration.name != molt_ir::PROGRAM_ENTRY_SYMBOL);
+        assert!(matches!(
+            application_batches(CodegenTarget::Wasm32Wasip1, functions, vec![], 1, 1_000),
+            Err(error) if error.to_string().contains("required entry `molt_main`"),
+        ));
+    }
 
     #[test]
     fn projected_application_and_source_worker_preserve_whole_program_cell_proof() {
@@ -189,19 +374,18 @@ mod tests {
             let definitions: std::collections::BTreeSet<_> = plan
                 .batches
                 .iter()
-                .flatten()
+                .flat_map(|batch| &batch.rows)
                 .map(|row| row.declaration.name.as_str())
                 .collect();
             assert!(definitions.contains("molt_main") && definitions.contains("square"));
             let certificates = plan
                 .batches
                 .iter()
-                .enumerate()
-                .map(|(index, rows)| {
-                    (index > 0 && index < plan.ordinary_batches).then(|| {
+                .map(|batch| {
+                    batch.role.can_reuse_terminal_object().then(|| {
                         let input = ordinary_terminal_batch_input(
                             &plan.archive,
-                            rows,
+                            &batch.rows,
                             None,
                             worker_environment,
                         )
@@ -316,7 +500,7 @@ mod tests {
         .unwrap();
         let mut seen = Vec::new();
         for batch in plan.batches {
-            let terminal = plan.archive.project(batch).unwrap();
+            let terminal = plan.archive.project(batch.rows).unwrap();
             let names = molt_backend::NativeBackendModuleContext::object_dependencies(
                 &terminal.declarations,
             );
@@ -392,6 +576,6 @@ mod tests {
                 .contains("shared_buffer_get")
         );
         assert_eq!(plan.batches.len(), 1);
-        assert_eq!(plan.batches[0][0].declaration.name, "app");
+        assert_eq!(plan.batches[0].rows[0].declaration.name, "app");
     }
 }

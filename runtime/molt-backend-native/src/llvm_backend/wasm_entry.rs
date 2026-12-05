@@ -90,8 +90,9 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// Export a bootstrap wrapper for each attached host entry. Both
     /// `molt_main` and `molt_host_init` can be the first application entry.
     pub fn emit_wasm_entry_wrapper(&self, has_module_registry: bool) {
-        self.wrap_wasm_entry(molt_ir::PROGRAM_ENTRY_SYMBOL, true, has_module_registry);
-        self.wrap_wasm_entry(molt_ir::HOST_INIT_SYMBOL, false, has_module_registry);
+        for &(entry, required) in self.target.wrapped_application_entries() {
+            self.wrap_wasm_entry(entry.logical_symbol(), required, has_module_registry);
+        }
     }
 
     fn wrap_wasm_entry(&self, entry: &str, required: bool, has_module_registry: bool) {

@@ -30,12 +30,11 @@ pub(super) fn materialize_native_application_batch_jobs(
     let mut terminal_publications = Vec::new();
     #[cfg(molt_backend_daemon)]
     let mut retained = 0;
-    for (batch_idx, batch_funcs) in plan.batches.into_iter().enumerate() {
-        // The first batch owns the current resolver, slots and registry.
-        // The literal-cell partitions follow the ordinary batches.
+    for (batch_idx, batch) in plan.batches.into_iter().enumerate() {
+        let batch_funcs = batch.rows;
+        let owns_metadata = batch.role.owns_metadata();
         #[cfg(molt_backend_daemon)]
-        let terminal_key = if batch_idx > 0
-            && batch_idx < plan.ordinary_batches
+        let terminal_key = if batch.role.can_reuse_terminal_object()
             && let (Some(resident), Some(cache)) =
                 (options.terminal_batch_cache, options.object_cache.as_ref())
         {
@@ -76,23 +75,24 @@ pub(super) fn materialize_native_application_batch_jobs(
             .archive
             .project(batch_funcs)
             .map_err(io::Error::other)?;
+        batch.role.validate_definitions(&terminal.declarations)?;
         let external_function_names = batch_external_function_names(&terminal.declarations);
         let batch_path = tmp_dir.join(format!("batch_{batch_idx}.o"));
         let job = NativeBatchObjectJob {
             ir: NativeBatchInput::Terminal { terminal },
-            code_slots: (batch_idx == 0).then(|| std::mem::take(&mut options.code_slots)),
+            code_slots: owns_metadata.then(|| std::mem::take(&mut options.code_slots)),
             module_context: NativeBackendModuleContext::default(),
             codegen_environment: codegen_environment.clone(),
             target_triple: options.target_triple.map(str::to_owned),
-            emit_app_callable_resolver: batch_idx == 0,
-            app_callable_manifest: if batch_idx == 0 {
+            emit_app_callable_resolver: owns_metadata,
+            app_callable_manifest: if owns_metadata {
                 options.app_callable_manifest.take()
             } else {
                 None
             },
             external_function_names,
             // The resolver-emitting batch owns the module registry blob.
-            module_registry: if batch_idx == 0 {
+            module_registry: if owns_metadata {
                 options.module_registry.take()
             } else {
                 None

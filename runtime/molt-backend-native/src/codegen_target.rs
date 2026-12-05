@@ -1,5 +1,7 @@
 //! The machine one compilation generates code for, from its target triple.
 
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
+
 /// A native triple other than the compiler's own machine, from the closed set
 /// the pinned LLVM SDK builds (config/llvm_toolchain_arches.toml
 /// `required_targets`: AArch64 and X86) on the operating systems Molt links.
@@ -119,6 +121,19 @@ impl CodegenTarget {
                 Some(native) => Self::Native(native),
                 None => panic!("no code generator targets native triple {other:?}"),
             },
+        }
+    }
+
+    /// Entries wrapped by the WebAssembly application metadata owner. The main
+    /// entry is required; host initialization is wrapped whenever it is defined.
+    pub const fn wrapped_application_entries(self) -> &'static [(CompiledExecutionEntry, bool)] {
+        if self.is_wasm() {
+            &[
+                (CompiledExecutionEntry::MoltMain, true),
+                (CompiledExecutionEntry::MoltHostInit, false),
+            ]
+        } else {
+            &[]
         }
     }
 
