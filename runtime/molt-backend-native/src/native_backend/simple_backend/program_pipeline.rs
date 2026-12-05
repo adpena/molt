@@ -5,7 +5,9 @@ use molt_ir::OpKind;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::ir::ResolvedFunctionIrContract;
 pub(super) use molt_tir::tir::pipeline_cache::preprocess_native_tir_input as preprocess_backend_tir_input;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 #[cfg(feature = "native-backend")]
 impl SimpleBackend {
@@ -36,6 +38,7 @@ impl SimpleBackend {
         &mut self,
         ir: &mut SimpleIR,
         source_contracts: Option<&[Option<ResolvedFunctionIrContract>]>,
+        addressed_bodies: &BTreeMap<String, Arc<molt_ir::addressed_program::ResolvedBody>>,
         backend: NativeCodegenBackend,
         owns_cell_layout: bool,
         mark: &mut impl FnMut(&str, usize),
@@ -43,7 +46,7 @@ impl SimpleBackend {
         use crate::tir::pipeline_cache::{
             TirOwnedModulePipelineMode, TirOwnedModulePipelineOptions, TirPipelineCacheFlavor,
             TirPipelineRunOptions, partition_cached_functions_before_drops,
-            run_cached_native_archive_tir_pipeline, run_cached_tir_pipeline,
+            run_cached_addressed_native_archive_tir_pipeline, run_cached_tir_pipeline,
             run_owned_module_pipeline_from_cached_tir, tir_optimization_resource_plan,
         };
         use crate::tir::target_info::TargetInfo;
@@ -81,7 +84,11 @@ impl SimpleBackend {
             resource_plan: tir_optimization_resource_plan(),
         };
         let run = if application_archive {
-            run_cached_native_archive_tir_pipeline(&ir.functions, options)
+            run_cached_addressed_native_archive_tir_pipeline(
+                &ir.functions,
+                options,
+                addressed_bodies,
+            )
         } else {
             run_cached_tir_pipeline(&ir.functions, options, preprocess_backend_tir_input)
         };
@@ -90,6 +97,13 @@ impl SimpleBackend {
                 "MOLT_BACKEND_TIMING: native source preparation skipped for {} local TIR hits",
                 run.skipped_native_preparations
             );
+            if !addressed_bodies.is_empty() {
+                eprintln!(
+                    "MOLT_BACKEND_TIMING: addressed application local TIR retained={} source_fallback_opens={}",
+                    addressed_bodies.len() - run.opened_addressed_bodies,
+                    run.opened_addressed_bodies,
+                );
+            }
         }
         let mut cached = run.cached_tir;
         cached.retain_archive_local_inputs(|name| {
@@ -166,9 +180,21 @@ impl SimpleBackend {
                 || (self.program_scope == NativeProgramScope::ApplicationArchive
                     && self.skip_shared_stdlib_partition)
         );
-        crate::passes::apply_profile_order_with(ir, |order| {
+        crate::passes::apply_profile_order_with(ir, |order, callee_ids| {
             if let Some(rows) = source_facts.as_mut() {
-                *rows = order.iter().map(|&old| rows[old]).collect();
+                let mut original = std::mem::take(rows);
+                *rows = order
+                    .iter()
+                    .map(|&old| {
+                        let mut row = std::mem::take(&mut original[old]);
+                        if let Some(body) = &mut row.addressed_body {
+                            Arc::make_mut(body).remap_callees(|id| {
+                                callee_ids[id.index()].expect("profile order preserves every row")
+                            });
+                        }
+                        row
+                    })
+                    .collect();
             }
         });
         // Import bedrock: module init bodies are reachable only through the
@@ -203,7 +229,24 @@ impl SimpleBackend {
         }
         mark("dead-function elimination", ir.functions.len());
         // Validate source constructor agreement before any partition can hide a conflict.
-        molt_tir::trampolines::CallableMetadata::from_functions(&ir.functions);
+        use molt_tir::trampolines::CallableMetadata;
+        let mut addressed_bodies = BTreeMap::new();
+        if let Some(rows) = &source_facts {
+            let mut callables = CallableMetadata::default();
+            let table = molt_ir::FunctionTable::of(&ir.functions);
+            for (row, function) in rows.iter().zip(&ir.functions) {
+                if let Some(owned) = &row.callables {
+                    callables.merge(owned.as_ref().clone());
+                } else if !function.is_extern {
+                    callables.extend_function(function, &table);
+                }
+                if let Some(body) = &row.addressed_body {
+                    addressed_bodies.insert(function.name.clone(), Arc::clone(body));
+                }
+            }
+        } else {
+            CallableMetadata::from_functions(&ir.functions);
+        }
         // Inlining may erase a descriptor's publisher or move a lookup into
         // another body. Capture app resolver and embedded GPU identities on
         // the reachable source graph, where their transport is authoritative.
@@ -263,6 +306,7 @@ impl SimpleBackend {
         let mut final_functions = self.prepare_final_tir(
             ir,
             source_contracts.as_deref(),
+            &addressed_bodies,
             backend,
             owns_cell_layout,
             &mut mark,

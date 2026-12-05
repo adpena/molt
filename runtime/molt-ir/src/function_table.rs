@@ -388,23 +388,36 @@ pub fn retain_rows_with<T>(
 /// Ensures: the result resolves every callee in itself.
 pub fn project_document(
     bodies: Vec<(FunctionId, FunctionIR)>,
-    mut declaration: impl FnMut(FunctionId) -> FunctionIR,
+    declaration: impl FnMut(FunctionId) -> FunctionIR,
 ) -> Vec<FunctionIR> {
-    let mut map: HashMap<FunctionId, FunctionId> = bodies
+    let (mut functions, externs) = project_document_rows(bodies, declaration, |body, remap| {
+        for op in &mut body.ops {
+            op.callee = op.callee.map(&mut *remap);
+        }
+    });
+    functions.extend(externs);
+    functions
+}
+
+/// Project rows in original order. A row may remap admitted symbolic edges
+/// from its body handle without decoding the operation array.
+pub fn project_document_rows<T>(
+    rows: Vec<(FunctionId, T)>,
+    mut declaration: impl FnMut(FunctionId) -> FunctionIR,
+    mut remap_row: impl FnMut(&mut T, &mut dyn FnMut(FunctionId) -> FunctionId),
+) -> (Vec<T>, Vec<FunctionIR>) {
+    let mut map: HashMap<FunctionId, FunctionId> = rows
         .iter()
         .enumerate()
         .map(|(index, (old, _))| (*old, FunctionId::from_index(index)))
         .collect();
-    let mut functions: Vec<FunctionIR> = bodies.into_iter().map(|(_, body)| body).collect();
+    let mut functions: Vec<_> = rows.into_iter().map(|(_, row)| row).collect();
     let mut externs: Vec<FunctionIR> = Vec::new();
     let base = functions.len();
-    for function in &mut functions {
-        for op in &mut function.ops {
-            let Some(old) = op.callee else {
-                continue;
-            };
+    for row in &mut functions {
+        remap_row(row, &mut |old| {
             let next = FunctionId::from_index(base + externs.len());
-            let id = *map.entry(old).or_insert_with(|| {
+            *map.entry(old).or_insert_with(|| {
                 let mut row = declaration(old);
                 if !row.is_extern {
                     row = row
@@ -413,12 +426,10 @@ pub fn project_document(
                 }
                 externs.push(row);
                 next
-            });
-            op.callee = Some(id);
-        }
+            })
+        });
     }
-    functions.extend(externs);
-    functions
+    (functions, externs)
 }
 
 #[cfg(test)]

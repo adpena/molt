@@ -7,7 +7,9 @@ use molt_passes::resident_cache::ResidentCache;
 
 use crate::backend_process::origin::DaemonCacheEntry;
 use crate::backend_process::protocol::DaemonCacheKey;
-use crate::backend_process::shared_stdlib_cache::RetainedStdlibPartition;
+use crate::backend_process::shared_stdlib_cache::{
+    ApplicationSourceKey, RetainedApplicationSource, RetainedStdlibPartition,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ArtifactGeneration(u64);
@@ -37,6 +39,7 @@ enum ResidentKey {
     Function(FunctionDigest),
     Stdlib([u8; 32]),
     NativeTerminalBatch([u8; 32]),
+    ApplicationSource(ApplicationSourceKey),
 }
 
 enum ResidentValue {
@@ -44,6 +47,7 @@ enum ResidentValue {
     Function(AdmittedWireBody),
     Stdlib(Arc<RetainedStdlibPartition>),
     NativeTerminalBatch([u8; 32]),
+    ApplicationSource(Arc<RetainedApplicationSource>),
 }
 
 pub(crate) struct DaemonLru {
@@ -184,7 +188,9 @@ impl DaemonLru {
                         .expect("live stdlib archive");
                     debug_assert_eq!(index.as_ptr(), Arc::as_ptr(&plan));
                 }
-                ResidentValue::Function(_) | ResidentValue::NativeTerminalBatch(_) => {}
+                ResidentValue::Function(_)
+                | ResidentValue::NativeTerminalBatch(_)
+                | ResidentValue::ApplicationSource(_) => {}
             });
         self.reclaim_sparse_artifact_index();
     }
@@ -226,6 +232,31 @@ impl DaemonLru {
             ResidentKey::NativeTerminalBatch(key),
             ResidentValue::NativeTerminalBatch(object),
             std::mem::size_of_val(&object),
+        );
+    }
+
+    pub(crate) fn application_source(
+        &mut self,
+        key: ApplicationSourceKey,
+    ) -> Option<Arc<RetainedApplicationSource>> {
+        let ResidentValue::ApplicationSource(row) =
+            self.resident.get(&ResidentKey::ApplicationSource(key))?
+        else {
+            unreachable!("application source keys hold prepared rows");
+        };
+        Some(Arc::clone(row))
+    }
+
+    pub(crate) fn retain_application_source(
+        &mut self,
+        key: ApplicationSourceKey,
+        source: Arc<RetainedApplicationSource>,
+    ) {
+        let bytes = source.retained_bytes();
+        self.insert_resident(
+            ResidentKey::ApplicationSource(key),
+            ResidentValue::ApplicationSource(source),
+            bytes,
         );
     }
 
@@ -278,9 +309,9 @@ impl DaemonLru {
                 .values()
                 .fold((0, 0), |(functions, plans), value| match value {
                     ResidentValue::Function(_) => (functions + 1, plans),
-                    ResidentValue::Stdlib(_) | ResidentValue::NativeTerminalBatch(_) => {
-                        (functions, plans + 1)
-                    }
+                    ResidentValue::Stdlib(_)
+                    | ResidentValue::NativeTerminalBatch(_)
+                    | ResidentValue::ApplicationSource(_) => (functions, plans + 1),
                     ResidentValue::Artifact(_) => (functions, plans),
                 });
         (

@@ -12,6 +12,7 @@ use molt_ir::deterministic_hash::HashSet;
 use rayon::prelude::*;
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::FunctionIR;
 
@@ -138,6 +139,8 @@ pub struct TirPipelineRun {
     pub uncached_count: usize,
     /// Authored-source hits that did not run the native phi writer.
     pub skipped_native_preparations: usize,
+    /// Addressed source bodies opened only because local TIR was unavailable.
+    pub opened_addressed_bodies: usize,
 }
 
 /// Where the persistent TIR cache lives.
@@ -652,6 +655,7 @@ where
         options,
         preprocess_before_lowering,
         PreparationKey::Prepared,
+        &BTreeMap::new(),
     )
 }
 
@@ -662,11 +666,20 @@ pub fn run_cached_native_archive_tir_pipeline(
     functions: &[FunctionIR],
     options: TirPipelineRunOptions<'_>,
 ) -> TirPipelineRun {
+    run_cached_addressed_native_archive_tir_pipeline(functions, options, &BTreeMap::new())
+}
+
+pub fn run_cached_addressed_native_archive_tir_pipeline(
+    functions: &[FunctionIR],
+    options: TirPipelineRunOptions<'_>,
+    bodies: &BTreeMap<String, Arc<molt_ir::addressed_program::ResolvedBody>>,
+) -> TirPipelineRun {
     run_cached_tir_pipeline_with_preparation(
         functions,
         options,
         preprocess_native_tir_input,
         PreparationKey::NativeAuthored,
+        bodies,
     )
 }
 
@@ -681,6 +694,7 @@ fn run_cached_tir_pipeline_with_preparation<F>(
     options: TirPipelineRunOptions<'_>,
     preprocess_before_lowering: F,
     preparation_key: PreparationKey,
+    addressed_bodies: &BTreeMap<String, Arc<molt_ir::addressed_program::ResolvedBody>>,
 ) -> TirPipelineRun
 where
     F: Fn(&mut Cow<'_, FunctionIR>) + Sync,
@@ -722,11 +736,14 @@ where
         .filter(|(_, function)| options.process_externs || !function.is_extern)
         .map(|(index, function)| TirPreparationWorkItem {
             index,
-            op_count: function.ops.len(),
+            op_count: addressed_bodies
+                .get(&function.name)
+                .map_or(function.ops.len(), |body| body.operation_count()),
         })
         .collect();
     let mut uncached_count = 0usize;
     let mut skipped_native_preparations = 0usize;
+    let mut opened_addressed_bodies = 0usize;
     if !work_items.is_empty() {
         let work_batches = partition_work_items_with_limits(
             work_items,
@@ -850,6 +867,12 @@ where
             }
 
             uncached_count += misses.len();
+            opened_addressed_bodies += misses
+                .iter()
+                .filter(|input| {
+                    addressed_bodies.contains_key(&input.prepared_function.function.name)
+                })
+                .count();
             if let Some(prefix) = options.progress_prefix
                 && !misses.is_empty()
             {
@@ -881,7 +904,17 @@ where
                     .into_par_iter()
                     .map(|mut input| {
                         request.enter(|| {
-                            if defer_native_preparation {
+                            let prepared = &mut input.prepared_function.function;
+                            let addressed = addressed_bodies.get(&prepared.name);
+                            if let Some(body) = addressed {
+                                let (source, _) = body
+                                    .as_ref()
+                                    .clone()
+                                    .materialize()
+                                    .expect("resolved addressed source remains materializable");
+                                *prepared = Cow::Owned(source);
+                            }
+                            if defer_native_preparation || addressed.is_some() {
                                 preprocess_native_tir_input(&mut input.prepared_function.function);
                             }
                             let output = optimize_tir_input(
@@ -957,6 +990,7 @@ where
         cached_tir: cached_tir_custody,
         uncached_count,
         skipped_native_preparations,
+        opened_addressed_bodies,
     }
 }
 
@@ -1314,6 +1348,78 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn addressed_native_local_hit_keeps_source_closed_and_miss_opens_it() {
+        use molt_ir::addressed_program::{AddressedProgram, encode_complete_lease, encode_lease};
+        use molt_ir::{BackendIrDocument, FunctionId, SimpleIR};
+
+        let root =
+            std::env::temp_dir().join(format!("molt-addressed-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let functions = projection_fixture();
+        let table = molt_ir::FunctionTable::of(&functions);
+        let contracts = functions
+            .iter()
+            .map(|row| Some(ResolvedFunctionIrContract::of(row, &table).unwrap()))
+            .collect::<Vec<_>>();
+        let options = |path: &std::path::Path| {
+            let mut result = projection_test_options(path);
+            result.source_contracts = Some(&contracts);
+            result.retain_archive_local_inputs = true;
+            result.cache_flavor = TirPipelineCacheFlavor::Native;
+            result
+        };
+        let cold = run_cached_native_archive_tir_pipeline(&functions, options(&root));
+        let document = BackendIrDocument {
+            ir: SimpleIR {
+                functions,
+                profile: None,
+            },
+            module_registry: None,
+            code_slots: Default::default(),
+        };
+        let full = encode_complete_lease(&document).unwrap();
+        let admitted =
+            AddressedProgram::from_msgpack_reader_keeping_wire(&mut full.as_slice()).unwrap();
+        let stored = admitted
+            .shipped_wire()
+            .map(|(key, body)| (key, body.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let partial = encode_lease(&document, |_| false).unwrap();
+        let mut program =
+            AddressedProgram::from_msgpack_reader_keeping_wire(&mut partial.as_slice())
+                .unwrap()
+                .resolve(|_, key| stored.get(key).cloned())
+                .unwrap();
+        let headers = program
+            .declarations()
+            .iter()
+            .map(|row| row.header())
+            .collect::<Vec<_>>();
+        let bodies = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !row.is_extern)
+            .map(|(index, row)| {
+                let body = program.take_body(FunctionId::from_index(index)).unwrap();
+                (row.name.clone(), Arc::new(body))
+            })
+            .collect();
+        let warm =
+            run_cached_addressed_native_archive_tir_pipeline(&headers, options(&root), &bodies);
+        assert_eq!(warm.opened_addressed_bodies, 0);
+        assert_eq!(warm.skipped_native_preparations, 2);
+        let miss = run_cached_addressed_native_archive_tir_pipeline(
+            &headers,
+            options(&root.join("missing")),
+            &bodies,
+        );
+        assert_eq!(miss.opened_addressed_bodies, 2);
+        assert_eq!(cached_body_bytes(&warm), cached_body_bytes(&cold));
+        assert_eq!(cached_body_bytes(&miss), cached_body_bytes(&cold));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

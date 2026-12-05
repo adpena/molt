@@ -427,6 +427,11 @@ impl FunctionDeclaration {
         self.0.is_extern
     }
 
+    /// Carry this row's declaration beside an independently owned body.
+    pub fn header(&self) -> FunctionIR {
+        self.0.clone()
+    }
+
     /// Introduce a declaration for a provider owned outside the current
     /// executable partition.
     pub fn external_provider(&self) -> Result<FunctionIR, String> {
@@ -455,6 +460,7 @@ struct ResolvedRow {
     bindings: Vec<FunctionBinding>,
 }
 
+#[derive(Clone)]
 enum ProgramBodySource {
     Admitted(FunctionIR, BodyOrigin),
     Resident(AdmittedWireBody),
@@ -469,12 +475,26 @@ pub enum BodyOrigin {
 
 /// A selected function and the binding recipe of its exact program. Opening
 /// selected functions is independent and can use the request's compiler pool.
+#[derive(Clone)]
 pub struct ResolvedBody {
     source: ProgramBodySource,
     bindings: Vec<FunctionBinding>,
 }
 
 impl ResolvedBody {
+    pub fn operation_count(&self) -> usize {
+        match &self.source {
+            ProgramBodySource::Admitted(function, _) => function.ops.len(),
+            ProgramBodySource::Resident(body) => body.facts.operation_count,
+        }
+    }
+
+    pub fn remap_callees(&mut self, mut remap: impl FnMut(FunctionId) -> FunctionId) {
+        for binding in &mut self.bindings {
+            binding.target = remap(binding.target);
+        }
+    }
+
     pub fn materialize(self) -> Result<(FunctionIR, BodyOrigin), String> {
         let (mut function, origin) = match self.source {
             ProgramBodySource::Admitted(function, origin) => (function, origin),

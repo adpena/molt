@@ -1,11 +1,16 @@
 use crate::SimpleIR;
+use molt_ir::FunctionId;
 use std::collections::BTreeMap;
 
 pub fn apply_profile_order(ir: &mut SimpleIR) {
-    apply_profile_order_with(ir, |_| {});
+    apply_profile_order_with(ir, |_, _| {});
 }
 
-pub fn apply_profile_order_with(ir: &mut SimpleIR, permute: impl FnOnce(&[usize])) {
+/// Project parallel row owners and their call edges through the same layout.
+pub fn apply_profile_order_with(
+    ir: &mut SimpleIR,
+    permute: impl FnOnce(&[usize], &[Option<FunctionId>]),
+) {
     let Some(profile) = ir.profile.as_ref() else {
         return;
     };
@@ -33,11 +38,11 @@ pub fn apply_profile_order_with(ir: &mut SimpleIR, permute: impl FnOnce(&[usize]
             .unwrap_or(usize::MAX)
     });
     order.insert(0, 0);
-    permute(&order);
     let mut map = vec![None; order.len()];
     for (position, &row) in order.iter().enumerate() {
-        map[row] = Some(molt_ir::FunctionId::from_index(position));
+        map[row] = Some(FunctionId::from_index(position));
     }
+    permute(&order, &map);
     let mut rows: Vec<Option<crate::FunctionIR>> = std::mem::take(&mut ir.functions)
         .into_iter()
         .map(Some)
