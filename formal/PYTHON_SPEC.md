@@ -2910,3 +2910,13 @@ old list. Direct descriptors bypass numeric hooks. A repeat sees storage
 after the count callback, and the model distinguishes new storage from
 an in-place update. The fixture checks the actual return type, alias,
 payload and original storage. This is not a lifetime or guest proof.
+
+`sequence.bytearray_repeat_storage` observes bytearray copying and in-place
+repetition after a count callback, including a passive subclass. It checks exact
+result type and alias identity, mutation retained when conversion raises the
+original exception, active and released buffer views, and the distinction
+between count overflow, impossible storage size, and denied exported resize.
+The supplied scenarios exercise clearly out-of-range products, not the exact
+version-specific allocation ceiling or allocation success near that ceiling.
+Only the named fixture and admitted CPython coordinates establish this
+reference evidence. Native and Wasm parity remain separate.

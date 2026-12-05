@@ -2170,3 +2170,16 @@ description = "Observe in-place and copying built-in list repeat, reflected-hook
 model = "formal/lean/MoltPython/Spec/SequenceRepeatAdmission.lean"
 checker = "formal/tests/check_python_sequence_repeat.py"
 next = "Check these exact finite list storage cases in actual native and Wasm guests; bytearray and product lifetime proof remain separate."
+
+[[fixtures]]
+path = "tests/differential/basic/bytearray_repeat_storage.py"
+sha256 = "c8e6e8e888d7fd629e53d733d4a00176b6de09d5573b839a072d9abb4445fc3c"
+
+[[fixtures.observations]]
+id = "sequence.bytearray-repeat-storage"
+reference_operation = "sequence.bytearray_repeat_storage"
+reference_projection = true
+description = "Observe actual count callbacks, live bytearray and view storage, result type and identity, and count, size and export error precedence."
+model = "formal/lean/MoltPython/Spec/SequenceRepeatAdmission.lean"
+checker = "formal/tests/check_python_bytearray_repeat.py"
+next = "Run this same witness through actual native and Wasm guests. Current bounded reference does not model allocation or exact version-specific overhead limits."

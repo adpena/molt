@@ -130,4 +130,95 @@ private def storage (row : Json) : Except String Json := do
 
 def storageOutputs (rows : List Json) : Except String (List Json) := rows.mapM storage
 
+
+/-! Bytearray's physical repeat consumes the storage and export state after
+the count hook. This is a bounded observable model, not an allocator model. -/
+inductive ExportState where
+  | none
+  | active
+  | released
+  deriving DecidableEq
+
+inductive ByteAdmission where
+  | ready
+  | countOverflow
+  | sizeOverflow
+  | pinnedResize
+  deriving DecidableEq
+
+def admitByteStorage (maxIndex byteCount count : Nat) (inPlace : Bool)
+    (view : ExportState) : ByteAdmission :=
+  if count > maxIndex then .countOverflow
+  else if byteCount * count > maxIndex then .sizeOverflow
+  else if inPlace && view == .active && decide (byteCount * count ≠ byteCount) then
+    .pinnedResize
+  else .ready
+
+theorem byte_storage_size_before_export (limit length count : Nat)
+    (countFits : ¬ count > limit) (sizeFails : length * count > limit)
+    (inPlace : Bool) (view : ExportState) :
+    admitByteStorage limit length count inPlace view = .sizeOverflow := by
+  simp [admitByteStorage, countFits, sizeFails]
+
+theorem byte_storage_same_size_does_not_resize (limit length count : Nat)
+    (countFits : ¬ count > limit) (sizeFits : ¬ length * count > limit)
+    (sameSize : length * count = length) :
+    admitByteStorage limit length count true .active = .ready := by
+  have noOverflow : length ≤ limit := by simpa [sameSize] using sizeFits
+  simp [admitByteStorage, countFits, sameSize, noOverflow]
+
+private def byteSetup (mode : String) (maxIndex : Nat) :
+    Except String (List Int × ExportState × IndexReply) :=
+  let original : List Int := [97, 98, 99]
+  let count (n : Nat) := IndexReply.count (Int.ofNat n)
+  match mode with
+  | "append" => pure (original ++ [120], .none, count 2)
+  | "append_raise" => pure (original ++ [120], .none, .error "LookupError" "")
+  | "export" => pure ([122, 98, 99], .active, count 2)
+  | "release" => pure (original, .released, count 2)
+  | "export_same_size" => pure (original, .active, count 1)
+  | "export_clear" => pure (original, .active, count 0)
+  | "empty_export_clear" => pure ([], .active, count 0)
+  | "product_overflow" => pure (original, .none, count maxIndex)
+  | "exported_product_overflow" => pure (original, .active, count maxIndex)
+  | "exported_count_overflow" => pure (original, .active, count (maxIndex + 1))
+  | _ => throw "unsupported bytearray repeat mode"
+
+private def byteStorage (row : Json) : Except String Json := do
+  let route ← row.getObjValAs? String "route"
+  let passive ← row.getObjValAs? Bool "passive"
+  let mode ← row.getObjValAs? String "mode"
+  let pointerBits ← row.getObjValAs? Nat "pointer_bits"
+  if !["left", "right", "syntax", "bound"].contains route ||
+      (pointerBits != 32 && pointerBits != 64) then
+    throw "unsupported bytearray repeat coordinate"
+  let maxIndex := 2 ^ (pointerBits - 1) - 1
+  let inPlace := route == "syntax" || route == "bound"
+  let (live, view, index) ← byteSetup mode maxIndex
+  let (trace, accepted) := dispatch [] .decline index
+  let error (className : String) (original : Bool := false) :=
+    Json.arr #[toJson "error", toJson className, toJson original]
+  let (after, outcome) ← match accepted with
+    | .error className _ => pure (live, error className true)
+    | .value _ => throw "unexpected numeric dispatch result"
+    | .repeat count =>
+      match admitByteStorage maxIndex live.length count inPlace view with
+      | .countOverflow => pure (live, error "OverflowError")
+      | .sizeOverflow => pure (live, error "MemoryError")
+      | .pinnedResize => pure (live, error "BufferError")
+      | .ready =>
+        let payload := materialize live count
+        pure (if inPlace then payload else live,
+          Json.arr #[toJson "value", toJson (!(inPlace && passive)),
+            toJson (inPlace && passive), toJson inPlace, toJson payload])
+  let (viewClass, viewData) := match view with
+    | .none => ("none", [])
+    | .active => ("active", after)
+    | .released => ("released", [])
+  return Json.arr #[toJson trace, outcome, toJson after, toJson true,
+    Json.arr #[toJson viewClass, toJson viewData]]
+
+def byteStorageOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM byteStorage
+
 end MoltPython.Spec.SequenceRepeatAdmission
