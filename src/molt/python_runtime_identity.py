@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import platform
 import sys
 import sysconfig
 import unicodedata
@@ -97,15 +96,15 @@ def _platform_identity() -> dict[str, object]:
         )
     if operating_system == "windows":
         # CPython's Windows sysconfig platform names its build architecture.
-        # platform.machine() instead queries the host through WMI, loading
-        # transient COM DLLs and misidentifying an emulated interpreter.
+        # Importing platform loads WMI; platform.machine() also reports the
+        # host architecture rather than an emulated interpreter's ABI.
         raw_architecture = sysconfig.get_platform()
         architecture = {
             "win-amd64": "x86_64",
             "win-arm64": "arm64",
         }.get(raw_architecture)
     else:
-        raw_architecture = platform.machine().strip().casefold()
+        raw_architecture = os.uname().machine.strip().casefold()
         architecture = {
             "amd64": "x86_64",
             "x86_64": "x86_64",
@@ -141,7 +140,7 @@ def _platform_identity() -> dict[str, object]:
 
     return {
         "implementation": "cpython",
-        "version": platform.python_version(),
+        "version": sys.version.split(maxsplit=1)[0],
         "cache_tag": str(sys.implementation.cache_tag or ""),
         "soabi": soabi,
         "abi_flags": str(getattr(sys, "abiflags", "")),
