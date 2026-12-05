@@ -2151,7 +2151,7 @@ next = "Run this exact fixture on native and Wasm; the bounded reference does no
 
 [[fixtures]]
 path = "tests/differential/basic/container_dunders.py"
-sha256 = "4c755b5fd7fa624d3a0a6156f99528f2efcb530ede6c3c5d09c35e3fb41a247d"
+sha256 = "b309e56fea94a1ab6f7781fede1ff89559f4d49a8489798ae437f780d8c01a29"
 
 [[fixtures.observations]]
 id = "sequence.repeat-numeric-before-index"
@@ -2160,4 +2160,13 @@ reference_projection = true
 description = "Observe numeric and reflected dispatch before count-side index and exact sequence repetition."
 model = "formal/lean/MoltPython/Spec/SequenceRepeatAdmission.lean"
 checker = "formal/tests/check_python_sequence_repeat.py"
-next = "Cover in-place and explicit descriptors, storage aliases and actual guest witnesses separately."
+next = "Check the same exact admission witness in real native and Wasm guests."
+
+[[fixtures.observations]]
+id = "sequence.list-repeat-storage"
+reference_operation = "sequence.list_repeat_storage"
+reference_projection = true
+description = "Observe in-place and copying built-in list repeat, reflected-hook separation, alias identity and index-callback mutation."
+model = "formal/lean/MoltPython/Spec/SequenceRepeatAdmission.lean"
+checker = "formal/tests/check_python_sequence_repeat.py"
+next = "Check these exact finite list storage cases in actual native and Wasm guests; bytearray and product lifetime proof remain separate."

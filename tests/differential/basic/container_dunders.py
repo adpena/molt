@@ -237,38 +237,52 @@ for count in (False, True, -2, 0, RepeatInt(2), 2.0, 2**100, -(2**100)):
             print("repeat count", type(count).__name__, reverse, type(error).__name__, repeat_events)
 
 
+def repeat_storage_show(route, owner, mode, original, result, error=None):
+    if error is None:
+        expected_type = (str if route == "syntax" and mode == "value"
+                         else list if route in ("direct-copy", "reflected-copy")
+                         else type(original))
+        outcome = [type(result).__name__, result, result is original]
+        exact = type(result) is expected_type
+    else:
+        outcome = ["error", type(error).__name__, str(error)]
+        exact = type(error) is ValueError
+    print("repeat storage", repr((route, owner, mode, exact, repeat_events, original, outcome)))
+
+
 for mode in ("index", "value"):
     repeat_events.clear()
     values = [7]
+    original = values
     values *= RepeatCount(2, mode)
-    print("repeat inplace", mode, values, repeat_events)
+    repeat_storage_show("syntax", "list", mode, original, values)
 
 
-# Explicit descriptors bypass reflected numeric dispatch. Mutation, aliasing,
-# exceptions, and index-callback reentry follow the same sequence repeat slot.
+# Physical descriptors bypass reflected numeric dispatch, but observe the
+# live storage after the index callback and retain their own alias contract.
 class RepeatList(list):
     pass
 
 
 for factory in (list, RepeatList):
     for bound in (False, True):
+        route = "bound" if bound else "unbound"
         for mode in ("value", "raise", "index-raise"):
             repeat_events.clear()
             values = factory([7])
             count = RepeatCount(2, mode)
             try:
                 result = values.__imul__(count) if bound else list.__imul__(values, count)
-                print("repeat descriptor", factory.__name__, bound, mode,
-                      result, result is values, values, repeat_events)
+                repeat_storage_show(route, factory.__name__, mode, values, result)
             except ValueError as error:
-                print("repeat descriptor", factory.__name__, bound, mode,
-                      type(error).__name__, str(error), values, repeat_events)
+                repeat_storage_show(route, factory.__name__, mode, values, None, error)
 
-for method in (list.__mul__, list.__rmul__):
+
+for route, method in (("direct-copy", list.__mul__), ("reflected-copy", list.__rmul__)):
     repeat_events.clear()
     values = [7]
     result = method(values, RepeatCount(2, "raise"))
-    print("repeat copy descriptor", result, result is values, values, repeat_events)
+    repeat_storage_show(route, "list", "raise", values, result)
 
 
 class ReentrantRepeatCount:
@@ -278,10 +292,17 @@ class ReentrantRepeatCount:
         return 2
 
 
-repeat_events.clear()
-values = [7]
-result = values.__imul__(ReentrantRepeatCount())
-print("repeat descriptor reentry", result, result is values, repeat_events)
+for route, method in (
+    ("bound", None),
+    ("unbound", list.__imul__),
+    ("direct-copy", list.__mul__),
+    ("reflected-copy", list.__rmul__),
+):
+    repeat_events.clear()
+    values = [7]
+    count = ReentrantRepeatCount()
+    result = values.__imul__(count) if method is None else method(values, count)
+    repeat_storage_show(route, "list", "reenter", values, result)
 
 
 # Physical list descriptors and source protocol dispatch share storage but

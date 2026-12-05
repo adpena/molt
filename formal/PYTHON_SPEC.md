@@ -2901,3 +2901,12 @@ The source fixture checks the ordered callbacks and typed results in both
 operand orders. The model does not claim allocation, integer-width boundary,
 subclass, explicit descriptor, in-place, or compiled guest coverage.
 See [CPython's abstract numeric dispatch](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).
+
+`sequence.list_repeat_storage` extends the admission rule with exact list
+syntax, built-in copy and in-place descriptors (including a passive
+subclass), an index-callback mutation, and a normal or failing count.
+The numeric value path rebinds the syntax target without modifying the
+old list. Direct descriptors bypass numeric hooks. A repeat sees storage
+after the count callback, and the model distinguishes new storage from
+an in-place update. The fixture checks the actual return type, alias,
+payload and original storage. This is not a lifetime or guest proof.

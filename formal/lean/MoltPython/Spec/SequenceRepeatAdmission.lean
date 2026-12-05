@@ -71,4 +71,63 @@ private def run (row : Json) : Except String Json := do
   return Json.arr #[toJson trace, encode kind outcome]
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM run
+inductive ListRoute where
+  | inplaceSyntax
+  | inplaceDescriptor
+  | copyDescriptor
+  deriving DecidableEq
+
+private def materialize (items : List Int) (count : Nat) : List Int :=
+  (List.replicate count items).flatten
+
+private theorem empty_repeat_clears_shared_storage (items : List Int) :
+    materialize items 0 = [] := rfl
+
+private def storageResult (route : ListRoute) (ownerKind : String)
+    (before : List Int) (index : IndexReply) (indexMutation : List Int)
+    (numeric : Reply) : Json :=
+  let (trace, result) := match route with
+    | .inplaceSyntax => dispatch ["rmul"] numeric index
+    | .inplaceDescriptor | .copyDescriptor => dispatch [] .decline index
+  let live := if trace.contains "index" then before ++ indexMutation else before
+  let (after, outcome) := match result with
+    | .repeat count =>
+      let result := materialize live count
+      if route == ListRoute.copyDescriptor then
+        (live, Json.arr #[toJson "list", toJson result, toJson false])
+      else (result, Json.arr #[toJson ownerKind, toJson result, toJson true])
+    | .value value => (live, Json.arr #[toJson "str", toJson value, toJson false])
+    | .error cls detail => (live, Json.arr #[toJson "error", toJson cls, toJson detail])
+  Json.arr #[toJson trace, toJson after, outcome]
+
+private theorem physical_copy_retains_reentrant_owner (before events : List Int)
+    (count : Int) (numeric : Reply) :
+    storageResult .copyDescriptor "list" before (.count count) events numeric =
+      Json.arr #[toJson (["index"] : List String), toJson (before ++ events),
+        Json.arr #[toJson "list", toJson (materialize (before ++ events) count.toNat), toJson false]] := rfl
+
+private def storage (row : Json) : Except String Json := do
+  let kind ← row.getObjValAs? String "owner"
+  let routeName ← row.getObjValAs? String "route"
+  let mode ← row.getObjValAs? String "mode"
+  let count ← row.getObjValAs? Int "count"
+  let before ← row.getObjValAs? (List Int) "before"
+  let mutation ← row.getObjValAs? (List Int) "on_index"
+  if !["list", "RepeatList"].contains kind || count < -8 || count > 8 ||
+      before.length > 8 || mutation.length > 8 then throw "unsupported list repeat storage request"
+  let route ← match routeName with
+    | "syntax" => pure ListRoute.inplaceSyntax
+    | "bound" | "unbound" => pure ListRoute.inplaceDescriptor
+    | "direct-copy" | "reflected-copy" => pure ListRoute.copyDescriptor
+    | _ => throw "unsupported repeat storage route"
+  let (numeric, index) ← match mode with
+    | "index" => pure (Reply.decline, IndexReply.count count)
+    | "value" => pure (Reply.value "numeric right", IndexReply.count count)
+    | "raise" => pure (Reply.error "RuntimeError" "multiply", IndexReply.count count)
+    | "index-raise" => pure (Reply.decline, IndexReply.error "ValueError" "count")
+    | _ => throw "unsupported repeat storage mode"
+  return storageResult route kind before index mutation numeric
+
+def storageOutputs (rows : List Json) : Except String (List Json) := rows.mapM storage
+
 end MoltPython.Spec.SequenceRepeatAdmission

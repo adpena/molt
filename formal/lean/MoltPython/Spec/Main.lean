@@ -96,6 +96,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.parallel_map_state" => args.getObjValAs? (List Json) "inputs" >>= parallelMapStateOutputs
     | "builtin.parallel_map_resume" => args.getObjValAs? (List Json) "inputs" >>= parallelMapResumeOutputs
     | "builtin.parallel_map_reentrant" => args.getObjValAs? (List Json) "inputs" >>= parallelMapReentrantOutputs
+    | "sequence.list_repeat_storage" => args.getObjValAs? (List Json) "inputs" >>= SequenceRepeatAdmission.storageOutputs
     | "sequence.repeat_admission" => args.getObjValAs? (List Json) "inputs" >>= SequenceRepeatAdmission.outputs
     | "builtin.next_protocol" => args.getObjValAs? (List Json) "inputs" >>= NextProtocol.outputs
     | "builtin.filter_protocol" => args.getObjValAs? (List Json) "inputs" >>= FilterProtocol.outputs
