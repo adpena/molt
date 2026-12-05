@@ -545,6 +545,72 @@ def slice_materialization_projection(replay):
     return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
 
 
+def ordinal_projection(replay):
+    op = "builtin.character_protocol"
+    key = "builtin.chr-ord-values-and-exception-classes"
+    fixture, lines = replay.output(
+        "tests/differential/basic/builtin_chr_ord.py", op, key
+    )
+    # The digest pins the order and the caught exception clauses in the
+    # original fixture. It does not expose callback traces or error identity.
+    successful = (
+        ("chr-ascii", {"op": "chr", "kind": "int", "value": 65}, "char"),
+        ("chr-zero", {"op": "chr", "kind": "int", "value": 0}, "literal"),
+        ("chr-maximum", {"op": "chr", "kind": "int", "value": 0x10FFFF}, "literal"),
+        ("chr-index", {"op": "chr", "kind": "index", "value": 66}, "char"),
+        ("ord-ascii", {"op": "ord", "kind": "str", "values": [65]}, "int"),
+        ("ord-nonascii", {"op": "ord", "kind": "str", "values": [233]}, "int"),
+        ("ord-bytes", {"op": "ord", "kind": "bytes", "values": [65]}, "int"),
+        ("ord-bytearray", {"op": "ord", "kind": "bytearray", "values": [255]}, "int"),
+    )
+    failures = (
+        ("chr-neg", {"op": "chr", "kind": "int", "value": -1}, "ValueError"),
+        ("chr-range", {"op": "chr", "kind": "int", "value": 0x110000}, "ValueError"),
+        (
+            "chr-index-range",
+            {"op": "chr", "kind": "index", "value": 0x110000},
+            "ValueError",
+        ),
+        ("chr-type", {"op": "chr", "kind": "plain"}, "TypeError"),
+        ("chr-badindex", {"op": "chr", "kind": "index_invalid"}, "TypeError"),
+        ("ord-empty", {"op": "ord", "kind": "str", "values": []}, "TypeError"),
+        ("ord-two", {"op": "ord", "kind": "str", "values": [97, 98]}, "TypeError"),
+        ("ord-bytes-empty", {"op": "ord", "kind": "bytes", "values": []}, "TypeError"),
+        (
+            "ord-bytes-two",
+            {"op": "ord", "kind": "bytes", "values": [97, 98]},
+            "TypeError",
+        ),
+        ("ord-type", {"op": "ord", "kind": "plain"}, "TypeError"),
+        ("ord-object", {"op": "ord", "kind": "plain"}, "TypeError"),
+    )
+    cases = successful + failures
+    if len(lines) != len(cases):
+        raise RuntimeError("ordinal fixture no longer emitted every expected observation")
+    names, inputs, expected = [], [], []
+    for pos, ((name, wire, form), line) in enumerate(zip(cases, lines, strict=True)):
+        names.append(name)
+        inputs.append(dict(wire, minor=sys.version_info.minor))
+        if pos >= len(successful):
+            if not line.startswith(name + ":") or not line[len(name) + 1:]:
+                raise RuntimeError(f"missing ordinal exception observation: {name}")
+            expected.append({"result": form, "value": None})
+        elif form == "int":
+            if not line.isascii() or not line.isdecimal() or line != str(int(line)):
+                raise RuntimeError(f"invalid ordinal integer output: {name}")
+            expected.append({"result": "int", "value": int(line)})
+        else:
+            value = ast.literal_eval(line) if form == "literal" else line
+            if type(value) is not str or len(value) != 1:
+                raise RuntimeError(f"invalid single-character output: {name}")
+            expected.append({"result": "str", "value": ord(value)})
+
+    return (
+        fixture, op, key, "CharacterProtocol.lean", names, inputs, expected,
+        lambda row, _: {"result": row["result"], "value": row["value"]},
+    )
+
+
 def bytes_hex_projection(replay):
     op = "bytes.hex_protocol"
     key = "bytes.hex-grouping-and-zero-width"
@@ -772,6 +838,7 @@ def main():
         tuple_slice_projection(replay),
         surrogatepass_projection(replay),
         slice_materialization_projection(replay),
+        ordinal_projection(replay),
         bytes_hex_projection(replay),
         fromhex_projection(replay),
         enumerate_reduction_projection(replay),

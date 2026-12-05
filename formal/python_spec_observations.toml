@@ -2085,6 +2085,19 @@ checker = "formal/tests/check_python_linked_observations.py"
 next = "Run the Python syntax fixture on compiled Molt. Public C ABI replay is separate from this projection."
 
 [[fixtures]]
+path = "tests/differential/basic/builtin_chr_ord.py"
+sha256 = "113545251944a186e7167f669c081230fc9da40fffc3fc2c21c2ec096386947e"
+
+[[fixtures.observations]]
+id = "builtin.chr-ord-values-and-exception-classes"
+reference_operation = "builtin.character_protocol"
+reference_projection = true
+description = "Compare eight character or integer results and eleven caught exception classes from the unmodified ordinal fixture."
+model = "formal/lean/MoltPython/Spec/CharacterProtocol.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run the exact fixture on compiled Molt. Diagnostics, callback traces and exception object identity are not part of this projection."
+
+[[fixtures]]
 path = "tests/differential/basic/bytes_hex_fillchar_parity.py"
 sha256 = "e09446ca0369513128355d0c2945762ead404d7749145b582ab6320b4b2ed3e4"
 

@@ -2810,9 +2810,10 @@ See [CPython builtin implementation](https://github.com/python/cpython/blob/v3.1
 and the pinned executions. The model does not describe warnings for
 an integer-subclass callback result, descriptor or lifetime interactions,
 CPython diagnostics, Molt object layout, or compiled guest parity.
-The shipped `tests/differential/basic/builtin_chr_ord.py` is a separate
-product witness; this checker does not claim all of that fixture's text or
-assign it a named observation receipt.
+The linked checker executes the exact `builtin_chr_ord.py` fixture and
+compares eight return values and eleven caught exception classes. The
+projection does not compare exception messages, callback traces or
+exception object identity. Compiled-target evidence remains separate.
 
 ### Binary hex grouping
 
