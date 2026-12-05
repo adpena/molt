@@ -607,7 +607,9 @@ def test_bindgen_binding_normalizes_environment_case_without_duplicate_keys(
         contract,
         cwd=tmp_path,
     )
-    assert env == {hook: custody_spelling(driver), "CARGO": str(cargo)}
+    assert env == ProcessEnvironment(
+        {hook: custody_spelling(driver), "CARGO": str(cargo)}, rule=NameRule.WINDOWS
+    )
     assert contract["override_names"] == [hook]
 
 
