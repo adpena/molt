@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tests.cli.frontend_test_support import prepare_entry_analysis
 from tests.build_record_launcher import reported_launch_products
 from tests.application_entry_support import fixture_application_entries
 
@@ -10890,15 +10891,13 @@ def test_source_recompiled_package_callable_export_reaches_frontend_scope(
     assert analysis_error is None
     assert analysis is not None
     config, config_error = cli_frontend_pipeline._prepare_frontend_lowering_config(
+        analysis=analysis,
         type_facts_path=None,
         type_hint_policy="ignore",
         module_graph=import_plan.module_graph,
         source_path=entry,
         json_output=False,
         warnings=[],
-        module_deps=analysis.module_deps,
-        module_dep_closures=analysis.module_dep_closures,
-        has_back_edges=analysis.has_back_edges,
         known_modules=set(import_plan.known_modules),
         direct_call_modules=set(import_plan.direct_call_modules),
         native_callable_exports=(
@@ -10908,14 +10907,8 @@ def test_source_recompiled_package_callable_export_reaches_frontend_scope(
         native_support_function_roots_by_module=(
             import_plan.native_support_function_roots_by_module
         ),
-        entry_module="field_solve",
-        entry_execution_kind="script",
-        namespace_portions_by_module=import_plan.namespace_portions_by_module,
-        module_source_catalog=analysis.module_source_catalog,
         frontend_parallel_details={},
         frontend_phase_timeout=None,
-        stdlib_root=import_plan.stdlib_root,
-        scan_authority=None,
     )
     assert config_error is None
     assert config is not None
@@ -20639,7 +20632,8 @@ def test_frontend_lower_module_worker_smoke(
 
 
 def test_prepare_frontend_lowering_config_uses_tighter_native_chunk_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source_path = tmp_path / "entry.py"
     source_path.write_text("print('ok')\n", encoding="utf-8")
@@ -20647,29 +20641,18 @@ def test_prepare_frontend_lowering_config_uses_tighter_native_chunk_default(
     monkeypatch.delenv("MOLT_WASM_MODULE_CHUNK_OPS", raising=False)
 
     config, failure = cli_frontend_pipeline._prepare_frontend_lowering_config(
+        analysis=prepare_entry_analysis(source_path),
         type_facts_path=None,
         type_hint_policy="ignore",
         module_graph={"entry": source_path},
         source_path=source_path,
         json_output=False,
         warnings=[],
-        module_deps={"entry": set()},
-        module_dep_closures={"entry": set()},
-        has_back_edges=False,
         known_modules={"entry"},
         direct_call_modules={"entry"},
         native_callable_exports={},
-        entry_module="entry",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        module_source_catalog=cli_module_source._build_module_source_catalog(
-            {"entry": source_path},
-            module_sources={"entry": "print('ok')\n"},
-        ),
         frontend_parallel_details={},
         frontend_phase_timeout=None,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
     )
 
     assert failure is None
@@ -20698,31 +20681,18 @@ def test_prepare_frontend_lowering_config_keeps_guarded_policy_for_external_impo
     )
 
     config, failure = cli_frontend_pipeline._prepare_frontend_lowering_config(
+        analysis=prepare_entry_analysis(source_path),
         type_facts_path=None,
         type_hint_policy="check",
         module_graph={"entry": source_path},
         source_path=source_path,
         json_output=True,
         warnings=warnings,
-        module_deps={"entry": set()},
-        module_dep_closures={"entry": frozenset()},
-        has_back_edges=False,
         known_modules={"entry", "scipy", "scipy.ndimage"},
         direct_call_modules={"entry"},
         native_callable_exports={},
-        entry_module="entry",
-        entry_execution_kind="script",
-        namespace_portions_by_module={},
-        module_source_catalog=cli_module_source._build_module_source_catalog(
-            {"entry": source_path},
-            module_sources={
-                "entry": "from scipy.ndimage import distance_transform_edt\n"
-            },
-        ),
         frontend_parallel_details={},
         frontend_phase_timeout=None,
-        stdlib_root=cli_module_resolution._stdlib_root_path(),
-        scan_authority=None,
     )
 
     assert failure is None

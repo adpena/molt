@@ -185,6 +185,17 @@ or an unexecuted matrix cell.
 
 ### Public consumer failures and repair ownership
 
+Imported encoding errors must retain the raw source identity used by the
+runtime error stub (HF-861). Hosted main at `4f505cb56b` failed on
+`bad_bom_bytes` for both targets. Capture the raw lease before decoding and
+cost only admitted source jobs. The local Darwin arm64 native and linked Wasm
+witnesses match CPython on the initial and repeat guest runs. The first Wasm
+attempt timed out during build. The warm retry passed with the same 300-second
+guard and closed its process tree. Keep the installed Wasm latency and
+loaded-host replay obligations open.
+[Hosted native](https://github.com/adpena/molt/actions/runs/47529506438/job/145703539649) ·
+[Hosted Wasm](https://github.com/adpena/molt/actions/runs/47529506438/job/145703540058)
+
 The completed 67-case native consumer cohort at `466fb333f` reports **44
 passed and 23 failed**, with no skips or OOMs and complete process custody.
 One failure is a compiler convergence panic; the other 22 are execution
@@ -719,6 +730,12 @@ while preserving correctness, conformance and generated-program performance.
 Measure cold user builds, unchanged rebuilds and edit rebuilds separately from
 Cargo/rustc compilation of the compiler/runtime; report their actual cache state.
 
+The immediate compiler priority is to make CPython runtime parity the floor
+across the supported benchmark corpus while moving the ordinary build and edit
+path to Rust (HF-908, HF-938, HF-981, HF-982). Use SQLGlot as the first installed
+application witness. Measure emitted-program runtime separately from cold
+builds, unchanged rebuilds and edits.
+
 The immediate product frontier is:
 
 1. (Families H, I, M.) Reliable standalone native/WASM programs through the
@@ -731,10 +748,16 @@ The immediate product frontier is:
    and metric subjects; preserve omission/substitution controls. A full campaign
    needs a working positive admission path.
 3. (Families E, J, K, W.) Measured shared runtime/compiler performance repairs,
-   resource budgets and an
-   armed regression baseline, using the same conforming programs. Advance the
-   current scientific witness and remaining matrix alongside disjoint work.
-   Concrete safety defects precede optimization of their affected boundary.
+   resource budgets and an armed regression baseline, using the same conforming
+   programs. Concrete safety defects precede optimization of their affected
+   boundary.
+
+For delivery after core benchmark parity, complete CPython 3.15 standard-library
+coverage through the [pinned upstream provider catalog](../spec/areas/compat/plans/stdlib_source/design.md)
+(V1-18, HF-820, HF-855). Then qualify stock NumPy, pandas and Flask as P0 installed
+workloads (V1-02, V1-07, V1-24, HF-04). Run those witnesses throughout to surface
+shared compiler, standard-library and extension gaps. The application criteria
+are in the [benchmark corpus design](../design/foundation/69_benchmark_corpus_union_and_dynamic_calibration.md#p0-delivery-workloads).
 
 These are release goals, not a second work order: they say which families the
 release needs, and the family dependency order says which comes first. Broader
