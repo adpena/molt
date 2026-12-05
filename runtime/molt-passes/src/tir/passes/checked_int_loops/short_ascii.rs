@@ -162,7 +162,11 @@ impl ShortAscii {
                 } else if original.opcode == OpCode::OrdAt {
                     let offset = fresh(func, TirType::I64);
                     let shifted = fresh(func, TirType::I64);
-                    ops.extend([
+                    // Admission proved 0 <= index < length <= 4, so the
+                    // offset lies in [0, 24]: no op here can raise. Record it
+                    // now, so a latch observation before these ops still
+                    // services the back edge (async-work coverage).
+                    let mut extract = [
                         TirOp::new(
                             OpCode::Mul,
                             vec![original.operands[1], bits_per_byte],
@@ -170,7 +174,11 @@ impl ShortAscii {
                         ),
                         TirOp::new(OpCode::Shr, vec![packed, offset], vec![shifted]),
                         TirOp::new(OpCode::BitAnd, vec![shifted, byte_mask], original.results),
-                    ]);
+                    ];
+                    for op in &mut extract {
+                        op.mark_proof(ProofKind::Nothrow);
+                    }
+                    ops.extend(extract);
                     added += 2;
                 } else {
                     ops.push(original);
