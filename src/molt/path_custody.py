@@ -15,6 +15,28 @@ from typing import TypeAlias
 PathInput: TypeAlias = str | os.PathLike[str]
 
 
+def directory_walk_path(path: Path, metadata: os.stat_result) -> Path:
+    """Keep enumerated children in the same filesystem namespace as the root.
+
+    Windows DOS paths trim trailing dots and spaces. A walk entered through
+    the verbatim namespace preserves those characters in child paths. Check
+    the root's identity before changing its spelling, without following links.
+    """
+    if os.name != "nt":
+        return path
+    spelling = os.fspath(path)
+    if spelling.startswith("\\\\?\\"):
+        return path
+    absolute = os.path.abspath(spelling)
+    if absolute.startswith("\\\\"):
+        verbatim = Path("\\\\?\\UNC\\" + absolute[2:])
+    else:
+        verbatim = Path("\\\\?\\" + absolute)
+    if not os.path.samestat(metadata, verbatim.lstat()):
+        raise OSError("Windows directory walk spelling changed its entry")
+    return verbatim
+
+
 class PathCustodyError(ValueError):
     pass
 

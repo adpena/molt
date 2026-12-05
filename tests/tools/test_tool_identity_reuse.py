@@ -1429,6 +1429,15 @@ def selected_runtime_fixture(tmp_path, monkeypatch):
         installations[custody_spelling(executable)] = (library, unicode_file)
         executables.append(executable)
     selected = [executables[0]]
+    if os.name == "nt":
+        # This fixture observes its parent loader. Settle CreateProcess's lazy
+        # compatibility imports before comparing two child selection captures.
+        warmup = command_identity._run_captured(
+            [str(selected[0]), "--version"],
+            cwd=tmp_path,
+            env=ProcessEnvironment(os.environ),
+        )
+        assert warmup.returncode == 0, warmup.stderr
     real_sys = runtime.sys
     real_library = runtime._runtime_library()
     owners = []

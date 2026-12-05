@@ -78,6 +78,22 @@ def _alternate_path(path: Path) -> str:
     return str(path.parent) + os.sep + "." + os.sep + path.name
 
 
+@pytest.mark.skipif(os.name != "nt", reason="actual Windows verbatim entries")
+def test_tree_bytes_counts_each_verbatim_directory(tmp_path: Path) -> None:
+    root = tmp_path / "payload"
+    root.mkdir()
+    verbatim = Path(_alternate_path(root))
+    try:
+        for name, payload in [("tools", b"abcd"), ("tools.", b"12"), ("tools ", b"x")]:
+            directory = verbatim / name
+            directory.mkdir()
+            (directory / "data").write_bytes(payload)
+        (root / ".molt-scratch-target.json").write_bytes(b"excluded")
+        assert scratch.tree_bytes(root) == 7
+    finally:
+        assert scratch.delete_path(root)[0]
+
+
 @pytest.mark.parametrize("parent_alternate", [False, True])
 @pytest.mark.parametrize("child_alternate", [False, True])
 def test_allocation_identity_is_independent_of_path_spelling(

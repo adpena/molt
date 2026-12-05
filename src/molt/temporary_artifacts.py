@@ -53,6 +53,7 @@ from molt.exact_json import (
     write_exact,
 )
 from molt.file_deletion import delete_path, unlink_file
+from molt.path_custody import directory_walk_path
 from molt.file_locks import (
     _FileLockHandle,
     _try_acquire_file_lock,
@@ -690,19 +691,23 @@ def tree_bytes(target: Path) -> int:
 
     A scratch allocation receipt is custody, not payload, so it never counts.
     """
+    root = directory_walk_path(target, target.lstat()) if os.name == "nt" else target
     total = 0
-    receipt = target / _TARGET_RECEIPT
-    stack = [target]
+    receipt = root / _TARGET_RECEIPT
+    stack = [root]
     while stack:
         with os.scandir(stack.pop()) as entries:
             for entry in entries:
                 path = Path(entry.path)
-                if is_link_like(path) or path == receipt:
+                if path == receipt:
                     continue
-                if entry.is_dir(follow_symlinks=False):
+                metadata = entry.stat(follow_symlinks=False)
+                if metadata_is_link_like(metadata):
+                    continue
+                if stat.S_ISDIR(metadata.st_mode):
                     stack.append(path)
                 else:
-                    total += entry.stat(follow_symlinks=False).st_size
+                    total += metadata.st_size
     return total
 
 
