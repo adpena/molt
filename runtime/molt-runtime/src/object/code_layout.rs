@@ -17,26 +17,59 @@ pub(crate) struct CodeSlots {
     pub(crate) names: Vec<u64>,
 }
 
-fn str_items(bits: u64) -> Result<Vec<u64>, &'static str> {
+fn with_name_tuple<R>(bits: u64, visit: impl FnOnce(&[u64]) -> R) -> Result<R, &'static str> {
     // Unpublished synthetic code objects may not have lexical tables yet.
     if bits == 0 || obj_from_bits(bits).is_none() {
-        return Ok(Vec::new());
+        return Ok(visit(&[]));
     }
-    let items = obj_from_bits(bits)
+    obj_from_bits(bits)
         .as_ptr()
         .filter(|ptr| unsafe { object_type_id(*ptr) } == TYPE_ID_TUPLE)
-        .and_then(|ptr| unsafe {
-            super::seq_access::with_immutable_tuple_slice(ptr, |items| items.to_vec())
+        .and_then(|ptr| unsafe { super::seq_access::with_immutable_tuple_slice(ptr, visit) })
+        .ok_or("code slot names are not a tuple")
+}
+
+fn str_items(bits: u64) -> Result<Vec<u64>, &'static str> {
+    with_name_tuple(bits, |items| {
+        if items.iter().any(|&bits| {
+            obj_from_bits(bits)
+                .as_ptr()
+                .is_none_or(|ptr| unsafe { object_type_id(ptr) } != TYPE_ID_STRING)
+        }) {
+            return Err("code slot names are not all str");
+        }
+        Ok(items.to_vec())
+    })?
+}
+
+/// The first slot of a name in an admitted frame layout. The immutable
+/// `co_varnames` tuple already has the indices of the locals it names.
+/// Cell-only and free-variable slots use the full localsplus projection.
+/// # Safety
+/// Hold the GIL and keep `code_ptr` live. Its lexical layout must already
+/// have passed `code_slots` admission for the frame that owns it.
+pub(crate) unsafe fn admitted_code_slot_for_name(code_ptr: *mut u8, name: &[u8]) -> Option<usize> {
+    unsafe {
+        crate::gil_assert();
+        let matches = |bits| {
+            obj_from_bits(bits).as_ptr().is_some_and(|ptr| {
+                object_type_id(ptr) == TYPE_ID_STRING
+                    && std::slice::from_raw_parts(super::string_bytes(ptr), super::string_len(ptr))
+                        == name
+            })
+        };
+        let local = with_name_tuple(code_varnames_bits(code_ptr), |names| {
+            names.iter().copied().position(matches)
         })
-        .ok_or("code slot names are not a tuple")?;
-    if items.iter().any(|&bits| {
-        obj_from_bits(bits)
-            .as_ptr()
-            .is_none_or(|ptr| unsafe { object_type_id(ptr) } != TYPE_ID_STRING)
-    }) {
-        return Err("code slot names are not all str");
+        .ok()?;
+        local.or_else(|| {
+            code_slots(code_ptr)
+                .ok()?
+                .names
+                .into_iter()
+                .position(matches)
+        })
     }
-    Ok(items)
 }
 
 /// Derive CPython's localsplus indices without comparing every name pair.

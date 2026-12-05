@@ -1,4 +1,4 @@
-use super::code_slots;
+use super::{admitted_code_slot_for_name, code_slots};
 use crate::object::layout::code_publish_lexical_metadata;
 use crate::{MoltObject, PyToken, alloc_code_obj, alloc_string, alloc_tuple, dec_ref_bits};
 
@@ -58,6 +58,16 @@ fn code_slots_merge_nonparameter_cells_without_reordering_locals() {
             })
             .collect();
         assert_eq!(actual, [b"arg".as_slice(), b"item", b"readers", b"outer"]);
+        let ptr = crate::obj_from_bits(bits).as_ptr().unwrap();
+        assert_eq!(
+            unsafe { admitted_code_slot_for_name(ptr, b"item") },
+            Some(1)
+        );
+        assert_eq!(
+            unsafe { admitted_code_slot_for_name(ptr, b"outer") },
+            Some(3)
+        );
+        assert_eq!(unsafe { admitted_code_slot_for_name(ptr, b"absent") }, None);
         dec_ref_bits(py, bits);
     });
 }
@@ -66,7 +76,7 @@ fn code_slots_merge_nonparameter_cells_without_reordering_locals() {
 fn code_slots_append_cell_only_bindings_after_all_locals() {
     let _guard = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let bits = code(py, &["arg", "reader"], &["arg", "captured"], &[], 1);
+        let bits = code(py, &["arg", "reader", "arg"], &["arg", "captured"], &[], 1);
         let layout = unsafe { code_slots(crate::obj_from_bits(bits).as_ptr().unwrap()) }
             .expect("valid code layout");
         let actual: Vec<_> = layout
@@ -77,7 +87,13 @@ fn code_slots_append_cell_only_bindings_after_all_locals() {
                 std::slice::from_raw_parts(crate::string_bytes(ptr), crate::string_len(ptr))
             })
             .collect();
-        assert_eq!(actual, [b"arg".as_slice(), b"reader", b"captured"]);
+        assert_eq!(actual, [b"arg".as_slice(), b"reader", b"arg", b"captured"]);
+        let ptr = crate::obj_from_bits(bits).as_ptr().unwrap();
+        assert_eq!(unsafe { admitted_code_slot_for_name(ptr, b"arg") }, Some(0));
+        assert_eq!(
+            unsafe { admitted_code_slot_for_name(ptr, b"captured") },
+            Some(3)
+        );
         dec_ref_bits(py, bits);
     });
 }

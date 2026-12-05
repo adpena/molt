@@ -32,7 +32,7 @@ use crate::object::aux_header::{
     object_take_frame_bindings_bits,
 };
 use crate::object::cells::{cell_ptr_from_bits, cell_replace_value, cell_value_bits};
-use crate::object::code_layout::code_slots;
+use crate::object::code_layout::{admitted_code_slot_for_name, code_slots};
 use crate::object::payload_refs::exchange_owned;
 use crate::state::runtime_state::{
     StatefulCodeSlotMap, StatefulLocalSlot, StatefulLocalsLayout, StatefulLocalsLease,
@@ -601,14 +601,13 @@ unsafe fn take_activation_bindings(
     }
 }
 
-/// Each public binding of the stateful poll that `code_bits` targets: its
-/// payload offset and the code slot its name takes, `None` for a binding the
-/// code does not name or a cell (whose payload slot holds its cell). A spliced
-/// frame state names a stateful binding by its offset (spliced_frames.md 4.5).
-pub(super) fn stateful_offset_code_slots(
+/// The admitted code slot for one plain activation binding. The registered
+/// layout orders payload offsets, so only the requested name is projected.
+pub(super) fn spliced_offset_slot(
     py: &PyToken<'_>,
     code_bits: u64,
-) -> Option<Vec<(usize, Option<usize>)>> {
+    offset: usize,
+) -> Option<usize> {
     let code = obj_from_bits(code_bits).as_ptr()?;
     let key = unsafe { crate::object::layout::code_callable_fn_ptr(code) };
     let layout = runtime_state(py)
@@ -617,15 +616,17 @@ pub(super) fn stateful_offset_code_slots(
         .unwrap()
         .get(&key)
         .map(|layout| StatefulLocalsLease::acquire(py, layout))?;
-    let map = layout_code_slot_map(&layout, code_bits);
-    Some(
-        layout
-            .slots
-            .iter()
-            .zip(map.slots.iter())
-            .map(|(slot, code_slot)| (slot.offset, code_slot.filter(|_| slot.cell.is_none())))
-            .collect(),
-    )
+    let index = layout
+        .slots
+        .binary_search_by_key(&offset, |slot| slot.offset)
+        .ok()?;
+    let slot = layout.slots[index];
+    if slot.cell.is_some() {
+        return None;
+    }
+    // The linked frame holds its code and the lease holds the name. A packed
+    // offset still uses the actual linked code's lexical binding order.
+    unsafe { admitted_code_slot_for_name(code, name_key(slot.name_bits)) }
 }
 
 /// Map each binding of `layout` to the code slot `code_bits` gives its name:

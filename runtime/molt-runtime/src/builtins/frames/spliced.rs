@@ -107,10 +107,7 @@ fn code_slot(py: &PyToken<'_>, key_space: i64, key: i64, code_bits: u64) -> Opti
         CODE_SLOT => usize::try_from(key).ok(),
         STATEFUL_OFFSET => {
             let offset = usize::try_from(key).ok()?;
-            super::activation::stateful_offset_code_slots(py, code_bits)?
-                .into_iter()
-                .find(|(slot_offset, _)| *slot_offset == offset)
-                .and_then(|(_, slot)| slot)
+            super::activation::spliced_offset_slot(py, code_bits, offset)
         }
         _ => None,
     }
@@ -144,17 +141,13 @@ fn bind(py: &PyToken<'_>, key_space_bits: u64, key_bits: u64, value: u64) {
     if crate::is_missing_bits(py, value) || obj_from_bits(code).as_ptr().is_none() {
         return;
     }
-    let Ok(plan) = FramePlan::for_code(py, code) else {
-        return;
-    };
-    let Some(slot) = code_slot(py, key_space, key, code).filter(|&slot| slot < plan.homes as usize)
-    else {
-        return;
-    };
-    let bindings = record.bindings();
-    if !bindings.has_python_bindings() {
+    let home_count = record.bindings().writable_home_count();
+    if home_count == 0 {
         return;
     }
+    let Some(slot) = code_slot(py, key_space, key, code).filter(|&slot| slot < home_count) else {
+        return;
+    };
     inc_ref_bits(py, value);
     unsafe {
         let home = (record.base() as *mut u64).add(slot * FRAME_HOME_WORDS);

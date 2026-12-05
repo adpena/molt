@@ -168,7 +168,10 @@ continuation.
   key is its payload offset (`KeySpace::StatefulOffset`). The runtime maps offsets to code slots
   through the poll's registered stateful locals layout (`stateful_locals_register`), keyed by the
   code's poll target; offsets the layout does not name (iterator and split temporaries) are
-  ignored, and an offset with no reaching store is unbound. A publication reads the incoming
+  ignored, and an offset with no reaching store is unbound. A bind looks up just its offset and
+  reads the first matching local in the linked code's lexical layout. Cell-only and free names
+  use the full localsplus order. The linked frame's reserved home count bounds the store.
+  A publication reads the incoming
   bindings before the first store to each slot. Those reads and ordinary slot loads share the
   liveness that places join arguments. A mixed join carries a Boolean presence argument
   alongside the ordinary value. The shared runtime bind call reads the value only on a

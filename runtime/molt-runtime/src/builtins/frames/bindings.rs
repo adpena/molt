@@ -395,6 +395,14 @@ impl FrameBindings {
         self.optimized
     }
 
+    pub(super) fn writable_home_count(self) -> usize {
+        if self.optimized {
+            self.home_count as usize
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn location_address(self) -> usize {
         self.homes
             .saturating_sub(if self.homes == 0 { 0 } else { WORD })
