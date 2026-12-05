@@ -409,20 +409,17 @@ def test_same_device_bind_record_blocks_traversal(tmp_path, monkeypatch):
     sentinel = guest / "external-data"
     sentinel.write_bytes(b"same-device bind data")
     assert tree.stat().st_dev == guest.stat().st_dev
-    point = (
-        os.fsencode(str(guest.resolve()))
-        .replace(b"\\", b"\\134")
-        .replace(b" ", b"\\040")
-    )
-    kernel_records = (
-        b"31 1 8:1 / / rw - ext4 /dev/root rw\n"
-        b"32 31 8:1 /external " + point + b" rw - ext4 /dev/root rw\n"
-    )
-    monkeypatch.setattr(
-        filesystem_mounts,
-        "_mount_points",
-        lambda: filesystem_mounts._parse_linux_mountinfo(kernel_records),
-    )
+    resolved = str(guest.resolve())
+    if os.name == "nt":
+        mount_points = (resolved,)
+    else:
+        point = os.fsencode(resolved).replace(b"\\", b"\\134").replace(b" ", b"\\040")
+        kernel_records = (
+            b"31 1 8:1 / / rw - ext4 /dev/root rw\n"
+            b"32 31 8:1 /external " + point + b" rw - ext4 /dev/root rw\n"
+        )
+        mount_points = filesystem_mounts._parse_linux_mountinfo(kernel_records)
+    monkeypatch.setattr(filesystem_mounts, "_mount_points", lambda: mount_points)
     ok, error = file_deletion.delete_path(tree)
     assert not ok and "mounted filesystem" in error
     assert sentinel.read_bytes() == b"same-device bind data"

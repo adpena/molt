@@ -1864,7 +1864,8 @@ def _compact_evidence(
                 metadata.st_mtime_ns,
             ) != expected:
                 raise ValueError(f"evidence changed during compaction: {path}")
-        with staging.open("rb") as source:
+        # The Windows flush requires a handle opened for writing.
+        with staging.open("r+b") as source:
             os.fsync(source.fileno())
         from molt.file_publication import durable_namespace_replace
 
