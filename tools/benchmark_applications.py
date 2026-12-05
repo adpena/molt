@@ -614,7 +614,8 @@ def main() -> int:
     from tools.safe_run import observed_run_outcome
 
     outcome = observed_run_outcome(result, captured_stderr=result.child_stderr)
-    if not outcome.ok or outcome.stderr:
+    output = outcome.successful_output()
+    if output is None or output[1]:
         raise ValueError(f"reference oracle production failed: {result.stderr}")
     from molt.cli.source_package_seal import verify_source_package_seal
 
@@ -624,8 +625,7 @@ def main() -> int:
     try:
         # Capture kept undecodable bytes as surrogate escapes; the oracle
         # is UTF-8 text, so they refuse here instead of becoming U+FFFD.
-        assert outcome.stdout is not None
-        oracle = outcome.stdout.encode("utf-8")
+        oracle = output[0].encode("utf-8")
     except UnicodeEncodeError as exc:
         raise ValueError(
             "reference oracle production failed: stdout is not valid UTF-8"

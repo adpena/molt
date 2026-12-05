@@ -343,6 +343,7 @@ def test_call_shape_errors_reach_the_runtime_binder(source: str) -> None:
     SimpleTIRGenerator(source_path="probe.py").visit(ast.parse(source))
 
 
+@pytest.mark.slow
 def test_native_and_wasm_cli_share_the_frontend_diagnostic(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -356,15 +357,24 @@ def test_native_and_wasm_cli_share_the_frontend_diagnostic(
     # out of the checkout.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTHONHASHSEED", "0")
-    # Cache activation has separate stderr diagnostics; this fixture stops at
-    # the structured frontend error before backend compilation.
+    # The CLI loads the selected Rust compiler for syntax facts before this
+    # rejection. Build artifact generation must still stop at the diagnostic.
     monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     errors: list[list[str]] = []
     for target in ("native", "wasm"):
         monkeypatch.setattr(
             sys,
             "argv",
-            ["molt", "build", str(source), "--target", target, "--json"],
+            [
+                "molt",
+                "build",
+                str(source),
+                "--target",
+                target,
+                "--profile",
+                "dev",
+                "--json",
+            ],
         )
         assert entrypoint.main() == 2
         captured = capsys.readouterr()

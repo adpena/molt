@@ -1036,6 +1036,7 @@
         "tests/test_native_importlib_public_api_regressions.py/**",
         "tests/tools/test_proof_queue_native_receipts.py/**",
         "tests/cli/test_backend_daemon_sequential.py/**",
+        "tests/test_frontend_diagnostics.py/**",
         "tests/cli/test_cli_smoke.py/**",
         "tests/cli/test_cli_build_identity.py/**",
         "tests/cli/test_traceback_carets.py/**",
@@ -7369,7 +7370,8 @@
         "tests/test_manifest_pipeline_e2e.py",
         "tests/test_native_importlib_public_api_regressions.py",
         "tests/tools/test_proof_queue_native_receipts.py",
-        "tests/cli/test_backend_daemon_sequential.py"
+        "tests/cli/test_backend_daemon_sequential.py",
+        "tests/test_frontend_diagnostics.py::test_native_and_wasm_cli_share_the_frontend_diagnostic"
       ],
       "resource_class": "compiler-build-resource",
       "tiers": [
@@ -7383,7 +7385,8 @@
         "uv",
         "rustc",
         "cargo",
-        "ld.lld"
+        "ld.lld",
+        "llvm-config"
       ]
     },
     {

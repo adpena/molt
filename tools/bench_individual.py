@@ -502,9 +502,8 @@ def run_cpython(
         limits=limits,
     )
     outcome = observed_run_outcome(res, captured_stderr=res.child_stderr)
-    if not outcome.ok:
-        return outcome
-    workload.verify_reference_output(outcome.stdout or "", outcome.stderr or "")
+    if (output := outcome.successful_output()) is not None:
+        workload.verify_reference_output(*output)
     return outcome
 
 

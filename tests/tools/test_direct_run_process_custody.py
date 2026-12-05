@@ -115,6 +115,7 @@ def test_observer_refuses_missing_captured_output(stream):
     )
     assert not outcome.ok
     assert outcome.status == "error"
+    assert outcome.successful_output() is None
     # The missing stream remains missing, rather than becoming empty output.
     assert getattr(outcome, stream) is None
 
@@ -135,6 +136,7 @@ def test_observer_distinguishes_timing_from_peak_rss_evidence(
     assert outcome.status == ("error" if require_peak_rss else "ok")
     assert outcome.elapsed_s == completed.child_elapsed_s
     assert outcome.peak_rss_mib is None
+    assert outcome.successful_output() == (completed.stdout, completed.child_stderr)
 
 
 def test_observer_preserves_child_failure_before_missing_measurements():
@@ -146,6 +148,7 @@ def test_observer_preserves_child_failure_before_missing_measurements():
     assert outcome.exit_code == 7
     assert outcome.elapsed_s is None and outcome.peak_rss_mib is None
     assert outcome.stdout == "child output" and outcome.stderr == "failed\n"
+    assert outcome.successful_output() is None
     assert outcome.stdout_identity is None and outcome.stderr_identity is None
 
 

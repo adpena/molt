@@ -751,6 +751,7 @@ def checkout_state_environment_roots(
     declared environment resources still belong to the receiving invocation.
     """
     from .build_state_layout import build_state_root
+    from .default_paths import WASI_SDK_SELECTORS, explicit_wasi_sdk_prefix
 
     roots: dict[Path, CheckoutOwner | None] = {}
     working = Path.cwd() if cwd is None else Path(cwd).absolute()
@@ -772,14 +773,10 @@ def checkout_state_environment_roots(
                 path = working / path
             path = path.absolute()
             roots[path] = None
-    if any(
-        environment.get(key, "").strip() for key in ("WASI_SDK_PATH", "WASI_SDK_PREFIX")
-    ):
+    if any(environment.get(key, "").strip() for key in WASI_SDK_SELECTORS):
         # An explicit WASI SDK selection is a toolchain root like a
         # provisioned one: its readers stamp its use (toolchain_state_use), so
         # its control files belong to this environment's declared state.
-        from .default_paths import explicit_wasi_sdk_prefix
-
         sdk = explicit_wasi_sdk_prefix(environment, cwd=working)
         if (
             sdk is not None

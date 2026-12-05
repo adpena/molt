@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Collection, Sequence
 
 from molt import file_publication, input_report
+from molt.default_paths import WASI_SDK_SELECTORS
+from molt.process_environment import ProcessEnvironment
 from molt.durable_file_identity import StatToken
 from molt.artifact_publication import discard_staged_output
 from molt.capability_manifest import ResolvedRuntimePolicy
@@ -102,10 +104,12 @@ def _run_native_link_command(
 ) -> subprocess.CompletedProcess[str]:
     # The guarded runner raises TimeoutExpired for a guard timeout; a linker
     # that itself exits 124 is a link failure, not a timeout.
+    # Native links never read the WASI SDK. A combined consumer can select an
+    # SDK for its Wasm cells without giving native Clang custody of that root.
     return _run_completed_command(
         list(link_cmd),
         capture_output=True,
-        env=None,
+        env=ProcessEnvironment(os.environ).without(WASI_SDK_SELECTORS),
         cwd=None,
         timeout=link_timeout,
         memory_guard_prefix="MOLT_BUILD",

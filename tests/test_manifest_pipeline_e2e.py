@@ -496,8 +496,8 @@ def test_native_stdlib_objects_reuse_across_code_slot_layouts() -> None:
             layouts.append(ir["code_slots"])
             module_layouts.append(
                 {
-                    row["name"]: slot
-                    for slot, row in enumerate(ir["module_registry"]["rows"])
+                    row[0]: slot
+                    for slot, row in enumerate(ir["module_catalog"]["catalog_rows"])
                 }
             )
             # Preserve full compiler output without keeping an uncompressed IR

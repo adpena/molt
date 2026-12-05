@@ -734,13 +734,14 @@ def test_individual_actual_guard_preserves_distinct_invalid_output_bytes(
     ) as workload:
         reference = bench.run_cpython(REFERENCE_COMMAND, 15, workload=workload)
         guest = bench.run_binary(Path(sys.executable), 15, workload=workload)
-    assert reference.ok and guest.ok
+    reference_output = reference.successful_output()
+    guest_output = guest.successful_output()
+    assert reference_output is not None and guest_output is not None
     for outcome in (reference, guest):
         assert outcome.guard_result is not None
         assert outcome.guard_result.descendants_closed is True
-    reference_text = reference.stdout if descriptor == 1 else reference.stderr
-    guest_text = guest.stdout if descriptor == 1 else guest.stderr
-    assert reference_text is not None and guest_text is not None
+    reference_text = reference_output[descriptor - 1]
+    guest_text = guest_output[descriptor - 1]
     assert reference_text.encode("utf-8", "surrogateescape") == (
         b"raw\xff\r\nno-final-newline"
     )

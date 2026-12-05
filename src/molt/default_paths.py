@@ -102,6 +102,7 @@ def expand_user_path(
 
 # The directory inside a WASI SDK install prefix that holds the SDK itself.
 SDK_DIRNAME = "sdk"
+WASI_SDK_SELECTORS = ("WASI_SDK_PATH", "WASI_SDK_PREFIX")
 
 
 def explicit_wasi_sdk_prefix(
@@ -113,7 +114,8 @@ def explicit_wasi_sdk_prefix(
     reading of the explicit selection: `llvm_toolchain` selects it and
     `checkout_state` declares its use control files.
     """
-    sdk = environment.get("WASI_SDK_PATH") or environment.get("WASI_SDK_PREFIX")
+    path, prefix_path = WASI_SDK_SELECTORS
+    sdk = environment.get(path) or environment.get(prefix_path)
     if not sdk:
         return None
     prefix = expand_user_path(sdk, environment=environment)

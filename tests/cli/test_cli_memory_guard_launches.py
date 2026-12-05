@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,9 @@ import pytest
 
 from molt.cli import link_pipeline as cli_link_pipeline
 from molt.cli import typecheck as cli_typecheck
+from molt.checkout_state import checkout_state_environment_roots
+from molt.default_paths import WASI_SDK_SELECTORS
+from molt.process_environment import ProcessEnvironment
 from tests.process_guard_common import install_module_view
 
 BACKEND_EXECUTION = importlib.import_module("molt.cli.backend_execution")
@@ -143,7 +147,7 @@ def test_cargo_lock_check_uses_build_memory_guard(
 
 @pytest.mark.parametrize("linker_returncode", [0, 124])
 def test_native_link_command_uses_build_memory_guard(
-    monkeypatch, linker_returncode: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, linker_returncode: int
 ) -> None:
     """The linker's own status is its result; only the guard raises a timeout.
 
@@ -151,6 +155,15 @@ def test_native_link_command_uses_build_memory_guard(
     with the guard's timeout code and reported a timeout instead.
     """
     captured: dict[str, Any] = {}
+    sdk = tmp_path / "host" / "toolchains" / "wasi-sdk"
+    for selector in WASI_SDK_SELECTORS:
+        monkeypatch.setenv(selector, str(sdk / "sdk"))
+    monkeypatch.setenv("SDKROOT", str(tmp_path / "native-sdk"))
+    assert sdk in dict(
+        checkout_state_environment_roots(
+            tmp_path, os.environ, include_current_process=False
+        )
+    )
 
     def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         captured["cmd"] = cmd
@@ -169,6 +182,17 @@ def test_native_link_command_uses_build_memory_guard(
     assert captured["cmd"] == ["cc", "main.o"]
     assert captured["kwargs"]["memory_guard_prefix"] == "MOLT_BUILD"
     assert captured["kwargs"]["timeout"] == 12.0
+    environment = captured["kwargs"]["env"]
+    assert isinstance(environment, ProcessEnvironment)
+    assert environment["SDKROOT"] == str(tmp_path / "native-sdk")
+    assert sdk not in dict(
+        checkout_state_environment_roots(
+            tmp_path, environment, include_current_process=False
+        )
+    )
+    assert all(
+        os.environ[selector] == str(sdk / "sdk") for selector in WASI_SDK_SELECTORS
+    )
 
 
 @pytest.mark.parametrize(

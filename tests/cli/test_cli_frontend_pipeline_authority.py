@@ -111,6 +111,8 @@ def test_dev_closure_omits_unread_bodies_with_or_without_diagnostics(
                 "molt",
                 "build",
                 *options,
+                "--backend",
+                "cranelift",
                 "--python-version",
                 "3.12",
                 "--stdlib-profile",
@@ -208,6 +210,8 @@ def test_demanded_leaf_edit_reuses_unchanged_module_until_demand_changes(
             [
                 "molt",
                 "build",
+                "--backend",
+                "cranelift",
                 "--python-version",
                 "3.12",
                 "--stdlib-profile",

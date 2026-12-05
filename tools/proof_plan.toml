@@ -3698,8 +3698,8 @@ cache_domain = "cargo-workspace"
 dependencies = []
 # Current-test/output and guard profiles retain progress under the cold budget.
 argv = ["uv", "run", "--python", "3.12", "pytest", "-vv", "-s", "--durations=0"]
-pytest = ["tests/test_manifest_pipeline_e2e.py", "tests/test_native_importlib_public_api_regressions.py", "tests/tools/test_proof_queue_native_receipts.py", "tests/cli/test_backend_daemon_sequential.py"]
-toolchains = ["python", "uv", "rustc", "cargo", "ld.lld"]
+pytest = ["tests/test_manifest_pipeline_e2e.py", "tests/test_native_importlib_public_api_regressions.py", "tests/tools/test_proof_queue_native_receipts.py", "tests/cli/test_backend_daemon_sequential.py", "tests/test_frontend_diagnostics.py::test_native_and_wasm_cli_share_the_frontend_diagnostic"]
+toolchains = ["python", "uv", "rustc", "cargo", "ld.lld", "llvm-config"]
 
 # The whole CLI smoke file: package and verify capability policy, run, build,
 # compare and completion. It runs after the capability-manifest build, so its

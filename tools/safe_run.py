@@ -69,6 +69,17 @@ class RunOutcome:
     ) = None
     stdout_identity: CapturedStreamIdentity | None = None
     stderr_identity: CapturedStreamIdentity | None = None
+    execution_succeeded: bool = False
+
+    def successful_output(self) -> tuple[str, str] | None:
+        """Complete output from a successful child, even without RSS samples."""
+        if (
+            (self.execution_succeeded or self.ok)
+            and self.stdout is not None
+            and self.stderr is not None
+        ):
+            return self.stdout, self.stderr
+        return None
 
 
 def _tail_text(text: str | None, *, max_chars: int = 4096) -> str | None:
@@ -140,6 +151,7 @@ def observed_run_outcome(
         if v is not None and _finite_nonnegative(v.rss_kb)
     ]
     peak = max(peaks) if peaks else None
+    execution_succeeded = False
     if proc.infrastructure_failure is not None or not complete:
         status = "infrastructure_error"
     elif proc.timed_out:
@@ -148,14 +160,15 @@ def observed_run_outcome(
         status = "oom"
     elif proc.returncode != 0 or proc.child_returncode != 0:
         status = "nonzero"
-    elif (
-        elapsed is None
-        or (require_peak_rss and peak is None)
-        or (capture_output and (proc.stdout is None or captured_stderr is None))
-    ):
-        status = "error"
     else:
-        status = "ok"
+        execution_succeeded = True
+        status = (
+            "error"
+            if elapsed is None
+            or (require_peak_rss and peak is None)
+            or (capture_output and (proc.stdout is None or captured_stderr is None))
+            else "ok"
+        )
     stdout_identity = (
         CapturedStreamIdentity.from_capture(proc.stdout) if status != "ok" else None
     )
@@ -178,6 +191,7 @@ def observed_run_outcome(
         guard_result=proc,
         stdout_identity=stdout_identity,
         stderr_identity=stderr_identity,
+        execution_succeeded=execution_succeeded,
     )
 
 

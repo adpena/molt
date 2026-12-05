@@ -945,6 +945,7 @@ def test_application_oracle_records_exact_reference_bytes(
     """
     import sys
 
+    from molt import python_interpreter
     from molt.cli.source_package_seal import (
         SourcePackageInput,
         stage_source_package_seal,
@@ -980,6 +981,14 @@ def test_application_oracle_records_exact_reference_bytes(
     )
     monkeypatch.setattr(benchmark_applications, "ROOT", tmp_path)
     monkeypatch.setattr(benchmark_applications, "applications", lambda: (app,))
+    resolve_reference = python_interpreter.resolve_benchmark_python
+    monkeypatch.setattr(
+        python_interpreter,
+        "resolve_benchmark_python",
+        lambda *, verifier, cwd: resolve_reference(
+            override=sys._base_executable, verifier=verifier, cwd=cwd
+        ),
+    )
     monkeypatch.setattr(
         benchmark_applications,
         "prepare_application",

@@ -263,10 +263,11 @@ Scoreboard measurements consume the shared guard's typed process result directly
 Guest output cannot supply elapsed time, RSS, exit classification or closure
 metadata. The optional WASM capture binds the original regular file before
 truncation and after descendant closure, preserving exact guest bytes separately
-from retained Node diagnostics. The CLI diagnostic receipt is not measurement
-authority. A timing and output-parity sample can complete without a peak RSS
-observation. The guard still enforces its limits, and resource qualification
-requires an attributable peak.
+from retained Node diagnostics. The typed guard result owns measurement.
+Compare sealed outputs on the first successful child with complete captured
+streams and closed descendants, including when RSS sampling misses the child.
+The scoreboard still requires an attributable peak for each resource-qualified
+sample, and the guard enforces its limits throughout execution.
 To exercise single-module linking, add `--linked` (requires `wasm-ld` and
 `wasm-tools`).
 Use `tools/bench_individual.py` for focused native micro-benchmark slices. It

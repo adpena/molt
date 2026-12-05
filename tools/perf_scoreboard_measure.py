@@ -303,8 +303,8 @@ def measure_cell(
                 capture_output=True,
             )
             workload.verify()
-            if result.ok:
-                workload.verify_reference_output(result.stdout, result.stderr)
+            if (output := result.successful_output()) is not None:
+                workload.verify_reference_output(*output)
             return result
 
         def run_molt(label: str) -> RunOutcome:
@@ -336,9 +336,9 @@ def measure_cell(
                         )
                     raise
             workload.verify()
-            if outcome.ok and not contract.molt_output_matches(
-                outcome.stdout, outcome.stderr
-            ):
+            if (
+                output := outcome.successful_output()
+            ) is not None and not contract.molt_output_matches(*output):
                 log_lines.append(
                     f"MOLT ORACLE MISMATCH {label}: stdout={outcome.stdout_tail!r} "
                     f"stderr={outcome.stderr_tail!r} expected={contract.expected_stdout!r}"

@@ -3591,6 +3591,8 @@ def test_sealed_scoreboard_runs_admitted_inputs_and_rejects_wrong_reference(
     Compilation is deliberately synthetic: this proves invocation plumbing,
     never a compiler or performance claim.
     """
+    from tools.safe_run import observed_run_outcome
+
     workload = sealed_scoreboard_workload
     poison = tmp_path / "ambient"
     poison.mkdir()
@@ -3684,8 +3686,17 @@ def test_sealed_scoreboard_runs_admitted_inputs_and_rejects_wrong_reference(
             assert tuple(command[:4]) == reference
             if wrong_output:
                 # A real process that completes with wrong output exercises
-                # the sealed semantic comparison independently of admission.
+                # the sealed semantic comparison even without an RSS sample.
                 command = [*reference, "-c", "print('wrong-but-successful')"]
+                result = actual_run(command, **kwargs)
+                guard = result.guard_result
+                assert guard is not None and guard.descendants_closed is True
+                guard.peak = guard.peak_total = None
+                outcome = observed_run_outcome(
+                    guard, captured_stderr=guard.child_stderr
+                )
+                assert not outcome.ok and outcome.peak_rss_mib is None
+                return outcome
         return actual_run(command, **kwargs)
 
     monkeypatch.setattr(measure, "_run_measured_command", observe)
