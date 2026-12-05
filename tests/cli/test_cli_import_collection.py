@@ -16419,6 +16419,8 @@ def test_backend_source_paths_are_feature_aware() -> None:
         "src/molt/backend_cache_layout.json",
         "src/molt/backend_environment.json",
         "src/molt/backend_daemon_protocol_version.txt",
+        # The host-process build script embeds the shared process policy.
+        "src/molt/host_process_policy.json",
         # molt-ir's build script publishes through the shared write-if-changed
         # helper, a declared build input.
         "runtime/build_support/out_file.rs",
