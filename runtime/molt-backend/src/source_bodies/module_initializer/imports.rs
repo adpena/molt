@@ -57,6 +57,7 @@ fn plain_import_root(name: &str) -> &str {
     name.split_once('.').map_or(name, |(root, _)| root)
 }
 
+#[derive(Clone)]
 pub(in crate::source_bodies) struct ImportDependency {
     pub(super) site: SourceKey,
     name: Box<str>,

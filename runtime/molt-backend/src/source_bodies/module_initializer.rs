@@ -74,6 +74,7 @@ pub struct ModuleInitializerInput<'a> {
     pub frame_locals_may_be_written: bool,
 }
 
+#[derive(Clone)]
 pub struct ModuleInitializer {
     function: FunctionIR,
     declared_functions: Vec<FunctionIR>,
@@ -110,6 +111,29 @@ impl ModuleInitializerPlan {
         mut self,
         supplied: Option<SourceCallableExecutables<'_>>,
     ) -> Result<ModuleInitializer, ModulePublicationRefusal> {
+        let bodies = self.admit_callable_bodies(supplied)?;
+        self.initializer.attach_requested(bodies)?;
+        Ok(self.initializer)
+    }
+
+    /// Complete a pending plan while its batch is still being admitted. The
+    /// published plan stays available until all members of the batch validate.
+    /// Decode the leased callables before copying the initializer; the bodies
+    /// themselves move into the result.
+    pub fn finish_retained(
+        &self,
+        supplied: SourceCallableExecutables<'_>,
+    ) -> Result<ModuleInitializer, ModulePublicationRefusal> {
+        let bodies = self.admit_callable_bodies(Some(supplied))?;
+        let mut initializer = self.initializer.clone();
+        initializer.attach_requested(bodies)?;
+        Ok(initializer)
+    }
+
+    fn admit_callable_bodies(
+        &self,
+        supplied: Option<SourceCallableExecutables<'_>>,
+    ) -> Result<BTreeMap<SourceKey, CallableExecutable>, ModulePublicationRefusal> {
         let mut bodies = BTreeMap::new();
         if let Some(supplied) = supplied {
             let SourceCallableExecutables {
@@ -155,12 +179,11 @@ impl ModuleInitializerPlan {
                 return Err(ModulePublicationRefusal::CallableBodyChanged(owner));
             }
         }
-        self.initializer.attach_requested(bodies)?;
-        Ok(self.initializer)
+        Ok(bodies)
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ModuleCallableDeclaration {
     signature: PythonSignature,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2193,9 +2216,12 @@ mod tests {
                 Err(ModulePublicationRefusal::CallableBodyChanged(found)) if found == owner
             ));
         }
-        let resolved = plan()
-            .finish(Some(supply(&source, physical.clone(), line_table.clone())))
+        let retained = plan();
+        let resolved = retained
+            .finish_retained(supply(&source, physical.clone(), line_table.clone()))
             .unwrap();
+        assert_eq!(retained.requested_bodies().count(), 1);
+        assert!(table(&retained.initializer).is_empty());
         assert_eq!(table(&resolved), line_table);
         assert_eq!(
             rmp_serde::to_vec_named(&resolved.declared_functions[0]).unwrap(),

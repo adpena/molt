@@ -234,14 +234,10 @@ impl PendingInitializer {
     }
 
     fn complete(
-        self,
-        authority: &wire::ProgramInitializerReceipt,
+        &self,
         source: &ProgramSource,
         request: &wire::ProgramInitializerCallableSupply,
     ) -> Result<ModuleInitializer, String> {
-        if &self.authority != authority {
-            return Err("callable supply does not match the pending initializer revision".into());
-        }
         let mut line_tables = BTreeMap::new();
         let mut task_locals = BTreeMap::new();
         for row in &request.locations {
@@ -271,12 +267,12 @@ impl PendingInitializer {
             return Err("callable body lease does not match the declared digests".into());
         }
         self.plan
-            .finish(Some(SourceCallableExecutables {
+            .finish_retained(SourceCallableExecutables {
                 source,
                 fragment,
                 line_tables,
                 task_locals,
-            }))
+            })
             .map_err(|error| format!("cannot resolve initializer callable owners: {error:?}"))
     }
 }
@@ -339,7 +335,7 @@ impl OwnerSession {
                 target_minor: target.minor(),
                 target_sys_platform: platform.map(str::to_owned),
             };
-            if row.callable_supply.is_some() {
+            let completion = if let Some(supply) = &row.callable_supply {
                 if request_callables || materialize.is_some() {
                     return Err("callable supply is only valid in an initializer completion".into());
                 }
@@ -351,7 +347,10 @@ impl OwnerSession {
                         "callable supply does not match the pending initializer revision".into(),
                     );
                 }
-            }
+                Some((plan, supply))
+            } else {
+                None
+            };
             let Some((revision, source_parsed)) = self
                 .revisions
                 .acquire(target, input)
@@ -362,7 +361,7 @@ impl OwnerSession {
             let source = revision.source.clone();
             let shape = source.initializer_shape();
             if shape == InitializerShape::Unsupported {
-                if row.callable_supply.is_some() {
+                if completion.is_some() {
                     return Err("callable supply names a refused initializer".into());
                 }
                 continue;
@@ -408,12 +407,8 @@ impl OwnerSession {
                 },
             };
             let frame_locals_may_be_written = shape == InitializerShape::Ordered;
-            let mut initializer = if let Some(supply) = row.callable_supply.as_ref() {
-                let planned = self
-                    .pending_initializers
-                    .remove(&module.module)
-                    .ok_or("callable supply has no retained initializer")?;
-                planned.complete(&authority, &source, supply)?
+            let mut initializer = if let Some((planned, supply)) = completion {
+                planned.complete(&source, supply)?
             } else {
                 if let Some(prior) = self.pending_initializers.get(&module.module)
                     && prior.authority == authority
@@ -587,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_callable_supply_cannot_withdraw_the_pending_source() {
+    fn a_refused_callable_supply_cannot_withdraw_the_pending_source() {
         let mut owners = OwnerSession::default();
         let target = TargetMinor::Py315;
         let row = initializer(
@@ -632,7 +627,34 @@ mod tests {
         );
         assert!(owners.held_initializers.is_empty());
 
+        request.modules[0].context = prior.context.clone();
+        request.modules[0]
+            .callable_supply
+            .as_mut()
+            .unwrap()
+            .function_digests = "bad digest".into();
+        assert!(
+            owners
+                .publish_initializers(target, None, Some(&request))
+                .is_err()
+        );
+        assert_eq!(
+            owners.pending_initializers["provider"].authority,
+            first.publication
+        );
+        assert!(owners.held_initializers.is_empty());
+
+        request.modules[0] = prior.clone();
+        request.request_callables = Some(true);
+        let retry = owners
+            .publish_initializers(target, None, Some(&request))
+            .unwrap();
+        assert_eq!(retry[0].publication, first.publication);
+        assert_eq!(retry[0].pending_callables, first.pending_callables);
+        assert!(!retry[0].source_parsed);
+
         request.modules[0] = prior;
+        request.request_callables = None;
         assert!(
             owners
                 .publish_initializers(target, None, Some(&request))
