@@ -1,6 +1,6 @@
 """Bind named, projected observations from real differential fixtures to Lean."""
+
 import ast
-from functools import cache
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +9,12 @@ import tempfile
 import tomllib
 
 from check_python_expr_spec import expression_evidence_sources, flow_expression, literal
-from conformance_evidence import CapturedWitness, compare_rows, read_reply, record_reference_pass
+from conformance_evidence import (
+    CapturedWitness,
+    compare_rows,
+    read_reply,
+    record_reference_pass,
+)
 
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[2]
@@ -22,174 +27,326 @@ AFFIX = "bytes.affix_buffer_admission"
 DICT_MISSING = "dict.missing"
 
 
-def fixture_output(index, path, operation, observation_id):
-    entries = [row for row in tomllib.loads(index.source.decode())["fixtures"]
-               if row["path"] == path]
-    if len(entries) != 1 or sum(
-        row["id"] == observation_id and row.get("reference_operation") == operation
-        and row.get("reference_projection") is True
-        for row in entries[0]["observations"]
-    ) != 1:
-        raise RuntimeError(f"missing uniquely declared fixture observation: {path}")
-    captured = CapturedWitness.read(ROOT / path)
-    if captured.digest != entries[0]["sha256"]:
-        raise RuntimeError(f"fixture bytes changed, requalify the projection: {path}")
-    return captured, execute_fixture(captured)
+class FixtureReplay:
+    """One invocation's exact fixtures, with declaration and digest checked each time."""
+
+    def __init__(self, index):
+        self._entries = tomllib.loads(index.source.decode())["fixtures"]
+        self._outputs: dict[CapturedWitness, tuple[str, ...]] = {}
+
+    def output(self, path, operation, observation_id):
+        entries = [entry for entry in self._entries if entry["path"] == path]
+        if (
+            len(entries) != 1
+            or sum(
+                row["id"] == observation_id
+                and row.get("reference_operation") == operation
+                and row.get("reference_projection") is True
+                for row in entries[0]["observations"]
+            )
+            != 1
+        ):
+            raise RuntimeError(f"missing uniquely declared fixture observation: {path}")
+        captured = CapturedWitness.read(ROOT / path)
+        if captured.digest != entries[0]["sha256"]:
+            raise RuntimeError(
+                f"fixture bytes changed, requalify the projection: {path}"
+            )
+        if captured not in self._outputs:
+            self._outputs[captured] = execute_fixture(captured)
+        return captured, self._outputs[captured]
 
 
-@cache
 def execute_fixture(captured):
-    # Multiple independently named projections can use one exact source run.
-    run = subprocess.run([sys.executable, "-I", "-"], input=captured.source,
-                         capture_output=True, timeout=20, check=True)
+    run = subprocess.run(
+        [sys.executable, "-I", "-"],
+        input=captured.source,
+        capture_output=True,
+        timeout=20,
+        check=True,
+    )
     if run.stderr:
         raise RuntimeError(f"unexpected CPython fixture stderr: {captured.path}")
     return tuple(run.stdout.decode().splitlines())
 
 
 def unique_suffix(lines, prefix):
-    matches = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+    matches = [line[len(prefix) :] for line in lines if line.startswith(prefix)]
     if len(matches) != 1:
         raise RuntimeError(f"missing or duplicated fixture observation: {prefix!r}")
     return matches[0]
 
 
-def boolean_projection(index):
+def boolean_projection(replay):
     key = "boolean.flow-demand-and-truth-callback-projection"
-    fixture, lines = fixture_output(
-        index, "tests/differential/basic/condition_flow_truth_custody.py", BOOL, key
+    fixture, lines = replay.output(
+        "tests/differential/basic/condition_flow_truth_custody.py", BOOL, key
     )
     configurations = (
         ("and-value", "value", ("and", 0, 1, 2), [[False, True], [True], [True]]),
         ("or-value", "value", ("or", 0, 1, 2), [[True, False], [False], [False]]),
         ("and-condition", "condition", ("and", 0, 1, 2), [[False], [True], [True]]),
         ("or-condition", "condition", ("or", 0, 1, 2), [[True], [False], [False]]),
-        ("nested-value", "value", ("or", ("and", 0, 1), 2), [[False, True], [True], [True]]),
-        ("nested-condition", "condition", ("or", ("and", 0, 1), 2), [[False, True], [True], [True]]),
-        ("opposite-nested-value", "value", ("and", ("or", 0, 1), 2), [[True, False], [True], [True]]),
+        (
+            "nested-value",
+            "value",
+            ("or", ("and", 0, 1), 2),
+            [[False, True], [True], [True]],
+        ),
+        (
+            "nested-condition",
+            "condition",
+            ("or", ("and", 0, 1), 2),
+            [[False, True], [True], [True]],
+        ),
+        (
+            "opposite-nested-value",
+            "value",
+            ("and", ("or", 0, 1), 2),
+            [[True, False], [True], [True]],
+        ),
     )
     inputs, expected, names = [], [], []
     for name, mode, tree, scripts in configurations:
         names.append(name)
-        inputs.append(dict(tree=flow_expression(tree)[0], python_minor=sys.version_info.minor,
-                           mode=mode, operands=[dict(label=label, value=literal(i),
-                                                     truth_script=scripts[i])
-                                                for i, label in enumerate("abc")]))
+        inputs.append(
+            dict(
+                tree=flow_expression(tree)[0],
+                python_minor=sys.version_info.minor,
+                mode=mode,
+                operands=[
+                    dict(label=label, value=literal(i), truth_script=scripts[i])
+                    for i, label in enumerate("abc")
+                ],
+            )
+        )
         result, events = unique_suffix(lines, name + " ").split(" ", 1)
         if result not in (("True", "False") if mode == "condition" else tuple("abc")):
             raise RuntimeError(f"invalid result in fixture observation: {name}")
         calls = ast.literal_eval(events)
-        if type(calls) is not list or any(type(label) is not str or label not in "abc"
-                                         or len(label) != 1 for label in calls):
+        if type(calls) is not list or any(
+            type(label) is not str or label not in "abc" or len(label) != 1
+            for label in calls
+        ):
             raise RuntimeError(f"invalid Boolean callback trace: {name}")
-        expected.append({"result": result == "True" if mode == "condition" else result,
-                         "truth_calls": calls})
+        expected.append(
+            {
+                "result": result == "True" if mode == "condition" else result,
+                "truth_calls": calls,
+            }
+        )
 
     def project(row, request):
         outcome, effects = row["outcome"], row["effects"]
         if type(effects) is not list or any(type(item) is not str for item in effects):
             raise RuntimeError("model Boolean effects must be a string list")
         field = "return" if request["mode"] == "condition" else "selected"
-        return {"result": outcome[field],
-                "truth_calls": [item.removeprefix("truth:") for item in effects
-                                if item.startswith("truth:")]}
+        return {
+            "result": outcome[field],
+            "truth_calls": [
+                item.removeprefix("truth:")
+                for item in effects
+                if item.startswith("truth:")
+            ],
+        }
 
-    return fixture, BOOL, key, "ExpressionProtocol.lean", names, inputs, expected, project
+    return (
+        fixture,
+        BOOL,
+        key,
+        "ExpressionProtocol.lean",
+        names,
+        inputs,
+        expected,
+        project,
+    )
 
 
-def translation_projection(index):
+def translation_projection(replay):
     key = "str.translate-missing-key-output-projection"
-    fixture, lines = fixture_output(
-        index, "tests/differential/basic/exception_control_flow.py", TRANSLATE, key
+    fixture, lines = replay.output(
+        "tests/differential/basic/exception_control_flow.py", TRANSLATE, key
     )
     result = unique_suffix(lines, "translation-lookup ")
     inputs = [dict(text=list(map(ord, "abc")), scripts=[])]
-    yield fixture, TRANSLATE, key, "StringTranslate.lean", ["translation-lookup"], inputs, [
-        {"text": list(map(ord, result))}
-    ], lambda row, _: row["result"]
+    yield (
+        fixture,
+        TRANSLATE,
+        key,
+        "StringTranslate.lean",
+        ["translation-lookup"],
+        inputs,
+        [{"text": list(map(ord, result))}],
+        lambda row, _: row["result"],
+    )
 
     key = "str.translate-simple-table-output-projection"
-    fixture, lines = fixture_output(index, "tests/differential/basic/parity_strings.py", TRANSLATE, key)
+    fixture, lines = replay.output(
+        "tests/differential/basic/parity_strings.py", TRANSLATE, key
+    )
     # This section contains the result of the translate call, not the maketrans table.
-    starts = [i for i, line in enumerate(lines) if line == "=== Maketrans / translate ==="]
-    if len(starts) != 1 or lines[starts[0] + 2:starts[0] + 3] != ("=== Multiplication edge cases ===",):
+    starts = [
+        i for i, line in enumerate(lines) if line == "=== Maketrans / translate ==="
+    ]
+    if len(starts) != 1 or lines[starts[0] + 2 : starts[0] + 3] != (
+        "=== Multiplication edge cases ===",
+    ):
         raise RuntimeError("unexpected translate fixture output shape")
     result = lines[starts[0] + 1]
-    inputs = [dict(text=list(map(ord, "hello world")), scripts=[
-        dict(key=ord(c), replies=[dict(kind="code", value=ord(mapped))])
-        for c, mapped in zip("aeiou", "12345", strict=True)
-    ])]
-    yield fixture, TRANSLATE, key, "StringTranslate.lean", ["maketrans-translate-result"], inputs, [
-        {"text": list(map(ord, result))}
-    ], lambda row, _: row["result"]
+    inputs = [
+        dict(
+            text=list(map(ord, "hello world")),
+            scripts=[
+                dict(key=ord(c), replies=[dict(kind="code", value=ord(mapped))])
+                for c, mapped in zip("aeiou", "12345", strict=True)
+            ],
+        )
+    ]
+    yield (
+        fixture,
+        TRANSLATE,
+        key,
+        "StringTranslate.lean",
+        ["maketrans-translate-result"],
+        inputs,
+        [{"text": list(map(ord, result))}],
+        lambda row, _: row["result"],
+    )
 
 
-def partition_projection(index):
+def partition_projection(replay):
     key = "str.partition-selected-value-projection"
-    fixture, lines = fixture_output(index, "tests/differential/basic/parity_strings.py", PARTITION, key)
+    fixture, lines = replay.output(
+        "tests/differential/basic/parity_strings.py", PARTITION, key
+    )
     markers = [i for i, line in enumerate(lines) if line == "=== Partition ==="]
-    if len(markers) != 1 or lines[markers[0] + 5:markers[0] + 6] != ("=== Maketrans / translate ===",):
+    if len(markers) != 1 or lines[markers[0] + 5 : markers[0] + 6] != (
+        "=== Maketrans / translate ===",
+    ):
         raise RuntimeError("unexpected partition fixture output shape")
     names, inputs, expected = [], [], []
     for index, (source, op) in enumerate(
-        (source, op) for source in ("hello-world-foo", "hello") for op in ("partition", "rpartition")
+        (source, op)
+        for source in ("hello-world-foo", "hello")
+        for op in ("partition", "rpartition")
     ):
         names.append(("found" if index < 2 else "missing") + "-" + op)
-        inputs.append(dict(source=list(map(ord, source)), separator_kind="str", separator=[ord("-")],
-                           op=op, receiver_subclass=False, separator_subclass=False))
+        inputs.append(
+            dict(
+                source=list(map(ord, source)),
+                separator_kind="str",
+                separator=[ord("-")],
+                op=op,
+                receiver_subclass=False,
+                separator_subclass=False,
+            )
+        )
         value = ast.literal_eval(lines[markers[0] + 1 + index])
-        if type(value) is not tuple or len(value) != 3 or any(type(piece) is not str for piece in value):
+        if (
+            type(value) is not tuple
+            or len(value) != 3
+            or any(type(piece) is not str for piece in value)
+        ):
             raise RuntimeError("expected a printed partition triplet")
         expected.append({"values": [list(map(ord, part)) for part in value]})
-    return fixture, PARTITION, key, "StringPartition.lean", names, inputs, expected, lambda row, _: {
-        "values": row["values"]
-    }
+    return (
+        fixture,
+        PARTITION,
+        key,
+        "StringPartition.lean",
+        names,
+        inputs,
+        expected,
+        lambda row, _: {"values": row["values"]},
+    )
 
 
-def affix_buffer_projection(index):
+def affix_buffer_projection(replay):
     key = "bytes.affix-simple-buffer-projection"
-    fixture, lines = fixture_output(index, "tests/differential/basic/bytes_ranges.py", AFFIX, key)
-    selected = [line for line in lines if line.startswith((
-        "byte-argument-protocol removeprefix ", "byte-argument-protocol removesuffix "
-    ))]
+    fixture, lines = replay.output(
+        "tests/differential/basic/bytes_ranges.py", AFFIX, key
+    )
+    selected = [
+        line
+        for line in lines
+        if line.startswith(
+            (
+                "byte-argument-protocol removeprefix ",
+                "byte-argument-protocol removesuffix ",
+            )
+        )
+    ]
     if len(selected) != 4:
         raise RuntimeError("expected four binary affix fixture rows")
     names, inputs, expected = [], [], []
     for line, (receiver, edge) in zip(
-        selected, ((r, e) for r in ("bytes", "bytearray") for e in ("prefix", "suffix")), strict=True
+        selected,
+        ((r, e) for r in ("bytes", "bytearray") for e in ("prefix", "suffix")),
+        strict=True,
     ):
         marker = f"byte-argument-protocol remove{edge} "
         if not line.startswith(marker):
             raise RuntimeError("changed affix observation order")
-        payload, trace = line[len(marker):].split(" [", 1)
+        payload, trace = line[len(marker) :].split(" [", 1)
         if receiver == "bytearray":
             if not payload.startswith("bytearray(") or not payload.endswith(")"):
                 raise RuntimeError("expected bytearray")
-            payload = payload[len("bytearray("):-1]
+            payload = payload[len("bytearray(") : -1]
         value = ast.literal_eval(payload)
         if type(value) is not bytes:
             raise RuntimeError("expected a binary affix result")
         events = [list(event) for event in ast.literal_eval("[" + trace)]
         names.append(f"{receiver}-{edge}")
-        inputs.append(dict(receiver=receiver, edge=edge, hay=list(b"babb"), affix=list(b"b"), source="hook-view"))
+        inputs.append(
+            dict(
+                receiver=receiver,
+                edge=edge,
+                hay=list(b"babb"),
+                affix=list(b"b"),
+                source="hook-view",
+            )
+        )
         expected.append({"events": events, "type": receiver, "payload": list(value)})
-    return fixture, AFFIX, key, "BinaryAffix.lean", names, inputs, expected, lambda row, _: {
-        "events": row[0], "type": row[1]["type"], "payload": row[1]["payload"]
-    }
+    return (
+        fixture,
+        AFFIX,
+        key,
+        "BinaryAffix.lean",
+        names,
+        inputs,
+        expected,
+        lambda row, _: {
+            "events": row[0],
+            "type": row[1]["type"],
+            "payload": row[1]["payload"],
+        },
+    )
 
 
-def dict_missing_projection(index):
+def dict_missing_projection(replay):
     key = "dict.inherited-missing-selected-dispatch"
-    fixture, lines = fixture_output(
-        index, "tests/differential/basic/dict_subclass_missing_live.py", DICT_MISSING, key
+    fixture, lines = replay.output(
+        "tests/differential/basic/dict_subclass_missing_live.py", DICT_MISSING, key
     )
     cases = (
         ("after-hit", "getitem", "descriptor-attribute-error", []),
-        ("get-bypass", "get", "descriptor-attribute-error", ["query hash", "resident equality"]),
-        ("after-equality", "getitem", "descriptor-attribute-error", ["query hash", "resident equality"]),
+        (
+            "get-bypass",
+            "get",
+            "descriptor-attribute-error",
+            ["query hash", "resident equality"],
+        ),
+        (
+            "after-equality",
+            "getitem",
+            "descriptor-attribute-error",
+            ["query hash", "resident equality"],
+        ),
         ("after-deletion", "getitem", "absent", ["deleting hash"]),
     )
-    labels = [line.split(" ", 2)[1] for line in lines if line.startswith("live-missing ")]
+    labels = [
+        line.split(" ", 2)[1] for line in lines if line.startswith("live-missing ")
+    ]
     if labels != [name for name, *_ in cases]:
         raise RuntimeError("missing, duplicated, or reordered dictionary observation")
     names, inputs, expected = [], [], []
@@ -198,16 +355,22 @@ def dict_missing_projection(index):
         if not isinstance(observed, tuple) or len(observed) not in (3, 4):
             raise RuntimeError("invalid dictionary observation")
         trace, outcome, *result = observed
-        if not isinstance(trace, list) or trace[:len(key_events)] != key_events:
+        if not isinstance(trace, list) or trace[: len(key_events)] != key_events:
             raise RuntimeError("changed key callback prefix")
-        if (name == "after-deletion" and (outcome, result) != ("error", ["KeyError"])
-                or name == "get-bypass" and (outcome, result) != ("return", ["fallback"])
-                or name in ("after-hit", "after-equality")
-                and (outcome, result) != ("error", ["AttributeError", True])):
+        if (
+            name == "after-deletion"
+            and (outcome, result) != ("error", ["KeyError"])
+            or name == "get-bypass"
+            and (outcome, result) != ("return", ["fallback"])
+            or name in ("after-hit", "after-equality")
+            and (outcome, result) != ("error", ["AttributeError", True])
+        ):
             raise RuntimeError("changed dictionary outcome")
         names.append(name)
         inputs.append(dict(operation=op, hook=hook, present=False))
-        expected.append({"trace": trace[len(key_events):], "outcome": [outcome, *result]})
+        expected.append(
+            {"trace": trace[len(key_events) :], "outcome": [outcome, *result]}
+        )
 
     def project(row, req):
         trace, result, _entries = row
@@ -215,13 +378,22 @@ def dict_missing_projection(index):
         outcome = result[:2] if req["hook"] == "absent" else result
         return {"trace": trace, "outcome": outcome}
 
-    return fixture, DICT_MISSING, key, "DictKeyIdentity.lean", names, inputs, expected, project
+    return (
+        fixture,
+        DICT_MISSING,
+        key,
+        "DictKeyIdentity.lean",
+        names,
+        inputs,
+        expected,
+        project,
+    )
 
 
-def tuple_slice_projection(index):
+def tuple_slice_projection(replay):
     op, key = "tuple.slice_identity", "tuple.slice-receiver-and-callback-order"
-    fixture, lines = fixture_output(
-        index, "tests/differential/basic/tuple_slice_empty_identity.py", op, key
+    fixture, lines = replay.output(
+        "tests/differential/basic/tuple_slice_empty_identity.py", op, key
     )
     selected = (
         ("empty-reverse", True, 0, None, None, -1, "none"),
@@ -240,8 +412,17 @@ def tuple_slice_projection(index):
     names, inputs, expected = [], [], []
     for label, exact, size, start, stop, step, fault in selected:
         names.append(label)
-        inputs.append(dict(exact=exact, size=size, start=start, stop=stop,
-                           step=step, wrapped=True, fault=fault))
+        inputs.append(
+            dict(
+                exact=exact,
+                size=size,
+                start=start,
+                stop=stop,
+                step=step,
+                wrapped=True,
+                fault=fault,
+            )
+        )
         trace, state = ast.literal_eval(unique_suffix(lines, f"tuple-slice {label} "))
         expected.append({"trace": trace, "result": state})
 
@@ -252,10 +433,10 @@ def tuple_slice_projection(index):
     return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
 
 
-def surrogatepass_projection(index):
+def surrogatepass_projection(replay):
     op, key = "text.surrogatepass_encoding", "unicode.surrogatepass-linked-byte-stream"
-    fixture, lines = fixture_output(
-        index, "tests/differential/basic/unicode_surrogate_handling.py", op, key
+    fixture, lines = replay.output(
+        "tests/differential/basic/unicode_surrogate_handling.py", op, key
     )
     mixed = [65, 233, 29483, 55357, 56832, 128512, 0, 55296, 57343]
     names, inputs, expected = [], [], []
@@ -282,22 +463,40 @@ def surrogatepass_projection(index):
         ("short slice None None 2", mixed[::2]),
         ("empty slice None None 1", []),
     ):
-        length, checksum, first, last = ast.literal_eval(unique_suffix(lines, label + " "))
+        length, checksum, first, last = ast.literal_eval(
+            unique_suffix(lines, label + " ")
+        )
         expected_checksum = 0
         for cp in points:
             expected_checksum = (expected_checksum * 131 + cp) % 1000000007
-        if type(length) is not int or length != len(points) or type(checksum) is not int or checksum != expected_checksum:
-            raise RuntimeError("fixture slice controls disagree with selected code points")
+        if (
+            type(length) is not int
+            or length != len(points)
+            or type(checksum) is not int
+            or checksum != expected_checksum
+        ):
+            raise RuntimeError(
+                "fixture slice controls disagree with selected code points"
+            )
         observe(label + " first", points[:6], first)
         observe(label + " last", points[-6:], last)
-    return fixture, op, key, "SurrogatePassWords.lean", names, inputs, expected, lambda row, _: {"bytes": row}
+    return (
+        fixture,
+        op,
+        key,
+        "SurrogatePassWords.lean",
+        names,
+        inputs,
+        expected,
+        lambda row, _: {"bytes": row},
+    )
 
 
-def slice_materialization_projection(index):
+def slice_materialization_projection(replay):
     op = "sequence.fast_materialization_failures"
     key = "list.slice-materialization-error-custody"
-    fixture, lines = fixture_output(
-        index, "tests/differential/basic/list_slice_materialization_failures.py", op, key
+    fixture, lines = replay.output(
+        "tests/differential/basic/list_slice_materialization_failures.py", op, key
     )
     selected = (
         ("syntax", "first", "type", True),
@@ -310,7 +509,10 @@ def slice_materialization_projection(index):
         ("strided", "hint", "type", True),
         ("strided", "next", "lookup", True),
     )
-    names = [f"slice-failure {api} {stage} {error} {ambient}" for api, stage, error, ambient in selected]
+    names = [
+        f"slice-failure {api} {stage} {error} {ambient}"
+        for api, stage, error, ambient in selected
+    ]
     if len(lines) != len(names) or any(
         not line.startswith(name + " ") for name, line in zip(names, lines, strict=True)
     ):
@@ -323,50 +525,89 @@ def slice_materialization_projection(index):
     def project(row, _):
         events, typ, message, same, cause, ambient, replaced, suppress, target = row
         return {
-            "events": events, "exception": typ, "message": message, "same": same,
-            "explicit_cause": cause, "ambient_context": ambient,
-            "original_context": replaced, "suppress_context": suppress, "target": target,
+            "events": events,
+            "exception": typ,
+            "message": message,
+            "same": same,
+            "explicit_cause": cause,
+            "ambient_context": ambient,
+            "original_context": replaced,
+            "suppress_context": suppress,
+            "target": target,
         }
 
-    expected = [project(ast.literal_eval(unique_suffix(lines, name + " ")), None) for name in names]
+    expected = [
+        project(ast.literal_eval(unique_suffix(lines, name + " ")), None)
+        for name in names
+    ]
     return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
 
 
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
-        raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
+        raise SystemExit(
+            "usage (CPython): check_python_linked_observations.py /path/to/python_spec"
+        )
     executable = Path(sys.argv[1]).resolve(strict=True)
     index = CapturedWitness.read(INDEX)
-    groups = [boolean_projection(index), *translation_projection(index),
-              partition_projection(index), affix_buffer_projection(index),
-              dict_missing_projection(index), tuple_slice_projection(index),
-              surrogatepass_projection(index), slice_materialization_projection(index)]
+    replay = FixtureReplay(index)
+    groups = [
+        boolean_projection(replay),
+        *translation_projection(replay),
+        partition_projection(replay),
+        affix_buffer_projection(replay),
+        dict_missing_projection(replay),
+        tuple_slice_projection(replay),
+        surrogatepass_projection(replay),
+        slice_materialization_projection(replay),
+    ]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:
             request.write_text(json.dumps(dict(version=1, operation=op, inputs=inputs)))
-            result = subprocess.run([executable, request], capture_output=True, text=True, timeout=30)
+            result = subprocess.run(
+                [executable, request], capture_output=True, text=True, timeout=30
+            )
             output = read_reply(executable, op, result, len(inputs))
-            projected = [project(row, req) for row, req in zip(output, inputs, strict=True)]
-            labels = [{"case": name, "model_request": req, "projected_fields": sorted(row)}
-                      for name, req, row in zip(names, inputs, expected, strict=True)]
+            projected = [
+                project(row, req) for row, req in zip(output, inputs, strict=True)
+            ]
+            labels = [
+                {"case": name, "model_request": req, "projected_fields": sorted(row)}
+                for name, req, row in zip(names, inputs, expected, strict=True)
+            ]
             compare_rows(executable, op, labels, expected, projected)
             for source in (fixture, index):
                 if CapturedWitness.read(source.path).digest != source.digest:
-                    raise RuntimeError(f"source changed during replay: {source.path.name}")
-            dependencies = (expression_evidence_sources() if op == BOOL else [
-                HERE.with_name("conformance_evidence.py"), SPECS / "Main.lean", SPECS / module,
-            ])
+                    raise RuntimeError(
+                        f"source changed during replay: {source.path.name}"
+                    )
+            dependencies = (
+                expression_evidence_sources()
+                if op == BOOL
+                else [
+                    HERE.with_name("conformance_evidence.py"),
+                    SPECS / "Main.lean",
+                    SPECS / module,
+                ]
+            )
             if op == AFFIX:
                 dependencies.append(SPECS / "BufferCustody.lean")
             if op in {"tuple.slice_identity", "sequence.fast_materialization_failures"}:
                 dependencies.append(SPECS / "SliceGeometry.lean")
             if op == "text.surrogatepass_encoding":
                 dependencies.append(SPECS / "AlignedTextSearch.lean")
-            record_reference_pass(executable, op, labels, expected, projected,
-                                  [HERE, INDEX, fixture.path, *dependencies],
-                                  executed_fixture=fixture.path, executed_fixture_sha256=fixture.digest,
-                                  fixture_observation_id=key)
+            record_reference_pass(
+                executable,
+                op,
+                labels,
+                expected,
+                projected,
+                [HERE, INDEX, fixture.path, *dependencies],
+                executed_fixture=fixture.path,
+                executed_fixture_sha256=fixture.digest,
+                fixture_observation_id=key,
+            )
     for invalid in ([], ["case one", "case two"]):
         try:
             unique_suffix(invalid, "case ")
@@ -374,7 +615,9 @@ def main():
             continue
         raise AssertionError("accepted invalid observation cardinality")
     count = sum(len(group[4]) for group in groups)
-    print(f"{count} projected differential observations matched CPython {sys.version.split()[0]}")
+    print(
+        f"{count} projected differential observations matched CPython {sys.version.split()[0]}"
+    )
 
 
 if __name__ == "__main__":
