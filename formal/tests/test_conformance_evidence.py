@@ -6,13 +6,16 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 import tempfile
 import unittest
+import venv
 from unittest.mock import patch
 
 from conformance_evidence import (
+    BinaryWitness,
     CapturedWitness,
     read_reply,
     read_sccp_reply,
@@ -253,6 +256,79 @@ class ObservedValueTypeTests(unittest.TestCase):
             candidate.write_bytes(b"two")
             self.assertEqual(binary_digest(candidate), sha256(b"two").hexdigest())
             self.assertNotEqual(original, binary_digest(candidate))
+
+    @unittest.skipUnless(os.name == "posix", "POSIX script execution")
+    def test_binary_witness_rejects_replacement_during_actual_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "candidate"
+            candidate.write_text(
+                "#!/bin/sh\n"
+                'printf "synthetic successful result\\n"\n'
+                'printf "#!/bin/sh\\nexit 0\\n" > "$0.next"\n'
+                'mv "$0.next" "$0"\n',
+                encoding="utf-8",
+            )
+            candidate.chmod(0o700)
+            witness = BinaryWitness.read(candidate)
+            with self.assertRaisesRegex(ValueError, "replay executable changed"):
+                witness.run([], capture_output=True, check=True, timeout=5)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX symlinked venv")
+    def test_witness_keeps_symlinked_virtual_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "probe"
+            venv.EnvBuilder(symlinks=True, with_pip=False).create(root)
+            executable = root / "bin" / "python"
+            self.assertTrue(executable.is_symlink())
+            witness = BinaryWitness.read(executable)
+            args = ["-I", "-c", "import sys; print(sys.executable); print(sys.prefix)"]
+            direct = subprocess.run(
+                [executable, *args], capture_output=True, check=True, timeout=5
+            )
+            actual = witness.run(args, capture_output=True, check=True, timeout=5)
+            self.assertEqual(actual.stdout, direct.stdout)
+            self.assertEqual(
+                actual.stdout.decode().splitlines(), [str(executable), str(root)]
+            )
+            executable.unlink()
+            executable.symlink_to(root / "missing")
+            with self.assertRaisesRegex(ValueError, "replay executable disappeared"):
+                witness.run(args, capture_output=True, check=True, timeout=5)
+
+    def test_reference_pass_rejects_replacement_after_comparison(self):
+        source = Path(__file__).resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidate = root / "candidate"
+            candidate.write_bytes(b"one")
+            witness = BinaryWitness.read(candidate)
+            oracle = BinaryWitness.read(sys.executable)
+            receipts = root / "receipts"
+            with patch.dict(
+                os.environ, {"MOLT_CONFORMANCE_EVIDENCE_DIR": str(receipts)}
+            ):
+                with self.assertRaisesRegex(ValueError, "witnesses do not match"):
+                    record_reference_pass(
+                        candidate,
+                        "wire.value",
+                        [1],
+                        [1],
+                        [1],
+                        [source],
+                        executable_witnesses=(oracle, witness),
+                    )
+                candidate.write_bytes(b"two")
+                with self.assertRaisesRegex(ValueError, "replay executable changed"):
+                    record_reference_pass(
+                        candidate,
+                        "wire.value",
+                        [1],
+                        [1],
+                        [1],
+                        [source],
+                        executable_witnesses=(witness, oracle),
+                    )
+            self.assertFalse(receipts.exists())
 
     def test_lean_reply_rejects_ambiguous_repeated_keys(self):
         accepted = b'{"version":1,"outputs":[{"outcome":{"selected":"a"},"effects":["truth:a"]}]}'

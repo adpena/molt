@@ -25,20 +25,53 @@ def _binary_identity(stat_result):
     )
 
 
+@dataclass(frozen=True)
+class BinaryWitness:
+    """Bind a local executable across a controlled replay; not hostile attestation."""
+
+    launch_path: Path
+    path: Path
+    identity: tuple[int, ...]
+    digest: str
+
+    @classmethod
+    def read(cls, executable):
+        launch_path = Path.cwd() / Path(executable)
+        path = launch_path.resolve(strict=True)
+        with path.open("rb") as handle:
+            identity = _binary_identity(os.fstat(handle.fileno()))
+            if (cached := _BINARY_DIGESTS.get(path)) is not None and cached[
+                0
+            ] == identity:
+                checksum = cached[1]
+            else:
+                checksum = file_digest(handle, "sha256").hexdigest()
+            if identity != _binary_identity(os.fstat(handle.fileno())):
+                raise ValueError("candidate binary changed during digest read")
+            witness = cls(launch_path, path, identity, checksum)
+            witness.check_unchanged()
+            _BINARY_DIGESTS[path] = (identity, checksum)
+            return witness
+
+    def check_unchanged(self):
+        try:
+            resolved = self.launch_path.resolve(strict=True)
+            current = _binary_identity(self.launch_path.stat())
+        except OSError as exc:
+            raise ValueError("replay executable disappeared") from exc
+        if resolved != self.path or current != self.identity:
+            raise ValueError("replay executable changed")
+
+    def run(self, args, *, check=False, **options):
+        self.check_unchanged()
+        try:
+            return subprocess.run([self.launch_path, *args], check=check, **options)
+        finally:
+            self.check_unchanged()
+
+
 def binary_digest(executable):
-    path = Path(executable).resolve(strict=True)
-    with path.open("rb") as handle:
-        identity = _binary_identity(os.fstat(handle.fileno()))
-        if (cached := _BINARY_DIGESTS.get(path)) is not None and cached[0] == identity:
-            checksum = cached[1]
-        else:
-            checksum = file_digest(handle, "sha256").hexdigest()
-        if identity != _binary_identity(
-            os.fstat(handle.fileno())
-        ) or identity != _binary_identity(path.stat()):
-            raise ValueError("candidate binary changed during digest read")
-        _BINARY_DIGESTS[path] = (identity, checksum)
-        return checksum
+    return BinaryWitness.read(executable).digest
 
 
 def _same_observation(expected, observed):
@@ -225,6 +258,7 @@ def record_reference_pass(
     executed_fixture_sha256=None,
     fixture_observation_id=None,
     validated_sources: tuple[CapturedWitness, ...] = (),
+    executable_witnesses: tuple[BinaryWitness, BinaryWitness] | None = None,
 ):
     """Record an exact successful reference batch, never a compiled product run."""
     directory = os.environ.get("MOLT_CONFORMANCE_EVIDENCE_DIR")
@@ -254,13 +288,26 @@ def record_reference_pass(
     observed_hash = sha256(_canonical(observed)).hexdigest()
     if expected_hash != observed_hash:
         raise ValueError("a positive reference batch must have identical typed outputs")
+    if executable_witnesses is None:
+        model_hash, oracle_hash = (
+            binary_digest(executable),
+            binary_digest(sys.executable),
+        )
+    else:
+        model, oracle = executable_witnesses
+        if (model.launch_path, oracle.launch_path) != (
+            Path.cwd() / Path(executable),
+            Path.cwd() / Path(sys.executable),
+        ):
+            raise ValueError("replay executable witnesses do not match receipt")
+        model_hash, oracle_hash = model.digest, oracle.digest
     record = {
         "schema": "molt.conformance.reference-pass.v1",
         "boundary": "lean_spec",
         "operation": operation,
         "version": sys.version.split()[0],
-        "model_executable_sha256": binary_digest(executable),
-        "oracle_executable_sha256": binary_digest(sys.executable),
+        "model_executable_sha256": model_hash,
+        "oracle_executable_sha256": oracle_hash,
         "claimed_revision": os.environ.get("MOLT_CONFORMANCE_REVISION"),
         "inputs_sha256": sha256(_canonical(cases)).hexdigest(),
         "output_sha256": expected_hash,
@@ -291,6 +338,9 @@ def record_reference_pass(
                 "an observation projection requires a valid ID and executed fixture"
             )
         record["fixture_observation_id"] = fixture_observation_id
+    if executable_witnesses is not None:
+        for witness in executable_witnesses:
+            witness.check_unchanged()
     _write_receipt(directory, "reference-pass", _canonical(record))
 
 

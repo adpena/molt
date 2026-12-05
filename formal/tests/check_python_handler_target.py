@@ -2,12 +2,12 @@
 
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import tomllib
 
 from conformance_evidence import (
+    BinaryWitness,
     CapturedWitness,
     compare_rows,
     read_reply,
@@ -21,7 +21,7 @@ OBSERVATION = "except-as.target-cleanup-transfers"
 FIXTURE = "tests/differential/basic/handler_target_cleanup_transfers.py"
 
 
-def load_fixture():
+def load_fixture(oracle):
     root = Path(__file__).resolve().parents[2]
     index = CapturedWitness.read(root / "formal/python_spec_observations.toml")
     declared = [
@@ -45,8 +45,8 @@ def load_fixture():
     source = CapturedWitness.read(root / FIXTURE)
     if source.digest != declared[0]["sha256"]:
         raise RuntimeError("handler-target fixture bytes changed; requalify")
-    result = subprocess.run(
-        [sys.executable, "-I", "-"],
+    result = oracle.run(
+        ["-I", "-"],
         input=source.source,
         capture_output=True,
         timeout=20,
@@ -86,8 +86,10 @@ def main():
             "usage (CPython): check_python_handler_target.py /path/to/python_spec"
         )
     checker = Path(sys.argv[1]).resolve(strict=True)
+    model = BinaryWitness.read(checker)
+    oracle = BinaryWitness.read(sys.executable)
     op = OPERATION
-    index, fixture, rows, expected = load_fixture()
+    index, fixture, rows, expected = load_fixture(oracle)
     with tempfile.TemporaryDirectory(prefix="molt-handler-target-") as d:
         request = Path(d) / "request.json"
 
@@ -96,9 +98,7 @@ def main():
                 json.dumps({"version": 1, "operation": op, "inputs": data}),
                 encoding="utf-8",
             )
-            return subprocess.run(
-                [checker, request], capture_output=True, text=True, timeout=20
-            )
+            return model.run([request], capture_output=True, text=True, timeout=20)
 
         reply = read_reply(checker, op, run(rows), len(rows))
         compare_rows(checker, op, rows, expected, reply)
@@ -136,6 +136,7 @@ def main():
         executed_fixture_sha256=fixture.digest,
         fixture_observation_id=OBSERVATION,
         validated_sources=(index, fixture),
+        executable_witnesses=(model, oracle),
     )
     print(
         f"{len(rows)} linked handler target traces matched "

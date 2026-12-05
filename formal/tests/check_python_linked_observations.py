@@ -3,13 +3,13 @@
 import ast
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import tomllib
 
 from check_python_expr_spec import expression_evidence_sources, flow_expression, literal
 from conformance_evidence import (
+    BinaryWitness,
     CapturedWitness,
     compare_rows,
     read_reply,
@@ -30,7 +30,8 @@ DICT_MISSING = "dict.missing"
 class FixtureReplay:
     """One invocation's exact fixtures, with declaration and digest checked each time."""
 
-    def __init__(self, index):
+    def __init__(self, index, oracle):
+        self._oracle = oracle
         self._entries = tomllib.loads(index.source.decode())["fixtures"]
         self._outputs: dict[CapturedWitness, tuple[str, ...]] = {}
 
@@ -53,13 +54,13 @@ class FixtureReplay:
                 f"fixture bytes changed, requalify the projection: {path}"
             )
         if captured not in self._outputs:
-            self._outputs[captured] = execute_fixture(captured)
+            self._outputs[captured] = execute_fixture(captured, self._oracle)
         return captured, self._outputs[captured]
 
 
-def execute_fixture(captured):
-    run = subprocess.run(
-        [sys.executable, "-I", "-"],
+def execute_fixture(captured, oracle):
+    run = oracle.run(
+        ["-I", "-"],
         input=captured.source,
         capture_output=True,
         timeout=20,
@@ -717,8 +718,10 @@ def main():
             "usage (CPython): check_python_linked_observations.py /path/to/python_spec"
         )
     executable = Path(sys.argv[1]).resolve(strict=True)
+    model = BinaryWitness.read(executable)
+    oracle = BinaryWitness.read(sys.executable)
     index = CapturedWitness.read(INDEX)
-    replay = FixtureReplay(index)
+    replay = FixtureReplay(index, oracle)
     groups = [
         boolean_projection(replay),
         *translation_projection(replay),
@@ -735,9 +738,7 @@ def main():
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:
             request.write_text(json.dumps(dict(version=1, operation=op, inputs=inputs)))
-            result = subprocess.run(
-                [executable, request], capture_output=True, text=True, timeout=30
-            )
+            result = model.run([request], capture_output=True, text=True, timeout=30)
             output = read_reply(executable, op, result, len(inputs))
             projected = [
                 project(row, req) for row, req in zip(output, inputs, strict=True)
@@ -778,6 +779,7 @@ def main():
                 executed_fixture_sha256=fixture.digest,
                 fixture_observation_id=key,
                 validated_sources=(index, fixture),
+                executable_witnesses=(model, oracle),
             )
     for invalid in ([], ["case one", "case two"]):
         try:
