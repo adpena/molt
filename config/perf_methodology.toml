@@ -122,7 +122,7 @@ schema = "molt-perf-methodology-v1"
 # v216 moves ordinary Darwin native runs to the launcher and shares host
 # process policy and incident redaction between guard consumers.
 version = 216
-content_sha256 = "9e4e353c462d2becbf724c1d58fcbca34dbb325e72a89ca6423710131a37d7d7"
+content_sha256 = "fe15c638af06ccaef7fff1ea7cb2aa7523631033723655c8f5418151527b6f6d"
 
 [[methodology]]
 path = "tools/safe_run.py"
