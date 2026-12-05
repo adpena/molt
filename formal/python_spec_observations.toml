@@ -2183,3 +2183,16 @@ description = "Observe actual count callbacks, live bytearray and view storage, 
 model = "formal/lean/MoltPython/Spec/SequenceRepeatAdmission.lean"
 checker = "formal/tests/check_python_bytearray_repeat.py"
 next = "Run this same witness through actual native and Wasm guests. Current bounded reference does not model allocation or exact version-specific overhead limits."
+
+[[fixtures]]
+path = "tests/differential/basic/memoryview_acquire_protocol.py"
+sha256 = "f77b47eebc477d6df553eb72c5486956a9cbc88ac64e87cc4467f5a01b6cd04f"
+
+[[fixtures.observations]]
+id = "buffer.special-acquire-admission"
+reference_operation = "buffer.acquire"
+reference_projection = true
+description = "Observe CPython special lookup and exporter binding, exact error identity, released or invalid return, and release only after successful acquisition."
+model = "formal/lean/MoltPython/Spec/BufferCustody.lean"
+checker = "formal/tests/check_python_buffer_acquire.py"
+next = "Run the exact canonical fixture in actual native and Wasm guests; CPython and Lean alone do not establish compiler or ABI behavior."

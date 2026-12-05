@@ -1257,7 +1257,10 @@ attribute interception is not the protocol. CPython passes the full read-only
 flags to the accepted method. A returned live view can acquire a lease;
 a non-view or already released view fails without a release notification.
 Exceptions raised by binding or acquisition retain their original identity.
-Only the controlled cases are observed here; all flags, validation order for
+The canonical differential fixture `memoryview_acquire_protocol.py` supplies
+these observations to the checker and is also available to compiled parity
+runs. The former separate reference helper is not needed. Only the
+controlled cases are observed here; all flags, validation order for
 extension descriptors, and read/write transfers are outside this operation.
 
 `buffer.strided_write` separates one-dimensional byte geometry from lease
