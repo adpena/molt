@@ -1,6 +1,7 @@
 # Generator Fusion — the keystone that keeps molt's stdlib in Python
 
-Status: DESIGN (2026-06-03). Author: autonomous session. Seeds a multi-session arc.
+Historical proposal from 2026-06-03. The implemented frame, exception and
+async-work contracts are in [Spliced Frames](foundation/spliced_frames.md).
 Origin: user reframe "What would Chris Lattner do / what does Codon do" — reject hand-written
 native stdlib iterators (the CPython C-extension treadmill); make the COMPILER good enough that
 idiomatic Python generators compile to tight native loops, exactly as Codon ships its whole

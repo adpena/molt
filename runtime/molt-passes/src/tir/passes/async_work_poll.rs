@@ -1432,6 +1432,50 @@ mod tests {
     }
 
     #[test]
+    fn indexed_resume_latch_preserves_its_origin_observation() {
+        use crate::tir::op_kinds_generated::ExceptionEdgeKind;
+
+        let ir: FunctionIR = serde_json::from_value(serde_json::json!({
+            "return_abi": "value", "name": "indexed_resume_latch", "params": ["self", "running"],
+            "ops": [
+                {"kind": "state_switch", "value": 64},
+                {"kind": "const", "value": 0, "out": "initial"},
+                {"kind": "const", "value": 1, "out": "step"},
+                {"kind": "loop_start"},
+                {"kind": "loop_index_start", "args": ["initial"], "out": "index"},
+                {"kind": "loop_break_if_false", "args": ["running"]},
+                {"kind": "state_yield", "args": ["index"], "value": 10, "out": "none"},
+                {"kind": "state_label", "value": 10},
+                {"kind": "add", "args": ["index", "step"], "out": "next"},
+                {"kind": "check_exception", "value": 50, "exception_edge": "origin",
+                 "source_op_idx": 120},
+                {"kind": "loop_index_next", "args": ["next"], "out": "index"},
+                {"kind": "loop_continue"},
+                {"kind": "loop_end"},
+                {"kind": "const_none", "out": "done"},
+                {"kind": "ret", "args": ["done"]},
+                {"kind": "label", "value": 50},
+                {"kind": "ret_void"}
+            ]
+        }))
+        .unwrap();
+        let tir = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &ir,
+            &crate::tir::target_info::TargetInfo::native_release_fast(),
+        );
+        assert_valid(&tir);
+        let check = tir
+            .blocks
+            .values()
+            .flat_map(|block| &block.ops)
+            .find(|op| op.opcode == OpCode::CheckException && op.source_op_index() == Some(120))
+            .expect("authored latch observation");
+        assert!(check.is_async_work_poll());
+        assert_eq!(check.exception_edge_kind(), Some(ExceptionEdgeKind::Origin));
+        assert_eq!(check_label(check), Some(50));
+    }
+
+    #[test]
     fn typed_frame_publication_preserves_resume_exception_dispatch() {
         // The retained async-comprehension resume path: publication and task
         // cleanup run while StopAsyncIteration is deliberately pending. They

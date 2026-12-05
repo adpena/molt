@@ -290,7 +290,10 @@ pub(crate) struct ObserverPoint {
 /// An observer there may also write the exposed frame, so a transform whose
 /// frame must stay immutable refuses on any such point.
 pub(crate) fn observer_bracket(func: &TirFunction, first_new_value: u32) -> Option<ObserverPoint> {
-    first_observer(func, first_new_value, |_| true)
+    let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
+    first_bracketed(func, first_new_value, |_, op| {
+        may_observe_frames(op, &exact)
+    })
 }
 
 /// [`observer_bracket`] outside the cold arms that service pending work: the
@@ -304,7 +307,29 @@ pub(crate) fn hot_observer_bracket(
     first_new_value: u32,
 ) -> Option<ObserverPoint> {
     let service = pending_work_arms(func);
-    first_observer(func, first_new_value, |block| !service.contains(&block))
+    let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
+    first_bracketed(func, first_new_value, |block, op| {
+        !service.contains(&block) && may_observe_frames(op, &exact)
+    })
+}
+
+/// A splice that still publishes a frame around every inner iterator step
+/// replaces an already published activation with repeated frame setup.
+pub(crate) fn repeated_iterator_bracket(func: &TirFunction, first_new_value: u32) -> bool {
+    use crate::tir::analysis::{Analysis, LoopForest};
+
+    let mut loops = None;
+    func.blocks.values().any(|block| {
+        operation_in_bracket(block, first_new_value, |op| {
+            matches!(op.opcode, OpCode::IterNext | OpCode::IterNextUnboxed)
+        })
+        .is_some()
+            && loops
+                .get_or_insert_with(|| LoopForest::compute(func))
+                .bodies
+                .values()
+                .any(|body| body.contains(&block.id))
+    })
 }
 
 /// The blocks entered only when asynchronous work is pending: the taken arm
@@ -328,40 +353,42 @@ fn pending_work_arms(func: &TirFunction) -> HashSet<BlockId> {
         .collect()
 }
 
-fn first_observer(
+fn first_bracketed(
     func: &TirFunction,
     first_new_value: u32,
-    considered: impl Fn(BlockId) -> bool,
+    mut considered: impl FnMut(BlockId, &TirOp) -> bool,
 ) -> Option<ObserverPoint> {
-    let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
-    let mut blocks: Vec<&TirBlock> = func
-        .blocks
-        .values()
-        .filter(|block| considered(block.id))
-        .collect();
+    let mut blocks: Vec<&TirBlock> = func.blocks.values().collect();
     blocks.sort_unstable_by_key(|block| block.id);
-    blocks.into_iter().find_map(|block| {
-        let mut linked = false;
-        for op in &block.ops {
-            match op.runtime {
-                Some(RuntimeFn::SplicedFrameLink) => {
-                    linked |= op.operands[2].0 >= first_new_value;
-                }
-                Some(RuntimeFn::SplicedFramePop | RuntimeFn::SplicedFrameCaptureOrigin) => {
-                    linked = false;
-                }
-                _ if linked && may_observe_frames(op, &exact) => {
-                    return Some(ObserverPoint {
-                        opcode: op.opcode,
-                        origin: op.origin,
-                        runtime: op.runtime,
-                    });
-                }
-                _ => {}
-            }
-        }
-        None
+    let op = blocks.into_iter().find_map(|block| {
+        operation_in_bracket(block, first_new_value, |op| considered(block.id, op))
+    })?;
+    Some(ObserverPoint {
+        opcode: op.opcode,
+        origin: op.origin,
+        runtime: op.runtime,
     })
+}
+
+fn operation_in_bracket(
+    block: &TirBlock,
+    first_new_value: u32,
+    mut considered: impl FnMut(&TirOp) -> bool,
+) -> Option<&TirOp> {
+    let mut linked = false;
+    for op in &block.ops {
+        match op.runtime {
+            Some(RuntimeFn::SplicedFrameLink) => {
+                linked |= op.operands[2].0 >= first_new_value;
+            }
+            Some(RuntimeFn::SplicedFramePop | RuntimeFn::SplicedFrameCaptureOrigin) => {
+                linked = false;
+            }
+            _ if linked && considered(op) => return Some(op),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether Python code that can observe the executing frame may run at `op`,
@@ -488,10 +515,8 @@ pub(super) fn starts_with_poll_bracket(ops: &[TirOp]) -> bool {
 /// prove the covered operation callback-free (an integer multiply once its
 /// operand is the loop counter).
 pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
-    let plan = crate::tir::type_refine::ExactScalarPlan::new(func);
-    let native_steps = super::native_iterator::callback_free_steps(func, &plan);
+    let (native_steps, exact) = super::native_iterator::callback_free_steps_and_scalars(func);
     let native_constructors = super::native_iterator::callback_free_constructors(func);
-    let exact = crate::tir::type_refine::exact_scalar_map_from_plan(plan);
     let snapshots: HashMap<_, _> = func
         .blocks
         .iter()

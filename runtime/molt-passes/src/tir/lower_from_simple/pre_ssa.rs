@@ -43,8 +43,10 @@ fn with_inherited_source_site(
 pub fn normalize_loop_indices(
     function_name: &str,
     ops: Vec<crate::ir::OpIR>,
+    observe_async_work: bool,
 ) -> Vec<crate::ir::OpIR> {
     use crate::ir::OpIR;
+    use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 
     // Quick scan: any loop-index op consumed by this pre-SSA rewrite?
     let has_loop_index = ops.iter().any(|op| op.kind.is_pre_ssa_rewritten());
@@ -65,9 +67,11 @@ pub fn normalize_loop_indices(
     let mut patterns: Vec<LoopIndexPattern> = Vec::new();
     let mut loop_start_stack: Vec<usize> = Vec::new();
     let mut seen_carriers = molt_ir::deterministic_hash::HashSet::default();
+    let mut stateful = false;
 
     for (idx, op) in ops.iter().enumerate() {
         match op.kind {
+            molt_ir::OpKind::StateSwitch => stateful = true,
             molt_ir::OpKind::LoopStart => {
                 loop_start_stack.push(idx);
             }
@@ -175,16 +179,38 @@ pub fn normalize_loop_indices(
                 // cleanup may update an outer loop's explicitly named carrier.
                 // Resolve that identity in the nearest declaring active scope.
                 let carrier_name = op.out.as_ref().and_then(|name| {
-                    active_loop_carriers
-                        .iter()
-                        .rev()
-                        .find_map(|start| loop_carriers.get(start)?.get(name.as_str()))
+                    active_loop_carriers.iter().rev().find_map(|start| {
+                        loop_carriers
+                            .get(start)?
+                            .get(name.as_str())
+                            .map(|name| (start, name))
+                    })
                 });
                 let updated_arg = op.args.as_deref().and_then(|args| match args {
                     [updated] if !updated.is_empty() => Some(updated),
                     _ => None,
                 });
-                if let (Some(var_name), Some(updated_arg)) = (carrier_name, updated_arg) {
+                if let (Some((owner, var_name)), Some(updated_arg)) = (carrier_name, updated_arg) {
+                    // A resume can bypass the header's dominance. Retain its
+                    // index update's Origin on the authored backedge before
+                    // spilling can place a finalizer between the two.
+                    if observe_async_work
+                        && stateful
+                        && active_loop_carriers.last() == Some(owner)
+                        && ops
+                            .get(idx + 1)
+                            .is_some_and(|next| next.kind == molt_ir::OpKind::LoopContinue)
+                        && idx
+                            .checked_sub(2)
+                            .and_then(|producer| ops[producer].out.as_ref())
+                            == Some(updated_arg)
+                        && let Some(check) = result.last_mut()
+                        && check.kind == molt_ir::OpKind::CheckException
+                        && check.exception_edge == Some(ExceptionEdgeKind::Origin)
+                        && check.value.is_some()
+                    {
+                        check.kind = molt_ir::OpKind::AsyncWorkPoll;
+                    }
                     // Rewrite to store_var: update V.
                     result.push(with_inherited_source_site(
                         OpIR {

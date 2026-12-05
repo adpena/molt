@@ -113,11 +113,11 @@ fn lower_to_tir_impl(ir: &FunctionIR, target_info: Option<&TargetInfo>) -> TirFu
             source
         })
         .collect();
-    let working_ops = normalize_loop_indices(&ir.name, source_ops);
-    // A stateful activation's values cross its suspensions here, once, for
-    // every backend (`frame_split`).
     let observe_async_work =
         target_info.is_some_and(TargetInfo::supports_pending_call_eval_breaker_poll);
+    let working_ops = normalize_loop_indices(&ir.name, source_ops, observe_async_work);
+    // A stateful activation's values cross its suspensions here, once, for
+    // every backend (`frame_split`).
     let FrameSplit {
         ops: mut working_ops,
         layout: stateful_frame,

@@ -15,7 +15,8 @@ use crate::tir::numeric_facts::{
     python_range_len,
 };
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
-use crate::tir::type_refine::ExactScalarPlan;
+use crate::tir::type_refine::{ExactScalarPlan, exact_scalar_map_from_plan};
+use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 use super::ownership_lattice_min::{CompletionPath, conditionally_valid_regions};
@@ -126,6 +127,7 @@ impl<'a> Sources<'a> {
         iterator: ValueId,
         block: BlockId,
         index: usize,
+        exact: &HashMap<ValueId, TirType>,
     ) -> Option<IntRange> {
         let mut pending = vec![(iterator, Origin::RangeIterator)];
         let mut visited = HashSet::default();
@@ -189,6 +191,17 @@ impl<'a> Sources<'a> {
                         // Exhaustion produces None. iter(None) cannot pass the native
                         // iterator's non-None test at the consuming step.
                         pending.push((*source, Origin::TupleIterator));
+                    } else if op.opcode == OpCode::Index
+                        && op.results == [value]
+                        && let [tuple, index] = op.operands.as_slice()
+                        && matches!(
+                            exact.get(index),
+                            Some(TirType::I64 | TirType::BigInt | TirType::Bool)
+                        )
+                    {
+                        // A successful integer subscript of an exact tuple selects
+                        // one of its elements. Leave the lookup and its errors intact.
+                        pending.push((*tuple, Origin::TupleOfRanges));
                     } else {
                         return None;
                     }
@@ -217,38 +230,44 @@ impl<'a> Sources<'a> {
     }
 }
 
-/// Calls to the original runtime iterator, with its progress, exhaustion and
-/// exception edge intact, that cannot invoke Python in a spliced frame.
-pub(super) fn callback_free_steps(
+/// Prove which original runtime steps cannot invoke Python in a spliced
+/// frame. The same scalar facts can classify the other bracketed operations.
+pub(super) fn callback_free_steps_and_scalars(
     func: &TirFunction,
-    plan: &ExactScalarPlan<'_>,
-) -> HashSet<ValueId> {
-    let mut sources = None;
-    let mut result = HashSet::default();
-    for block in func.blocks.values() {
-        if !block.ops.iter().any(|op| {
-            op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFrameLink)
-        }) {
-            continue;
-        }
-        for (index, op) in block.ops.iter().enumerate() {
-            if op.opcode != OpCode::IterNextUnboxed || op.is_async_work_poll() {
-                continue;
-            }
-            let ([iterator], [item, _done]) = (op.operands.as_slice(), op.results.as_slice())
-            else {
-                continue;
-            };
-            if sources
-                .get_or_insert_with(|| Sources::new(func, plan))
-                .inline_range_iterator(*iterator, block.id, index)
-                .is_some()
-            {
-                result.insert(*item);
-            }
-        }
-    }
-    result
+) -> (HashSet<ValueId>, HashMap<ValueId, TirType>) {
+    let plan = ExactScalarPlan::new(func);
+    let mut candidates = func
+        .blocks
+        .values()
+        .filter(|block| {
+            block.ops.iter().any(|op| {
+                op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFrameLink)
+            })
+        })
+        .flat_map(|block| {
+            block.ops.iter().enumerate().filter_map(|(index, op)| {
+                let ([iterator], [item, _done]) = (op.operands.as_slice(), op.results.as_slice())
+                else {
+                    return None;
+                };
+                (op.opcode == OpCode::IterNextUnboxed && !op.is_async_work_poll())
+                    .then_some((block.id, index, *iterator, *item))
+            })
+        })
+        .peekable();
+    let sources = candidates.peek().map(|_| Sources::new(func, &plan));
+    let exact = exact_scalar_map_from_plan(plan);
+    let steps = match sources {
+        Some(sources) => candidates
+            .filter_map(|(block, index, iterator, item)| {
+                sources
+                    .inline_range_iterator(iterator, block, index, &exact)
+                    .map(|_| item)
+            })
+            .collect(),
+        None => HashSet::default(),
+    };
+    (steps, exact)
 }
 
 /// Iterator constructions that cannot run Python: a `GetIter` (or its
@@ -389,6 +408,7 @@ pub(super) fn seed_projection_ranges(
     }
     let plan = ExactScalarPlan::new(func);
     let sources = Sources::new(func, &plan);
+    let exact = exact_scalar_map_from_plan(plan);
     let aliases = super::alias_analysis::build_alias_union_find(func);
     let regions = conditionally_valid_regions(func, &aliases, CompletionPath::ExclusiveEmptyBlocks);
     for (block, index, item, raw) in projections {
@@ -397,7 +417,7 @@ pub(super) fn seed_projection_ranges(
             && sources
                 .dominance
                 .definition_available(success, None, block, index)
-            && let Some(range) = sources.inline_range_iterator(iter, step_block, step_index)
+            && let Some(range) = sources.inline_range_iterator(iter, step_block, step_index, &exact)
         {
             ranges.record_global_range(raw, range);
         }
@@ -407,8 +427,78 @@ pub(super) fn seed_projection_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::blocks::Terminator;
-    use crate::tir::types::TirType;
+
+    #[test]
+    fn indexed_range_iterator_requires_an_integer_selector_and_only_native_elements() {
+        for (selector_is_integer, all_elements_are_ranges, proved) in [
+            (true, true, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            let mut func = TirFunction::new(
+                "indexed_iterable".into(),
+                vec![TirType::DynBox],
+                TirType::None,
+                molt_ir::FunctionReturnAbi::Void,
+            );
+            let entry = func.entry_block;
+            let unknown = func.blocks[&entry].args[0].id;
+            let [start, stop, step, range, tuple, item, iter, none, missing] =
+                std::array::from_fn(|_| func.fresh_value());
+            let success = func.fresh_block();
+            let failure = func.fresh_block();
+            let lit = |result, value| {
+                let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
+                op.attrs.insert("value".into(), AttrValue::Int(value));
+                op
+            };
+            let range_op = TirOp::new(OpCode::CallBuiltin, vec![start, stop, step], vec![range])
+                .with_origin(OpKind::RangeNew);
+            let second = if all_elements_are_ranges {
+                range
+            } else {
+                unknown
+            };
+            let selector = if selector_is_integer { start } else { unknown };
+            let block = func.blocks.get_mut(&entry).unwrap();
+            block.ops = vec![
+                lit(start, 0),
+                lit(stop, 5),
+                lit(step, 1),
+                range_op,
+                TirOp::new(OpCode::BuildTuple, vec![range, second], vec![tuple]),
+                TirOp::new(OpCode::Index, vec![tuple, selector], vec![item]),
+                TirOp::new(OpCode::GetIter, vec![item], vec![iter]),
+                TirOp::new(OpCode::ConstNone, vec![], vec![none]),
+                TirOp::new(OpCode::Is, vec![iter, none], vec![missing]),
+            ];
+            block.terminator = Terminator::CondBranch {
+                cond: missing,
+                then_block: failure,
+                then_args: vec![],
+                else_block: success,
+                else_args: vec![],
+            };
+            for id in [success, failure] {
+                func.blocks.insert(
+                    id,
+                    crate::tir::blocks::TirBlock {
+                        id,
+                        args: vec![],
+                        ops: vec![],
+                        terminator: Terminator::Return { values: vec![] },
+                    },
+                );
+            }
+            let plan = ExactScalarPlan::new(&func);
+            let sources = Sources::new(&func, &plan);
+            let exact = exact_scalar_map_from_plan(plan);
+            assert_eq!(
+                sources.inline_range_iterator(iter, success, 0, &exact),
+                proved.then_some(IntRange::new(0, 4)),
+            );
+        }
+    }
 
     #[test]
     fn only_iterators_of_built_ranges_and_tuples_are_callback_free() {

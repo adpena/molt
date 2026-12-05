@@ -227,7 +227,7 @@ fn loop_index_rewrite_preserves_source_identity_on_derived_ops() {
         op(molt_ir::OpKind::LoopEnd),
     ];
 
-    let rewritten = normalize_loop_indices("source_identity", ops);
+    let rewritten = normalize_loop_indices("source_identity", ops, false);
 
     assert_eq!(rewritten[1].kind, molt_ir::OpKind::StoreVar);
     assert_eq!(rewritten[1].source_op_idx, Some(73));
@@ -249,7 +249,7 @@ fn loop_normalization_reuses_unchanged_owned_allocation() {
     ]);
     let allocation = ops.as_ptr();
     let capacity = ops.capacity();
-    let normalized = normalize_loop_indices("unchanged", ops);
+    let normalized = normalize_loop_indices("unchanged", ops, false);
     assert_eq!(
         normalized.as_ptr(),
         allocation,
@@ -259,7 +259,7 @@ fn loop_normalization_reuses_unchanged_owned_allocation() {
     assert_eq!(normalized.len(), 2);
     let empty = Vec::with_capacity(7);
     let allocation = empty.as_ptr();
-    let normalized = normalize_loop_indices("empty", empty);
+    let normalized = normalize_loop_indices("empty", empty, false);
     assert!(normalized.is_empty());
     assert_eq!(normalized.as_ptr(), allocation);
     assert_eq!(normalized.capacity(), 7);
@@ -311,6 +311,7 @@ fn loop_normalization_keeps_nested_initializers_outside_their_own_latches() {
             marked(molt_ir::OpKind::LoopEnd, &[], None, 33),
             marked(molt_ir::OpKind::RetVoid, &[], None, 40),
         ],
+        false,
     );
     // Independent graph authority establishes where recurrence executes. Do not
     // compare the normalizer's complete output with a second rewritten-op list.
@@ -389,7 +390,7 @@ fn loop_normalization_preserves_outer_update_and_explicit_outer_continue() {
             op(molt_ir::OpKind::LoopEnd),
             op_args(molt_ir::OpKind::Ret, &["outer"]),
         ]);
-        let normalized = normalize_loop_indices("outer_transfer", ops);
+        let normalized = normalize_loop_indices("outer_transfer", ops, false);
         let flow = molt_ir::simple_verify::simple_ir_logical_flow(&normalized);
         // The authored recurrence is 7,8,9 then return 10. Its update is
         // physically inside a younger loop, but both the carried value and
@@ -559,7 +560,7 @@ fn loop_normalization_rejects_orphan_and_malformed_carriers() {
         ]);
     }
     for ops in cases {
-        let error = std::panic::catch_unwind(|| normalize_loop_indices("malformed", ops))
+        let error = std::panic::catch_unwind(|| normalize_loop_indices("malformed", ops, false))
             .expect_err("malformed carriers cannot reach SSA passthrough");
         let message = error
             .downcast_ref::<String>()

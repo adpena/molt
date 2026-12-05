@@ -297,6 +297,23 @@ breaker (a backward jump or a call), in whichever frame runs there.
   passes the executing frame, as CPython does: `_PyErr_CheckSignalsTstate` (`Modules/signalmodule.c`) calls the
   handler with the thread's current frame object.
 
+An indexed loop in a suspended activation can re-enter below its header. A
+dominator-based loop pass cannot always see that backedge before the splice.
+While normalizing an authored index update followed immediately by its own
+loop continue, carry the index operation's existing exception observation as
+an async-work poll. Its Origin, destination and source position stay intact.
+This happens before spill release can place finalizer code between the
+observation and the continue. The post-splice coverage check still has to
+account for the backedge.
+
+The iterator proof follows an exact integer subscript into a tuple built by
+the program when every reachable element is a native range with immediate
+integer bounds. The subscript still runs and observes its own exceptions. The
+successful iterator guard and the range proof allow the step to run without
+publishing a frame. If the optimized splice still needs a frame bracket
+around an iterator step in a natural loop, fusion leaves the existing
+activation in place. This avoids publishing that frame on every step.
+
 Out-of-band observers (`sys._current_frames`, faulthandler from another thread) see the last
 surviving publication. call_anatomy.md states that boundary for every frame (M2.1, its last
 paragraph); spliced frames add nothing to it.
@@ -379,3 +396,12 @@ the same splice site starts with its own identity. HF-905 records backend qualif
   3.15.2 857.3, C ~0. The disassembled hot loop holds no spliced-frame call and no location
   store (I3); the call-site republish runs only on the range's slow path and the poll's cold
   path. The ledger row HF-893 holds the per-yield breakdown and the next cost classes.
+- The ARM64 LLVM development controls on 2026-12-05 show why the indexed-latch
+  repair and the iterator cost check belong together. Median CPU time for one
+  million values in `generator_chain` moved from 227.8 ms to 87.1 ms with the
+  activation gone. CPython 3.15.2 took 24.0 ms. An independently built mixed
+  tuple control took 53.9 ms unfused and 887.6 ms when allowed to fuse with a
+  per-step frame bracket. With the refusal enforced, it took 55.1 ms and
+  preserved the output and the observable iterator exception. These are
+  execution-only measurements. The release instruction comparison remains a
+  separate measurement.
