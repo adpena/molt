@@ -252,6 +252,47 @@ def tuple_slice_projection(index):
     return fixture, op, key, "SequenceMatch.lean", names, inputs, expected, project
 
 
+def surrogatepass_projection(index):
+    op, key = "text.surrogatepass_encoding", "unicode.surrogatepass-linked-byte-stream"
+    fixture, lines = fixture_output(
+        index, "tests/differential/basic/unicode_surrogate_handling.py", op, key
+    )
+    mixed = [65, 233, 29483, 55357, 56832, 128512, 0, 55296, 57343]
+    names, inputs, expected = [], [], []
+
+    def observe(label, points, observed):
+        if type(observed) is not bytes:
+            raise RuntimeError("surrogate-pass fixture did not return bytes")
+        names.append(label)
+        inputs.append({"points": points})
+        expected.append({"bytes": list(observed)})
+
+    if lines[:1] != ("UnicodeEncodeError",):
+        raise RuntimeError("strict lone-surrogate control changed")
+    observe("lone-surrogate", [55296], ast.literal_eval(lines[1]))
+    for i in (0, 1, 3, 4, -1):
+        label = f"short index {i}"
+        literal_text, ordinal_text = unique_suffix(lines, label + " ").rsplit(" ", 1)
+        if int(ordinal_text) != mixed[i]:
+            raise RuntimeError("fixture code point disagrees with selected ordinal")
+        observe(label, [mixed[i]], ast.literal_eval(literal_text))
+    for label, points in (
+        ("short slice None None 1", mixed),
+        ("short slice None None -1", mixed[::-1]),
+        ("short slice None None 2", mixed[::2]),
+        ("empty slice None None 1", []),
+    ):
+        length, checksum, first, last = ast.literal_eval(unique_suffix(lines, label + " "))
+        expected_checksum = 0
+        for cp in points:
+            expected_checksum = (expected_checksum * 131 + cp) % 1000000007
+        if type(length) is not int or length != len(points) or type(checksum) is not int or checksum != expected_checksum:
+            raise RuntimeError("fixture slice controls disagree with selected code points")
+        observe(label + " first", points[:6], first)
+        observe(label + " last", points[-6:], last)
+    return fixture, op, key, "SurrogatePassWords.lean", names, inputs, expected, lambda row, _: {"bytes": row}
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
@@ -259,7 +300,7 @@ def main():
     index = CapturedWitness.read(INDEX)
     groups = [boolean_projection(index), *translation_projection(index),
               partition_projection(index), affix_buffer_projection(index),
-              dict_missing_projection(index), tuple_slice_projection(index)]
+              dict_missing_projection(index), tuple_slice_projection(index), surrogatepass_projection(index)]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:
@@ -280,6 +321,8 @@ def main():
                 dependencies.append(SPECS / "BufferCustody.lean")
             if op == "tuple.slice_identity":
                 dependencies.append(SPECS / "SliceGeometry.lean")
+            if op == "text.surrogatepass_encoding":
+                dependencies.append(SPECS / "AlignedTextSearch.lean")
             record_reference_pass(executable, op, labels, expected, projected,
                                   [HERE, INDEX, fixture.path, *dependencies],
                                   executed_fixture=fixture.path, executed_fixture_sha256=fixture.digest,

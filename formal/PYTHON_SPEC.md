@@ -2852,3 +2852,16 @@ setter exception identity, invalid-key failure,
 non-dict admission and the None no-op. It does not model insertion or
 deletion during traversal, arbitrary descriptor behavior, object
 finalization or compiled guest correspondence.
+
+### Surrogate-pass byte streams
+
+`text.surrogatepass_encoding` specifies the exact UTF-8 surrogate-pass
+bytes of Python code points, including isolated surrogates. Two adjacent
+surrogates remain separate encoded words; they do not become the
+supplementary scalar in the same string. The named differential projection
+compares selected character bytes and the first and last encoded fragments
+of forward, reverse, strided and empty slices. Source slice lengths and
+checksums select the observations; they are not predictions of this
+encoding model. Strict errors, decoding, character singleton identity,
+and the production indexing and fused ordinal paths require separate
+evidence.

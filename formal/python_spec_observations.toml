@@ -2057,3 +2057,16 @@ description = "Check when a slice returns its exact tuple receiver, when a subcl
 model = "formal/lean/MoltPython/Spec/SequenceMatch.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 next = "Run the exact tuple fixture on compiled Molt; singleton allocation custody remains separate from the linked projection."
+
+[[fixtures]]
+path = "tests/differential/basic/unicode_surrogate_handling.py"
+sha256 = "d88413f1029250456ec9f6a0baccde00e70d08c77f674b9aa8b7cf1fdf27cefc"
+
+[[fixtures.observations]]
+id = "unicode.surrogatepass-linked-byte-stream"
+reference_operation = "text.surrogatepass_encoding"
+reference_projection = true
+description = "Compare exact surrogate-pass byte streams for selected characters and forward, reverse, strided and empty slices."
+model = "formal/lean/MoltPython/Spec/SurrogatePassWords.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run the exact fixture on compiled Molt. This reference projection does not cover strict encoding, decoding or indexing internals."
