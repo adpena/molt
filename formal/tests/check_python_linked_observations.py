@@ -19,6 +19,7 @@ BOOL = "expression.bool_flow"
 TRANSLATE = "str.translate_custody"
 PARTITION = "str.partition_custody"
 AFFIX = "bytes.affix_buffer_admission"
+DICT_MISSING = "dict.missing"
 
 
 def fixture_output(index, path, operation, observation_id):
@@ -177,12 +178,54 @@ def affix_buffer_projection(index):
     }
 
 
+def dict_missing_projection(index):
+    key = "dict.inherited-missing-selected-dispatch"
+    fixture, lines = fixture_output(
+        index, "tests/differential/basic/dict_subclass_missing_live.py", DICT_MISSING, key
+    )
+    cases = (
+        ("after-hit", "getitem", "descriptor-attribute-error", []),
+        ("get-bypass", "get", "descriptor-attribute-error", ["query hash", "resident equality"]),
+        ("after-equality", "getitem", "descriptor-attribute-error", ["query hash", "resident equality"]),
+        ("after-deletion", "getitem", "absent", ["deleting hash"]),
+    )
+    labels = [line.split(" ", 2)[1] for line in lines if line.startswith("live-missing ")]
+    if labels != [name for name, *_ in cases]:
+        raise RuntimeError("missing, duplicated, or reordered dictionary observation")
+    names, inputs, expected = [], [], []
+    for name, op, hook, key_events in cases:
+        observed = ast.literal_eval(unique_suffix(lines, f"live-missing {name} "))
+        if not isinstance(observed, tuple) or len(observed) not in (3, 4):
+            raise RuntimeError("invalid dictionary observation")
+        trace, outcome, *result = observed
+        if not isinstance(trace, list) or trace[:len(key_events)] != key_events:
+            raise RuntimeError("changed key callback prefix")
+        if (name == "after-deletion" and (outcome, result) != ("error", ["KeyError"])
+                or name == "get-bypass" and (outcome, result) != ("return", ["fallback"])
+                or name in ("after-hit", "after-equality")
+                and (outcome, result) != ("error", ["AttributeError", True])):
+            raise RuntimeError("changed dictionary outcome")
+        names.append(name)
+        inputs.append(dict(operation=op, hook=hook, present=False))
+        expected.append({"trace": trace[len(key_events):], "outcome": [outcome, *result]})
+
+    def project(row, req):
+        trace, result, _entries = row
+        # The old key object is asserted by the executable fixture, not modeled here.
+        outcome = result[:2] if req["hook"] == "absent" else result
+        return {"trace": trace, "outcome": outcome}
+
+    return fixture, DICT_MISSING, key, "DictKeyIdentity.lean", names, inputs, expected, project
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
     index = CapturedWitness.read(INDEX)
-    groups = [boolean_projection(index), *translation_projection(index), partition_projection(index), affix_buffer_projection(index)]
+    groups = [boolean_projection(index), *translation_projection(index),
+              partition_projection(index), affix_buffer_projection(index),
+              dict_missing_projection(index)]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:

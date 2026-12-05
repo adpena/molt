@@ -2018,3 +2018,16 @@ description = "Four selected binary affix output and exporter traces observe sim
 model = "formal/lean/MoltPython/Spec/BinaryAffix.lean"
 checker = "formal/tests/check_python_linked_observations.py"
 next = "Close compiled product correspondence. This fixture projection covers matching exported affixes only, not no-op receiver identity, rejection or full lifetime behavior."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_subclass_missing_live.py"
+sha256 = "6fb34da2c9f280bed30bfe7015c6f7de10b2f7dbbc5041cc2df0f5c533190361"
+
+[[fixtures.observations]]
+id = "dict.inherited-missing-selected-dispatch"
+reference_operation = "dict.missing"
+reference_projection = true
+description = "Four selected traces compare dispatch after inherited missing-hook mutation, descriptor exception identity, hook absence, and direct get bypass."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Run compiled guests. Projection relates post-lookup dispatch only, not generic MRO mutation, collision counts, or KeyError key identity."
