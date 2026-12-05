@@ -2222,3 +2222,16 @@ description = "Distinguish terminal iterator StopIteration, truth failure identi
 model = "formal/lean/MoltPython/Spec/TruthFold.lean"
 checker = "formal/tests/check_python_truth_fold.py"
 next = "Project the exact witness through actual Cranelift, LLVM and Wasm guest paths; the raw iteration policy and detached C error handling are not proven here."
+
+[[fixtures]]
+path = "tests/differential/basic/bytearray_extend_hint.py"
+sha256 = "eee490f70537c7d04a0ab0eb3f6a3d0a98c1b76a4218a0acce660e736e535946"
+
+[[fixtures.observations]]
+id = "sequence.bytearray_extend.iterable-hint-and-commit"
+reference_operation = "sequence.bytearray_extend"
+reference_projection = true
+description = "An ordinary iterable is acquired before its source hint; failed iteration or conversion does not publish collected bytes."
+model = "formal/lean/MoltPython/Spec/BytearrayExtend.lean"
+checker = "formal/tests/check_python_bytearray_extend.py"
+next = "Replay the exact case on compiled native and Wasm guests and separately validate allocator, buffer-source and native callbacks."

@@ -2948,3 +2948,17 @@ Reference release is not the same as object finalization when an escaped
 alias or traceback owns the value. Acquisition failures are checked in the
 fixture, not modeled by this operation. The reference checks cover the
 listed bounded witnesses and do not establish compiled guest behavior.
+
+### Bytearray extension from an ordinary iterable
+
+The executable model for `sequence.bytearray_extend` reuses the shared
+`NextProtocol.Step` type. It consumes a bounded schedule with distinct
+iterator-acquisition and source-hint observations, then stages converted
+bytes. A hint error cannot run the schedule, conversion or iteration errors
+cannot publish staged bytes, and a borrowed receiver rejects a nonempty
+suffix while keeping earlier callback effects. The CPython checker observes
+the original iterable's hint rather than the acquired iterator's hint, plus
+exception identity and destination changes. See
+[CPython's bytearray implementation](https://github.com/python/cpython/blob/v3.15.2/Objects/bytearrayobject.c)
+and the [exact witness](../tests/differential/basic/bytearray_extend_hint.py).
+This is not allocator, buffer-source, native ABI, or compiled guest parity.

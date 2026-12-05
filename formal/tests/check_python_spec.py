@@ -86,6 +86,7 @@ def main() -> None:
                          "check_python_parallel_zip.py",
                          "check_python_zip_step.py",
                          "check_python_truth_fold.py",
+                         "check_python_bytearray_extend.py",
                          "check_python_parallel_zip_state.py",
                          "check_python_parallel_map.py",
                          "check_python_parallel_map_resume.py",
