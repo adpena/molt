@@ -8,9 +8,7 @@ from typing import Literal
 import msgspec
 
 # Which target analysis refused a source.
-type SyntaxRefusalKind = Literal[
-    "parse_refused", "symtable_refused", "module_nonlocal_refused"
-]
+type SyntaxRefusalKind = Literal["parse", "symbol_table", "module_scope_nonlocal"]
 
 # How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
 type NamespaceWriteConstruct = Literal[

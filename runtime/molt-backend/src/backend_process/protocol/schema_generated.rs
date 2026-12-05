@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SyntaxRefusalKind {
-    ParseRefused,
-    SymtableRefused,
-    ModuleNonlocalRefused,
+    Parse,
+    SymbolTable,
+    ModuleScopeNonlocal,
 }
 
 /// How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).

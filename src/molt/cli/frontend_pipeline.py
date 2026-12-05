@@ -456,7 +456,7 @@ def _prepare_frontend_analysis(
                 }
             if names is None or authority.body_selection.roots and functions is None:
                 refused = syntax_facts.source_refusal(source_text, target_python)
-                if refused is not None and refused.kind == "module_nonlocal_refused":
+                if refused is not None and refused.kind == "module_scope_nonlocal":
                     raise_compatibility_error(
                         CompatibilityReporter(source_path=filename),
                         refused,

@@ -348,7 +348,7 @@ fn compute(
                     None,
                     None,
                     Some(SyntaxRefusal {
-                        kind: SyntaxRefusalKind::ParseRefused,
+                        kind: SyntaxRefusalKind::Parse,
                         message: format!("{refusal:?}"),
                         lineno: 0,
                         col_offset: 0,
@@ -362,9 +362,9 @@ fn compute(
         Ok(names) => (Some(names), None),
         Err(error) => {
             let (kind, col_offset) = match error.kind {
-                SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymtableRefused, 0),
+                SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymbolTable, 0),
                 SymtableErrorKind::ModuleScopeNonlocal { column } => {
-                    (SyntaxRefusalKind::ModuleNonlocalRefused, column)
+                    (SyntaxRefusalKind::ModuleScopeNonlocal, column)
                 }
             };
             let refusal = SyntaxRefusal {

@@ -21,11 +21,11 @@ name = "SyntaxRefusalKind"
 doc = "Which target analysis refused a source."
 variants = [
   # The target minor's parser refuses the source (`SyntaxError`).
-  "parse_refused",
+  "parse",
   # The parser admits it, but its symbol table raises a compile-time `SyntaxError`.
-  "symtable_refused",
+  "symbol_table",
   # Module-scope nonlocal keeps its public lowering diagnostic and location.
-  "module_nonlocal_refused",
+  "module_scope_nonlocal",
 ]
 
 [[enum]]
