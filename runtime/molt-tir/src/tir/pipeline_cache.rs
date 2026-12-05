@@ -137,6 +137,10 @@ impl CachedTirCustody {
 pub struct TirPipelineRun {
     pub cached_tir: CachedTirCustody,
     pub uncached_count: usize,
+    /// Ordered batches submitted to the verified local cache.
+    pub cache_read_batches: usize,
+    /// Resource-sized waves that actually lower and optimize a body.
+    pub optimization_waves: usize,
     /// Authored-source hits that did not run the native phi writer.
     pub skipped_native_preparations: usize,
     /// Addressed source bodies opened only because local TIR was unavailable.
@@ -240,6 +244,7 @@ struct TirPreparationWorkItem {
 
 struct TirOptimizationInput<'a> {
     index: usize,
+    authored_ops: usize,
     prepared_function: PreparedTirFunction<'a>,
 }
 
@@ -411,39 +416,37 @@ pub fn partition_tir_optimization_work_items_with_limits(
         max_ops_per_batch,
         |item| item.op_count,
     )
+    .collect()
 }
 
 fn partition_work_items_with_limits<T, F>(
-    work_items: Vec<T>,
+    work_items: impl IntoIterator<Item = T>,
     max_functions_per_batch: usize,
     max_ops_per_batch: usize,
     op_count: F,
-) -> Vec<Vec<T>>
+) -> impl Iterator<Item = Vec<T>>
 where
     F: Fn(&T) -> usize,
 {
     let max_functions = max_functions_per_batch.max(1);
     let max_ops = max_ops_per_batch.max(1);
-    let mut batches: Vec<Vec<T>> = Vec::new();
-    let mut current: Vec<T> = Vec::new();
-    let mut current_ops = 0usize;
-
-    for item in work_items {
-        let item_ops = op_count(&item).max(1);
-        let count_full = current.len() >= max_functions;
-        let ops_full = !current.is_empty() && current_ops.saturating_add(item_ops) > max_ops;
-        if count_full || ops_full {
-            batches.push(std::mem::take(&mut current));
-            current_ops = 0;
+    let mut work_items = work_items.into_iter().peekable();
+    std::iter::from_fn(move || {
+        let mut batch = Vec::new();
+        let mut batch_ops = 0usize;
+        while batch.len() < max_functions {
+            let Some(item) = work_items.peek() else {
+                break;
+            };
+            let next_ops = batch_ops.saturating_add(op_count(item).max(1));
+            if !batch.is_empty() && next_ops > max_ops {
+                break;
+            }
+            batch.push(work_items.next().expect("peeked work item"));
+            batch_ops = next_ops;
         }
-        current_ops = current_ops.saturating_add(item_ops);
-        current.push(item);
-    }
-
-    if !current.is_empty() {
-        batches.push(current);
-    }
-    batches
+        (!batch.is_empty()).then_some(batch)
+    })
 }
 
 #[cfg(test)]
@@ -730,7 +733,7 @@ where
             )
         })
         .collect();
-    let work_items: Vec<TirPreparationWorkItem> = functions
+    let mut work_items = functions
         .iter()
         .enumerate()
         .filter(|(_, function)| options.process_externs || !function.is_extern)
@@ -740,19 +743,47 @@ where
                 .get(&function.name)
                 .map_or(function.ops.len(), |body| body.operation_count()),
         })
-        .collect();
+        .peekable();
     let mut uncached_count = 0usize;
+    let mut cache_read_batches = 0usize;
+    let mut optimization_waves = 0usize;
     let mut skipped_native_preparations = 0usize;
     let mut opened_addressed_bodies = 0usize;
-    if !work_items.is_empty() {
-        let work_batches = partition_work_items_with_limits(
-            work_items,
-            options.resource_plan.wave_function_limit,
-            options.resource_plan.wave_op_budget,
-            |item| item.op_count,
-        );
-        let batch_count = work_batches.len();
+    if work_items.peek().is_some() {
+        let plan = options.resource_plan;
+        let batch_native_admission =
+            defer_native_preparation && retain_local_inputs && !addressed_bodies.is_empty();
+        // The worker plan bounds lowering scratch. Archive admission only
+        // prepares keys and restores bodies already needed by the module.
+        // Deferred source handles witness that this request can reuse an app
+        // generation. Cold and non-archive requests keep their existing waves.
+        let (admission_rows, admission_ops) = if batch_native_admission {
+            (
+                TIR_OPTIMIZATION_BATCH_FUNCTION_LIMIT,
+                TIR_OPTIMIZATION_BATCH_OP_BUDGET,
+            )
+        } else {
+            (plan.wave_function_limit, plan.wave_op_budget)
+        };
+        let mut work_batches =
+            partition_work_items_with_limits(work_items, admission_rows, admission_ops, |item| {
+                item.op_count
+            });
+        let ordinary_batches: Vec<_> = if batch_native_admission {
+            Vec::new()
+        } else {
+            work_batches.by_ref().collect()
+        };
+        let ordinary_batch_count = ordinary_batches.len();
         let tir_start = std::time::Instant::now();
+        let report_admission = batch_native_admission
+            && backend_env::var(BackendEnv::MOLT_BACKEND_TIMING).as_deref() == Ok("1");
+        let mut admission_time = std::time::Duration::ZERO;
+        let mut optimization_time = std::time::Duration::ZERO;
+        let mut largest_read_rows = 0usize;
+        let mut largest_read_ops = 0usize;
+        let mut largest_wave_rows = 0usize;
+        let mut largest_wave_ops = 0usize;
         let mut cache_prefix =
             preparation_key_prefix(options.cache_flavor, &cached_tir_custody.target_contract);
         if retain_local_inputs {
@@ -773,39 +804,52 @@ where
         // Pool workers serve concurrent compiles, so each work item runs
         // under its own compile's backend request scope.
         let request = backend_env::carry();
-        let tir_pool = compile_thread_pool(options.resource_plan.threads);
-        for (batch_idx, batch_items) in work_batches.into_iter().enumerate() {
-            let inputs: Vec<TirOptimizationInput> = tir_pool.install(|| {
+        let tir_pool = compile_thread_pool(plan.threads);
+        for (batch_index, batch_items) in
+            ordinary_batches.into_iter().chain(work_batches).enumerate()
+        {
+            let admission_start = report_admission.then(std::time::Instant::now);
+            let prepare = |work_item: &TirPreparationWorkItem| TirOptimizationInput {
+                index: work_item.index,
+                authored_ops: work_item.op_count,
+                prepared_function: PreparedTirFunction::new(
+                    &functions[work_item.index],
+                    &table,
+                    &cache_prefix,
+                    options
+                        .source_contracts
+                        .and_then(|rows| rows[work_item.index]),
+                    prepare_at_lookup,
+                ),
+            };
+            let inputs: Vec<_> = tir_pool.install(|| {
+                if batch_native_admission && plan.threads == 1 {
+                    return request.enter(|| batch_items.iter().map(prepare).collect());
+                }
                 batch_items
                     .par_iter()
-                    .map(|work_item| {
-                        request.enter(|| TirOptimizationInput {
-                            index: work_item.index,
-                            prepared_function: PreparedTirFunction::new(
-                                &functions[work_item.index],
-                                &table,
-                                &cache_prefix,
-                                options
-                                    .source_contracts
-                                    .and_then(|rows| rows[work_item.index]),
-                                prepare_at_lookup,
-                            ),
-                        })
-                    })
+                    .map(|item| request.enter(|| prepare(item)))
                     .collect()
             });
-            let prepared_ops = inputs
-                .iter()
-                .map(|input| input.prepared_function.function.ops.len())
-                .sum::<usize>();
-            let prepared_count = inputs.len();
-            // A wave bounds both the parallel reads and live projections.
-            // The cache admits each envelope before its worker restores and
-            // verifies the body against this program's symbol table.
+            let ordinary_prepared = (!batch_native_admission).then(|| {
+                let ops = inputs
+                    .iter()
+                    .map(|input| input.prepared_function.function.ops.len())
+                    .sum::<usize>();
+                (inputs.len(), ops)
+            });
+            // The cache admits each envelope before restoring and verifying
+            // the body against this program's symbol table.
             let mut cached_bodies = tir_cache
                 .as_mut()
                 .filter(|_| cache_reuse_allowed)
                 .map(|cache| {
+                    cache_read_batches += 1;
+                    if report_admission {
+                        largest_read_rows = largest_read_rows.max(inputs.len());
+                        largest_read_ops = largest_read_ops
+                            .max(inputs.iter().map(|input| input.authored_ops).sum());
+                    }
                     let keys: Vec<_> = inputs
                         .iter()
                         .map(|input| input.prepared_function.content_hash.as_str())
@@ -838,6 +882,9 @@ where
                                 return indices.map(read).collect();
                             }
                             tir_pool.install(|| {
+                                if batch_native_admission && plan.threads == 1 {
+                                    return request.enter(|| indices.map(read).collect());
+                                }
                                 indices
                                     .into_par_iter()
                                     .map(|index| request.enter(|| read(index)))
@@ -865,120 +912,183 @@ where
                     misses.push(prepared);
                 }
             }
-
-            uncached_count += misses.len();
-            opened_addressed_bodies += misses
-                .iter()
-                .filter(|input| {
-                    addressed_bodies.contains_key(&input.prepared_function.function.name)
-                })
-                .count();
-            if let Some(prefix) = options.progress_prefix
-                && !misses.is_empty()
-            {
-                if batch_count == 1 {
-                    eprintln!(
-                        "{prefix}: TIR optimizing {} uncached functions with {} worker(s)",
-                        misses.len(),
-                        options.resource_plan.threads
-                    );
-                } else {
-                    let input_stage = if defer_native_preparation {
-                        "source"
-                    } else {
-                        "prepared"
-                    };
-                    eprintln!(
-                        "{prefix}: TIR wave {}/{} ({} uncached / {} {input_stage} functions, {} {input_stage} ops / budget {})",
-                        batch_idx + 1,
-                        batch_count,
-                        misses.len(),
-                        prepared_count,
-                        prepared_ops,
-                        options.resource_plan.wave_op_budget
-                    );
-                }
+            if let Some(start) = admission_start {
+                admission_time += start.elapsed();
             }
-            let results: Vec<_> = tir_pool.install(|| {
-                misses
-                    .into_par_iter()
-                    .map(|mut input| {
-                        request.enter(|| {
-                            let prepared = &mut input.prepared_function.function;
-                            let addressed = addressed_bodies.get(&prepared.name);
-                            if let Some(body) = addressed {
-                                let (source, _) = body
-                                    .as_ref()
-                                    .clone()
-                                    .materialize()
-                                    .expect("resolved addressed source remains materializable");
-                                *prepared = Cow::Owned(source);
-                            }
-                            if defer_native_preparation || addressed.is_some() {
-                                preprocess_native_tir_input(&mut input.prepared_function.function);
-                            }
-                            let output = optimize_tir_input(
-                                input,
-                                &cached_tir_custody.target_info,
-                                options.tir_dump,
-                                options.tir_stats,
-                            );
-                            let summary = retain_local_inputs
-                                .then(|| LocalFunctionSummary::of_body(&output.tir_func, &table));
-                            (output, summary)
-                        })
-                    })
-                    .collect()
-            });
 
-            for (output, summary) in results {
-                let func_ir = &functions[output.index];
-                assert_eq!(
-                    func_ir.return_abi, output.tir_func.return_abi,
-                    "optimized TIR must preserve the authored function return ABI"
-                );
-                let name = func_ir.name.clone();
-                let mut bytes = super::serialize::serialize_tir_function(&output.tir_func, &table)
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "cached TIR serialization failed for '{}': {error}",
-                            output.tir_func.name
-                        )
-                    });
-                let local_answer = summary.map(|summary| {
-                    let answer = LocalTirAnswer::of_wire(&bytes);
-                    let offset = bytes.len() as u64;
-                    rmp_serde::encode::write_named(&mut bytes, &summary)
-                        .expect("local TIR summary serialization");
-                    bytes.extend_from_slice(&offset.to_le_bytes());
-                    answer.with_summary(summary)
-                });
-                if let Some(Err(error)) = tir_cache
-                    .as_mut()
-                    .map(|cache| cache.put(&output.content_hash, &bytes))
+            let (ordinary_wave, archive_waves) = if batch_native_admission {
+                (
+                    None,
+                    Some(partition_work_items_with_limits(
+                        misses,
+                        plan.wave_function_limit,
+                        plan.wave_op_budget,
+                        |input| input.authored_ops,
+                    )),
+                )
+            } else {
+                // Filtering out hits cannot grow an already bounded wave.
+                (Some(misses), None)
+            };
+            for misses in ordinary_wave
+                .into_iter()
+                .chain(archive_waves.into_iter().flatten())
+            {
+                optimization_waves += usize::from(!misses.is_empty());
+                uncached_count += misses.len();
+                let authored_ops = if batch_native_admission {
+                    misses.iter().map(|input| input.authored_ops).sum::<usize>()
+                } else {
+                    0
+                };
+                if report_admission {
+                    largest_wave_rows = largest_wave_rows.max(misses.len());
+                    largest_wave_ops = largest_wave_ops.max(authored_ops);
+                }
+                opened_addressed_bodies += misses
+                    .iter()
+                    .filter(|input| {
+                        addressed_bodies.contains_key(&input.prepared_function.function.name)
+                    })
+                    .count();
+                if let Some(prefix) = options.progress_prefix
+                    && !misses.is_empty()
                 {
-                    match error {
-                        CompilationCacheWriteError::Integrity(error) => {
-                            panic!(
-                                "persistent TIR cache rejected artifact for '{}': {error}",
-                                name
-                            )
-                        }
-                        CompilationCacheWriteError::Unavailable(error) => {
-                            eprintln!("MOLT_CACHE: TIR cache unavailable for '{}': {error}", name);
-                        }
+                    if ordinary_batch_count == 1 {
+                        eprintln!(
+                            "{prefix}: TIR optimizing {} uncached functions with {} worker(s)",
+                            misses.len(),
+                            plan.threads,
+                        );
+                    } else if let Some((prepared_rows, prepared_ops)) = ordinary_prepared {
+                        let input_stage = if defer_native_preparation {
+                            "source"
+                        } else {
+                            "prepared"
+                        };
+                        eprintln!(
+                            "{prefix}: TIR wave {}/{} ({} uncached / {} {input_stage} functions, {} {input_stage} ops / budget {})",
+                            batch_index + 1,
+                            ordinary_batch_count,
+                            misses.len(),
+                            prepared_rows,
+                            prepared_ops,
+                            plan.wave_op_budget,
+                        );
+                    } else {
+                        eprintln!(
+                            "{prefix}: TIR optimization wave {optimization_waves} ({} uncached functions, {} authored ops / budget {})",
+                            misses.len(),
+                            authored_ops,
+                            plan.wave_op_budget,
+                        );
                     }
                 }
-                cached_tir_custody.insert(name, output.tir_func, local_answer);
+                let optimization_start = report_admission.then(std::time::Instant::now);
+                let results: Vec<_> = tir_pool.install(|| {
+                    misses
+                        .into_par_iter()
+                        .map(|mut input| {
+                            request.enter(|| {
+                                let prepared = &mut input.prepared_function.function;
+                                let addressed = addressed_bodies.get(&prepared.name);
+                                if let Some(body) = addressed {
+                                    let (source, _) =
+                                        body.as_ref().clone().materialize().expect(
+                                            "resolved addressed source remains materializable",
+                                        );
+                                    *prepared = Cow::Owned(source);
+                                }
+                                if defer_native_preparation || addressed.is_some() {
+                                    preprocess_native_tir_input(
+                                        &mut input.prepared_function.function,
+                                    );
+                                }
+                                let output = optimize_tir_input(
+                                    input,
+                                    &cached_tir_custody.target_info,
+                                    options.tir_dump,
+                                    options.tir_stats,
+                                );
+                                let summary = retain_local_inputs.then(|| {
+                                    LocalFunctionSummary::of_body(&output.tir_func, &table)
+                                });
+                                (output, summary)
+                            })
+                        })
+                        .collect()
+                });
+
+                for (output, summary) in results {
+                    let func_ir = &functions[output.index];
+                    assert_eq!(
+                        func_ir.return_abi, output.tir_func.return_abi,
+                        "optimized TIR must preserve the authored function return ABI"
+                    );
+                    let name = func_ir.name.clone();
+                    let mut bytes =
+                        super::serialize::serialize_tir_function(&output.tir_func, &table)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "cached TIR serialization failed for '{}': {error}",
+                                    output.tir_func.name
+                                )
+                            });
+                    let local_answer = summary.map(|summary| {
+                        let answer = LocalTirAnswer::of_wire(&bytes);
+                        let offset = bytes.len() as u64;
+                        rmp_serde::encode::write_named(&mut bytes, &summary)
+                            .expect("local TIR summary serialization");
+                        bytes.extend_from_slice(&offset.to_le_bytes());
+                        answer.with_summary(summary)
+                    });
+                    if let Some(Err(error)) = tir_cache
+                        .as_mut()
+                        .map(|cache| cache.put(&output.content_hash, &bytes))
+                    {
+                        match error {
+                            CompilationCacheWriteError::Integrity(error) => {
+                                panic!(
+                                    "persistent TIR cache rejected artifact for '{}': {error}",
+                                    name
+                                )
+                            }
+                            CompilationCacheWriteError::Unavailable(error) => {
+                                eprintln!(
+                                    "MOLT_CACHE: TIR cache unavailable for '{}': {error}",
+                                    name
+                                );
+                            }
+                        }
+                    }
+                    cached_tir_custody.insert(name, output.tir_func, local_answer);
+                }
+                if let Some(start) = optimization_start {
+                    optimization_time += start.elapsed();
+                }
             }
         }
 
+        if report_admission {
+            eprintln!(
+                "MOLT_BACKEND_TIMING: archive local TIR admission batches={cache_read_batches} hits={skipped_native_preparations} misses={uncached_count} largest_batch_rows={largest_read_rows} largest_batch_source_ops={largest_read_ops} batch_row_limit={admission_rows} batch_op_limit={admission_ops} workers={} optimization_waves={optimization_waves} largest_wave_rows={largest_wave_rows} largest_wave_source_ops={largest_wave_ops} optimization_wave_row_limit={} optimization_wave_op_limit={} admission_us={} optimization_us={}",
+                plan.threads,
+                plan.wave_function_limit,
+                plan.wave_op_budget,
+                admission_time.as_micros(),
+                optimization_time.as_micros(),
+            );
+        }
         if let Some(prefix) = options.progress_prefix
             && uncached_count > 0
         {
-            let tir_elapsed = tir_start.elapsed();
+            let elapsed = if report_admission {
+                optimization_time
+            } else {
+                tir_start.elapsed()
+            };
             eprintln!(
-                "{prefix}: TIR parallel optimization took {tir_elapsed:.2?} for {uncached_count} functions"
+                "{prefix}: TIR parallel optimization took {elapsed:.2?} for {uncached_count} functions"
             );
         }
     }
@@ -989,6 +1099,8 @@ where
     TirPipelineRun {
         cached_tir: cached_tir_custody,
         uncached_count,
+        cache_read_batches,
+        optimization_waves,
         skipped_native_preparations,
         opened_addressed_bodies,
     }
@@ -1369,9 +1481,27 @@ mod tests {
             result.source_contracts = Some(&contracts);
             result.retain_archive_local_inputs = true;
             result.cache_flavor = TirPipelineCacheFlavor::Native;
+            result.resource_plan.threads = 1;
+            result.resource_plan.wave_function_limit = 1;
             result
         };
         let cold = run_cached_native_archive_tir_pipeline(&functions, options(&root));
+        assert_eq!(cold.cache_read_batches, 2);
+        assert_eq!(cold.optimization_waves, 2);
+        let ordinary_root = root.join("ordinary");
+        let ordinary_options = || {
+            let mut result = options(&ordinary_root);
+            result.retain_archive_local_inputs = false;
+            result
+        };
+        let ordinary_cold = run_cached_tir_pipeline(&functions, ordinary_options(), |_| {});
+        let ordinary_warm = run_cached_tir_pipeline(&functions, ordinary_options(), |_| {});
+        assert_eq!(ordinary_cold.cache_read_batches, 2);
+        assert_eq!(ordinary_cold.optimization_waves, 2);
+        assert_eq!(ordinary_warm.cache_read_batches, 2);
+        assert_eq!(ordinary_warm.optimization_waves, 0);
+        assert_eq!(cached_body_bytes(&ordinary_cold), cached_body_bytes(&cold));
+        assert_eq!(cached_body_bytes(&ordinary_warm), cached_body_bytes(&cold));
         let document = BackendIrDocument {
             ir: SimpleIR {
                 functions,
@@ -1411,14 +1541,68 @@ mod tests {
             run_cached_addressed_native_archive_tir_pipeline(&headers, options(&root), &bodies);
         assert_eq!(warm.opened_addressed_bodies, 0);
         assert_eq!(warm.skipped_native_preparations, 2);
+        assert_eq!(warm.cache_read_batches, 1);
+        assert_eq!(warm.optimization_waves, 0);
+        let mut parallel_options = options(&root);
+        parallel_options.resource_plan.threads = 2;
+        let parallel =
+            run_cached_addressed_native_archive_tir_pipeline(&headers, parallel_options, &bodies);
+        assert_eq!(parallel.cache_read_batches, 1);
+        assert_eq!(parallel.optimization_waves, 0);
         let miss = run_cached_addressed_native_archive_tir_pipeline(
             &headers,
             options(&root.join("missing")),
             &bodies,
         );
         assert_eq!(miss.opened_addressed_bodies, 2);
+        assert_eq!(miss.cache_read_batches, 1);
+        assert_eq!(miss.optimization_waves, 2);
+        let mixed_root = root.join("mixed");
+        let mut seed_options = options(&mixed_root);
+        seed_options.source_contracts = Some(&contracts[..1]);
+        run_cached_native_archive_tir_pipeline(&document.ir.functions[..1], seed_options);
+        let seed_artifacts: Vec<_> = std::fs::read_dir(mixed_root.join("functions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "bin"))
+            .collect();
+        let [seed_artifact] = seed_artifacts.as_slice() else {
+            panic!("expected exactly one seeded local answer");
+        };
+        let mixed = run_cached_addressed_native_archive_tir_pipeline(
+            &headers,
+            options(&mixed_root),
+            &bodies,
+        );
+        assert_eq!(mixed.opened_addressed_bodies, 1);
+        assert_eq!(mixed.skipped_native_preparations, 1);
+        assert_eq!(mixed.cache_read_batches, 1);
+        assert_eq!(mixed.optimization_waves, 1);
+        std::fs::write(seed_artifact, b"truncated local TIR envelope").unwrap();
+        let repaired = run_cached_addressed_native_archive_tir_pipeline(
+            &headers,
+            options(&mixed_root),
+            &bodies,
+        );
+        assert_eq!(repaired.opened_addressed_bodies, 1);
+        assert_eq!(repaired.skipped_native_preparations, 1);
+        assert_eq!(repaired.optimization_waves, 1);
+        assert_eq!(
+            repaired
+                .cached_tir
+                .finalization_cache
+                .as_ref()
+                .unwrap()
+                .stats()
+                .telemetry
+                .corruptions,
+            1
+        );
         assert_eq!(cached_body_bytes(&warm), cached_body_bytes(&cold));
+        assert_eq!(cached_body_bytes(&parallel), cached_body_bytes(&cold));
         assert_eq!(cached_body_bytes(&miss), cached_body_bytes(&cold));
+        assert_eq!(cached_body_bytes(&mixed), cached_body_bytes(&cold));
+        assert_eq!(cached_body_bytes(&repaired), cached_body_bytes(&cold));
         let _ = std::fs::remove_dir_all(root);
     }
 
