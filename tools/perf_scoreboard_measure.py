@@ -110,6 +110,7 @@ def _measure_wasm_phases(
             timeout_s=timeout_s,
             label=f"wasm-phase-diagnostic:{index}",
             capture_output=True,
+            require_peak_rss=False,
             guest_stderr_path=guest_stderr_path,
         )
         execution_host.verify()
