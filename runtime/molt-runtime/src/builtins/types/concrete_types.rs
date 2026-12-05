@@ -1596,6 +1596,9 @@ pub(crate) unsafe fn types_visit_owned_edges(
         crate::object::ObjectShapeId::TypesMappingProxy => {
             visit(unsafe { mappingproxy_mapping_bits(ptr) });
         }
+        crate::object::ObjectShapeId::TypesSentinel => unsafe {
+            super::sentinel::visit_owned_edges(ptr, visit);
+        },
         crate::object::ObjectShapeId::TypesFrame => unsafe {
             crate::builtins::frames::frame_object_visit(ptr, visit);
         },
@@ -1616,6 +1619,9 @@ pub(crate) unsafe fn types_detach_owned_edges(
             let old = mappingproxy_mapping_bits(ptr);
             mappingproxy_set_mapping_bits(ptr, MoltObject::none().bits());
             detach(old);
+        },
+        crate::object::ObjectShapeId::TypesSentinel => unsafe {
+            super::sentinel::detach_owned_edges(ptr, detach);
         },
         crate::object::ObjectShapeId::TypesFrame => unsafe {
             crate::builtins::frames::frame_object_detach(ptr, detach);

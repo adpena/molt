@@ -2192,7 +2192,17 @@ fn is_union_operand(_py: &PyToken<'_>, obj: MoltObject) -> bool {
         matches!(
             object_type_id(ptr),
             TYPE_ID_TYPE | TYPE_ID_GENERIC_ALIAS | TYPE_ID_UNION
-        )
+        ) || crate::builtins::types::sentinel::is_sentinel(ptr)
+    }
+}
+
+pub(crate) fn union_slot_result(py: &PyToken<'_>, lhs: u64, rhs: u64) -> u64 {
+    let lhs = obj_from_bits(lhs);
+    let rhs = obj_from_bits(rhs);
+    if is_union_operand(py, lhs) && is_union_operand(py, rhs) {
+        build_union_type(py, lhs, rhs)
+    } else {
+        not_implemented_bits(py)
     }
 }
 
@@ -2354,6 +2364,19 @@ fn bit_or_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
         return bigint_bits(_py, res);
     }
     if is_union_operand(_py, lhs) && is_union_operand(_py, rhs) {
+        let metatype = builtin_classes(_py).type_obj;
+        let custom_type_operand = |operand: MoltObject| {
+            operand.as_ptr().is_some_and(|ptr| unsafe {
+                object_type_id(ptr) == TYPE_ID_TYPE && object_class_bits(ptr) != metatype
+            })
+        };
+        if custom_type_operand(lhs) || custom_type_operand(rhs) {
+            let forward = crate::NameId::DunderOr.bits(_py);
+            let reflected = crate::NameId::DunderRor.bits(_py);
+            if let Some(result) = unsafe { call_binary_dunder(_py, a, b, forward, reflected) } {
+                return result;
+            }
+        }
         return build_union_type(_py, lhs, rhs);
     }
     if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {

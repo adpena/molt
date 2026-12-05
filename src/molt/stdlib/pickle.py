@@ -5,6 +5,7 @@ from __future__ import annotations
 from _intrinsics import require_intrinsic as _require_intrinsic
 from importlib import import_module as _import_module
 from io import BytesIO
+from types import MethodType
 from typing import Any
 
 import copyreg as _copyreg
@@ -356,15 +357,21 @@ class Unpickler:
 
     def load(self) -> Any:
         data = self._file.read()
+        find_class = self.find_class
         return _pickle_loads_core(
             data,
             self.fix_imports,
             self.encoding,
             self.errors,
             self.persistent_load,
-            self.find_class,
+            None
+            if type(find_class) is MethodType and find_class.__func__ is _DEFAULT_FIND_CLASS
+            else find_class,
             self.buffers,
         )
+
+
+_DEFAULT_FIND_CLASS = Unpickler.find_class
 
 
 def _dump(obj: Any, file, protocol: int | None = None) -> None:

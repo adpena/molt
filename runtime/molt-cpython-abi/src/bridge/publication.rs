@@ -624,6 +624,10 @@ impl ObjectBridge {
                 } else {
                     0
                 };
+            if semantic_flags & crate::abi_types::Py_TPFLAGS_HAVE_GC != 0 {
+                object.tp_traverse = Some(crate::api::memory::molt_managed_gc_traverse);
+                object.tp_clear = Some(crate::api::memory::molt_managed_gc_clear);
+            }
             object.tp_base = base;
             let mut structseq =
                 unsafe { crate::api::typeobj::StructSequenceTypeProjection::prepare(bits) }.ok()?;

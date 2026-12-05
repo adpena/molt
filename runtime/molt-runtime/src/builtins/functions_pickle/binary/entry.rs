@@ -152,17 +152,11 @@ pub(crate) fn molt_pickle_loads_core_attached_body(
                         .raise(_py, "pickle.loads: protocol 0/1 payload must be UTF-8");
                 }
             };
-            let text_ptr = alloc_string(_py, text.as_bytes());
-            if text_ptr.is_null() {
-                return MoltObject::none().bits();
-            }
-            let text_bits = MoltObject::from_ptr(text_ptr).bits();
-            let out_bits = molt_pickle_loads_protocol01_attached_body(_py, text_bits);
-            dec_ref_bits(_py, text_bits);
-            return out_bits;
+            return super::super::protocol01::load_legacy_text(_py, &text, find_class);
         }
 
         let mut idx: usize = 0;
+        let mut protocol = 0;
         let mut stack: Vec<PickleVmItem> = Vec::new();
         let mut memo: Vec<Option<PickleVmItem>> = Vec::new();
         while idx < data.as_slice().len() {
@@ -201,6 +195,7 @@ pub(crate) fn molt_pickle_loads_core_attached_body(
                             "unsupported pickle protocol",
                         );
                     }
+                    protocol = version;
                 }
                 PICKLE_OP_FRAME => {
                     if pickle_read_u64_le(data.as_slice(), &mut idx, _py).is_err() {
@@ -745,7 +740,9 @@ pub(crate) fn molt_pickle_loads_core_attached_body(
                         Ok(v) => v,
                         Err(err_bits) => return err_bits,
                     };
-                    if let Some(global) = pickle_resolve_global(&module_text, &name_text) {
+                    if find_class.is_none()
+                        && let Some(global) = pickle_resolve_global(&module_text, &name_text)
+                    {
                         stack.push(PickleVmItem::Global(global));
                     } else {
                         match pickle_resolve_global_with_hook(
@@ -753,6 +750,7 @@ pub(crate) fn molt_pickle_loads_core_attached_body(
                             &module_text,
                             &name_text,
                             find_class,
+                            protocol,
                         ) {
                             Ok(bits) => stack.push(PickleVmItem::Value(bits)),
                             Err(err_bits) => return err_bits,
@@ -776,10 +774,14 @@ pub(crate) fn molt_pickle_loads_core_attached_body(
                         return PickleError::Unpickling
                             .raise(_py, "pickle.loads: STACK_GLOBAL name must be str");
                     };
-                    if let Some(global) = pickle_resolve_global(&module, &name) {
+                    if find_class.is_none()
+                        && let Some(global) = pickle_resolve_global(&module, &name)
+                    {
                         stack.push(PickleVmItem::Global(global));
                     } else {
-                        match pickle_resolve_global_with_hook(_py, &module, &name, find_class) {
+                        match pickle_resolve_global_with_hook(
+                            _py, &module, &name, find_class, protocol,
+                        ) {
                             Ok(bits) => stack.push(PickleVmItem::Value(bits)),
                             Err(err_bits) => return err_bits,
                         }
@@ -1014,7 +1016,7 @@ pub(crate) fn molt_pickle_loads_core_attached_body(
                             Err(err_bits) => return err_bits,
                         }
                     };
-                    match pickle_lookup_extension_bits(_py, code, find_class) {
+                    match pickle_lookup_extension_bits(_py, code, find_class, protocol) {
                         Ok(bits) => stack.push(PickleVmItem::Value(bits)),
                         Err(err_bits) => return err_bits,
                     }

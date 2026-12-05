@@ -55,6 +55,8 @@ pub(crate) struct MoltAuxSidecar {
     /// Owned raised exception of a task. Its storage exists before the task
     /// can execute, so publishing an emergency exception cannot allocate.
     raised_exception: AtomicPtr<u8>,
+    /// The original callable of a suspended Python activation.
+    frame_function: MoltAuxWord,
 }
 
 /// Backing-allocation custody, fixed before the object is published.
@@ -125,6 +127,7 @@ impl MoltAuxSidecar {
             frame_globals: MoltAuxWord::new(0),
             frame_builtins: MoltAuxWord::new(0),
             frame_code: MoltAuxWord::new(0),
+            frame_function: MoltAuxWord::new(0),
             frame_awaited: MoltAuxWord::new(0),
             frame_locals_phase: MoltAuxWord::new(0),
             frame_bindings: MoltAuxWord::new(0),
@@ -179,6 +182,17 @@ pub(crate) fn object_frame_context_bits(ptr: *mut u8) -> [u64; 3] {
 #[inline]
 pub(crate) fn object_frame_code_bits(ptr: *mut u8) -> u64 {
     object_frame_context_bits(ptr)[2]
+}
+
+/// Borrow the original callable of a suspended Python activation.
+pub(crate) fn object_frame_function_bits(ptr: *mut u8) -> u64 {
+    let snapshot = unsafe { super::object_aux_snapshot(ptr) };
+    if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
+        return 0;
+    }
+    unsafe { super::sidecar_from_snapshot(snapshot) }
+        .frame_function
+        .load(Ordering::Acquire)
 }
 
 /// The base of the activation's persistent frame record (initialized or
@@ -426,15 +440,16 @@ pub(crate) unsafe fn object_take_frame_awaited_bits(ptr: *mut u8) -> u64 {
 }
 
 /// A closed frame relinquishes its namespaces while cr_code remains observable.
-pub(crate) unsafe fn object_take_frame_namespaces_bits(ptr: *mut u8) -> [u64; 2] {
+pub(crate) unsafe fn object_take_frame_namespaces_bits(ptr: *mut u8) -> [u64; 3] {
     let snapshot = unsafe { super::object_aux_snapshot(ptr) };
     if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
-        return [0; 2];
+        return [0; 3];
     }
     let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
     [
         sidecar.frame_globals.swap(0, Ordering::AcqRel),
         sidecar.frame_builtins.swap(0, Ordering::AcqRel),
+        sidecar.frame_function.swap(0, Ordering::AcqRel),
     ]
 }
 
@@ -456,6 +471,7 @@ pub(crate) unsafe fn object_init_frame_context_unpublished(
     py: &crate::PyToken<'_>,
     ptr: *mut u8,
     namespace: crate::builtins::frames::OwnedFrameNamespace<'_, '_>,
+    function: u64,
 ) -> bool {
     let [globals_bits, _, code_bits] = namespace.bits();
     if namespace.bits() == [0; 3] {
@@ -496,6 +512,9 @@ pub(crate) unsafe fn object_init_frame_context_unpublished(
             .frame_builtins
             .store(builtins_bits, Ordering::Release);
         sidecar.frame_code.store(code_bits, Ordering::Release);
+        debug_assert_eq!(sidecar.frame_function.load(Ordering::Acquire), 0);
+        crate::inc_ref_bits(py, function);
+        sidecar.frame_function.store(function, Ordering::Release);
         if code_bits != 0 {
             // The activation's frame record, written once: every resume
             // links it as it stands.
@@ -514,16 +533,17 @@ pub(crate) unsafe fn object_init_frame_context_unpublished(
 /// Detach every activation owner before any callback-capable releases. Cyclic GC
 /// and terminal destruction use this transfer, so each owner retires once even
 /// when globals and builtins are the same dictionary.
-pub(crate) unsafe fn object_take_frame_context_bits(ptr: *mut u8) -> [u64; 3] {
+pub(crate) unsafe fn object_take_frame_context_bits(ptr: *mut u8) -> [u64; 4] {
     let snapshot = unsafe { super::object_aux_snapshot(ptr) };
     if snapshot.kind != super::HEADER_AUX_KIND_SIDECAR {
-        return [0; 3];
+        return [0; 4];
     }
     let sidecar = unsafe { super::sidecar_from_snapshot(snapshot) };
     [
         sidecar.frame_globals.swap(0, Ordering::AcqRel),
         sidecar.frame_builtins.swap(0, Ordering::AcqRel),
         sidecar.frame_code.swap(0, Ordering::AcqRel),
+        sidecar.frame_function.swap(0, Ordering::AcqRel),
     ]
 }
 
@@ -743,6 +763,7 @@ mod tests {
                                 py,
                                 [bits, bits, code_bits],
                             ),
+                            0,
                         )
                     });
                     assert_eq!(refcount(), baseline + 2);

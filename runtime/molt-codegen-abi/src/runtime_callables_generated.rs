@@ -3138,6 +3138,16 @@ pub enum RuntimeCallable {
     raw_io_base_readall = 0xFFFFFFD73490EF9A,
     raw_io_base_readinto = 0xFFFFFFC9F7B8FE71,
     reduce = 0xFFFFFFE87E0BAC9D,
+    sentinel_copy = 0xFFFFFF340BDA9817,
+    sentinel_deepcopy = 0xFFFFFF0B054B36F9,
+    sentinel_delete = 0xFFFFFF01F1A6F3DE,
+    sentinel_get = 0xFFFFFFF7615C78AB,
+    sentinel_new = 0xFFFFFF47F57D2B7C,
+    sentinel_or = 0xFFFFFF83D25410B2,
+    sentinel_reduce = 0xFFFFFF552BC24812,
+    sentinel_repr = 0xFFFFFF2E34F969FF,
+    sentinel_ror = 0xFFFFFF0A46E399F9,
+    sentinel_set = 0xFFFFFF16D3F9282E,
     sequence_add_slot = 0xFFFFFFDC90CD0D33,
     sequence_repeat_slot = 0xFFFFFF404E7891F5,
     set_and_slot = 0xFFFFFF8B03AF918B,
@@ -6318,6 +6328,16 @@ const _: () = {
     assert!(RuntimeCallable::raw_io_base_readall.key() == runtime_callable_key("raw_io_base_readall"));
     assert!(RuntimeCallable::raw_io_base_readinto.key() == runtime_callable_key("raw_io_base_readinto"));
     assert!(RuntimeCallable::reduce.key() == runtime_callable_key("reduce"));
+    assert!(RuntimeCallable::sentinel_copy.key() == runtime_callable_key("sentinel_copy"));
+    assert!(RuntimeCallable::sentinel_deepcopy.key() == runtime_callable_key("sentinel_deepcopy"));
+    assert!(RuntimeCallable::sentinel_delete.key() == runtime_callable_key("sentinel_delete"));
+    assert!(RuntimeCallable::sentinel_get.key() == runtime_callable_key("sentinel_get"));
+    assert!(RuntimeCallable::sentinel_new.key() == runtime_callable_key("sentinel_new"));
+    assert!(RuntimeCallable::sentinel_or.key() == runtime_callable_key("sentinel_or"));
+    assert!(RuntimeCallable::sentinel_reduce.key() == runtime_callable_key("sentinel_reduce"));
+    assert!(RuntimeCallable::sentinel_repr.key() == runtime_callable_key("sentinel_repr"));
+    assert!(RuntimeCallable::sentinel_ror.key() == runtime_callable_key("sentinel_ror"));
+    assert!(RuntimeCallable::sentinel_set.key() == runtime_callable_key("sentinel_set"));
     assert!(RuntimeCallable::sequence_add_slot.key() == runtime_callable_key("sequence_add_slot"));
     assert!(RuntimeCallable::sequence_repeat_slot.key() == runtime_callable_key("sequence_repeat_slot"));
     assert!(RuntimeCallable::set_and_slot.key() == runtime_callable_key("set_and_slot"));

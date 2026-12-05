@@ -341,6 +341,16 @@ pub(crate) mod targets {
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_reduce;
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_repr;
     pub(crate) use crate::builtins::types::native_descriptors::molt_native_descriptor_set;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_copy;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_deepcopy;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_delete;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_get;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_new;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_or;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_reduce;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_repr;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_ror;
+    pub(crate) use crate::builtins::types::sentinel::sentinel_set;
     pub(crate) use crate::builtins::weakref_type::weakref_new_method;
     pub(crate) use crate::c_api::molt_api::molt_capi_method_dispatch;
     pub(crate) use crate::dict_clear_method;

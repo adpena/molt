@@ -3700,8 +3700,13 @@ unsafe extern "C" fn hook_type_metadata(
                 crate::MoltObject::from_int(protocols as i64).bits()
             }
             TypeMetadataField::SemanticFlags => {
-                let flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
+                let mut flags = crate::object::class_storage::ClassSemanticPolicy::of(py, class)
                     .cpython_flags();
+                if crate::object::class_instance_shape_id(class)
+                    == crate::object::ObjectShapeId::TypesSentinel
+                {
+                    flags |= molt_cpython_abi::abi_types::Py_TPFLAGS_HAVE_GC;
+                }
                 crate::MoltObject::from_int(flags as i64).bits()
             }
             TypeMetadataField::CreationDoc => {

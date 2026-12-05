@@ -133,6 +133,7 @@ impl From<molt_cpython_abi::api::typeobj::TypeAttributeField> for NameId {
             Field::TextSignature => crate::NameId::DunderTextSignature,
             Field::AbstractMethods => crate::NameId::DunderAbstractmethods,
             Field::Module => crate::NameId::DunderModule,
+            Field::Flags => crate::NameId::DunderFlags,
         }
     }
 }

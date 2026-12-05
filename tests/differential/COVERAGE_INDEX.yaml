@@ -12,6 +12,7 @@ core:
       - tests/differential/basic/expression_result_authority.py
       - tests/differential/basic/condition_flow_truth_custody.py
       - tests/differential/basic/branchless_count_semantics.py
+      - tests/differential/basic/builtin_sentinel.py
       - tests/differential/basic/rich_comparison_value_custody.py
       - tests/differential/basic/print_stream_authority.py
       - tests/differential/basic/call_argument_expansion_custody.py

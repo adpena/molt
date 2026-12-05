@@ -715,6 +715,7 @@ fn captured_builtins_values_survive_suspension_and_lookup_never_falls_back() {
                         py,
                         [globals, captured, code],
                     ),
+                    0,
                 )
             });
             assert_eq!(

@@ -66,6 +66,18 @@ pub(crate) unsafe fn read(py: &PyToken<'_>, receiver: u64, field: Field) -> Resu
             },
             Field::Bases => class_bases_bits(class),
             Field::Mro => class_mro_bits(class),
+            Field::Flags => {
+                inc_ref_bits(py, receiver);
+                let view = ProtectedPyObject::from_owned(
+                    molt_cpython_abi::bridge::GLOBAL_BRIDGE.owned_handle_to_pyobj(receiver),
+                );
+                if view.as_ptr().is_null() {
+                    crate::cpython_abi_hooks::propagate_native_failure(py, "type flags projection");
+                    return Err(());
+                }
+                let flags = molt_cpython_abi::api::typeobj::PyType_GetFlags(view.as_ptr().cast());
+                return Ok(MoltObject::from_int(flags as i64).bits());
+            }
             Field::Dictionary => {
                 if !crate::builtins::methods::publish_builtin_class_methods(py, receiver) {
                     return Err(());
@@ -170,6 +182,7 @@ pub(crate) unsafe fn publish(py: &PyToken<'_>) -> bool {
                     Field::Base,
                     Field::Bases,
                     Field::Mro,
+                    Field::Flags,
                     Field::Dictionary,
                     Field::Doc,
                     Field::TextSignature,
@@ -220,6 +233,15 @@ use molt_cpython_abi::api::typeobj::TypeAttributeField as Field;
 /// applicable row wins. Every other static type answers None, and nothing
 /// inherits: the value is per type.
 fn static_text_signature(py: &PyToken<'_>, class_bits: u64) -> Option<&'static str> {
+    if obj_from_bits(class_bits)
+        .as_ptr()
+        .is_some_and(|class| unsafe {
+            crate::object::class_instance_shape_id(class)
+                == crate::object::ObjectShapeId::TypesSentinel
+        })
+    {
+        return Some("(name, /, *, repr=None)");
+    }
     let roots = builtin_classes(py);
     let minor = crate::object::ops_sys::runtime_target_minor(py);
     [

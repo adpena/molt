@@ -479,9 +479,12 @@ fn task_new_with_context(
         if !object_init_poll_fn_unpublished(ptr, poll_fn_addr)
             || !object_init_shape_unpublished(ptr, task_shape_for_poll_fn(poll_fn_addr))
             || !object_init_state_unpublished(ptr, 0)
-            || frame.is_some_and(|(_, namespace)| {
+            || frame.is_some_and(|(function, namespace)| {
                 !crate::object::aux_header::object_init_frame_context_unpublished(
-                    _py, ptr, namespace,
+                    _py,
+                    ptr,
+                    namespace,
+                    MoltObject::from_ptr(function).bits(),
                 )
             })
         {

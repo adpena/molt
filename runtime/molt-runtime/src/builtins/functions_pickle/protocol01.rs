@@ -231,6 +231,34 @@ fn pickle_dump_obj(
         out.push('R');
         return Ok(());
     }
+    if let Some(reducer) = binary::pickle_attr_optional(_py, obj_bits, crate::NameId::DunderReduce)?
+    {
+        let reduced = unsafe { call_callable0(_py, reducer) };
+        dec_ref_bits(_py, reducer);
+        if exception_pending(_py) {
+            return Err(MoltObject::none().bits());
+        }
+        let name = string_obj_to_owned(obj_from_bits(reduced));
+        dec_ref_bits(_py, reduced);
+        if let Some(name) = name {
+            let (module_bits, module) = pickle_reduced_global_module(_py, obj_bits, &name)?;
+            dec_ref_bits(_py, module_bits);
+            let mut parts = name.split('.');
+            let outer = parts.next().unwrap_or(&name);
+            for _ in parts.clone() {
+                pickle_dump_global(out, "builtins", "getattr");
+                out.push('(');
+            }
+            pickle_dump_global(out, &module, outer);
+            for part in parts {
+                let part = pickle_string_repr(_py, part)?;
+                out.push('S');
+                out.push_str(&part);
+                out.push_str("\ntR");
+            }
+            return Ok(());
+        }
+    }
     let message = format!("pickle.dumps: unsupported type: {}", type_name(_py, obj));
     Err(PickleError::Pickling.raise(_py, &message))
 }
@@ -420,6 +448,16 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
         let Some(text) = string_obj_to_owned(obj_from_bits(data_bits)) else {
             return raise_exception::<_>(_py, BuiltinExc::TypeError, "pickle data must be str");
         };
+        load_legacy_text(_py, &text, None)
+    })
+}
+
+pub(super) fn load_legacy_text(
+    _py: &crate::PyToken<'_>,
+    text: &str,
+    find_class: Option<u64>,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
         let bytes = text.as_bytes();
         let mut idx: usize = 0;
         let mut stack: Vec<PickleStackItem> = Vec::new();
@@ -431,7 +469,7 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                 '.' => break,
                 'N' => stack.push(PickleStackItem::Value(MoltObject::none().bits())),
                 'I' => {
-                    let line = match pickle_read_line(_py, &text, &mut idx) {
+                    let line = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
@@ -448,7 +486,7 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                     }
                 }
                 'L' => {
-                    let line = match pickle_read_line(_py, &text, &mut idx) {
+                    let line = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
@@ -459,7 +497,7 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                     stack.push(PickleStackItem::Value(int_bits));
                 }
                 'F' => {
-                    let line = match pickle_read_line(_py, &text, &mut idx) {
+                    let line = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
@@ -470,7 +508,7 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                     stack.push(PickleStackItem::Value(float_bits));
                 }
                 'S' => {
-                    let line = match pickle_read_line(_py, &text, &mut idx) {
+                    let line = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
@@ -485,7 +523,7 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                     stack.push(PickleStackItem::Value(MoltObject::from_ptr(out_ptr).bits()));
                 }
                 'V' => {
-                    let line = match pickle_read_line(_py, &text, &mut idx) {
+                    let line = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
@@ -591,20 +629,26 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                     stack.push(PickleStackItem::Value(target_bits));
                 }
                 'c' => {
-                    let module = match pickle_read_line(_py, &text, &mut idx) {
+                    let module = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
-                    let name = match pickle_read_line(_py, &text, &mut idx) {
+                    let name = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
-                    let Some(global) = pickle_resolve_global(module, name) else {
-                        let message =
-                            format!("pickle.loads: unsupported global {}.{}", module, name);
-                        return PickleError::Unpickling.raise(_py, &message);
-                    };
-                    stack.push(PickleStackItem::Global(global));
+                    if find_class.is_none()
+                        && let Some(global) = pickle_resolve_global(module, name)
+                    {
+                        stack.push(PickleStackItem::Global(global));
+                    } else {
+                        match binary::pickle_resolve_global_with_hook(
+                            _py, module, name, find_class, 0,
+                        ) {
+                            Ok(value) => stack.push(PickleStackItem::Value(value)),
+                            Err(error) => return error,
+                        }
+                    }
                 }
                 'R' => {
                     let args_item = match pickle_pop_stack_item(
@@ -634,7 +678,7 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                     stack.push(PickleStackItem::Value(out_bits));
                 }
                 'p' => {
-                    let line = match pickle_read_line(_py, &text, &mut idx) {
+                    let line = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };
@@ -654,7 +698,7 @@ pub(crate) fn molt_pickle_loads_protocol01_attached_body(
                     stack.push(item);
                 }
                 'g' => {
-                    let line = match pickle_read_line(_py, &text, &mut idx) {
+                    let line = match pickle_read_line(_py, text, &mut idx) {
                         Ok(value) => value,
                         Err(err_bits) => return err_bits,
                     };

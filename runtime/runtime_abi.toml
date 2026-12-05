@@ -11893,3 +11893,43 @@ crate = "molt-runtime-itertools"
 [[runtime_callable]]
 name = "molt_itertools_zip_longest_next"
 crate = "molt-runtime-itertools"
+
+[[runtime_callable]]
+name = "sentinel_new"
+path = "crate::builtins::types::sentinel::sentinel_new"
+
+[[runtime_callable]]
+name = "sentinel_repr"
+path = "crate::builtins::types::sentinel::sentinel_repr"
+
+[[runtime_callable]]
+name = "sentinel_copy"
+path = "crate::builtins::types::sentinel::sentinel_copy"
+
+[[runtime_callable]]
+name = "sentinel_deepcopy"
+path = "crate::builtins::types::sentinel::sentinel_deepcopy"
+
+[[runtime_callable]]
+name = "sentinel_reduce"
+path = "crate::builtins::types::sentinel::sentinel_reduce"
+
+[[runtime_callable]]
+name = "sentinel_get"
+path = "crate::builtins::types::sentinel::sentinel_get"
+
+[[runtime_callable]]
+name = "sentinel_set"
+path = "crate::builtins::types::sentinel::sentinel_set"
+
+[[runtime_callable]]
+name = "sentinel_delete"
+path = "crate::builtins::types::sentinel::sentinel_delete"
+
+[[runtime_callable]]
+name = "sentinel_or"
+path = "crate::builtins::types::sentinel::sentinel_or"
+
+[[runtime_callable]]
+name = "sentinel_ror"
+path = "crate::builtins::types::sentinel::sentinel_ror"

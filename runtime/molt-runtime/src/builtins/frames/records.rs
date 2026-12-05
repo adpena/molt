@@ -264,6 +264,16 @@ impl FrameRecord {
             .expect("a compiled frame record holds its function")
     }
 
+    /// Compiled callers own a function whose mutable metadata takes precedence
+    /// over the globals of the module in which it was defined.
+    pub(super) fn executing_function(self) -> Option<*mut u8> {
+        if let Some(task) = self.stateful_task() {
+            let function = crate::object::aux_header::object_frame_function_bits(task);
+            return obj_from_bits(function).as_ptr();
+        }
+        (self.flags() & FRAME_RECORD_OWNED == 0).then(|| self.function())
+    }
+
     /// The frame's code object, borrowed from the record.
     #[inline]
     pub(crate) fn code_bits(self) -> u64 {

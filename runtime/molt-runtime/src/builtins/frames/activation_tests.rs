@@ -143,6 +143,7 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
                 py,
                 ptr,
                 crate::builtins::frames::OwnedFrameNamespace::retain(py, [globals, builtins, code]),
+                0,
             )
         });
         register(
@@ -446,6 +447,7 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
                             py,
                             [globals, builtins, code],
                         ),
+                        0,
                     )
                 });
                 register(

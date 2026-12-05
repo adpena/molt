@@ -289,6 +289,9 @@ pub(crate) fn publish_python_native_namespace(
     let staged = publication.staged_ptr();
     if provider == "builtins" {
         for (name, bits) in crate::builtins::classes::public_builtin_classes(py) {
+            if bits == 0 || exception_pending(py) {
+                return false;
+            }
             if !checked_dict_insert(py, staged, name.as_bytes(), bits) {
                 return false;
             }

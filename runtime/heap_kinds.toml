@@ -1138,3 +1138,10 @@ id = 79
 family = "contextvars"
 resource_slot0 = "none"
 class_fields = true
+
+[[object_shape]]
+name = "TYPES_SENTINEL"
+id = 80
+family = "types"
+resource_slot0 = "none"
+class_fields = true

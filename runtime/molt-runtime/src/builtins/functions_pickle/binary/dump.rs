@@ -126,7 +126,26 @@ fn pickle_emit_global_names(
         state.push(PICKLE_OP_STACK_GLOBAL);
         return Ok(());
     }
-    pickle_emit_global_opcode(state, module_name, global_name);
+    let mut parts = global_name.split('.');
+    let outer = parts.next().unwrap_or(global_name);
+    for _ in parts.clone() {
+        // Below protocol four, find_class takes one name. Stack the callable
+        // and tuple marks ahead of the outer class, then reduce each access.
+        pickle_emit_global_opcode(state, "builtins", "getattr");
+        if state.protocol < 2 {
+            state.push(PICKLE_OP_MARK);
+        }
+    }
+    pickle_emit_global_opcode(state, module_name, outer);
+    for member in parts {
+        pickle_dump_unicode_binary(_py, state, member)?;
+        state.push(if state.protocol < 2 {
+            PICKLE_OP_TUPLE
+        } else {
+            PICKLE_OP_TUPLE2
+        });
+        state.push(PICKLE_OP_REDUCE);
+    }
     Ok(())
 }
 
@@ -667,39 +686,7 @@ fn pickle_dump_reduce_value(
                 PickleError::Pickling.raise(_py, "__reduce__ must return a string or tuple")
             );
         };
-        let Some(module_bits) = pickle_attr_optional(_py, obj_bits, crate::NameId::DunderModule)?
-        else {
-            return Err(
-                PickleError::Pickling.raise(_py, "__reduce__ must return a string or tuple")
-            );
-        };
-        let Some(module_name) = string_obj_to_owned(obj_from_bits(module_bits)) else {
-            dec_ref_bits(_py, module_bits);
-            return Err(
-                PickleError::Pickling.raise(_py, "__reduce__ must return a string or tuple")
-            );
-        };
-        let resolved_bits =
-            match pickle_resolve_global_bits(_py, module_name.as_str(), global_name.as_str()) {
-                Ok(bits) => bits,
-                Err(err_bits) => {
-                    dec_ref_bits(_py, module_bits);
-                    return Err(err_bits);
-                }
-            };
-        let matches = resolved_bits == obj_bits;
-        if !obj_from_bits(resolved_bits).is_none() {
-            dec_ref_bits(_py, resolved_bits);
-        }
-        if !matches {
-            dec_ref_bits(_py, module_bits);
-            let obj_type = type_name(_py, obj_from_bits(obj_bits));
-            let msg = format!(
-                "Can't pickle {obj_type}: it's not the same object as {}.{}",
-                module_name, global_name
-            );
-            return Err(PickleError::Pickling.raise(_py, &msg));
-        }
+        let (module_bits, module_name) = pickle_reduced_global_module(_py, obj_bits, &global_name)?;
         let emitted = pickle_emit_global_names(
             _py,
             state,
@@ -1318,7 +1305,9 @@ pub(crate) fn pickle_dump_obj_binary(
             let _ = pickle_memo_store_if_absent(state, obj_bits);
             return Ok(());
         }
-        if pickle_emit_global_ref(_py, state, obj_bits)? {
+        if matches!(type_id, crate::TYPE_ID_TYPE | crate::TYPE_ID_FUNCTION)
+            && pickle_emit_global_ref(_py, state, obj_bits)?
+        {
             let _ = pickle_memo_store_if_absent(state, obj_bits);
             return Ok(());
         }

@@ -23,6 +23,7 @@ pub enum TypeAttributeField {
     TextSignature = 10,
     AbstractMethods = 11,
     Module = 12,
+    Flags = 13,
 }
 impl TypeAttributeField {
     pub fn from_operation(operation: u32) -> Option<Self> {
@@ -40,6 +41,7 @@ impl TypeAttributeField {
             10 => Self::TextSignature,
             11 => Self::AbstractMethods,
             12 => Self::Module,
+            13 => Self::Flags,
             _ => return None,
         })
     }
@@ -58,6 +60,7 @@ impl TypeAttributeField {
             Self::TextSignature => "__text_signature__",
             Self::AbstractMethods => "__abstractmethods__",
             Self::Module => "__module__",
+            Self::Flags => "__flags__",
         }
     }
 }
@@ -307,6 +310,7 @@ pub unsafe fn native_type_attribute_get(
         match field {
             Field::Name => PyType_GetName(tp),
             Field::QualName => PyType_GetQualName(tp),
+            Field::Flags => crate::api::numbers::PyLong_FromUnsignedLong((*tp).tp_flags),
             Field::Dictionary => {
                 let dictionary = type_dict_borrowed(tp);
                 if dictionary.is_null() {

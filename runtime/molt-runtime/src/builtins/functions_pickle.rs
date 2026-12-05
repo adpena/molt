@@ -294,11 +294,8 @@ fn pickle_encode_text(_py: &crate::PyToken<'_>, text: &str, encoding: &str) -> R
 }
 
 mod protocol01;
+pub(crate) use protocol01::molt_pickle_dumps_protocol01_attached_body;
 pub use {protocol01::molt_pickle_dumps_protocol01, protocol01::molt_pickle_loads_protocol01};
-pub(crate) use {
-    protocol01::molt_pickle_dumps_protocol01_attached_body,
-    protocol01::molt_pickle_loads_protocol01_attached_body,
-};
 mod binary;
 #[cfg(test)]
 pub(crate) use binary::pickle_apply_build;
@@ -308,3 +305,87 @@ pub use {
     binary::molt_multiprocessing_codec_dumps, binary::molt_multiprocessing_codec_loads,
     binary::molt_pickle_dumps_core, binary::molt_pickle_loads_core,
 };
+
+/// A string-valued reducer names an existing global. Validate object identity
+/// before either wire encoder emits that reference.
+fn pickle_reduced_global_module(
+    _py: &crate::PyToken<'_>,
+    obj_bits: u64,
+    global_name: &str,
+) -> Result<(u64, String), u64> {
+    let none = MoltObject::none().bits();
+    if global_name.split('.').any(|part| part == "<locals>") {
+        return Err(PickleError::Pickling.raise(_py, "Can't pickle local object"));
+    }
+    let module_bits =
+        match binary::pickle_attr_optional(_py, obj_bits, crate::NameId::DunderModule)? {
+            Some(bits) if bits != none => bits,
+            _ => alloc_string_bits(_py, "__main__").ok_or(none)?,
+        };
+    let Some(module_name) = string_obj_to_owned(obj_from_bits(module_bits)) else {
+        dec_ref_bits(_py, module_bits);
+        return Err(PickleError::Pickling.raise(_py, "__reduce__ must return a string or tuple"));
+    };
+    let resolved_bits = match binary::pickle_resolve_qualified_global_bits(
+        _py,
+        module_name.as_str(),
+        global_name,
+    ) {
+        Ok(bits) => bits,
+        Err(err_bits) => {
+            dec_ref_bits(_py, module_bits);
+            return Err(pickle_global_lookup_error(
+                _py,
+                err_bits,
+                &module_name,
+                global_name,
+            ));
+        }
+    };
+    let matches = resolved_bits == obj_bits;
+    if !obj_from_bits(resolved_bits).is_none() {
+        dec_ref_bits(_py, resolved_bits);
+    }
+    if !matches {
+        dec_ref_bits(_py, module_bits);
+        let obj_type = type_name(_py, obj_from_bits(obj_bits));
+        let msg = format!(
+            "Can't pickle {obj_type}: it's not the same object as {}.{}",
+            module_name, global_name
+        );
+        return Err(PickleError::Pickling.raise(_py, &msg));
+    }
+    Ok((module_bits, module_name))
+}
+
+fn pickle_global_lookup_error(
+    py: &crate::PyToken<'_>,
+    fallback: u64,
+    module: &str,
+    name: &str,
+) -> u64 {
+    use crate::BuiltinExc;
+    use crate::builtins::exceptions::{chain_exception_context, exception_matches_kind};
+
+    let previous = crate::molt_exception_last_pending_attached_body(py);
+    let _previous_owner =
+        unsafe { molt_runtime_core::OwnedRuntimeValue::from_owned_bits(py.core_token(), previous) };
+    if ![
+        BuiltinExc::AttributeError,
+        BuiltinExc::ImportError,
+        BuiltinExc::ValueError,
+    ]
+    .into_iter()
+    .any(|kind| exception_matches_kind(py, previous, kind))
+    {
+        return fallback;
+    }
+    crate::molt_exception_clear_attached_body(py);
+    let error = PickleError::Pickling.raise(py, &format!("Can't pickle object at {module}.{name}"));
+    let selected = crate::molt_exception_last_pending_attached_body(py);
+    if !obj_from_bits(selected).is_none() {
+        chain_exception_context(py, selected, previous);
+        dec_ref_bits(py, selected);
+    }
+    error
+}

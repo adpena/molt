@@ -687,6 +687,14 @@ pub(crate) fn frame_stack_active_code_is_optimized() -> bool {
         })
 }
 
+pub(crate) fn sentinel_caller(py: &PyToken<'_>) -> (Option<*mut u8>, u64) {
+    records::innermost_first()
+        .find(|record| record.python_visible(py))
+        .map_or((None, 0), |record| {
+            (record.executing_function(), record.namespaces().0)
+        })
+}
+
 pub(crate) fn frame_stack_active_globals_bits() -> u64 {
     records::top().map_or(0, |record| record.namespaces().0)
 }

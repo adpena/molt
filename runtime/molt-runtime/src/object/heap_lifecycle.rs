@@ -642,6 +642,10 @@ unsafe fn visit_common_payload_owned_values<V: FnMut(u64) + ?Sized>(
             visit_bits(bits, visit);
         }
     }
+    let frame_function = super::aux_header::object_frame_function_bits(ptr);
+    if frame_function != 0 {
+        visit_bits(frame_function, visit);
+    }
     let awaited = super::aux_header::object_frame_awaited_bits(ptr);
     if awaited != 0 {
         visit_bits(awaited, visit);

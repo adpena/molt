@@ -187,29 +187,43 @@ pub(crate) fn pickle_resolve_global_bits(
     module: &str,
     name: &str,
 ) -> Result<u64, u64> {
-    let Some(module_bits) = alloc_string_bits(_py, module) else {
-        return Err(MoltObject::none().bits());
-    };
-    let imported_bits = crate::molt_module_import_attached_body(_py, module_bits);
-    dec_ref_bits(_py, module_bits);
-    if exception_pending(_py) {
-        return Err(MoltObject::none().bits());
+    resolve_global_attributes(_py, module, [name])
+}
+
+pub(crate) fn pickle_resolve_qualified_global_bits(
+    py: &crate::PyToken<'_>,
+    module: &str,
+    name: &str,
+) -> Result<u64, u64> {
+    resolve_global_attributes(py, module, name.split('.'))
+}
+
+fn resolve_global_attributes<'a>(
+    py: &crate::PyToken<'_>,
+    module: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<u64, u64> {
+    let none = MoltObject::none().bits();
+    let module_bits = alloc_string_bits(py, module).ok_or(none)?;
+    let mut value = crate::molt_module_import_attached_body(py, module_bits);
+    dec_ref_bits(py, module_bits);
+    if exception_pending(py) {
+        return Err(none);
     }
-    let Some(name_bits) = alloc_string_bits(_py, name) else {
-        if !obj_from_bits(imported_bits).is_none() {
-            dec_ref_bits(_py, imported_bits);
+    for name in names {
+        let Some(name_bits) = alloc_string_bits(py, name) else {
+            dec_ref_bits(py, value);
+            return Err(none);
+        };
+        let next = crate::molt_object_getattribute_attached_body(py, value, name_bits);
+        dec_ref_bits(py, name_bits);
+        dec_ref_bits(py, value);
+        if exception_pending(py) {
+            return Err(none);
         }
-        return Err(MoltObject::none().bits());
-    };
-    let value_bits = crate::molt_object_getattribute_attached_body(_py, imported_bits, name_bits);
-    dec_ref_bits(_py, name_bits);
-    if !obj_from_bits(imported_bits).is_none() {
-        dec_ref_bits(_py, imported_bits);
+        value = next;
     }
-    if exception_pending(_py) {
-        return Err(MoltObject::none().bits());
-    }
-    Ok(value_bits)
+    Ok(value)
 }
 
 pub(crate) fn pickle_resolve_global_with_hook(
@@ -217,6 +231,7 @@ pub(crate) fn pickle_resolve_global_with_hook(
     module: &str,
     name: &str,
     find_class_bits: Option<u64>,
+    protocol: u8,
 ) -> Result<u64, u64> {
     if let Some(callback_bits) = find_class_bits {
         let Some(module_bits) = alloc_string_bits(_py, module) else {
@@ -234,13 +249,18 @@ pub(crate) fn pickle_resolve_global_with_hook(
         }
         return Ok(out_bits);
     }
-    pickle_resolve_global_bits(_py, module, name)
+    if protocol >= PICKLE_PROTO_4 as u8 {
+        pickle_resolve_qualified_global_bits(_py, module, name)
+    } else {
+        pickle_resolve_global_bits(_py, module, name)
+    }
 }
 
 pub(crate) fn pickle_lookup_extension_bits(
     _py: &crate::PyToken<'_>,
     code: i64,
     find_class_bits: Option<u64>,
+    protocol: u8,
 ) -> Result<u64, u64> {
     let copyreg_bits = pickle_resolve_global_bits(_py, "copyreg", "_inverted_registry")?;
     let Some(dict_ptr) = obj_from_bits(copyreg_bits).as_ptr() else {
@@ -295,7 +315,7 @@ pub(crate) fn pickle_lookup_extension_bits(
         return Err(PickleError::Unpickling.raise(_py, "pickle.loads: invalid extension entry"));
     };
     dec_ref_bits(_py, copyreg_bits);
-    pickle_resolve_global_with_hook(_py, &module, &name, find_class_bits)
+    pickle_resolve_global_with_hook(_py, &module, &name, find_class_bits, protocol)
 }
 
 pub(crate) fn pickle_apply_newobj(

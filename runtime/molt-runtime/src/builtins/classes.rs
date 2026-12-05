@@ -1695,20 +1695,25 @@ pub(crate) fn slot_result_subclass_warning(
 // namespace projection. Internal runtime types must never leak into builtins.
 macro_rules! builtin_class_names {
     (public { $( $public:literal => $public_field:ident ),* $(,)? }
+     versioned { $( $versioned:literal => ($minor:literal, $factory:path) ),* $(,)? }
      internal { $( $internal:literal => $internal_field:ident ),* $(,)? }) => {
         pub(crate) fn builtin_class_bits_from_name(py: &PyToken<'_>, name: &str) -> Option<u64> {
             let builtins = builtin_classes(py);
             let bits = match name {
                 $( $public => builtins.$public_field, )*
+                $( $versioned if crate::object::ops_sys::runtime_target_minor(py) >= $minor => $factory(py), )*
                 $( $internal => builtins.$internal_field, )*
                 _ => return None,
             };
+            if bits == 0 || crate::exception_pending(py) {
+                return None;
+            }
             inc_ref_bits(py, bits);
             Some(bits)
         }
 
         pub(crate) fn is_public_builtin_class_name(name: &str) -> bool {
-            matches!(name, $( $public )|*)
+            matches!(name, $( $public )|* $( | $versioned )*)
         }
 
         /// Borrowed anchors: the destination dictionary acquires its own refs.
@@ -1716,7 +1721,13 @@ macro_rules! builtin_class_names {
             -> impl Iterator<Item = (&'static str, u64)>
         {
             let builtins = builtin_classes(py);
-            [$( ($public, builtins.$public_field), )*].into_iter()
+            let minor = crate::object::ops_sys::runtime_target_minor(py);
+            [$( ($public, builtins.$public_field), )*].into_iter().chain(
+                [$( ($versioned, $minor, $factory as fn(&PyToken<'_>) -> u64), )*]
+                    .into_iter()
+                    .filter(move |&(_, minimum, _)| minor >= minimum)
+                    .map(move |(name, _, factory)| (name, factory(py))),
+            )
         }
     };
 }
@@ -1753,6 +1764,9 @@ builtin_class_names! {
         "classmethod" => classmethod,
         "staticmethod" => staticmethod,
         "property" => property,
+    }
+    versioned {
+        "sentinel" => (15, crate::builtins::types::sentinel::sentinel_class),
     }
     internal {
         "NoneType" => none_type,

@@ -44,6 +44,7 @@ pub(crate) mod native_constructors;
 pub(crate) mod native_descriptors;
 #[cfg(test)]
 mod runtime_class_policy_tests;
+pub(crate) mod sentinel;
 pub(crate) mod wrappers;
 
 pub use class_construction::*;
@@ -120,6 +121,7 @@ define_types_runtime_state! {
     context_items_iterator_class,
     mappingproxy_class,
     simplenamespace_class,
+    sentinel_class,
     stat_result_class,
     capsule_class,
     cell_class,
