@@ -2383,3 +2383,15 @@ description = "Exact factorial values with bounded successful inputs and negativ
 model = "formal/lean/MoltPython/Spec/Factorial.lean"
 checker = "formal/tests/check_python_factorial.py"
 next = "Run the safe fixture on native and Wasm. Verify an early product range guard and target width separately before attempting any huge positive inputs."
+
+[[fixtures]]
+path = "tests/differential/basic/splitlines_exact_units.py"
+sha256 = "68ce25d09daa5f4fd529190df346564be62c4026a843771fb902dd978ac61f35"
+
+[[fixtures.observations]]
+id = "sequence.splitlines-exact-units"
+reference_operation = "sequence.splitlines_exact"
+description = "Exact str, bytes and bytearray splitlines preserve type, line boundaries, and exact immutable first-row identity with boolean keepends."
+model = "formal/lean/MoltPython/Spec/SplitLines.lean"
+checker = "formal/tests/check_python_splitlines.py"
+next = "Verify the source fixture in actual Molt native and Wasm; reference results do not establish WTF-8 or immutable identity in the runtime."
