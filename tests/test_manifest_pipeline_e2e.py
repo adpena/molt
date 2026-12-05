@@ -13,6 +13,7 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -360,6 +361,95 @@ def test_native_warm_code_cache_keeps_current_capability_policy() -> None:
             assert payload_path.read_text(encoding="utf-8") == "cache-policy-payload\n"
         assert observations[0]["policy_digest"] != observations[1]["policy_digest"]
         assert observations[0]["policy_digest"] == observations[2]["policy_digest"]
+
+
+@pytest.mark.slow
+def test_native_build_diagnostics_observe_held_module_initializers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from molt.backend_environment import environment_keys
+    from molt.cli import backend_pipeline, entrypoint
+
+    source = tmp_path / "app.py"
+    source.write_text("import provider\nprint(provider.VALUE + 1)\n", encoding="utf-8")
+    (tmp_path / "provider.py").write_text("VALUE = 41\n", encoding="utf-8")
+    diagnostics = tmp_path / "diagnostics.json"
+    for name in environment_keys("diagnostic"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MOLT_BACKEND_DAEMON", "0")
+    monkeypatch.setenv("MOLT_BUILD_STATE_DIR", str(tmp_path / "build-state"))
+    monkeypatch.setenv("MOLT_CACHE", str(tmp_path / "cache"))
+    observed: list[str] = []
+
+    def track[T, **P](stage: str, invoke: Callable[P, T]) -> Callable[P, T]:
+        def observed_call(*args: P.args, **kwargs: P.kwargs) -> T:
+            observed.append(stage)
+            assert observed == ["diagnostics", "transfer"][: len(observed)]
+            return invoke(*args, **kwargs)
+
+        return observed_call
+
+    analysis_cache = backend_pipeline._backend_ir_analysis_cache
+    monkeypatch.setattr(
+        backend_pipeline,
+        "prepare_backend_link",
+        track("transfer", backend_pipeline.prepare_backend_link),
+    )
+    monkeypatch.setattr(
+        analysis_cache,
+        "_cached_backend_ir_binary_image_analysis_payload",
+        track(
+            "diagnostics",
+            analysis_cache._cached_backend_ir_binary_image_analysis_payload,
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "molt",
+            "build",
+            str(source),
+            "--target",
+            "native",
+            "--profile",
+            "dev",
+            "--backend",
+            "cranelift",
+            "--stdlib-profile",
+            "micro",
+            "--out-dir",
+            str(tmp_path / "out"),
+            "--json",
+            "--diagnostics",
+            "--diagnostics-file",
+            str(diagnostics),
+        ],
+    )
+    code = entrypoint.main()
+    captured = capsys.readouterr()
+    assert code == 0, (captured.out, captured.err)
+    assert observed == ["diagnostics", "transfer"]
+    output = json.loads(captured.out)["data"]["output"]
+    report = json.loads(diagnostics.read_text(encoding="utf-8"))
+    stages = report["frontend_parallel"]
+    assert "provider" in stages["rust_module_initializer_owners"]
+    assert stages["backend_link_projection"] == "held"
+    analysis = report["binary_image_analysis"]["backend_ir"]
+    assert analysis["source_sites"]["attributed_op_count"] > 0
+
+    empty_path = tmp_path / "no-python-on-path"
+    empty_path.mkdir()
+    environment = dict(os.environ)
+    environment.pop("PYTHONPATH", None)
+    environment["PATH"] = str(empty_path)
+    executed = run_native_test_process(
+        [output], cwd=tmp_path, env=environment, timeout=30
+    )
+    assert (executed.returncode, executed.stdout, executed.stderr) == (0, "42\n", "")
 
 
 @pytest.mark.slow
