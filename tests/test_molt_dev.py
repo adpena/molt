@@ -12874,21 +12874,30 @@ def test_integrate_selected_output_capacity_refuses_before_gate_prefix(
 
 
 @pytest.mark.parametrize(
-    ("on_hot_root", "recovery_succeeds", "measurement_fails"),
+    ("volume", "recovery_succeeds", "measurement_fails"),
     [
-        (True, True, False),
-        (True, False, False),
-        (False, False, False),
-        (True, False, True),
+        ("hot", True, False),
+        ("hot", False, False),
+        ("artifact", True, False),
+        ("artifact", False, False),
+        ("outside", False, False),
+        ("hot", False, True),
+        ("artifact", False, True),
     ],
 )
-def test_selected_output_capacity_reclaims_only_a_measured_hot_shortfall(
+def test_selected_output_capacity_reclaims_a_measured_shortfall_on_its_own_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    on_hot_root: bool,
+    volume: str,
     recovery_succeeds: bool,
     measurement_fails: bool,
 ) -> None:
+    """HF-1047: admission reclaims on whichever Molt-owned volume is short.
+
+    A shortfall on the bound hot mirror reclaims that mirror; one on the
+    artifact root reclaims the artifact volume; a path outside both, or a
+    failed measurement, is refused without touching storage.
+    """
     from molt.default_paths import HOT_STATE_RECORD, HOT_STATE_SCHEMA
     from molt.disk_capacity import DiskCapacityError, minimum_headroom_bytes
     from tools import disk_guard, molt_dev_gates
@@ -12898,17 +12907,19 @@ def test_selected_output_capacity_reclaims_only_a_measured_hot_shortfall(
     artifact.mkdir()
     hot = tmp_path / "hot"
     hot.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
     (artifact / HOT_STATE_RECORD).write_text(
         json.dumps({"schema": HOT_STATE_SCHEMA, "root": str(hot), "budget_bytes": 1}),
         encoding="utf-8",
     )
-    selected = hot if on_hot_root else artifact
+    selected = {"hot": hot, "artifact": artifact, "outside": outside}[volume]
     environment = ProcessEnvironment({"MOLT_EXT_ROOT": str(artifact)})
     tools = ("cargo",)
     environments = {tools: GateEnvironment(environment, None, False)}
     outputs = {tools: (selected / "target",)}
     free = 0
-    reclaim_calls: list[Path] = []
+    reclaim_calls: list[tuple[Path, Path | None]] = []
 
     def measure(path: Path) -> int:
         if measurement_fails:
@@ -12916,18 +12927,22 @@ def test_selected_output_capacity_reclaims_only_a_measured_hot_shortfall(
         return free
 
     def reclaim(
-        minimum: float, *, volume_root: Path, env: ProcessEnvironment
+        minimum: float,
+        *,
+        root: Path,
+        volume_root: Path | None,
+        env: ProcessEnvironment,
     ) -> disk_guard.ReclaimResult:
         nonlocal free
-        assert volume_root == hot
+        assert root == artifact.resolve()
         assert env == environment
         assert minimum > 0
-        reclaim_calls.append(volume_root)
+        reclaim_calls.append((root, volume_root))
         before = free
         if recovery_succeeds:
             free = 1 << 40
         return disk_guard.ReclaimResult(
-            "pressure", str(volume_root), True, before, free
+            "pressure", str(volume_root or root), True, before, free
         )
 
     _capacity_measurement(monkeypatch, measure)
@@ -12939,7 +12954,12 @@ def test_selected_output_capacity_reclaims_only_a_measured_hot_shortfall(
     else:
         with pytest.raises(DiskCapacityError):
             molt_dev_gates.admit_selected_output_capacity(outputs, environments)
-    assert reclaim_calls == ([hot] if on_hot_root and not measurement_fails else [])
+    expected = {
+        "hot": [(artifact.resolve(), hot.resolve())],
+        "artifact": [(artifact.resolve(), None)],
+        "outside": [],
+    }[volume]
+    assert reclaim_calls == ([] if measurement_fails else expected)
 
 
 @pytest.mark.parametrize("gate_rc", [0, 19])

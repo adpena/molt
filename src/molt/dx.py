@@ -31,6 +31,7 @@ from molt.durable_file_identity import (
     upgrade_legacy,
 )
 from molt.disk_capacity import (
+    CapacityVolume,
     DiskCapacityError,
     capacity_bytes_from_gib,
     probe_capacity,
@@ -757,7 +758,8 @@ def cargo_target_dir_for_artifact_root(
         except DiskCapacityError as error:
             if (
                 placement is CargoTargetPlacement.ARTIFACT
-                or not error.is_hot_capacity_shortfall()
+                or (shortfall := error.shortfall()) is None
+                or shortfall.volume is not CapacityVolume.HOT
             ):
                 raise
             target = _checkout_cargo_target(artifact, source, reusable=False)
@@ -884,12 +886,12 @@ def collect_checkout_state_after_result(env: Mapping[str, str], *, cwd: Path) ->
         if ext_root is None:
             return
         from molt.checkout_state import checkout_state_gc_due
-        from molt.disk_capacity import hot_state_under_pressure
+        from molt.disk_capacity import volumes_under_pressure
 
         pressure_only = not checkout_state_gc_due(ext_root)
         if pressure_only and (
             not checkout_state_gc_due(ext_root, pressure_only=True)
-            or not hot_state_under_pressure(ext_root, env)
+            or not volumes_under_pressure(ext_root, env)
         ):
             return
         if not ext_root.is_dir():
