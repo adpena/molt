@@ -3311,6 +3311,7 @@ def test_local_reference_runs_captured_src_import_without_site(tmp_path: Path) -
             timeout_s=10,
             label="admitted-reference",
             capture_output=True,
+            require_peak_rss=False,
         )
         assert result.ok
         assert (result.stdout, result.stderr) == ("380000\n", "")
