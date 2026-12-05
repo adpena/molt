@@ -25260,7 +25260,7 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         prepared_build_config=build_config,
         resolved_build_entry=resolved_entry,
         prepared_frontend_pipeline_bundle=frontend_bundle,
-        prepared_backend_ir=_PreparedBackendIR(ir={}, function_metadata={}),
+        prepared_backend_ir=_PreparedBackendIR(ir={}),
         profile="dev",
         json_output=True,
         target=admit_target("native"),

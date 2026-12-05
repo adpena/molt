@@ -62,7 +62,7 @@ def _capture_pipeline(
     monkeypatch.setattr(
         build_pipeline, "_emit_build_diagnostics_for_result", lambda result, **_: result
     )
-    prepared = _PreparedBackendIR(ir={}, function_metadata={})
+    prepared = _PreparedBackendIR(ir={})
 
     def materialize(
         _frontend: object, **kwargs: object

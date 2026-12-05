@@ -270,21 +270,22 @@ def _run_backend_pipeline(
         required_link_features = project_link_features(reached)
     app_export_contract_path: Path | None = None
     if prepared_backend_ir.module_registry is not None and artifacts_root is not None:
-        # Diagnostics projection of the per-build ModuleRegistry (import
-        # bedrock, design doc 69 §3).  Same generator run, same digest as the
-        # blob embedded in the native object; checked by
-        # `tools/check_module_registry.py --check` (gate G1).
-        _atomic_write_json(
-            Path(artifacts_root) / "module_registry.json",
-            prepared_backend_ir.module_registry.registry_json_payload(),
-            indent=2,
-        )
+        if prepared_build_preamble.diagnostics_enabled:
+            _atomic_write_json(
+                Path(artifacts_root) / "module_registry.json",
+                prepared_backend_ir.module_registry.registry_json_payload(),
+                indent=2,
+            )
         if output_layout.is_wasm:
             try:
                 app_export_contract = build_app_export_contract(
                     entry_module=resolved_build_entry.entry_module,
                     ir=ir,
-                    function_metadata=prepared_backend_ir.function_metadata,
+                    function_metadata={
+                        symbol: {"app_callable_bindings": row["app_callable_bindings"]}
+                        for symbol, row in prepared_frontend_pipeline_bundle.integration_state.function_metadata.items()
+                        if "app_callable_bindings" in row
+                    },
                     registry_digest=prepared_backend_ir.module_registry.digest,
                 )
             except ValueError as exc:

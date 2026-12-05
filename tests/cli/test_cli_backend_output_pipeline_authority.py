@@ -796,7 +796,7 @@ def test_earlier_pipeline_failure_flushes_without_repeating_error_json(
     if stage == "frontend":
         assert cli_build_pipeline._run_build_pipeline(**args) == 2
     else:
-        prepared = backend_ir._PreparedBackendIR(ir={}, function_metadata={})
+        prepared = backend_ir._PreparedBackendIR(ir={})
         assert (
             backend_pipeline._run_backend_pipeline(prepared_backend_ir=prepared, **args)
             == 2

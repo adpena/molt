@@ -251,9 +251,7 @@ def test_symbol_reader_failure_is_a_build_error_and_releases_ir_lease(
         prepared_build_config=config,
         resolved_build_entry=SimpleNamespace(entry_module="__main__"),
         prepared_frontend_pipeline_bundle=bundle,
-        prepared_backend_ir=_PreparedBackendIR(
-            ir={"functions": []}, function_metadata={}
-        ),
+        prepared_backend_ir=_PreparedBackendIR(ir={"functions": []}),
         profile="dev",
         json_output=json_output,
         target=admit_target("native"),

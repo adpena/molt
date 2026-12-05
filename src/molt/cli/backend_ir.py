@@ -110,7 +110,6 @@ class FrontendDeclarationTable:
 @dataclass
 class _PreparedBackendIR:
     ir: dict[str, Any]
-    function_metadata: dict[str, FunctionAssemblyMetadata]
     function_digest_seeds: tuple[FunctionDigestSeed, ...] = ()
     reference_index: FunctionReferenceIndex | None = None
     required_link_features: frozenset[str] = frozenset()
@@ -2689,11 +2688,6 @@ def _prepare_backend_ir(
         function_digest_seeds=tuple(surviving_seeds),
         source_publication_counts=publication,
         reference_index=reference_index,
-        function_metadata={
-            symbol: {"app_callable_bindings": row["app_callable_bindings"]}
-            for symbol, row in integration_state.function_metadata.items()
-            if "app_callable_bindings" in row
-        },
         required_link_features=required_link_features,
         link_policy_deferred=defer_link_policy,
         module_registry=module_registry,
