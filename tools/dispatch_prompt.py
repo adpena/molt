@@ -205,8 +205,8 @@ BRIEF_HEADER = (
     'The integrator may append corrections at the end, under a dated "Correction" heading. '
     "A correction overrides the text above it. "
     "Put every scratch clone, build target and measurement output under $TMPDIR, "
-    "your lane's scratch root (set by the lane's env.sh); lane retire deletes it, "
-    "so record what matters in your report."
+    "your lane's scratch root (set by the lane's env.sh). Move durable "
+    "evidence to the evidence store before scratch retention expires."
 )
 
 

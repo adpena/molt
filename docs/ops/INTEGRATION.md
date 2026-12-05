@@ -342,6 +342,11 @@ the lane. The record's Cargo launches select the kache the running driver pins
 (main's), while provisioning reads the lane's own pins; the two differ only
 for a `--base` lane whose kache pin differs.
 
+Releasing a managed slot detaches its Git worktree. The checkout's scratch
+can still serve a running proof after detach. Disk guard checks active leases
+and age before reclaiming it. Move durable evidence to the evidence store
+before scratch expires.
+
 Each family has one typed stratum (`engine`, `semantics`, `delivery`, or
 `apparatus`) in the ledger family table. Dispatch admits at most one apparatus
 lane and requires an active engine lane for ordinary apparatus work. Only

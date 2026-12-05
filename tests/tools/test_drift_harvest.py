@@ -411,7 +411,11 @@ def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
 
     monkeypatch.setattr(dh, "_git", fake_git)
     monkeypatch.setattr(dh, "_worktrees", lambda _root: wts)
-    monkeypatch.setattr(dh, "clear_slot_scratch", lambda _path: 0)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    live_payload = scratch / "postsubmit"
+    live_payload.write_bytes(b"current proof input")
+    monkeypatch.setattr("molt.dx.scratch_root", lambda _path: scratch)
     monkeypatch.setattr(
         dh.lane_maturity, "complete_worktree_lanes_fail_open", lambda **_kw: None
     )
@@ -435,5 +439,6 @@ def test_prune_releases_a_landed_slot_and_removes_other_worktrees(
     assert dh.prune(main, rows, include_signal=True) == (2, 2)
     assert (["switch", "--quiet", "--detach", "origin/main"], slot) in calls
     assert (["worktree", "remove", str(stray)], main) in calls
+    assert live_payload.read_bytes() == b"current proof input"
     removed = {args[2] for args, _ in calls if args[:2] == ["worktree", "remove"]}
     assert removed == {str(stray)}

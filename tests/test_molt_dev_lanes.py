@@ -1287,6 +1287,7 @@ def test_lane_retire_releases_a_landed_lane_and_keeps_its_slot_warm(
     isolated_checkout_artifacts: Path,
 ) -> None:
     from molt import dx
+    from molt.checkout_state import OWNER_RECORD, checkout_state_use
 
     main = family / "molt-src"
     worktree = _start(family, "landed")
@@ -1308,15 +1309,12 @@ def test_lane_retire_releases_a_landed_lane_and_keeps_its_slot_warm(
     (scratch / "clone" / "big.bin").write_bytes(b"x" * 64)
     (scratch / "measure.json").write_text("{}", encoding="utf-8")
 
-    assert lanes.cmd_lane_retire(_args(family, slug="landed")) == 0
+    with checkout_state_use(((scratch, None),), publish=False):
+        assert lanes.cmd_lane_retire(_args(family, slug="landed")) == 0
     _assert_released(main, worktree)
-    # Lane scratch goes with the lane; the slot keeps its scratch binding.
-    assert sorted(p.name for p in scratch.iterdir()) == sorted(
-        n
-        for n in (".molt-state-owner.json", ".molt-last-use")
-        if (scratch / n).exists()
-    )
-    assert (scratch / ".molt-state-owner.json").exists()
+    assert (scratch / "clone" / "big.bin").read_bytes() == b"x" * 64
+    assert (scratch / "measure.json").read_text(encoding="utf-8") == "{}"
+    assert (scratch / OWNER_RECORD).exists()
     assert _registered(main) == [main.resolve(), worktree.resolve()]
     assert _git(worktree, "rev-parse", "HEAD").stdout.strip() == tip
     assert _ref(main, "refs/heads/lane/landed") is None

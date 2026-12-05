@@ -70,10 +70,7 @@ from molt.custody_layout import (  # noqa: E402
 )
 from molt.dx import canonical_molt_root  # noqa: E402
 from tools import lane_maturity  # noqa: E402
-from tools.molt_dev_retire import (  # noqa: E402
-    clear_slot_scratch,
-    prepare_checkout_retirement,
-)
+from tools.molt_dev_retire import prepare_checkout_retirement  # noqa: E402
 
 from tools.command_execution import CommandExecutor  # noqa: E402
 
@@ -465,8 +462,6 @@ def prune(
             released = (
                 _git(["switch", "--quiet", "--detach", "origin/main"], cwd=path)
             ).returncode == 0
-            if released:
-                clear_slot_scratch(path)
         else:
             with prepare_checkout_retirement(path) as finish_retirement:
                 released = (
