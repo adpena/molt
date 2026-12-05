@@ -22,7 +22,11 @@ from molt.checkout_state import (
     checkout_state_kind_of,
     checkout_state_use,
 )
-from molt.cargo_execution_policy import normalize_cargo_environment
+from molt.cargo_execution_policy import (
+    CARGO_WRAPPER_ENV_NAMES,
+    RUST_COMPILER_CACHE_ENV,
+    normalize_cargo_environment,
+)
 from molt.cli.cargo_build_reads import cargo_build_reads
 from molt.cli.cargo_environment_inputs import CargoEnvironmentInputs
 from molt.exact_json import canonical_json_sha256, loads_exact
@@ -43,12 +47,43 @@ PROVISION_SCHEMA = "molt.proof-supervisor-provision-telemetry.v3"
 TOOL_IDENTITY_REUSE_DIRNAME = "tool-identity"
 
 
+def _managed_store(store: Path) -> bool:
+    return checkout_state_kind_of(store, store.parent.parent) == "proof-supervisor"
+
+
+def _windows_proof_cargo_values(target: Path) -> dict[str, str]:
+    # kache 2.3.0 rewrites Windows dep-info environment values on restore.
+    # Keep direct rustc fingerprints independent of the earlier Cargo layout.
+    store = target.parent
+    if _managed_store(store):
+        if target != store / "target":
+            raise ValueError(
+                "Windows supervisor target must use its managed store coordinate"
+            )
+        # The store's provisioning lock covers this reserved sibling. Its name
+        # fits the same Windows tool budget as the previous `build` directory.
+        build_dir = store / "rustc"
+    else:
+        # An explicit output target confers no ownership of its siblings.
+        build_dir = target / "r"
+    build_dir = file_publication.resolve_owned_path(build_dir)
+    cargo_output_layout.CargoOutputLayout.admit_cargo_path(build_dir, platform="win32")
+    return {
+        "CARGO_BUILD_BUILD_DIR": str(build_dir),
+        RUST_COMPILER_CACHE_ENV: "off",
+        # Empty wrapper selectors overwrite Cargo configuration as well as
+        # inherited selections, including the workspace-only wrapper.
+        **dict.fromkeys(CARGO_WRAPPER_ENV_NAMES, ""),
+    }
+
+
 def _build_inputs(
     env: Mapping[str, str],
     *,
     profile: str = "release",
     target: str | None = None,
     reuse_telemetry: list[dict[str, object]] | None = None,
+    windows_proof_target: Path | None = None,
 ) -> tuple[dict[str, object], list[StableRegularFileIdentity], ProcessEnvironment]:
     # Import after supervisor_custody's protocol/source authority is initialized.
     from tools import proof_plan
@@ -62,6 +97,10 @@ def _build_inputs(
 
     root = admission._REPO_ROOT.resolve(strict=True)
     crate = root / "tools" / "proof_supervisor"
+    exact_values: dict[str, str] = {}
+    if windows_proof_target is not None:
+        exact_values = _windows_proof_cargo_values(windows_proof_target)
+        env = ProcessEnvironment(env).updated(exact_values)
     command = [
         "cargo",
         "build",
@@ -84,6 +123,10 @@ def _build_inputs(
         cwd=crate,
         env=env,
     )
+    if any(env.get(name) != value for name, value in exact_values.items()):
+        raise ValueError(
+            "Cargo configuration overrides Windows supervisor proof inputs"
+        )
     command = command_identity._exact_command(envelope, cwd=crate, env=env)
     plan = proof_plan.ProofPlan.load()
     # Probe transcripts are reused beside the shared bootstrap store; every
@@ -162,7 +205,12 @@ def _build_inputs(
         ],
     }
     inputs["cargo_inputs"] = _cargo_content_inputs(inputs, env)
-    return inputs, identities, effective_cargo_environment(inputs, env)
+    effective = effective_cargo_environment(inputs, env)
+    if any(effective.get(name) != value for name, value in exact_values.items()):
+        raise ValueError(
+            "Cargo execution policy overrides Windows supervisor proof inputs"
+        )
+    return inputs, identities, effective
 
 
 def _cargo_content_inputs(
@@ -386,7 +434,7 @@ def _provision_guard_scope(env: Mapping[str, str]) -> Iterator[None]:
 def store_use(target: Path) -> Iterator[None]:
     """Retain shared bootstrap state through provisioning or consumption."""
     store = target.parent
-    if checkout_state_kind_of(store, store.parent.parent) != "proof-supervisor":
+    if not _managed_store(store):
         # Explicit caller-owned outputs are not adopted as managed bootstrap
         # state, and another managed class must never receive our owner record.
         yield
@@ -446,7 +494,9 @@ def _provision(
             # process can overwrite the shared Cargo output during publication.
             reuse_telemetry: list[dict[str, object]] = []
             inputs, identities, environment = _build_inputs(
-                env, reuse_telemetry=reuse_telemetry
+                env,
+                reuse_telemetry=reuse_telemetry,
+                windows_proof_target=target if sys.platform == "win32" else None,
             )
             binary, completed = build_cargo(inputs=inputs, environment=environment)
             if completed.returncode != 0:
