@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.BufferCustody
 
 namespace MoltPython.Spec.BinaryAffix
 
@@ -79,7 +80,13 @@ private def octets (json : Json) : Except String (List Octet) := do
     let n ← j.getNat?
     if bound : n < 256 then pure ⟨n,bound⟩ else throw "invalid octet"
 
-private def probe (j : Json) : Except String Json := do
+private structure Request where
+  receiver : Receiver
+  edge : Edge
+  hay : List Octet
+  affix : Affix
+
+private def parseRequest (j : Json) : Except String Request := do
   let n ← j.getObjValAs? String "receiver"
   let receiver ← match n with
     | "bytes" => pure Receiver.exactBytes | "bytearray" => pure Receiver.exactBytearray
@@ -93,14 +100,40 @@ private def probe (j : Json) : Except String Json := do
   let hay ← octets (← j.getObjVal? "hay")
   let arg ← j.getObjVal? "affix"
   let affix ← if arg == Json.null then pure Affix.typeError else Affix.admitted <$> octets arg
-  let resultType := match receiver with
+  return ⟨receiver, edge, hay, affix⟩
+
+private def renderObservation (row : Request) : Json :=
+  let resultType := match row.receiver with
     | .exactBytes | .bytesSubclass => "bytes"
     | .exactBytearray | .bytearraySubclass => "bytearray"
-  pure <| match observe receiver edge hay affix with
-    | .reuseReceiver => Json.mkObj [("kind", toJson "reuse"), ("type", toJson resultType), ("payload", toJson (hay.map Fin.val))]
+  match observe row.receiver row.edge row.hay row.affix with
+    | .reuseReceiver => Json.mkObj [("kind", toJson "reuse"), ("type", toJson resultType), ("payload", toJson (row.hay.map Fin.val))]
     | .fresh out => Json.mkObj [("kind", toJson "fresh"), ("type", toJson resultType), ("payload", toJson (out.map Fin.val))]
     | .typeError => Json.mkObj [("kind", toJson "TypeError")]
 
-def outputs (rows : List Json) : Except String (List Json) := rows.mapM probe
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM fun row => renderObservation <$> parseRequest row
+
+private def bufferProbe (row : Json) : Except String Json := do
+  let mode ← row.getObjValAs? String "source"
+  let source ← match mode with
+    | "view-contiguous" => pure BufferCustody.SimpleBufferSource.directView
+    | "view-strided" => pure .directStrided
+    | "view-released" => pure .directReleased
+    | "index-only" => pure .unsupported
+    | "hook-view" => pure .hookView
+    | "hook-strided" => pure .hookStrided
+    | "hook-released" => pure .hookReleased
+    | "hook-wrong-return" => pure .hookWrongReturn
+    | "hook-raises" => pure .hookRaises
+    | _ => throw "invalid buffer source"
+  let request ← parseRequest row
+  if request.affix == .typeError then throw "buffer observation requires an octet payload"
+  let (events, admission) := BufferCustody.observeSimpleBuffer source
+  let result := match admission with
+    | .ok () => renderObservation request
+    | .error (kind, same) => Json.mkObj [("kind", toJson kind), ("same_error", toJson same)]
+  return Json.arr #[toJson events, result]
+
+def bufferOutputs (rows : List Json) : Except String (List Json) := rows.mapM bufferProbe
 
 end MoltPython.Spec.BinaryAffix

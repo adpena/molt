@@ -2009,3 +2009,12 @@ description = "For removeprefix and removesuffix, compare the returned payload a
 model = "formal/lean/MoltPython/Spec/BinaryAffix.lean"
 checker = "formal/tests/check_python_binary_affix.py"
 next = "The associated fixture also observes exporter callbacks, which this model does not cover. Qualify separate exact receiver identity, subtype base-result, and lifetime witnesses in native and Wasm."
+
+[[fixtures.observations]]
+id = "bytes.affix-simple-buffer-projection"
+reference_operation = "bytes.affix_buffer_admission"
+reference_projection = true
+description = "Four selected binary affix output and exporter traces observe simple-buffer flags, returned value and type, and release notification identity."
+model = "formal/lean/MoltPython/Spec/BinaryAffix.lean"
+checker = "formal/tests/check_python_linked_observations.py"
+next = "Close compiled product correspondence. This fixture projection covers matching exported affixes only, not no-op receiver identity, rejection or full lifetime behavior."

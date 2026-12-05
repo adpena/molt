@@ -18,6 +18,7 @@ SPECS = HERE.parents[1] / "lean/MoltPython/Spec"
 BOOL = "expression.bool_flow"
 TRANSLATE = "str.translate_custody"
 PARTITION = "str.partition_custody"
+AFFIX = "bytes.affix_buffer_admission"
 
 
 def fixture_output(index, path, operation, observation_id):
@@ -144,12 +145,44 @@ def partition_projection(index):
     }
 
 
+def affix_buffer_projection(index):
+    key = "bytes.affix-simple-buffer-projection"
+    fixture, lines = fixture_output(index, "tests/differential/basic/bytes_ranges.py", AFFIX, key)
+    selected = [line for line in lines if line.startswith((
+        "byte-argument-protocol removeprefix ", "byte-argument-protocol removesuffix "
+    ))]
+    if len(selected) != 4:
+        raise RuntimeError("expected four binary affix fixture rows")
+    names, inputs, expected = [], [], []
+    for line, (receiver, edge) in zip(
+        selected, ((r, e) for r in ("bytes", "bytearray") for e in ("prefix", "suffix")), strict=True
+    ):
+        marker = f"byte-argument-protocol remove{edge} "
+        if not line.startswith(marker):
+            raise RuntimeError("changed affix observation order")
+        payload, trace = line[len(marker):].split(" [", 1)
+        if receiver == "bytearray":
+            if not payload.startswith("bytearray(") or not payload.endswith(")"):
+                raise RuntimeError("expected bytearray")
+            payload = payload[len("bytearray("):-1]
+        value = ast.literal_eval(payload)
+        if type(value) is not bytes:
+            raise RuntimeError("expected a binary affix result")
+        events = [list(event) for event in ast.literal_eval("[" + trace)]
+        names.append(f"{receiver}-{edge}")
+        inputs.append(dict(receiver=receiver, edge=edge, hay=list(b"babb"), affix=list(b"b"), source="hook-view"))
+        expected.append({"events": events, "type": receiver, "payload": list(value)})
+    return fixture, AFFIX, key, "BinaryAffix.lean", names, inputs, expected, lambda row, _: {
+        "events": row[0], "type": row[1]["type"], "payload": row[1]["payload"]
+    }
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_linked_observations.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
     index = CapturedWitness.read(INDEX)
-    groups = [boolean_projection(index), *translation_projection(index), partition_projection(index)]
+    groups = [boolean_projection(index), *translation_projection(index), partition_projection(index), affix_buffer_projection(index)]
     with tempfile.TemporaryDirectory(prefix="molt-linked-observations-") as tmp:
         request = Path(tmp) / "request.json"
         for fixture, op, key, module, names, inputs, expected, project in groups:
@@ -166,6 +199,8 @@ def main():
             dependencies = (expression_evidence_sources() if op == BOOL else [
                 HERE.with_name("conformance_evidence.py"), SPECS / "Main.lean", SPECS / module,
             ])
+            if op == AFFIX:
+                dependencies.append(SPECS / "BufferCustody.lean")
             record_reference_pass(executable, op, labels, expected, projected,
                                   [HERE, INDEX, fixture.path, *dependencies],
                                   executed_fixture=fixture.path, executed_fixture_sha256=fixture.digest,

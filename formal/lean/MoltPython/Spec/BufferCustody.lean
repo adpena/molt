@@ -200,6 +200,42 @@ private def acquiredResult : Acquisition → Json
   | .admitted => ok (toJson sourceData)
   | .rejected name original => .arr #[toJson "error", toJson name, toJson original]
 
+/-- Admission through the simple buffer slot, independent of its consuming
+operation. A successful synthetic exporter releases the admitted view itself;
+failure has no such completion callback. Built-in views add no Python trace. -/
+inductive SimpleBufferSource where
+  | directView | directStrided | directReleased | unsupported
+  | hookView | hookStrided | hookReleased | hookWrongReturn | hookRaises
+  deriving DecidableEq
+
+private def simpleBufferDecision : SimpleBufferSource → Bool × Acquisition
+  | .directView => (false, .admitted)
+  | .directStrided => (false, .rejected "BufferError" false)
+  | .directReleased => (false, .rejected "ValueError" false)
+  | .unsupported => (false, .rejected "TypeError" false)
+  | .hookView => (true, .admitted)
+  | .hookStrided => (true, .rejected "BufferError" false)
+  | .hookReleased => (true, .rejected "ValueError" false)
+  | .hookWrongReturn => (true, .rejected "TypeError" false)
+  | .hookRaises => (true, .rejected "OSError" true)
+
+private def simpleGet : Json := Json.arr #[toJson "get", toJson (0 : Nat)]
+
+def observeSimpleBuffer (source : SimpleBufferSource) :
+    List Json × Except (String × Bool) Unit :=
+  let (external, decision) := simpleBufferDecision source
+  let opening := if external then [simpleGet] else []
+  match decision with
+  | .admitted =>
+    (opening ++ if external then [Json.arr #[toJson "release", toJson true]] else [], .ok ())
+  | .rejected error same => (opening, .error (error, same))
+
+theorem simple_buffer_rejection_only_observes_request (source : SimpleBufferSource)
+    (error : String × Bool) (rejected : (observeSimpleBuffer source).2 = .error error) :
+    (observeSimpleBuffer source).1 = [] ∨
+      (observeSimpleBuffer source).1 = [Json.arr #[toJson "get", toJson (0 : Nat)]] := by
+  cases source <;> simp_all [observeSimpleBuffer, simpleBufferDecision, simpleGet]
+
 private def acquireProbe (row : Json) : Except String Json := do
   let kind ← row.getObjValAs? String "kind"
   let result ← row.getObjValAs? String "return_kind"
@@ -249,15 +285,20 @@ private def membershipProbe (row : Json) : Except String Json := do
     if value < 0 || value > 255 then return fail trace "ValueError"
     return result trace (hay.contains value.toNat)
   -- Index conversion failures are discarded before requesting a simple buffer.
-  let hook := ["hook", "raises", "bad-return"].contains exporter
-  let trace := if hook then trace ++ [.arr #[toJson "acquire", toJson (0 : Nat)]] else trace
-  let admitted (release : Acquisition) :=
-    result (trace ++ if hook then acquisitionEvents data release else []) (subsequencePresent data hay)
-  match exporter with
-  | "view" | "hook" => return admitted .admitted
-  | "noncontiguous" => return fail trace "BufferError"
-  | "raises" => return fail trace "OSError" true
-  | _ => return fail trace "TypeError"
+  let source : SimpleBufferSource := match exporter with
+    | "view" => .directView
+    | "noncontiguous" => .directStrided
+    | "hook" => .hookView
+    | "raises" => .hookRaises
+    | "bad-return" => .hookWrongReturn
+    | _ => .unsupported
+  let (external, decision) := simpleBufferDecision source
+  let trace := if external then trace ++ [.arr #[toJson "acquire", toJson (0 : Nat)]] else trace
+  match decision with
+  | .admitted =>
+    let trace := trace ++ if external then acquisitionEvents data decision else []
+    return result trace (subsequencePresent data hay)
+  | .rejected error same => return fail trace error same
 
 def membershipOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM membershipProbe
