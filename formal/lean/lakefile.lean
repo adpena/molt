@@ -109,6 +109,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.SetPop,
              `MoltPython.Spec.TruthFold,
              `MoltPython.Spec.ZipProtocol,
+             `MoltPython.Spec.Factorial,
              `MoltPython.Spec.ClassAnnotations,
              `MoltPython.Spec.DeepcopyEntry,
              `MoltPython.Spec.DeepcopyCompletion,

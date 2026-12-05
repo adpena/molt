@@ -14,6 +14,7 @@ a program.
 | Unordered `set.pop` | [SetPop.lean](lean/MoltPython/Spec/SetPop.lean), [CPython set pop](https://github.com/python/cpython/blob/v3.15.2/Objects/setobject.c), [differential witness](../tests/differential/basic/set_pop_unordered_observation.py) | Any resident exact integer may be returned; exactly that member is removed. Empty sets raise the checked `KeyError`. Lean checks one-member removal without assigning order. | Bucket choice, returned object identity, subclass/callback behavior and compiled native/Wasm evidence are separate. |
 | Exact binary `expandtabs` | [BinaryExpandTabs.lean](lean/MoltPython/Spec/BinaryExpandTabs.lean), [CPython stringlib](https://github.com/python/cpython/blob/v3.15.2/Objects/stringlib/transmogrify.h), [differential witness](../tests/differential/basic/binary_expandtabs_columns.py) | Expand tabs by byte columns; only LF and CR reset, and nonpositive sizes remove tabs. Differential checks result kind, receiver bytes, and exact output. | Exact bytes and bytearray inputs, bounded explicit integer sizes only. Default and index dispatch, overflow, allocation/identity, and compiled native/Wasm evidence are separate. |
 | Exact integer bit measures | [IntBitMeasures.lean](lean/MoltPython/Spec/IntBitMeasures.lean), [CPython integer methods](https://github.com/python/cpython/blob/v3.15.2/Objects/longobject.c), [differential witness](../tests/differential/basic/int_bit_measures.py) | Exact `int.bit_length()` and `int.bit_count()` from one magnitude traversal. Lean checks zero, sign invariance, count bounds and the minimal width law. | Subclass and descriptor admission, boolean receivers, and compiled native/Wasm evidence are separate. The reference wire limit is 256 bits; the arithmetic has no such bound. |
+| Bounded exact integer factorial | [Factorial.lean](lean/MoltPython/Spec/Factorial.lean), [CPython factorial](https://github.com/python/cpython/blob/v3.15.2/Modules/mathintegermodule.c#L691-L727), [bounded witness](../tests/differential/stdlib/math_factorial_exact_bounded.py) | Lean checks zero, recurrence and positivity; CPython differential checks exact results through 256, negative errors, and separate LP64 positive overflow. | Object admission, large successful inputs, runtime width and native/Wasm correspondence are separate. |
 | Exact integer ternary power | [ModularPower.lean](lean/MoltPython/Spec/ModularPower.lean), [CPython long_pow](https://github.com/python/cpython/blob/v3.15.2/Objects/longobject.c), [exact differential witness](../tests/differential/basic/modular_pow_arbitrary_precision.py) | Terminating executable reference for exact integer powers and inverses; zero-modulus precedence, unit modulus, inverse existence and Bézout identity, repeated-squaring correctness, and signed residue bounds checked in Lean; CPython witness crosses the machine-word boundary and covers boxed operands. The JSON adapter bounds each operand magnitude to 256 bits for reference tests. | No object dispatch or runtime correspondence proof; native and Wasm guest evidence pending |
 | Python-defined power dispatch | [NumericDispatch.lean](lean/MoltPython/Spec/NumericDispatch.lean), [checker](tests/check_python_power_dispatch.py), [CPython data model](https://docs.python.org/3.14/reference/datamodel.html#object.__rpow__) | Plain-method binary and ternary invocation order, operand and modulus identity, return and exception identity; the ternary reflected route opens in Python 3.14 | Descriptors, reentrant mutation, mixed native slots, in-place power and compiled guest replay remain separate |
 | Reflected class priority for Python numeric slots | [NumericDispatch.lean](lean/MoltPython/Spec/NumericDispatch.lean), [checker](tests/check_python_reflected_class_priority.py), [CPython slot wrapper](https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c) | Shared optional class lookup, preference, nonboolean comparison result and owned lookup-reference cleanup; versioned true-ternary gate; identity-labeled callback-trace projection | Runtime correspondence, native and Wasm execution, visibility and identity across live slot mutation, mixed native slots |
@@ -3083,3 +3084,26 @@ integers, and neighboring values around exact squares.
 
 This does not establish `__index__` admission, subtype or callback
 behavior, or native and Wasm runtime correspondence.
+
+### Bounded exact integer factorial
+
+`math.factorial_exact_lp64` models `math.factorial` for exact built-in
+integers, after object admission. Lean reuses the diagonal falling product
+from combinatorial selection and proves zero, successor multiplication, and
+positive results. The arithmetic uses arbitrary-precision naturals; the
+JSON wire admits successful inputs only on [0, 256]. Negative inputs with
+magnitude smaller than 2^256 produce `ValueError`, including values below
+C LONG_MIN. Above 2^63−1, positive inputs smaller than 2^256 produce the LP64
+`OverflowError` with the actual C LONG_MAX in the diagnostic. The wire
+rejects the untested success gap [257, 2^63−1] instead of computing it.
+
+The pinned CPython sources are [3.12.16](https://github.com/python/cpython/blob/v3.12.16/Modules/mathmodule.c#L2010-L2046),
+[3.13.18](https://github.com/python/cpython/blob/v3.13.18/Modules/mathmodule.c#L2019-L2055),
+[3.14.10](https://github.com/python/cpython/blob/v3.14.10/Modules/mathmodule.c#L2018-L2054), and
+[3.15.2](https://github.com/python/cpython/blob/v3.15.2/Modules/mathintegermodule.c#L691-L727).
+The replay checks full integers and exception class/message against CPython
+on a 64-bit C-long host. The standalone differential fixture avoids the
+huge positive boundary; that boundary is oracle-only until an early
+product guard is verified. This is not coverage of `__index__`, bool or
+subclass admission, allocation failure, the product's platform width, or
+native and Wasm runtime correspondence.

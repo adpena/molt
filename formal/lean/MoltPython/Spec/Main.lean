@@ -2,6 +2,7 @@ import Lean.Data.Json
 import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.MathRemainder
 import MoltPython.Spec.CombinatorialSelection
+import MoltPython.Spec.Factorial
 import MoltPython.Spec.IntegerSqrt
 import MoltPython.Spec.SetPop
 import MoltPython.Spec.BinaryExpandTabs
@@ -291,6 +292,7 @@ private def response (args : Json) : Except String Json := do
     | "number.float_int_compare" => args.getObjValAs? (List Json) "inputs" >>= FloatIntCompare.outputs
     | "int.modular_power" => args.getObjValAs? (List Json) "inputs" >>= ModularPower.outputs
     | "number.combinatorial_selection" => args.getObjValAs? (List Json) "inputs" >>= CombinatorialSelection.outputs
+    | "math.factorial_exact_lp64" => args.getObjValAs? (List Json) "inputs" >>= Factorial.outputs
     | "number.integer_sqrt" => args.getObjValAs? (List Json) "inputs" >>= IntegerSqrt.outputs
     | "int.divmod" => do
       let inputs ← args.getObjValAs? (List (Int × Int)) "inputs"

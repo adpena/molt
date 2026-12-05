@@ -2359,3 +2359,15 @@ description = "Exact integer to_bytes/from_bytes with both explicit byte orders,
 model = "formal/lean/MoltPython/Spec/IntByteConversion.lean"
 checker = "formal/tests/check_python_int_byte_conversion.py"
 next = "Run exact fixtures on product native and Wasm, then qualify default, index, buffer and class dispatch separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_factorial_exact_bounded.py"
+sha256 = "90a91381c1435bc584e23f4627c43ebec6d60855bd197d2ebd678a03d7f21381"
+
+[[fixtures.observations]]
+id = "math.factorial-exact-bounded-lp64"
+reference_operation = "math.factorial_exact_lp64"
+description = "Exact factorial values with bounded successful inputs and negative errors; supplemental CPython-only replay observes the LP64 positive overflow boundary."
+model = "formal/lean/MoltPython/Spec/Factorial.lean"
+checker = "formal/tests/check_python_factorial.py"
+next = "Run the safe fixture on native and Wasm. Verify an early product range guard and target width separately before attempting any huge positive inputs."
