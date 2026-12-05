@@ -78,6 +78,7 @@ import MoltPython.Spec.BytesHexProtocol
 import MoltPython.Spec.BytesFromHex
 import MoltPython.Spec.BinaryAffix
 import MoltPython.Spec.SplitLines
+import MoltPython.Spec.ByteIdentity
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.ImportAdmission
@@ -145,6 +146,7 @@ private def response (args : Json) : Except String Json := do
     | "bytes.affix_buffer_admission" => args.getObjValAs? (List Json) "inputs" >>= BinaryAffix.bufferOutputs
     | "str.partition_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringPartition.outputs
     | "sequence.splitlines_exact" => args.getObjValAs? (List Json) "inputs" >>= SplitLines.outputs
+    | "bytes.identity_exact_octet" => args.getObjValAs? (List Json) "inputs" >>= ByteIdentity.outputs
     | "str.translate_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringTranslate.outputs
     | "builtin.str_join_custody" => args.getObjValAs? (List Json) "inputs" >>= StringJoin.outputs
     | "list.search_custody" => args.getObjValAs? (List Json) "inputs" >>= ListSearchCustody.outputs

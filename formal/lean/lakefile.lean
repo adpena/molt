@@ -120,6 +120,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.BytesPercent, `MoltPython.Spec.BytesHexProtocol, `MoltPython.Spec.BytesFromHex,
              `MoltPython.Spec.BinaryAffix,
              `MoltPython.Spec.SplitLines,
+             `MoltPython.Spec.ByteIdentity,
              `MoltPython.Spec.ImportFromMetadata,
              `MoltPython.Spec.ImportAdmission,
              `MoltPython.Spec.FrameHomeReceipt,
