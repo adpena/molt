@@ -100,6 +100,7 @@ def main() -> None:
                          "check_python_sequence_repeat.py",
                          "check_python_bytearray_repeat.py",
                          "check_python_int_conversion.py",
+                         "check_python_math_frexp_binary64.py",
                          "check_python_math_remainder.py",
                          "check_python_int_bit_measures.py",
                          "check_python_float_int_compare_binary64.py",

@@ -2273,3 +2273,15 @@ description = "Exact int.bit_length and int.bit_count use absolute magnitude, in
 model = "formal/lean/MoltPython/Spec/IntBitMeasures.lean"
 checker = "formal/tests/check_python_int_bit_measures.py"
 next = "Run the exact fixture on native and Wasm. Receiver admission and Python/C ABI correspondence are separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_frexp_binary64.py"
+sha256 = "c254ddc5c842f44ac6c0376783f0f93815788221f90e789aa5e93fe8644a2f38"
+
+[[fixtures.observations]]
+id = "math.frexp-binary64-measures"
+reference_operation = "math.frexp_binary64"
+description = "Frexp emits exact signed binary64 mantissa and integer exponent, including every normal exponent, subnormal boundaries, signed zeros, infinities and observed quiet NaNs."
+model = "formal/lean/MoltPython/Spec/FloatFrexp.lean"
+checker = "formal/tests/check_python_math_frexp_binary64.py"
+next = "Run native and Wasm witnesses independently, distinguishing transport of binary64 bit patterns from arithmetic; scalar conversion and signaling NaNs are separate."

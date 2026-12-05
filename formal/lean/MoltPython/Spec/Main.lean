@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.MathRemainder
 import MoltPython.Spec.IntBitMeasures
 import MoltPython.Spec.FloatIntCompare
@@ -274,6 +275,7 @@ private def response (args : Json) : Except String Json := do
     | "process.exit_result" => args.getObjValAs? (List Json) "inputs" >>= exitResultOutputs
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
+    | "math.frexp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatFrexp.outputs
     | "math.remainder" => args.getObjValAs? (List Json) "inputs" >>= MathRemainder.outputs
     | "number.int_bit_measures" => args.getObjValAs? (List Json) "inputs" >>= IntBitMeasures.outputs
     | "number.float_int_compare" => args.getObjValAs? (List Json) "inputs" >>= FloatIntCompare.outputs
