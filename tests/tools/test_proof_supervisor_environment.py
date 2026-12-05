@@ -972,7 +972,8 @@ def test_process_projection_binds_retained_origin_to_unique_kernel_generation(
     tmp_path: Path, defect: str | None
 ) -> None:
     receipt = tmp_path / "receipt.json"
-    compiler = ("/compiler", "a" * 64, 17)
+    compiler = (str(tmp_path / "compiler"), "a" * 64, 17)
+    replacement = (str(tmp_path / "other"), "b" * 64, 17)
     records = [
         {
             "sequence": 0,
@@ -1007,7 +1008,11 @@ def test_process_projection_binds_retained_origin_to_unique_kernel_generation(
                 "stable_process_id": "linux:7:1",
                 "event": {
                     "kind": "exec",
-                    "image": {"path": "/other", "sha256": "b" * 64, "size_bytes": 17},
+                    "image": {
+                        "path": replacement[0],
+                        "sha256": replacement[1],
+                        "size_bytes": replacement[2],
+                    },
                 },
             }
         )
@@ -1023,7 +1028,7 @@ def test_process_projection_binds_retained_origin_to_unique_kernel_generation(
         "sha256": digest,
     }
     if defect == "tamper":
-        path.write_bytes(data.replace(b"/compiler", b"/forgedxx"))
+        path.write_bytes(data.replace(compiler[1].encode(), b"c" * 64, 1))
         with pytest.raises(ValueError, match="identity changed"):
             supervisor_custody._verified_supervisor_event_artifact(
                 receipt_path=receipt,
@@ -1042,7 +1047,7 @@ def test_process_projection_binds_retained_origin_to_unique_kernel_generation(
         with pytest.raises(ValueError, match="unique observed process generation"):
             observed.producing_process(7)
     elif defect == "later-exec":
-        assert observed.producing_process(7) == ("linux:7:1", ("/other", "b" * 64, 17))
+        assert observed.producing_process(7) == ("linux:7:1", replacement)
     else:
         assert observed.producing_process(7) == ("linux:7:1", compiler)
     with pytest.raises(ValueError, match="unique observed process generation"):
