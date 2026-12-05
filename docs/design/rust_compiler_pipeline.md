@@ -802,6 +802,19 @@ capture even when the previous record remains available for reusable inputs.
 If a higher-priority provider appears during lowering, reject publication and
 preserve the previous product. A subsequent build resolves the new provider.
 
+The product record, settled source graph and completed lowering plan have
+separate admission checks. A verified product can skip compilation. When the
+executable is missing, eligible file and lookup observations still serve source
+admission. The plan is reusable when its source policies, inventories and
+provider reads still hold. Synchronize invalidated paths and directories in the
+operation's resolver before settling a successor. Refresh with a fresh resolver
+when the recorded observations cannot establish the changed paths. The existing
+input ledger must receive the current source, topology, SDK and native artifact
+observations. Use the existing `validate_inputs` publication callback before
+committing native and linked Wasm outputs. A failed or superseded revision
+keeps the previous admitted result and any published product. Subsequent reuse
+validates current inputs. Record success against the committed output identities.
+
 The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
 lookup under explicit search roots. Its sibling `resolve_real_module` can
 search ancestor directories after a miss. Use the confident query for the
@@ -829,6 +842,27 @@ native artifact or namespace-portions result its own generation. Check the
 current observed providers and byte captures before issuing the build record.
 The ordinary pipeline still needs to consume this staged arrangement.
 
+Use the existing build selector and `OwnerSession` operation boundary for the
+cutover. The CLI submits the unresolved file, module or configured selector
+with its origin and the admitted root, target and profile policy. Rust entry
+resolution supplies the logical module name, package context, image scope and
+filename. The held revision supplies captures, selected providers, reached
+initializers, body selection, runtime registry obligations and the completed
+lowering plan. Reuse the existing lowering projection for body consumers
+during migration. Retire Python physical entry resolution, graph discovery,
+augmentation, replay and the extra lowering-plan request once the ordinary
+route consumes the held result. Validate each reached native artifact with
+the existing manifest, ABI, symbol, export and support-source checks.
+
+The current owner combines Python discovery with Rust syntax and scheduling.
+It preserves established behavior and repeats work at the handoff. A staged
+switch can limit exposure by selecting a single owner per request. It requires
+the same invalidation rules for cold and retained builds. A Python-plan adapter
+can test parity during qualification. Ship the direct cutover when the held
+Rust result serves the normal consumers and the measured path retires the
+duplicate work. The staged filesystem feature currently builds on Unix hosts.
+Qualify host admission separately from the native and Wasm output matrix.
+
 Lowering inventory consumes the admitted graph and the same Rust source view
 used by syntax facts. It includes dormant definitions that can be lowered,
 while execution discovery follows initialized and activated source. Rust
@@ -854,24 +888,36 @@ queries avoid component analysis.
 The ordinary build now asks that Rust owner for the dependency schedule and
 closures and passes those closures to lowering and backend IR assembly. It
 removes the separate Python inventory, SCC scheduler and transitive closure
-solver from that path. A refused source keeps the existing target parser
-diagnostic and optional module error stub. Ordinary builds still admit the
+solver from that path. The staged route currently expects its caller to supply
+the refusal identity. The production source owner must classify the held bytes
+and bind the diagnostic class, constructor arguments and attribute overrides
+to the raw generation, logical filename and Python target. An invalid entry
+returns a diagnostic before emission toolchain admission. A refused import
+supplies the existing guest error stub and stops lookups of children beneath a
+refused package. I/O failures, replaced captures and SDK digest mismatches
+fail the build input check. Ordinary builds still admit the
 graph through Python discovery or replay and still lower general source bodies
 in Python. Retiring those producers requires the cold and retained Rust graph
 routes to supply the same authoritative inputs to lowering and publication.
 
 Verify the graph cutover on ordinary cold and edited builds with tripwires at
-Python entry selection, graph discovery and replay. Remaining body lowerers
-consume the settled result. Verify their cutover with tripwires at the replaced
+Python physical entry selection, graph discovery, augmentation, replay and
+the second lowering-plan request. Assert that the held Rust route executed and
+compare its ordered provider and graph decisions with the current owner. Keep
+the eligible product-hit control and force an edit through the resident compiler
+to distinguish graph reuse from skipping the compiler entirely. Remaining body
+lowerers consume the settled result. Verify their cutover with tripwires at the replaced
 IR assembly and body transport entrypoints. Treat refused imports as provider
 identities carrying the original diagnostics. They have no source-lowering
 job and raise in the guest when imported. Resolve the entry before admitting
 the emission toolchain so that invalid source keeps its source diagnostic.
 Attribute startup, source refresh, changed semantic queries, codegen, link and
-publication to the owner that performed them. Require Cranelift, LLVM and
-linked Wasm guest equivalence, a retained and fresh comparison, and a held-out
-application. The command can render additional output from the same compiler
-result.
+publication to the owner that performed them. Track retained state and repeated
+provider work at the publication fence. Compare installed-command builds at
+matching target, profile and cache conditions. Require Cranelift, LLVM and
+linked Wasm guest equivalence with CPython, a retained and fresh comparison,
+and a held-out application. The command can render additional output from the
+same compiler result.
 
 ### Whole-module lowering and code generation
 
