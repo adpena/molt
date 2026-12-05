@@ -858,7 +858,7 @@ string of every `[[rule]]` (rules have no tiers: they are the local tier),
 and each `[[command]]` argv whose `tiers` include `pre-push`, both parsed by
 `parse_cargo_invocation`. Its packages are its
 `-p` values; a pkgid `name@version` is matched by its name (members such as
-`cranelift-object@0.137.0` and `zlib-rs@0.6.8` keep the spec as written in
+`cranelift-object@0.137.4` and `zlib-rs@0.6.8` keep the spec as written in
 the cell; registry crates never match a member). A source is not
 runnable here when it has `--no-run`, or a `--target` that is not the host
 triple; the selector prints each such (source, crate) pair as unverified.

@@ -1,9 +1,9 @@
-# Maintained cranelift-object 0.137.0 source
+# Maintained cranelift-object 0.137.4 source
 
-Published package: https://static.crates.io/crates/cranelift-object/cranelift-object-0.137.0.crate
+Published package: https://static.crates.io/crates/cranelift-object/cranelift-object-0.137.4.crate
 
-Archive SHA-256: `78f98e6d6b502fa10bd1bb95776544033169d0c1860d6fe1ada03109ea500eb4` (verified against the crates.io
-registry checksum before path replacement, 2026-10-20). The complete published package is retained, except its
+Archive SHA-256: `ff802e19c2c1cd66961fd0e3e2e934efc266cd269e8c7b2718febc5e1f6457e4` (verified against the crates.io
+registry checksum before path replacement, 2026-12-05). The complete published package is retained, except its
 library `Cargo.lock`: Molt's workspace lock is the dependency selection
 authority. Upstream license files are unchanged: LICENSE.
 
@@ -23,7 +23,7 @@ relocations: those operations have different semantics. The native target
 constructor selects non-PIC COFF addressing; ELF and Mach-O keep their PIC
 policy. No extra CLIF scan or function-reference duplication is needed.
 
-The published 0.137.0 `Cargo.toml` already uses the underscore lint spellings that Cargo's
+The published 0.137.4 `Cargo.toml` already uses the underscore lint spellings that Cargo's
 [manifest lint normalization](https://github.com/rust-lang/cargo/pull/17051) requires, so the
 manifest is unmodified; `Cargo.toml.orig` remains the unmodified archive source.
 

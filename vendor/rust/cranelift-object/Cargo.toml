@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.97.0"
 name = "cranelift-object"
-version = "0.137.0"
+version = "0.137.4"
 authors = ["The Cranelift Project Developers"]
 build = false
 autolib = false
@@ -48,7 +48,7 @@ version = "1.0.103"
 default-features = false
 
 [dependencies.cranelift-codegen]
-version = "0.137.0"
+version = "0.137.4"
 features = [
     "unwind",
     "std",
@@ -56,11 +56,11 @@ features = [
 default-features = false
 
 [dependencies.cranelift-control]
-version = "0.137.0"
+version = "0.137.4"
 default-features = false
 
 [dependencies.cranelift-module]
-version = "0.137.0"
+version = "0.137.4"
 
 [dependencies.gimli]
 version = "0.33.0"
@@ -89,7 +89,7 @@ default-features = false
 version = "0.13.5"
 
 [dev-dependencies.cranelift-codegen]
-version = "0.137.0"
+version = "0.137.4"
 features = [
     "unwind",
     "x86",
@@ -98,10 +98,10 @@ features = [
 default-features = false
 
 [dev-dependencies.cranelift-entity]
-version = "0.137.0"
+version = "0.137.4"
 
 [dev-dependencies.cranelift-frontend]
-version = "0.137.0"
+version = "0.137.4"
 
 [lints.clippy]
 allow_attributes_without_reason = "warn"
