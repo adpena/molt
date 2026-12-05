@@ -41,6 +41,27 @@ def cases():
     for separator in separators:
         for grouper in groups:
             yield dict(receiver="released_memoryview", input=[], **separator, **grouper)
+    observed_lengths = [
+        *(dict(length_result=kind, length_value=n)
+          for kind in ("returned", "indexed") for n in (-10**100, -1, 0, 1, 2, 10**100)),
+        *(dict(length_result=kind)
+          for kind in ("invalid_return", "invalid_index", "index_raises")),
+    ]
+    phase_groups = [dict(group="default"), dict(group="index", width=0),
+                    dict(group="index", width=10**100)]
+    for receiver in ("bytes", "bytearray", "memoryview", "strided", "released_memoryview"):
+        payload = [] if receiver == "released_memoryview" else [65, 66]
+        for sep in ("str_len_result", "bytes_len_result", "other_len_result", "bytearray_len_result"):
+            for outcome in observed_lengths:
+                for grouper in phase_groups:
+                    yield dict(receiver=receiver, input=payload, sep=sep, units=[58], **outcome, **grouper)
+
+    # Wider Unicode backing must reach the typed ASCII check, even
+    # when the custom __len__ returns one and the first unit is ASCII.
+    for units in ([65, 256], [256], [65, 0xD800], [65, 233]):
+        for result in ("returned", "indexed"):
+            yield dict(receiver="bytes", input=[65, 66], sep="str_len_result", units=units,
+                       length_result=result, length_value=1, group="index", width=2)
 
 def oracle(row):
     trace = []
@@ -79,6 +100,27 @@ def oracle(row):
             kwargs["sep"] = type("CustomLength", (cls,), {"__len__": ret("length",row["length"]) })(payload)
         case "other_len": kwargs["sep"] = type("Other", (), {"__len__": ret("length",row["length"])})()
         case "raises": kwargs["sep"] = type("RaisingSep", (), {"__len__": ret("length", fail=True)})()
+        case "str_len_result" | "bytes_len_result" | "other_len_result" | "bytearray_len_result":
+            result = row["length_result"]
+            if result == "returned":
+                returned = row["length_value"]
+            elif result == "invalid_return":
+                returned = 1.5
+            else:
+                returned = type("LengthResultIndex", (), {
+                    "__index__": ret("length-result-index",
+                        row.get("length_value", "not-an-int"), fail=result == "index_raises")
+                })()
+            cls = {"str_len_result": str, "bytes_len_result": bytes,
+                   "other_len_result": object, "bytearray_len_result": bytearray}[row["sep"]]
+            if cls is str:
+                payload = "".join(map(chr, units))
+            elif cls is object:
+                payload = None
+            else:
+                payload = bytes(units)
+            typ = type("LengthSlotReceiver", (cls,), {"__len__": ret("length", returned)})
+            kwargs["sep"] = typ() if payload is None else typ(payload)
     try:
         outcome = source.hex(**kwargs)
     except (TypeError, ValueError, OverflowError, RuntimeError) as exc:
@@ -95,6 +137,15 @@ def oracle(row):
             "__index__ returned non-int (type str)":"TypeError:bad_index",
             "BadIndex.__index__() must return an int, not str":"TypeError:bad_index",
         }.get(message, type(exc).__name__ if exc is original else f"{type(exc).__name__}:{message}")
+        if "length" in trace and exc is not original:
+            length_errors = {
+                "__len__() should return >= 0": "ValueError:length_negative",
+                "cannot fit 'int' into an index-sized integer": "OverflowError:length",
+                "'float' object cannot be interpreted as an integer": "TypeError:length_result",
+                "__index__ returned non-int (type str)": "TypeError:length_result_index",
+                "LengthResultIndex.__index__() must return an int, not str": "TypeError:length_result_index",
+            }
+            error = length_errors.get(message, error)
         return dict(trace=trace,error=error,output=None,same_error=exc is original)
     assert type(outcome) is str
     return dict(trace=trace,error=None,output=list(map(ord,outcome)),same_error=False)
@@ -122,7 +173,10 @@ def main():
                          dict(ssize=16),dict(units=[256]),dict(receiver="released"),
                          dict(receiver="released_memoryview",input=[65]),
                          dict(sep="bytes_sub",length=1,units=[]),
-                         dict(sep="bytes_sub",length=1 << coordinate["ssize"],units=[65])):
+                         dict(sep="bytes_sub",length=1 << coordinate["ssize"],units=[65]),
+                         dict(sep="str_len_result",units=[58],length_result="indexed",length_value="1"),
+                         dict(sep="bytes_len_result",units=[],length_result="returned",length_value=1),
+                         dict(sep="other_len_result",units=[],length_result="unknown")):
             bad=call([{**good, **mutation}])
             if bad.returncode != 2 or bad.stdout:
                 raise AssertionError(f"accepted malformed wire: {mutation}")
@@ -130,7 +184,7 @@ def main():
     spec = here.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(exe,OP,all_inputs,expected,observed,
                           [here,here.with_name("conformance_evidence.py"),spec/"Main.lean",spec/"BytesHexProtocol.lean"])
-    print(f"{len(all_inputs)} bytes hex observations matched CPython {sys.version.split()[0]}; 10 invalid wire controls rejected")
+    print(f"{len(all_inputs)} bytes hex observations matched CPython {sys.version.split()[0]}; 13 invalid wire controls rejected")
 
 if __name__ == "__main__":
     main()

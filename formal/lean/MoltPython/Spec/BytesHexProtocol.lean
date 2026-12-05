@@ -11,8 +11,14 @@ inductive Group where
   | badIndex | raises | unsupported
   deriving DecidableEq
 
+inductive LengthSlotResult where
+  | returned (value : Int) | indexed (value : Int)
+  | invalidReturn | invalidIndex | raisedDuringIndex
+  deriving DecidableEq
+
 inductive LengthProbe where
-  | physical (length : Nat) | callback (length : Nat) | raises | unsupported
+  | physical (length : Nat) | callback (length : Nat)
+  | slotResult (outcome : LengthSlotResult) | raises | unsupported
   deriving DecidableEq
 
 inductive Separator where
@@ -92,7 +98,7 @@ theorem modern_32_width_refines_64 (minor : Nat) (h : 15 ≤ minor) (width : Int
 private def err (trace : List String) (kind : String) (same := false) : Outcome :=
   ⟨trace, some kind, none, same⟩
 
-private def finish (bytes : List Octet) (trace : List String)
+private def finish (ssizeBits : Nat) (bytes : List Octet) (trace : List String)
     (width : Int) (sep : Separator) : Outcome :=
   let ok := fun tr code => ⟨tr, none, some (render bytes code width), false⟩
   let validate := fun tr len first wide =>
@@ -108,11 +114,24 @@ private def finish (bytes : List Octet) (trace : List String)
     | .raises => err (trace ++ ["length"]) "RuntimeError" true
     | .physical value => validate trace value first wide
     | .callback value => validate (trace ++ ["length"]) value first wide
+    | .slotResult outcome =>
+      let tr := trace ++ ["length"]
+      let indexTrace := tr ++ ["length-result-index"]
+      let resume := fun observed (n : Int) =>
+        if n < 0 then err observed "ValueError:length_negative"
+        else if Int.ofNat (2 ^ (ssizeBits - 1)) ≤ n then err observed "OverflowError:length"
+        else validate observed n.toNat first wide
+      match outcome with
+      | .returned n => resume tr n
+      | .indexed n => resume indexTrace n
+      | .invalidReturn => err tr "TypeError:length_result"
+      | .invalidIndex => err indexTrace "TypeError:length_result_index"
+      | .raisedDuringIndex => err indexTrace "RuntimeError" true
 
 def observe (minor ssizeBits : Nat) (bytes : List Octet) (group : Group) (sep : Separator)
     (released : Bool := false) : Outcome :=
   let complete := fun tr n =>
-    if released then err tr "ValueError:released" else finish bytes tr n sep
+    if released then err tr "ValueError:released" else finish ssizeBits bytes tr n sep
   let proceed := fun tr n =>
     if checkedWidth minor ssizeBits n then complete tr n
     else err tr (if minor < 15 then "OverflowError:c_int" else "OverflowError:ssize")
@@ -170,20 +189,35 @@ private def parseSep (ssize : Nat) (row : Json) : Except String Separator := do
   if choice == "omitted" then return .omitted
   if choice == "none" then return .supplied .unsupported none false
   if choice == "raises" then return .supplied .raises none false
-  let validType := choice == "str" || choice == "str_sub" ||
-      choice == "bytes" || choice == "bytes_sub"
-  if !(validType || choice == "list" || choice == "other_len") then throw "invalid separator"
+  let slotChoice := ["str_len_result", "bytes_len_result", "other_len_result",
+    "bytearray_len_result"].contains choice
+  let strType := ["str", "str_sub", "str_len_result"].contains choice
+  let bytesType := ["bytes", "bytes_sub", "bytes_len_result"].contains choice
+  let validType := strType || bytesType
+  if !(validType || choice == "list" || choice == "other_len" || slotChoice) then
+    throw "invalid separator"
   let payload ← row.getObjValAs? (List Nat) "units"
-  let bound := if choice == "bytes" || choice == "bytes_sub" then 256 else 0x110000
+  let bound := if bytesType || choice == "bytearray_len_result" then 256 else 0x110000
   if !payload.all (· < bound) then throw "invalid separator storage"
   let probe ←
-    if choice == "str_sub" || choice == "bytes_sub" || choice == "other_len" then do
+    if slotChoice then do
+      let result ← row.getObjValAs? String "length_result"
+      let item ← match result with
+        | "returned" => LengthSlotResult.returned <$> row.getObjValAs? Int "length_value"
+        | "indexed" => LengthSlotResult.indexed <$> row.getObjValAs? Int "length_value"
+        | "invalid_return" => pure .invalidReturn
+        | "invalid_index" => pure .invalidIndex
+        | "index_raises" => pure .raisedDuringIndex
+        | _ => throw "invalid length result"
+      if validType && payload.head?.isNone then throw "missing separator storage"
+      pure (.slotResult item)
+    else if choice == "str_sub" || choice == "bytes_sub" || choice == "other_len" then do
       let length ← row.getObjValAs? Nat "length"
       if length ≥ 2 ^ (ssize - 1) then throw "separator observation exceeds ssize"
       if validType && length == 1 && payload.head?.isNone then throw "missing single separator storage"
       pure (.callback length)
     else pure (.physical payload.length)
-  let wide := (choice == "str" || choice == "str_sub") && payload.any (256 ≤ ·)
+  let wide := strType && payload.any (256 ≤ ·)
   pure (.supplied probe (if validType then payload.head? else none) wide)
 
 private def rowObservation (row : Json) : Except String Json := do
