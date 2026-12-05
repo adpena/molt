@@ -388,21 +388,25 @@ fn an_admitted_native_run_launches_at_the_normal_entrypoint_without_the_interpre
             .env_remove("MOLT_REPO_SENTINEL_ACTIVE")
             .env_remove("MOLT_MEMORY_GUARD_ACTIVE")
             .env_remove("MOLT_GUARD_SCRATCH_ROOT")
+            // The outer Cargo gate keeps its profile while the fixture uses ordinary mode.
+            .env_remove("MOLT_GUARD_PROFILE_LOG")
+            .env_remove("MOLT_GUARD_PROFILE")
             .env("PROBE_LOG", &interpreter_starts)
             .env("PROBE_OUTPUT", &guest)
             .env("PROBE_RUN_PLAN", &launch_plan)
             .output()
             .expect("ordinary native run");
         assert_eq!(result.status.code(), Some(0), "{result:?}");
-        result.stdout
+        result
     };
-    assert_eq!(run(), b"");
+    assert_eq!(run().stdout, b"");
     assert_eq!(fs::read(&interpreter_starts).unwrap(), b"NoRecord\n");
-    assert_eq!(run(), b"guest-out\n");
+    let admitted = run();
+    assert_eq!(admitted.stdout, b"guest-out\n", "{admitted:?}");
     assert_eq!(fs::read(&interpreter_starts).unwrap(), b"NoRecord\n");
     assert_eq!(fs::read_dir(control.join("active")).unwrap().count(), 0);
     fs::write(&guest, b"replaced native product").expect("replace guest");
-    assert_eq!(run(), b"");
+    assert_eq!(run().stdout, b"");
     assert_eq!(
         fs::read(interpreter_starts).unwrap(),
         b"NoRecord\nOutputChanged\n"
