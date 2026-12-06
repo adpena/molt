@@ -490,7 +490,7 @@ impl OwnerSession {
             let answer = self
                 .program
                 .cache
-                .settle(&catalog, &[id])
+                .settle_resident(&catalog, &[id], &mut self.evaluation)
                 .map_err(|e| format!("program demand failure: {e:?}"))?;
             let prior = self.program.answers.get(&entry.name);
             let rows = if let Some(a) = prior

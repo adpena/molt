@@ -7,8 +7,8 @@ use std::sync::Arc;
 use molt_build_record::reader::SourceCapture;
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
-    LoweringPlan, ModuleId, ProgramCatalog, ProgramLeafKind, ProgramProviderReads, SettledProgram,
-    SourceAdmission, import_ancestors,
+    LoweringPlan, ModuleId, ProgramCatalog, ProgramLeafKind, ProgramProviderReads,
+    ProgramScanCache, SettledProgram, SourceAdmission, import_ancestors,
 };
 use molt_discovery::filesystem::{
     FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch, SearchPlan,
@@ -16,8 +16,8 @@ use molt_discovery::filesystem::{
 use molt_ir::content_digest::CompilationCacheKey;
 
 use super::{
-    CapturedSource, Input, OwnerSession, ProgramSourceRefusal, SourceInputError, project_lowering,
-    wire,
+    CapturedSource, Input, OwnerSession, ProgramSourceRefusal, ProgramState, SourceInputError,
+    SourceRevisions, project_lowering, wire,
 };
 
 /// The provider reads and byte observations that gave the settled program
@@ -816,6 +816,14 @@ pub(in crate::backend_process::owner_scans) struct FilesystemState {
     admitted: Option<Arc<DiscoveredSources>>,
 }
 
+/// The state a completed connection can hand to its successor. The request
+/// ID, pending body fragments and link state remain connection-local.
+pub(super) struct RetainedFilesystemWorkspace {
+    filesystem: FilesystemState,
+    revisions: SourceRevisions,
+    scans: ProgramScanCache,
+}
+
 pub(super) enum FilesystemRefresh<'a> {
     /// The input observer could not establish a complete change set.
     Fresh,
@@ -834,9 +842,31 @@ pub(super) struct StagedFilesystemRevision {
     operation: u64,
     base: Option<Arc<DiscoveredSources>>,
     pub(super) sources: Arc<DiscoveredSources>,
+    resolver: FilesystemResolver,
 }
 
 impl OwnerSession {
+    pub(super) fn into_retained_filesystem(self) -> Option<RetainedFilesystemWorkspace> {
+        self.filesystem.admitted.as_ref()?;
+        Some(RetainedFilesystemWorkspace {
+            filesystem: self.filesystem,
+            revisions: self.revisions,
+            scans: self.program.cache,
+        })
+    }
+
+    pub(super) fn from_retained_filesystem(retained: RetainedFilesystemWorkspace) -> Self {
+        Self {
+            filesystem: retained.filesystem,
+            revisions: retained.revisions,
+            program: ProgramState {
+                cache: retained.scans,
+                ..ProgramState::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub(super) fn stage_filesystem_revision(
         &mut self,
         request: FilesystemRevisionRequest<'_>,
@@ -892,11 +922,11 @@ impl OwnerSession {
             source_policy,
             diagnose,
         )?;
-        self.filesystem.resolver = Some(resolver);
         Ok(StagedFilesystemRevision {
             operation,
             base,
             sources: Arc::new(sources),
+            resolver,
         })
     }
 
@@ -915,10 +945,7 @@ impl OwnerSession {
         if self.operation != Some(staged.operation) || !same_base {
             return Err("filesystem graph has been superseded".into());
         }
-        if let Err(error) = staged.sources.validate() {
-            self.filesystem.resolver = None;
-            return Err(error);
-        }
+        staged.sources.validate()?;
         let product = publish()?;
         // Several module names can share a parsed file. Keep the accepted
         // physical paths and parsed generations instead of counting names.
@@ -933,6 +960,7 @@ impl OwnerSession {
                 && matches!(&view.slot, super::SourceSlot::Path(path)
                     if sources.contains(&(Path::new(path), Arc::as_ptr(&revision.source))))
         });
+        self.filesystem.resolver = Some(staged.resolver);
         self.filesystem.admitted = Some(staged.sources);
         Ok(product)
     }
@@ -1290,7 +1318,7 @@ pub(super) fn discover(
             let answer = session
                 .program
                 .cache
-                .settle(&catalog, &root_slots)
+                .settle_resident(&catalog, &root_slots, &mut session.evaluation)
                 .map_err(|error| format!("filesystem source demand: {error:?}"))?;
             let providers_pending = answer.pending_providers().next().is_some();
             let spawn_root = support.spawn.filter(|_| {
@@ -2020,7 +2048,7 @@ mod tests {
     }
 
     #[test]
-    fn resident_revision_keeps_the_accepted_graph_after_a_missed_shadow_change() {
+    fn successor_session_keeps_the_accepted_graph_after_a_missed_shadow_change() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
         let high = cwd.join("high");
@@ -2068,62 +2096,78 @@ mod tests {
         session
             .publish_filesystem_revision(original, || Ok(()))
             .unwrap();
+        let workspace = session.into_retained_filesystem().unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    let mut session = OwnerSession::from_retained_filesystem(workspace);
+                    assert_eq!(session.operation, None);
+                    assert!(session.filesystem.resolver.is_some());
 
-        let stale = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
-        assert!(Arc::ptr_eq(&old_graph.program, &stale.sources.program));
-        assert!(Arc::ptr_eq(
-            &old_graph.sources["provider"].capture,
-            &stale.sources.sources["provider"].capture
-        ));
-        // A missed observation must fail before an output can publish.
-        fs::write(&new, "value = 2\n").unwrap();
-        assert_eq!(
-            session
-                .publish_filesystem_revision(stale, || -> Result<(), String> {
-                    panic!("a rejected graph cannot publish output")
+                    let stale = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+                    assert!(session.filesystem.resolver.is_none());
+                    assert!(Arc::ptr_eq(&old_graph.program, &stale.sources.program));
+                    assert!(Arc::ptr_eq(
+                        &old_graph.sources["provider"].capture,
+                        &stale.sources.sources["provider"].capture
+                    ));
+                    // A missed observation must fail before an output can publish.
+                    fs::write(&new, "value = 2\n").unwrap();
+                    assert_eq!(
+                        session
+                            .publish_filesystem_revision(stale, || -> Result<(), String> {
+                                panic!("a rejected graph cannot publish output")
+                            })
+                            .unwrap_err(),
+                        "filesystem provider changed during build: provider"
+                    );
+                    assert!(session.filesystem.resolver.is_none());
+                    assert!(Arc::ptr_eq(
+                        session.filesystem.admitted.as_ref().unwrap(),
+                        &old_graph
+                    ));
+
+                    let recovered = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+                    assert_eq!(recovered.sources.sources["provider"].capture.path(), new);
+                    let superseded = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+                    let failed = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
+                    assert_eq!(
+                        session
+                            .publish_filesystem_revision(failed, || Err::<(), _>(
+                                "output commit failed".into()
+                            ))
+                            .unwrap_err(),
+                        "output commit failed"
+                    );
+                    assert!(session.filesystem.resolver.is_none());
+                    assert!(Arc::ptr_eq(
+                        session.filesystem.admitted.as_ref().unwrap(),
+                        &old_graph
+                    ));
+
+                    session
+                        .publish_filesystem_revision(recovered, || Ok(()))
+                        .unwrap();
+                    assert!(session.filesystem.resolver.is_some());
+                    assert_eq!(
+                        session
+                            .publish_filesystem_revision(superseded, || -> Result<(), String> {
+                                panic!("a superseded graph cannot publish output")
+                            })
+                            .unwrap_err(),
+                        "filesystem graph has been superseded"
+                    );
+                    assert_eq!(session.revisions.slots.len(), 2);
+                    assert_eq!(
+                        session.filesystem.admitted.as_ref().unwrap().sources["provider"]
+                            .capture
+                            .path(),
+                        new
+                    );
                 })
-                .unwrap_err(),
-            "filesystem provider changed during build: provider"
-        );
-        assert!(session.filesystem.resolver.is_none());
-        assert!(Arc::ptr_eq(
-            session.filesystem.admitted.as_ref().unwrap(),
-            &old_graph
-        ));
-
-        let recovered = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
-        assert_eq!(recovered.sources.sources["provider"].capture.path(), new);
-        let superseded = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
-        let failed = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
-        assert_eq!(
-            session
-                .publish_filesystem_revision(failed, || Err::<(), _>("output commit failed".into()))
-                .unwrap_err(),
-            "output commit failed"
-        );
-        assert!(Arc::ptr_eq(
-            session.filesystem.admitted.as_ref().unwrap(),
-            &old_graph
-        ));
-
-        session
-            .publish_filesystem_revision(recovered, || Ok(()))
-            .unwrap();
-        assert_eq!(
-            session
-                .publish_filesystem_revision(superseded, || -> Result<(), String> {
-                    panic!("a superseded graph cannot publish output")
-                })
-                .unwrap_err(),
-            "filesystem graph has been superseded"
-        );
-        assert_eq!(session.revisions.slots.len(), 2);
-        assert_eq!(
-            session.filesystem.admitted.as_ref().unwrap().sources["provider"]
-                .capture
-                .path(),
-            new
-        );
+                .join()
+                .unwrap();
+        });
     }
 
     #[test]
