@@ -60,7 +60,7 @@ version = "0.137.4"
 default-features = false
 
 [dependencies.cranelift-module]
-version = "0.137.4"
+version = "0.138.0"
 
 [dependencies.gimli]
 version = "0.33.0"
