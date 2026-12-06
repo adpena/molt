@@ -10,6 +10,7 @@ from tests.llvm_sdk_test_support import verified_llvm_tools
 from tools.command_execution import CommandExecutor
 
 import molt.cli as cli
+from molt._wasm_abi_generated import RUNTIME_EXECUTION_ABIS
 from molt.capability_manifest import CapabilityManifest, resolve_runtime_policy_from_env
 from molt.cli import native_main_stub
 
@@ -50,6 +51,16 @@ def test_native_main_stub_context_preserves_pointer_width_on_windows() -> None:
         "unsigned long long context);"
     ) in rendered
     assert "unsigned long long context = molt_attached_context();" in rendered
+    windows_argv = RUNTIME_EXECUTION_ABIS["molt_set_argv_utf16"]
+    assert windows_argv.context == "Attached"
+    assert (
+        f"extern void {windows_argv.physical_symbol}("
+        "unsigned long long context, int argc, const wchar_t** argv);"
+    ) in rendered
+    assert (
+        "unsigned long long context = molt_attached_context();\n"
+        f"    {windows_argv.physical_symbol}(context, argc, (const wchar_t**)argv);"
+    ) in rendered
     assert "molt_get_attr_generic" not in rendered
 
 
