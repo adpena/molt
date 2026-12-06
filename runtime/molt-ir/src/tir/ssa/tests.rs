@@ -2796,8 +2796,12 @@ fn bound_local_store_releases_the_binding_it_replaces() {
         .blocks
         .iter()
         .flat_map(|block| {
-            block.ops.iter().enumerate().filter_map(move |(index, op)| {
-                (op.opcode == OpCode::DelBoundary).then(|| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|(_, op)| op.opcode == OpCode::DelBoundary)
+                .map(move |(index, op)| {
                     assert!(
                         index > 0
                             && matches!(
@@ -2808,7 +2812,6 @@ fn bound_local_store_releases_the_binding_it_replaces() {
                     );
                     (block.id.0 as usize, op.operands[0])
                 })
-            })
         })
         .collect();
     assert_eq!(
