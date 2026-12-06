@@ -21249,7 +21249,7 @@ def test_selected_runtime_watch_capture_compact_and_cas_receivers(
         source_root=source, tracked_paths=[], identities=[selected], broad_roots=roots
     )
     finite = next(spec for spec in specs if spec.root == missing.parent)
-    assert finite.paths == frozenset({str(missing)})
+    assert finite.paths == frozenset({custody_spelling(missing)})
     assert not finite.owns(private)
     missing.write_bytes(b"new startup selector")
     assert finite.owns(missing)

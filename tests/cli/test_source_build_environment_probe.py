@@ -532,18 +532,24 @@ def test_declared_metadata_symlink_then_parent_matches_backend_open(tmp_path):
     repo = tmp_path / "checkout"
     _metadata_project(repo, "alias/../README.md")
     (repo / "nested/child").mkdir(parents=True)
-    (repo / "README.md").write_bytes(b"wrong lexical collapse")
-    (repo / "nested/README.md").write_bytes(b"actual backend input")
+    lexical = b"readme after lexical parent traversal"
+    physical = b"readme after following the symlink"
+    (repo / "README.md").write_bytes(lexical)
+    (repo / "nested/README.md").write_bytes(physical)
     try:
         (repo / "alias").symlink_to("nested/child", target_is_directory=True)
     except OSError:
         pytest.skip("directory symlinks unavailable")
     declared = repo / "alias/../README.md"
-    expected = hashlib.sha256(declared.read_bytes()).hexdigest()
+    expected_contents = lexical if os.name == "nt" else physical
+    expected_target = "README.md" if os.name == "nt" else "nested/README.md"
+    unexpected_target = "nested/README.md" if os.name == "nt" else "README.md"
+    assert declared.read_bytes() == expected_contents
+    expected = hashlib.sha256(expected_contents).hexdigest()
     inputs = selection.capture_source_build_inputs(repo, editable=True)
     assert inputs.digests["alias/../README.md"] == expected
-    assert inputs.editable_binding["metadata_inputs"]["nested/README.md"] == expected
-    assert "README.md" not in inputs.editable_binding["metadata_inputs"]
+    assert inputs.editable_binding["metadata_inputs"][expected_target] == expected
+    assert unexpected_target not in inputs.editable_binding["metadata_inputs"]
 
 
 def test_optional_python_pin_absence_and_raw_bytes_are_inputs(tmp_path):

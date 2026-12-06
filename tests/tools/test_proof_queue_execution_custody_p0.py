@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 from molt import process_launch
+from molt.uv_environment import bytecode_prefix as environment_bytecode_prefix
 
+from tests.executable_test_support import custody_spelling
 from tests.process_guard_common import (
     install_module_view,
     run_custody_subject_process,
@@ -106,13 +108,15 @@ def _run_windows_raw_python_subject(command_line, *, executable, tmp_path, **kwa
         )
 
 
-def _python_base_process_images():
+def _python_base_process_images(
+    base_selector: Path | None = None,
+) -> list[dict[str, object]]:
     from tools.proof_queue_pkg import process_image_capture
 
     # uv's Python trampoline preserves its absolute embedded base selector.
     # A managed-Python directory junction and its physical image are distinct
     # captured coordinates, even though they currently name the same bytes.
-    base = Path(os.path.abspath(sys._base_executable))
+    base = base_selector or Path(os.path.abspath(sys._base_executable))
     images = [process_image_capture.capture_image("base-interpreter", base)]
     if execution_custody._norm(base) != images[0]["path"]:
         images.append(
@@ -628,7 +632,6 @@ def test_python_console_startup_is_image_bound_and_payload_flags_cannot_weaken_i
 ):
     import io
     import zipfile
-    from molt.uv_environment import bytecode_prefix as environment_bytecode_prefix
 
     interpreter = tmp_path / "python.exe"
     interpreter.write_bytes(b"captured interpreter")
@@ -646,23 +649,25 @@ def test_python_console_startup_is_image_bound_and_payload_flags_cannot_weaken_i
     monkeypatch.setattr(
         execution_custody, "_windows_uv_launcher_metadata", lambda path: None
     )
+    captured_launcher = Path(custody_spelling(launcher))
+    captured_interpreters = {custody_spelling(interpreter)}
     startup, transport = execution_custody._windows_python_console_startup(
-        launcher, {str(interpreter)}, sha256=digest
+        captured_launcher, captured_interpreters, sha256=digest
     )
-    assert startup == [str(interpreter), str(launcher)]
+    assert startup == [str(interpreter), str(captured_launcher)]
     assert transport == "unicode"
     with pytest.raises(ValueError, match="outside capture"):
         execution_custody._windows_python_console_startup(
-            launcher, set(), sha256=digest
+            captured_launcher, set(), sha256=digest
         )
     with pytest.raises(ValueError, match="differs from its captured image"):
         execution_custody._windows_python_console_startup(
-            launcher, {str(interpreter)}, sha256="0" * 64
+            captured_launcher, captured_interpreters, sha256="0" * 64
         )
     authority = {
         "toolchain": "python",
         "python_launch": "console-script",
-        "path": execution_custody._norm(launcher),
+        "path": str(captured_launcher),
         "sha256": digest,
         "python_bytecode": {
             "environment_root": str(tmp_path),
@@ -704,24 +709,24 @@ def test_python_console_startup_is_image_bound_and_payload_flags_cannot_weaken_i
     with execution_custody.ChildCustodyEventServer(None, policy) as server:
         refused = server._decide_child(intent, "node")
         assert refused["admitted"] is False
-        assert refused["reason"].startswith("python-bytecode-custody:")
+        assert refused["reason"] == (
+            "python-bytecode-custody:Python child does not select the environment's bytecode cache"
+        )
         safe = {
             "PYTHONPYCACHEPREFIX": str(environment_bytecode_prefix(tmp_path)),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        assert (
-            server._decide_child({**intent, "python_environment": safe}, "node")[
-                "admitted"
-            ]
-            is True
-        )
-        authority["python_startup_argv"] = [str(interpreter), "-I", str(launcher)]
-        assert (
-            server._decide_child({**intent, "python_environment": safe}, "node")[
-                "admitted"
-            ]
-            is False
-        )
+        selected = {**intent, "python_environment": safe}
+        admitted = server._decide_child(selected, "node")
+        assert admitted["admitted"] is True, admitted
+        authority["python_startup_argv"] = [
+            str(interpreter),
+            "-I",
+            str(captured_launcher),
+        ]
+        rejected = server._decide_child(selected, "node")
+        assert rejected["admitted"] is False
+        assert rejected["reason"] == refused["reason"]
     assert hashlib.sha256(launcher.read_bytes()).hexdigest() == digest
 
 
@@ -950,11 +955,26 @@ def test_windows_python_forwarder_cannot_remove_observed_startup_options(
         if family == "uv"
         else metadata is None
     )
+    observed = run_custody_subject_process(
+        [
+            str(proxy),
+            "-I",
+            "-B",
+            "-c",
+            "import json, sys; print(json.dumps(sys._base_executable))",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert observed.returncode == 0, observed.stderr
+    base_selector = Path(json.loads(observed.stdout))
+    assert base_selector.samefile(sys._base_executable)
     images = [
         process_image_capture.capture_image(
             "selected-interpreter", proxy, preserve_path=True
         ),
-        *_python_base_process_images(),
+        *_python_base_process_images(base_selector),
     ]
     # A pure ASCII namespace projection makes the raw counterexamples exact
     # regardless of spaces/nonASCII in the real disposable launcher location.
@@ -970,7 +990,7 @@ def test_windows_python_forwarder_cannot_remove_observed_startup_options(
         },
         environment_executables={},
     )
-    expected = str(policy_root / "bytecode")
+    expected = environment_bytecode_prefix(policy_root)
     program = "print(__import__('json').dumps([__import__('sys').orig_argv,__import__('sys').pycache_prefix,__import__('sys').dont_write_bytecode]))"
     command = (
         f'"fake\\" -B -X pycache_prefix={expected} -c "dummy -c {program}"'
@@ -2487,7 +2507,8 @@ def test_linux_required_watch_permission_error_remains_fatal(
     assert monitor._ready.is_set()
     assert len(monitor._errors) == 1
     assert "PermissionError" in monitor._errors[0]
-    assert str(required) in monitor._errors[0]
+    expected_path = custody_spelling(required) if finite else str(required)
+    assert expected_path in monitor._errors[0]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX native interpreter alias execution")
