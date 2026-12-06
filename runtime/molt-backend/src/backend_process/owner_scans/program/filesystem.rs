@@ -29,6 +29,7 @@ pub(super) struct DiscoveredSources {
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
+    support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>>,
     providers: ProgramProviderReads,
     resolved: BTreeMap<Box<str>, SourceAdmission>,
     sdk_root: Option<PathBuf>,
@@ -689,6 +690,45 @@ impl DiscoveryStage<'_> {
         }
     }
 
+    fn add_support_root(
+        &mut self,
+        session: &mut OwnerSession,
+        search: &PlannedSearch<'_>,
+        target: TargetMinor,
+        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        root_slots: &mut Vec<ModuleId>,
+        root: &ModuleName,
+    ) -> Result<ModuleId, String> {
+        for parent in import_ancestors(root.as_str()) {
+            match self.resolve_provider(session, search, target, source_policy, parent)? {
+                SourceAdmission::Admitted(id) => {
+                    if !root_slots.contains(&id) {
+                        root_slots.push(id);
+                    }
+                    self.schedule_initializer(parent, id);
+                }
+                SourceAdmission::Leaf(_, ProgramLeafKind::Namespace) => {}
+                _ => {
+                    return Err(format!(
+                        "required support module {root} has no source parent {parent}"
+                    ));
+                }
+            }
+        }
+        let name = root.as_str();
+        match self.resolve_provider(session, search, target, source_policy, name)? {
+            SourceAdmission::Admitted(id) => {
+                if !root_slots.contains(&id) {
+                    root_slots.push(id);
+                }
+                self.schedule_initializer(name, id);
+                Ok(id)
+            }
+            SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource) => Ok(id),
+            _ => Err(format!("required support module has no source: {root}")),
+        }
+    }
+
     /// Expand only reached initializer imports. The call solver consumes the
     /// same cached scans when it projects cross-module callable effects.
     fn close_initializers(
@@ -736,6 +776,37 @@ impl DiscoveryStage<'_> {
 pub(super) enum DiscoveryEntry {
     File(PathBuf, SourceBinding),
     Module(ModuleName),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum SupportRole {
+    Explicit,
+    Core,
+    Spawn,
+}
+
+/// The build supplies names from its admitted target and stdlib profile.
+/// Compiling a support initializer does not schedule a runtime import.
+#[derive(Default)]
+pub(super) struct SupportRoots<'a> {
+    explicit: &'a [ModuleName],
+    core: &'a [ModuleName],
+    spawn: Option<&'a ModuleName>,
+}
+
+fn needs_spawn(program: &SettledProgram) -> bool {
+    fn is_spawn_family(name: &str) -> bool {
+        name.split('.').next() == Some("multiprocessing")
+    }
+
+    program.demand().modules.iter().any(|(&id, module)| {
+        program
+            .source(id)
+            .is_some_and(|source| is_spawn_family(source.name()))
+            || module
+                .reached_units()
+                .any(|unit| unit.candidates().any(|(name, _)| is_spawn_family(name)))
+    })
 }
 
 /// One owner holds the resolver and the last accepted graph for a workspace.
@@ -870,6 +941,7 @@ impl OwnerSession {
 pub(super) struct DiscoveryRequest<'a> {
     plan: &'a SearchPlan,
     entries: Vec<DiscoveryEntry>,
+    support: SupportRoots<'a>,
     target: TargetMinor,
     platform: Option<&'a str>,
     prior: Option<&'a DiscoveredSources>,
@@ -990,6 +1062,7 @@ pub(super) fn discover(
     let DiscoveryRequest {
         plan,
         entries,
+        support,
         target,
         platform,
         prior,
@@ -1053,7 +1126,9 @@ pub(super) fn discover(
     let search = resolver
         .search_plan(plan)
         .map_err(|error| error.to_string())?;
-    let mut root_slots = Vec::with_capacity(entries.len());
+    let mut root_slots =
+        Vec::with_capacity(entries.len() + support.core.len() + support.explicit.len());
+    let mut support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>> = BTreeMap::new();
     let mut entry_modules = Vec::new();
     for entry in entries {
         let previous_entries = entry_modules.len();
@@ -1161,6 +1236,22 @@ pub(super) fn discover(
         root_slots.push(id);
         stage.schedule_initializer(&name, id);
     }
+    for (role, seeds) in [
+        (SupportRole::Explicit, support.explicit),
+        (SupportRole::Core, support.core),
+    ] {
+        for seed in seeds {
+            let id = stage.add_support_root(
+                session,
+                &search,
+                target,
+                &mut source_policy,
+                &mut root_slots,
+                seed,
+            )?;
+            support_roots.entry(role).or_default().insert(id);
+        }
+    }
     #[cfg(test)]
     let mut settling_passes = 0;
     loop {
@@ -1169,7 +1260,7 @@ pub(super) fn discover(
         {
             settling_passes += 1;
         }
-        let (answer, lowering) = {
+        let (answer, spawn_root, lowering) = {
             let policies = stage
                 .sources
                 .values()
@@ -1201,7 +1292,13 @@ pub(super) fn discover(
                 .cache
                 .settle(&catalog, &root_slots)
                 .map_err(|error| format!("filesystem source demand: {error:?}"))?;
-            let lowering = if plan_lowering && answer.pending_providers().next().is_none() {
+            let providers_pending = answer.pending_providers().next().is_some();
+            let spawn_root = support.spawn.filter(|_| {
+                !providers_pending
+                    && !support_roots.contains_key(&SupportRole::Spawn)
+                    && needs_spawn(&answer)
+            });
+            let lowering = if plan_lowering && !providers_pending && spawn_root.is_none() {
                 let selected = answer.demand().modules.keys().copied().collect();
                 Some(
                     session
@@ -1214,8 +1311,23 @@ pub(super) fn discover(
                 None
             };
             stage.providers = catalog.into_provider_reads();
-            (answer, lowering)
+            (answer, spawn_root, lowering)
         };
+        if let Some(spawn) = spawn_root {
+            let id = stage.add_support_root(
+                session,
+                &search,
+                target,
+                &mut source_policy,
+                &mut root_slots,
+                spawn,
+            )?;
+            support_roots
+                .entry(SupportRole::Spawn)
+                .or_default()
+                .insert(id);
+            continue;
+        }
         let mut pending = answer.pending_providers().peekable();
         if pending.peek().is_none() {
             drop(pending);
@@ -1252,6 +1364,7 @@ pub(super) fn discover(
                 refused: stage.refused,
                 namespaces: stage.namespaces,
                 native_artifacts: stage.native_artifacts,
+                support_roots,
                 providers: stage.providers,
                 resolved: stage.resolved,
                 sdk_root: stage.sdk_sources.root().map(Path::to_path_buf),
@@ -1304,6 +1417,121 @@ mod tests {
             input,
             logical_filename: None,
         }
+    }
+
+    #[test]
+    fn profile_roots_and_reached_spawn_share_the_execution_graph() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(scratch.path()).unwrap();
+        for package in ["included", "multiprocessing"] {
+            fs::create_dir_all(cwd.join(package)).unwrap();
+            fs::write(cwd.join(package).join("__init__.py"), "pass\n").unwrap();
+        }
+        for (path, source) in [
+            ("included/child.py", "pass\n"),
+            ("foundation.py", "import core_dependency\n"),
+            ("core_dependency.py", "pass\n"),
+            ("multiprocessing_extra.py", "pass\n"),
+            ("multiprocessing/spawn.py", "import spawn_dependency\n"),
+            ("spawn_dependency.py", "pass\n"),
+        ] {
+            fs::write(cwd.join(path), source).unwrap();
+        }
+        let path = cwd.join("app.py");
+        let dormant = "import multiprocessing_extra\ndef invoke():\n    import multiprocessing\n";
+        fs::write(&path, dormant).unwrap();
+        let target = TargetMinor::Py315;
+        let mut session = OwnerSession::default();
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        let plan = SearchPlan::new(vec![cwd.clone()]);
+        let name = |name| ModuleName::new_static(name).unwrap();
+        let explicit = [name("included.child")];
+        let core = [name("foundation")];
+        let missing = [name("missing")];
+        let spawn = name("multiprocessing.spawn");
+        let run =
+            |session: &mut OwnerSession, resolver: &mut FilesystemResolver, prior, core, spawn| {
+                discover(
+                    session,
+                    resolver,
+                    DiscoveryRequest {
+                        plan: &plan,
+                        entries: vec![DiscoveryEntry::File(path.clone(), unsealed("app", false))],
+                        support: SupportRoots {
+                            explicit: &explicit,
+                            core,
+                            spawn,
+                        },
+                        target,
+                        platform: None,
+                        prior,
+                        fixed: &BTreeMap::new(),
+                        sdk_sources: SdkSources::Checkout,
+                        plan_lowering: true,
+                        diagnostic_authority: [0; 32],
+                    },
+                    |name, _, is_package| Ok(unsealed(name, is_package)),
+                    |_| panic!("valid sources need no diagnostic"),
+                )
+            };
+        let cold = run(&mut session, &mut resolver, None, &core[..], Some(&spawn)).unwrap();
+        let names_in_demand = |answer: &DiscoveredSources| {
+            answer
+                .program
+                .demand()
+                .modules
+                .keys()
+                .map(|id| answer.program.source(*id).unwrap().name().to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        let names = names_in_demand(&cold);
+        for name in [
+            "included",
+            "included.child",
+            "foundation",
+            "core_dependency",
+            "multiprocessing_extra",
+        ] {
+            assert!(names.contains(name), "missing {name}");
+        }
+        assert_eq!(
+            cold.support_roots[&SupportRole::Explicit],
+            BTreeSet::from([cold.sources["included.child"].input.id])
+        );
+        assert_eq!(
+            cold.support_roots[&SupportRole::Core],
+            BTreeSet::from([cold.sources["foundation"].input.id])
+        );
+        assert!(!names.contains("multiprocessing"));
+        assert!(!cold.support_roots.contains_key(&SupportRole::Spawn));
+        assert!(cold.lowering_projection().is_some());
+
+        fs::write(&path, format!("{dormant}invoke()\n")).unwrap();
+        resolver.synchronize(std::slice::from_ref(&path)).unwrap();
+        let activated = run(
+            &mut session,
+            &mut resolver,
+            Some(&cold),
+            &core,
+            Some(&spawn),
+        )
+        .unwrap();
+        let names = names_in_demand(&activated);
+        assert!(names.contains("multiprocessing.spawn"));
+        assert!(names.contains("spawn_dependency"));
+        assert_eq!(
+            activated.support_roots[&SupportRole::Spawn],
+            BTreeSet::from([activated.sources["multiprocessing.spawn"].input.id])
+        );
+        activated.validate().unwrap();
+
+        let disabled = run(&mut session, &mut resolver, Some(&activated), &core, None).unwrap();
+        assert!(!disabled.support_roots.contains_key(&SupportRole::Spawn));
+        assert!(!names_in_demand(&disabled).contains("spawn_dependency"));
+        assert!(matches!(
+            run(&mut session, &mut resolver, Some(&disabled), &missing, None),
+            Err(DiscoveryError::Input(message)) if message == "required support module has no source: missing"
+        ));
     }
 
     #[test]
@@ -1374,6 +1602,7 @@ mod tests {
                 session,
                 resolver,
                 DiscoveryRequest {
+                    support: SupportRoots::default(),
                     plan: &SearchPlan::new(vec![cwd.clone()]),
                     entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
                     target,
@@ -1548,6 +1777,7 @@ mod tests {
             &mut session,
             &mut resolver,
             DiscoveryRequest {
+                support: SupportRoots::default(),
                 plan: &SearchPlan::new(vec![cwd]),
                 entries: vec![DiscoveryEntry::File(path.clone(), entry)],
                 target,
@@ -1646,6 +1876,7 @@ mod tests {
                 &mut session,
                 &mut resolver,
                 DiscoveryRequest {
+                    support: SupportRoots::default(),
                     plan: &plan,
                     entries: vec![DiscoveryEntry::Module(
                         ModuleName::new_static("package.child").unwrap(),
@@ -1715,6 +1946,7 @@ mod tests {
                     session,
                     resolver,
                     DiscoveryRequest {
+                        support: SupportRoots::default(),
                         plan: &plan,
                         entries: vec![DiscoveryEntry::File(path.clone(), entry)],
                         target,
@@ -1810,6 +2042,7 @@ mod tests {
                         cwd: &cwd,
                         refresh,
                         graph: DiscoveryRequest {
+                            support: SupportRoots::default(),
                             plan: &plan,
                             entries: vec![DiscoveryEntry::File(
                                 entry.clone(),
@@ -1915,6 +2148,7 @@ mod tests {
                 session,
                 resolver,
                 DiscoveryRequest {
+                    support: SupportRoots::default(),
                     plan: &plan,
                     entries: vec![DiscoveryEntry::Module(
                         ModuleName::new_static("logical.vendor").unwrap(),
@@ -1979,6 +2213,7 @@ mod tests {
                 session,
                 resolver,
                 DiscoveryRequest {
+                    support: SupportRoots::default(),
                     plan: &SearchPlan::new(vec![cwd.clone()]),
                     entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
                     target,
@@ -2133,6 +2368,7 @@ mod tests {
                 session,
                 resolver,
                 DiscoveryRequest {
+                    support: SupportRoots::default(),
                     plan: &SearchPlan::new(vec![cwd.clone()]),
                     entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
                     target,
@@ -2228,6 +2464,7 @@ mod tests {
                     session,
                     resolver,
                     DiscoveryRequest {
+                        support: SupportRoots::default(),
                         plan: &plan,
                         entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
                         target,

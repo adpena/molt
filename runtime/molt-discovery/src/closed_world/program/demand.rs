@@ -52,13 +52,6 @@ pub enum DemandError {
     Body(ModuleId, OwnerQueryError),
 }
 
-fn reached_units(module: &ModuleDiscovery) -> impl Iterator<Item = &UnitDiscovery> {
-    std::iter::once(&module.initializer)
-        .chain(module.owners.values())
-        .chain(module.contextual_calls.values().map(|call| &call.unit))
-        .chain(module.demanded.values())
-}
-
 fn parameters(declaration: &Declaration) -> Vec<SourceKey> {
     let mut slots = declaration.positional.clone();
     for (_, parameter) in &declaration.keywords {
@@ -319,7 +312,7 @@ impl SourceDemands {
         let declarations: HashMap<_, _> = graph
             .iter()
             .flat_map(|(&id, module)| {
-                reached_units(module).flat_map(move |unit| {
+                module.reached_units().flat_map(move |unit| {
                     unit.scan
                         .declarations
                         .iter()
@@ -328,7 +321,7 @@ impl SourceDemands {
             })
             .collect();
         for (&id, module) in graph {
-            for unit in reached_units(module) {
+            for unit in module.reached_units() {
                 self.observe(id, &unit.scan);
             }
             for row in &module.imported_functions {

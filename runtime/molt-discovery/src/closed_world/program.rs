@@ -585,6 +585,16 @@ pub struct ModuleDiscovery {
     pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
 }
 
+impl ModuleDiscovery {
+    /// Bodies with an execution witness in this settled revision.
+    pub fn reached_units(&self) -> impl Iterator<Item = &UnitDiscovery> {
+        std::iter::once(&self.initializer)
+            .chain(self.owners.values())
+            .chain(self.contextual_calls.values().map(|call| &call.unit))
+            .chain(self.demanded.values())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivationScan {
     Owner(NodeId),
