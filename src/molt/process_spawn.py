@@ -187,6 +187,21 @@ def native_popen_command(
     return command
 
 
+def native_popen_application(image: str, *, windows: bool | None = None) -> str | None:
+    """Select the exact long Windows image without changing the child argv."""
+    if not (os.name == "nt" if windows is None else windows):
+        return None
+    # CreateProcessW limits the module token to MAX_PATH when lpApplicationName
+    # is absent. An explicit absolute .exe has no search semantics to preserve.
+    if not image.lower().endswith(".exe"):
+        return None
+    if len(image.encode("utf-16-le", "surrogatepass")) // 2 < 260:
+        return None
+    from .process_launch import windows_fully_qualified
+
+    return image if windows_fully_qualified(image) else None
+
+
 def _subprocess_flag(module: ModuleType | Any, name: str) -> int:
     return int(getattr(module, name, 0) or 0)
 
@@ -428,7 +443,10 @@ def forward_command(
             raise ValueError("exec state handoff is POSIX-only")
         with ProcessStateUse(source, child_env, cwd, argv) as state_owner:
             process = subprocess.Popen(
-                native_popen_command(argv), cwd=cwd, env=child_env
+                native_popen_command(argv),
+                executable=native_popen_application(argv[0]),
+                cwd=cwd,
+                env=child_env,
             )
             state_owner.process = process
             error: BaseException | None = None

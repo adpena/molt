@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from types import SimpleNamespace
 import sys
@@ -1325,6 +1326,33 @@ def test_native_argv_serialization_remains_cpython_owned(command):
     from molt.process_spawn import native_popen_command
 
     assert native_popen_command(command, windows=True) is command
+
+
+def test_native_application_counts_windows_utf16_units() -> None:
+    from molt.process_spawn import native_popen_application
+
+    image = "C:\\" + "a" * 250 + "\U0001f43e" + ".EXE"
+    assert native_popen_application(image, windows=True) is None
+    extended = image.replace(".EXE", "a.EXE")
+    assert native_popen_application(extended, windows=True) == extended
+    assert native_popen_application(extended[3:], windows=True) is None
+    assert native_popen_application(extended, windows=False) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows CreateProcessW")
+def test_guard_launches_a_long_absolute_windows_image(tmp_path: Path) -> None:
+    parent = tmp_path.joinpath(*("long-path-" * 10 for _ in range(3)))
+    parent.mkdir(parents=True)
+    image = parent / "cmd.exe"
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe", image)
+    result = memory_guard.run_guarded(
+        [str(image), "/d", "/c", "exit 27"],
+        max_rss_kb=256 * 1024,
+        timeout=30,
+        poll_interval=0.1,
+    )
+    assert result.returncode == 27
+    assert result.descendants_closed
 
 
 def test_pytest_bootstrap_process_group_kwargs_hide_windows_console(
