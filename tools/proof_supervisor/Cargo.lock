@@ -94,12 +94,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "molt-codegen-abi"
+version = "0.1.0"
+
+[[package]]
+name = "molt-lang-obj-model"
+version = "0.1.0"
+dependencies = [
+ "molt-codegen-abi",
+]
+
+[[package]]
 name = "molt-proof-supervisor"
 version = "0.1.0"
 dependencies = [
  "dunce",
  "libc",
  "molt-artifact-publish",
+ "molt-lang-obj-model",
  "serde",
  "serde_json",
  "sha2",

@@ -2859,7 +2859,19 @@ def test_uv_minor_version_link_selector_is_armed_through_canonical_entries(
     assert frozen == [process_image_capture.custody_path(selector)]
     # Ownership stays lexical: no canonical root lies above the link spelling.
     assert not any(spec.owns(selector) for spec in specs)
-    assert execution_custody.unarmed_paths(specs, frozen) == []
+
+    def unarmed_paths(watches: list[execution_custody.WatchSpec]) -> list[str]:
+        selectors = execution_custody.WatchCoordinates()
+        return [
+            str(path)
+            for path in frozen
+            if not all(
+                any(spec.owns(coordinate) for spec in watches)
+                for coordinate in selectors.of(path)
+            )
+        ]
+
+    assert unarmed_paths(specs) == []
     # The link entry (a retarget) and the release file (its bytes) each arm it.
     link_watches = [spec for spec in specs if spec.owns(link)]
     content_watches = [spec for spec in specs if spec.owns(base)]
@@ -2867,7 +2879,7 @@ def test_uv_minor_version_link_selector_is_armed_through_canonical_entries(
     assert not any(spec in content_watches for spec in link_watches)
     for unwatched in (link_watches, content_watches):
         remaining = [spec for spec in specs if spec not in unwatched]
-        assert execution_custody.unarmed_paths(remaining, frozen) == [str(frozen[0])]
+        assert unarmed_paths(remaining) == [str(frozen[0])]
 
 
 def test_popen_announcement_covers_only_its_own_createprocess() -> None:

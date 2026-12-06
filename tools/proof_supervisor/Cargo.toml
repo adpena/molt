@@ -16,11 +16,12 @@ members = []
 dunce = "=1.0.5"
 libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 molt-artifact-publish = { path = "../../runtime/molt-artifact-publish" }
+molt-lang-obj-model = { path = "../../runtime/molt-obj-model" }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
