@@ -537,8 +537,6 @@ def _finalize_native_link_candidate(
                     if phase_times is not None:
                         validate_elapsed = time.perf_counter_ns() - validate_started
                         phase_times["validate_wall_ns"] = validate_elapsed
-                if validate_inputs is not None:
-                    validate_inputs()
                 link_fingerprints.publish_link_outputs(
                     {
                         "binary": (signed, output_binary),
@@ -550,6 +548,7 @@ def _finalize_native_link_candidate(
                         ),
                     },
                     receipt=receipt,
+                    validate_inputs=validate_inputs,
                     observe_commit=observe_commit,
                     retire_previous_outputs_under=output_binary.parent
                     if receipt is not None

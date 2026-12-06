@@ -1266,6 +1266,7 @@ def publish_validated_outputs(
     *,
     removals: tuple[Path, ...] = (),
     select_removals: Callable[[frozenset[Path]], Iterable[Path]] | None = None,
+    validate_inputs: Callable[[], None] | None = None,
     observe_commit: Callable[[], None] | None = None,
 ) -> tuple[Path, ...]:
     """Durably replace and retire one crash-recoverable artifact set.
@@ -1282,8 +1283,10 @@ def publish_validated_outputs(
     may run again when its output expands the destination lock set; it must
     not publish or take publication locks itself.
 
-    The commit observer records the installed generation under the same locks.
-    It must not publish, acquire publication locks or raise.
+    Input validation runs under the destination locks before any namespace
+    changes. The commit observer records the installed generation under the
+    same locks. Neither callback may publish or acquire publication locks.
+    The commit observer must not raise.
     """
     normalized = []
     for raw_staged, raw_final in pairs:
@@ -1354,6 +1357,8 @@ def publish_validated_outputs(
             _require_regular_or_absent(final, role="retired artifact")
         if len(normalized) == 1 and not normalized_removals:
             staged, final = normalized[0]
+            if validate_inputs is not None:
+                validate_inputs()
             _durable_replace(staged, final)
             if observe_commit is not None:
                 observe_commit()
@@ -1399,6 +1404,8 @@ def publish_validated_outputs(
             "replacements": replacement_entries,
             "removals": removal_entries,
         }
+        if validate_inputs is not None:
+            validate_inputs()
         try:
             _write_journal_copies(journal)
             for entry in (*removal_entries, *replacement_entries):
