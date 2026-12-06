@@ -4812,16 +4812,23 @@ def frozen_files(payload: object, *, normalize: bool = True) -> list[FrozenFile]
     """Collect frozen rows, leaving their spelling for native verification when requested."""
     files: dict[str, FrozenFile] = {}
     raw_rows: list[FrozenFile] = []
+    # Windows walks directory entries to recover their actual spelling. Each
+    # capture observation resolves a path once, even across different roles.
+    coordinates: dict[str, str] = {}
 
     def add(raw_path: object, digest: object, raw_size: object = None) -> None:
         if not (
             isinstance(raw_path, str) and isinstance(digest, str) and len(digest) == 64
         ):
             return
-        path = Path(raw_path)
-        if not path.is_absolute():
-            return
-        key = _image_path_key(path) if normalize else str(path)
+        key = coordinates.get(raw_path)
+        if key is None:
+            path = Path(raw_path)
+            if not path.is_absolute():
+                return
+            key = _image_path_key(path) if normalize else str(path)
+            if normalize:
+                coordinates[raw_path] = key
         size = raw_size if isinstance(raw_size, int) and raw_size >= 0 else None
         row = FrozenFile(key, digest, size)
         if not normalize:
@@ -4829,7 +4836,7 @@ def frozen_files(payload: object, *, normalize: bool = True) -> list[FrozenFile]
             return
         prior = files.get(key)
         if prior is not None and prior.sha256 != digest:
-            raise ValueError(f"captured file has conflicting identities: {path}")
+            raise ValueError(f"captured file has conflicting identities: {raw_path}")
         files[key] = row if prior is None or prior.size is None else prior
 
     def visit(value: object) -> None:

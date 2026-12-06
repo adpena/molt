@@ -1024,6 +1024,15 @@ class GateConfig:
             ],
             list[str],
         ] = {}
+        # The focused rule still runs and collects its literal names with its
+        # own toolchain and resource envelope. Leave the graph's first-failure
+        # checks and foreign cells alone.
+        explicit_nodes: dict[str, list[str]] = {}
+        if mode is LandingMode.POSTSUBMIT:
+            for target in pytest_targets:
+                path, separator, _ = target.partition("::")
+                if separator:
+                    explicit_nodes.setdefault(path, []).append(target)
         recent_paths = {target.partition("::")[0] for target in recent_failures}
         for target, envelope in graph_runs:
             access = CargoTargetAccess.resolve(envelope.toolchains)
@@ -1050,7 +1059,15 @@ class GateConfig:
                 case _:
                     assert_never(mode)
             for shard in pytest_shards(targets):
-                recorded = options
+                recorded = (
+                    *options,
+                    *(
+                        f"--molt-skip-selection={node}"
+                        for target in shard
+                        if not select and target not in recent_paths
+                        for node in explicit_nodes.get(target, ())
+                    ),
+                )
                 if self.result_cache is not None and mode is LandingMode.PRESUBMIT:
                     key_file = self.result_cache.key_file(
                         shard, cohort_options(select, skip_slow)
