@@ -30,6 +30,7 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
 from molt.frontend._mixin_base import GeneratorMixinBase
 from molt.frontend._types import (
     ClassId,
+    IteratorSource,
     LoopScope,
     MoltOp,
     MoltValue,
@@ -82,6 +83,8 @@ class LoopLoweringMixin(GeneratorMixinBase):
         node: ast.For,
         iterable: MoltValue,
         loop_break_flag: ScratchCell | None = None,
+        *,
+        source: IteratorSource = IteratorSource.ITERABLE,
     ) -> None:
         target = node.target
         item_hint = self._iteration_element_hint(node, iterable) or "Any"
@@ -92,7 +95,11 @@ class LoopLoweringMixin(GeneratorMixinBase):
         )
 
         def emit_loop_body() -> None:
-            iter_obj = self._emit_iter_new(iterable)
+            iter_obj = (
+                self._emit_iter_new(iterable)
+                if source is IteratorSource.ITERABLE
+                else iterable
+            )
             zero = MoltValue(self.next_var(), type_hint="int")
             self.emit(MoltOp(kind="CONST", args=[0], result=zero))
             one = MoltValue(self.next_var(), type_hint="int")
@@ -121,6 +128,11 @@ class LoopLoweringMixin(GeneratorMixinBase):
                 )
             self.emit(MoltOp(kind="LOOP_END", args=[], result=MoltValue("none")))
             self._emit_loop_exit(scope)
+            # The exit pops the iterator, as CPython's END_FOR does, so a body
+            # that always breaks does not end its life at the first step
+            # (HF-492). A frame-owned iterator stays with its frame.
+            if source is not IteratorSource.FRAME:
+                self._emit_drop_owned_value(iter_obj)
 
         if guard_map:
             guard_cond = self._emit_guard_map_condition(guard_map)
@@ -448,12 +460,9 @@ class LoopLoweringMixin(GeneratorMixinBase):
         return None
 
     def _emit_iter_new(self, iterable: MoltValue) -> MoltValue:
-        # Internal iterator transports (not arbitrary Python values inferred as
-        # iterable) have already executed the protocol's eager ``iter()`` call.
-        # Reusing them preserves generator-expression outer-iterator timing and
-        # avoids a second observable ``__iter__`` invocation.
-        if iterable.type_hint == "iter":
-            return iterable
+        # GET_ITER calls __iter__ on every value, an iterator included, so a
+        # value's "iter" hint never skips the call (HF-1056). A loop over an
+        # iterator its caller already acquired says so with IteratorSource.
         res = MoltValue(self.next_var(), type_hint="iter")
         self.emit(MoltOp(kind="ITER_NEW", args=[iterable], result=res))
         if self.try_end_labels:
@@ -819,7 +828,9 @@ class LoopLoweringMixin(GeneratorMixinBase):
         )
         self.emit(MoltOp(kind="LOOP_CONTINUE", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="LOOP_END", args=[], result=MoltValue("none")))
-        self._emit_iter_loop(node, it, loop_break_flag=loop_break_flag)
+        self._emit_iter_loop(
+            node, it, loop_break_flag=loop_break_flag, source=IteratorSource.STATEMENT
+        )
         return True
 
     def _prepare_mutable_control_flow_bindings(self, names: set[str]) -> None:

@@ -379,6 +379,25 @@ class CodeSlotDeclaration:
 FRAME_ENTRY_STATEFUL = 1 << 33
 
 
+class IteratorSource(StrEnum):
+    """Who acquired a `for` loop's iterator, and so who releases it.
+
+    CPython's GET_ITER pushes the iterator as a stack value, and the loop's
+    exit pops it (END_FOR, or POP_TOP on `break`), so the loop holds it to
+    every exit even when the body always breaks (HF-492).
+    """
+
+    # The loop calls iter() (ITER_NEW, even on an iterator: GET_ITER calls
+    # its __iter__) and releases the result on exit.
+    ITERABLE = "iterable"
+    # The same statement already called iter(), as a fused loop that
+    # continues on its iterator does; the loop releases it on exit.
+    STATEMENT = "statement"
+    # A frame slot owns the iterator (a generator expression's `.0`), so
+    # the loop neither acquires nor releases it.
+    FRAME = "frame"
+
+
 class AsyncFrameSlotRole(StrEnum):
     PUBLIC = "public"
     INTERNAL = "internal"
