@@ -3120,3 +3120,22 @@ huge positive boundary; that boundary is oracle-only until an early
 product guard is verified. This is not coverage of `__index__`, bool or
 subclass admission, allocation failure, the product's platform width, or
 native and Wasm runtime correspondence.
+
+## Binary padding and receiver identity
+
+`bytes.padding_identity` models admitted bounded widths for `center`, `ljust`,
+`rjust`, and `zfill` on bytes and bytearray, including both receiver subtype
+families. It observes exact output octets, base result type, and reuse of an
+exact immutable receiver only when no padding is required. Center padding
+preserves the odd-width/odd-margin direction; zfill preserves an initial sign.
+Lean proves that widths at or below the input length cannot truncate the
+payload, that exact unpadded bytes retain the receiver, and that neither padding
+nor mutable and subtype receivers take that identity shortcut.
+
+The model uses the existing binary receiver and octet types. Affix admission,
+tab expansion, argument conversion and error ordering remain separate:
+this operation covers values after admission, not user callbacks or allocation
+failure. See CPython's [shared binary string methods](https://github.com/python/cpython/blob/v3.15.2/Objects/stringlib/transmogrify.h).
+The checker also verifies nine named outputs from the existing center-padding
+differential fixture; its wider identity observations are not compiled guest
+or language-level identity claims.

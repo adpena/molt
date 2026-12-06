@@ -2395,3 +2395,16 @@ description = "Exact str, bytes and bytearray splitlines preserve type, line bou
 model = "formal/lean/MoltPython/Spec/SplitLines.lean"
 checker = "formal/tests/check_python_splitlines.py"
 next = "Verify the source fixture in actual Molt native and Wasm; reference results do not establish WTF-8 or immutable identity in the runtime."
+
+[[fixtures]]
+path = "tests/differential/basic/str_bytes_center_odd_padding.py"
+sha256 = "88c91d93457996af486a3d2e620094d9943df8efe37c43745ed2fe5a71a7d548"
+
+[[fixtures.observations]]
+id = "bytes.center-odd-padding-projection"
+reference_operation = "bytes.padding_identity"
+reference_projection = true
+description = "Nine selected bytes and bytearray outputs preserve CPython's center padding direction and fill values."
+model = "formal/lean/MoltPython/Spec/BinaryPadding.lean"
+checker = "formal/tests/check_python_binary_padding.py"
+next = "Replay on native and Wasm. This fixture checks values only; the standalone oracle additionally checks receiver identity, base result types, left/right justification, and zfill."

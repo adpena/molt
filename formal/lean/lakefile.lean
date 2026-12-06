@@ -119,6 +119,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.WeakrefObservation,
              `MoltPython.Spec.BytesPercent, `MoltPython.Spec.BytesHexProtocol, `MoltPython.Spec.BytesFromHex,
              `MoltPython.Spec.BinaryAffix,
+             `MoltPython.Spec.BinaryPadding,
              `MoltPython.Spec.SplitLines,
              `MoltPython.Spec.ByteIdentity,
              `MoltPython.Spec.ImportFromMetadata,

@@ -77,6 +77,7 @@ import MoltPython.Spec.BytesPercent
 import MoltPython.Spec.BytesHexProtocol
 import MoltPython.Spec.BytesFromHex
 import MoltPython.Spec.BinaryAffix
+import MoltPython.Spec.BinaryPadding
 import MoltPython.Spec.SplitLines
 import MoltPython.Spec.ByteIdentity
 import MoltPython.Spec.WeakrefObservation
@@ -143,6 +144,7 @@ private def response (args : Json) : Except String Json := do
     | "bytes.hex_protocol" => args.getObjValAs? (List Json) "inputs" >>= BytesHexProtocol.outputs
     | "bytes.fromhex_protocol" => args.getObjValAs? (List Json) "inputs" >>= BytesFromHex.outputs
     | "bytes.affix_identity" => args.getObjValAs? (List Json) "inputs" >>= BinaryAffix.outputs
+    | "bytes.padding_identity" => args.getObjValAs? (List Json) "inputs" >>= BinaryPadding.outputs
     | "bytes.affix_buffer_admission" => args.getObjValAs? (List Json) "inputs" >>= BinaryAffix.bufferOutputs
     | "str.partition_custody" => args.getObjValAs? (List Json) "inputs" >>= MoltStringPartition.outputs
     | "sequence.splitlines_exact" => args.getObjValAs? (List Json) "inputs" >>= SplitLines.outputs
