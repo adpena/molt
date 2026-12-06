@@ -18,8 +18,8 @@ use molt_ir::content_digest::CompilationCacheKey;
 use molt_source_capture::SourceCapture;
 
 use super::{
-    CapturedSource, Input, OwnerSession, ProgramSourceRefusal, ProgramState, SourceInputError,
-    SourceRevisions, project_lowering, wire,
+    CapturedSource, Input, OwnerSession, ProgramBinding, ProgramSourceRefusal, ProgramState,
+    SourceInputError, SourceRevisions, SourceView, project_lowering, wire,
 };
 
 /// The provider reads and byte observations that gave the settled program
@@ -311,9 +311,23 @@ pub(super) enum SourceAssessment {
     Decoded(String),
 }
 
+/// Policy for a selected file. The resolver owns its identity, package
+/// status, physical path and resolver generation.
 pub(super) struct SourceBinding {
-    input: wire::ProgramSourceInput,
+    context_name: Option<String>,
     logical_filename: Option<PathBuf>,
+    support_roots: Vec<String>,
+    canonical_imports: bool,
+    namespace_reflected: bool,
+    native_class_preparation: bool,
+    premise: wire::OwnerScanPremise,
+}
+
+/// File entries can have a non-importable execution name.
+struct SelectedSource {
+    name: String,
+    path: PathBuf,
+    is_package: bool,
 }
 
 /// Borrow the SDK's already admitted member digests for the whole revision.
@@ -435,9 +449,9 @@ struct DiscoveryStage<'prior> {
 }
 
 impl DiscoveryStage<'_> {
-    fn slot(&mut self) -> Result<ModuleId, String> {
-        let slot = self.next_slot;
-        self.next_slot = slot
+    fn allocate_slot(next_slot: &mut usize) -> Result<ModuleId, String> {
+        let slot = *next_slot;
+        *next_slot = slot
             .checked_add(1)
             .ok_or("source slot capacity exhausted")?;
         Ok(ModuleId(slot))
@@ -447,32 +461,57 @@ impl DiscoveryStage<'_> {
         &mut self,
         session: &mut OwnerSession,
         target: TargetMinor,
-        path: PathBuf,
-        mut binding: SourceBinding,
+        selected: SelectedSource,
+        binding: SourceBinding,
     ) -> Result<SourceAdmission, String> {
-        let row = &binding.input;
+        let SelectedSource {
+            name,
+            path,
+            is_package,
+        } = selected;
+        let package = if is_package {
+            Some(name.as_str())
+        } else {
+            name.rsplit_once('.').map(|(package, _)| package)
+        };
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| format!("non-UTF-8 source path {}", path.display()))?;
+        let policy = ProgramBinding {
+            name: &name,
+            context: binding.context_name.as_deref(),
+            resolver_context: Some(&self.context),
+            package,
+            is_package,
+            canonical: binding.canonical_imports,
+            namespace_reflected: binding.namespace_reflected,
+            native_class: binding.native_class_preparation,
+            premise: &binding.premise,
+        };
+        let source_view =
+            |digest| SourceView::new(Some(path_text), digest, target, &binding.support_roots);
         let expected = self.sdk_sources.expected_digest(&path)?;
         let sdk_root = expected.and(self.sdk_sources.root());
         let leaf = |id| SourceAdmission::Leaf(id, ProgramLeafKind::RefusedSource);
         let logical_filename = binding.logical_filename.as_deref().unwrap_or(&path);
-        if self.namespaces.contains_key(&row.name) || self.fixed.contains_key(&row.name) {
-            return Err(format!("conflicting provider kinds for {}", row.name));
+        if self.namespaces.contains_key(&name) || self.fixed.contains_key(&name) {
+            return Err(format!("conflicting provider kinds for {}", name));
         }
-        let conflict = || format!("conflicting providers for {}", row.name);
-        if let Some(provider) = self.refused.get(&row.name) {
+        let conflict = || format!("conflicting providers for {}", name);
+        if let Some(provider) = self.refused.get(&name) {
             if provider.capture.path() != path
-                || provider.is_package != row.is_package
+                || provider.is_package != is_package
                 || provider.logical_filename != logical_filename
-                || provider.support_roots != row.source.support_roots
+                || provider.support_roots != binding.support_roots
             {
                 return Err(conflict());
             }
             verify_source_digest(&provider.capture, expected)?;
             return Ok(leaf(provider.id));
         }
-        if let Some(prior) = self.sources.get(&row.name) {
+        if let Some(prior) = self.sources.get(&name) {
             if prior.capture.path() == path
-                && prior.input.package == row.is_package
+                && prior.input.package == is_package
                 && prior
                     .codec
                     .as_ref()
@@ -486,28 +525,20 @@ impl DiscoveryStage<'_> {
         let prior_refusal = self
             .prior
             .filter(|prior| prior.diagnostic_authority == self.diagnostic_authority)
-            .and_then(|prior| prior.refused.get(&row.name));
+            .and_then(|prior| prior.refused.get(&name));
         if let Some(prior) = prior_refusal
-            && prior.is_package == row.is_package
+            && prior.is_package == is_package
             && prior.logical_filename == logical_filename
-            && prior.support_roots == row.source.support_roots
+            && prior.support_roots == binding.support_roots
             && prior.capture.path() == path
             && prior.capture.root() == sdk_root
             && prior.capture.is_current()
         {
             verify_source_digest(&prior.capture, expected)?;
-            self.refused.insert(row.name.clone(), prior.clone());
+            self.refused.insert(name.clone(), prior.clone());
             return Ok(leaf(prior.id));
         }
-        binding.input.source.path = Some(
-            path.to_str()
-                .ok_or_else(|| format!("non-UTF-8 source path {}", path.display()))?
-                .into(),
-        );
-        binding.input.source.text = None;
-        let prior = self
-            .prior
-            .and_then(|prior| prior.sources.get(&binding.input.name));
+        let prior = self.prior.and_then(|prior| prior.sources.get(&name));
         if let Some(prior) = prior
             && prior.capture.path() == path
             && prior.capture.root() == sdk_root
@@ -518,19 +549,16 @@ impl DiscoveryStage<'_> {
             })
         {
             verify_source_digest(&prior.capture, expected)?;
-            binding.input.source.key.clone_from(&prior.input.key);
             let revision = session
                 .revisions
-                .acquire_with(target, &binding.input.source, || None)
-                .map_err(|error| {
-                    SourceInputError::Refused(error).into_message(&binding.input.name)
-                })?;
+                .acquire_with(source_view(&prior.input.key), &prior.input.key, || None)
+                .map_err(|error| SourceInputError::Refused(error).into_message(&name))?;
             if let Some((revision, _)) = revision {
                 let id = prior.input.id;
-                let input = OwnerSession::bind_program_input(&binding.input, target, id, revision)
-                    .map_err(|error| error.into_message(&binding.input.name))?;
+                let input = OwnerSession::bind_program_input(&policy, target, id, revision)
+                    .map_err(|error| error.into_message(&name))?;
                 self.sources.insert(
-                    binding.input.name,
+                    name,
                     AdmittedSource {
                         input,
                         capture: Arc::clone(&prior.capture),
@@ -549,7 +577,7 @@ impl DiscoveryStage<'_> {
         verify_source_digest(&capture, expected)?;
         let id = match prior {
             Some(prior) => prior.input.id,
-            None => self.slot()?,
+            None => Self::allocate_slot(&mut self.next_slot)?,
         };
         let decoded = match CapturedSource::decode(&mut bytes, capture.sha256()) {
             Ok(source) => Ok((source, None)),
@@ -585,12 +613,22 @@ impl DiscoveryStage<'_> {
         };
         let diagnostic = match decoded {
             Ok((captured, codec)) => {
-                binding.input.source.key.clone_from(&captured.syntax_key);
-                match session.program_input_from_source(&binding.input, target, id, Some(&captured))
-                {
+                let digest = &captured.syntax_key;
+                let input = session
+                    .revisions
+                    .acquire_with(source_view(digest), digest, || {
+                        Some(captured.text.as_str().into())
+                    })
+                    .map_err(SourceInputError::Refused)
+                    .and_then(|revision| {
+                        let (revision, _) = revision
+                            .ok_or_else(|| format!("source snapshot unavailable: {name}"))?;
+                        OwnerSession::bind_program_input(&policy, target, id, revision)
+                    });
+                match input {
                     Ok(input) => {
                         self.sources.insert(
-                            binding.input.name,
+                            name,
                             AdmittedSource {
                                 input,
                                 capture: Arc::new(capture),
@@ -619,12 +657,10 @@ impl DiscoveryStage<'_> {
                             ));
                         }
                         None => {
-                            return Err(
-                                SourceInputError::Refused(cause).into_message(&binding.input.name)
-                            );
+                            return Err(SourceInputError::Refused(cause).into_message(&name));
                         }
                     },
-                    Err(error) => return Err(error.into_message(&binding.input.name)),
+                    Err(error) => return Err(error.into_message(&name)),
                 }
             }
             Err(diagnostic) => diagnostic,
@@ -636,15 +672,19 @@ impl DiscoveryStage<'_> {
             ));
         }
         // A refused provider is a different fact from an admitted source.
-        let id = if prior.is_some() { self.slot()? } else { id };
+        let id = if prior.is_some() {
+            Self::allocate_slot(&mut self.next_slot)?
+        } else {
+            id
+        };
         self.refused.insert(
-            binding.input.name,
+            name,
             RefusedProvider {
                 id,
-                is_package: binding.input.is_package,
+                is_package,
                 logical_filename: logical_filename.to_path_buf(),
                 capture: Arc::new(capture),
-                support_roots: binding.input.source.support_roots,
+                support_roots: binding.support_roots,
                 diagnostic: Arc::new(diagnostic),
             },
         );
@@ -668,7 +708,7 @@ impl DiscoveryStage<'_> {
         }
         let id = match self.prior.and_then(|prior| prior.namespaces.get(name)) {
             Some((id, old)) if *old == paths => *id,
-            _ => self.slot()?,
+            _ => Self::allocate_slot(&mut self.next_slot)?,
         };
         self.namespaces.insert(name.into(), (id, paths));
         Ok(id)
@@ -688,7 +728,7 @@ impl DiscoveryStage<'_> {
                     .and_then(|prior| prior.native_artifacts.get(name))
                 {
                     Some((id, old)) if *old == digest => *id,
-                    _ => self.slot()?,
+                    _ => Self::allocate_slot(&mut self.next_slot)?,
                 };
                 self.native_artifacts.insert(name.into(), (id, digest));
                 SourceAdmission::Leaf(id, ProgramLeafKind::NativeArtifact)
@@ -745,17 +785,14 @@ impl DiscoveryStage<'_> {
                         }
                         FilesystemProvider::Source { file, is_package } => {
                             match source_policy(name, &file, is_package)? {
-                                Some(mut binding) => {
-                                    if binding.input.name != name
-                                        || binding.input.is_package != is_package
-                                    {
-                                        return Err(format!(
-                                            "provider policy changed the identity of {name}"
-                                        ));
-                                    }
-                                    binding.input.resolver_context = Some(self.context.clone());
+                                Some(binding) => {
+                                    let selected = SelectedSource {
+                                        name: name.to_owned(),
+                                        path: file,
+                                        is_package,
+                                    };
                                     ProviderSelection::Catalog(
-                                        self.admit_source(session, target, file, binding)?,
+                                        self.admit_source(session, target, selected, binding)?,
                                     )
                                 }
                                 None => {
@@ -1293,7 +1330,7 @@ pub(super) fn discover(
     let mut entry_files = Vec::new();
     for entry in entries {
         let mut parents = Vec::new();
-        let (path, mut entry, selection) = match entry {
+        let (source, policy, selection) = match entry {
             DiscoveryEntry::File(selector) => {
                 let selected = plan
                     .file_entry(&cwd, &selector, stage.sdk_sources.source_root())
@@ -1307,19 +1344,14 @@ pub(super) fn discover(
                     )
                     .into());
                 };
-                if binding.input.name != selected.name
-                    || binding.input.is_package != selected.is_package
-                {
-                    return Err(format!(
-                        "provider policy changed the identity of {}",
-                        selected.name
-                    )
-                    .into());
-                }
-                let path = selected.file.clone();
+                let source = SelectedSource {
+                    name: selected.name.clone(),
+                    path: selected.file.clone(),
+                    is_package: selected.is_package,
+                };
                 entry_files.push((selector, selected));
                 let (selector, admitted) = entry_files.last().expect("file entry was admitted");
-                (path, binding, EntrySelection::File(selector, admitted))
+                (source, binding, EntrySelection::File(selector, admitted))
             }
             DiscoveryEntry::Module(request) => {
                 for parent in import_ancestors(request.as_str()) {
@@ -1388,22 +1420,22 @@ pub(super) fn discover(
                         format!("Entry module {request} is excluded by the source policy").into(),
                     );
                 };
-                if binding.input.name != name || binding.input.is_package != admitted.is_package {
-                    return Err(format!("provider policy changed the identity of {name}").into());
-                }
-                let path = admitted.file.clone();
+                let source = SelectedSource {
+                    name: name.to_owned(),
+                    path: admitted.file.clone(),
+                    is_package: admitted.is_package,
+                };
                 entry_modules.push((request, admitted));
                 let admitted = entry_modules.last().expect("module entry was admitted");
                 (
-                    path,
+                    source,
                     binding,
                     EntrySelection::Module(std::slice::from_ref(admitted)),
                 )
             }
         };
-        entry.input.resolver_context = Some(stage.context.clone());
-        let name = entry.input.name.clone();
-        let SourceAdmission::Admitted(id) = stage.admit_source(session, target, path, entry)?
+        let name = source.name.clone();
+        let SourceAdmission::Admitted(id) = stage.admit_source(session, target, source, policy)?
         else {
             return Err(stage.rejected_entry(name, &cwd, target, plan, selection));
         };
@@ -1593,17 +1625,16 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::fs;
 
-    fn unsealed(name: &str, is_package: bool) -> SourceBinding {
-        let mut input = source(name, "");
-        input.source.package = if is_package {
-            Some(name.into())
-        } else {
-            name.rsplit_once('.').map(|(package, _)| package.into())
-        };
-        input.is_package = is_package;
+    fn unsealed(name: &str) -> SourceBinding {
+        let input = source(name, "");
         SourceBinding {
-            input,
+            context_name: input.context_name,
             logical_filename: None,
+            support_roots: input.source.support_roots,
+            canonical_imports: input.canonical_imports,
+            namespace_reflected: input.namespace_reflected,
+            native_class_preparation: input.native_class_preparation,
+            premise: input.premise,
         }
     }
 
@@ -1638,9 +1669,7 @@ mod tests {
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
-                |name, path, is_package| {
-                    Ok((!path.starts_with(&vendor)).then(|| unsealed(name, is_package)))
-                },
+                |name, path, _| Ok((!path.starts_with(&vendor)).then(|| unsealed(name))),
                 |_| panic!("a policy-excluded source must not reach the parser"),
             )
             .unwrap()
@@ -1722,7 +1751,7 @@ mod tests {
                         plan_lowering: true,
                         diagnostic_authority: [0; 32],
                     },
-                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                    |name, _, _| Ok(Some(unsealed(name))),
                     |_| panic!("valid sources need no diagnostic"),
                 )
             };
@@ -1865,8 +1894,8 @@ mod tests {
                     plan_lowering,
                     diagnostic_authority,
                 },
-                |name, _, is_package| {
-                    let mut source = unsealed(name, is_package);
+                |name, _, _| {
+                    let mut source = unsealed(name);
                     if name == "broken" {
                         source.logical_filename = Some(logical_filename.clone());
                     }
@@ -2052,13 +2081,13 @@ mod tests {
                 plan_lowering: true,
                 diagnostic_authority: [0; 32],
             },
-            |name, selected, is_package| {
+            |name, selected, _| {
                 assert_eq!(
                     name, "entry",
                     "an invalid entry cannot discover other imports"
                 );
                 assert_eq!(selected, path);
-                let mut binding = unsealed(name, is_package);
+                let mut binding = unsealed(name);
                 binding.logical_filename = Some(logical.clone());
                 Ok(Some(binding))
             },
@@ -2174,9 +2203,9 @@ mod tests {
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
-                |name, _, is_package| {
+                |name, _, _| {
                     assert_eq!(name, "package", "the child must not be admitted");
-                    Ok(Some(unsealed(name, is_package)))
+                    Ok(Some(unsealed(name)))
                 },
                 |rejected| {
                     assert_eq!(rejected.capture.path(), init);
@@ -2240,14 +2269,10 @@ mod tests {
                         plan_lowering: true,
                         diagnostic_authority,
                     },
-                    |name, selected, is_package| {
+                    |name, selected, _| {
                         assert_eq!(selected, path, "the entry has no imports");
-                        let mut binding = unsealed(name, is_package);
-                        binding
-                            .input
-                            .source
-                            .support_roots
-                            .clone_from(&support_roots);
+                        let mut binding = unsealed(name);
+                        binding.support_roots.clone_from(&support_roots);
                         Ok(Some(binding))
                     },
                     diagnose,
@@ -2346,7 +2371,7 @@ mod tests {
                             diagnostic_authority: [0; 32],
                         },
                     },
-                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                    |name, _, _| Ok(Some(unsealed(name))),
                     |_| panic!("all files are valid"),
                 )
                 .unwrap()
@@ -2466,7 +2491,7 @@ mod tests {
                             diagnostic_authority: [0; 32],
                         },
                     },
-                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                    |name, _, _| Ok(Some(unsealed(name))),
                     |_| panic!("both sources parse"),
                 )
                 .unwrap()
@@ -2529,7 +2554,7 @@ mod tests {
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
-                |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                |name, _, _| Ok(Some(unsealed(name))),
                 |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
@@ -2592,7 +2617,7 @@ mod tests {
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
-                |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                |name, _, _| Ok(Some(unsealed(name))),
                 |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
@@ -2747,7 +2772,7 @@ mod tests {
                     plan_lowering: false,
                     diagnostic_authority: [0; 32],
                 },
-                |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                |name, _, _| Ok(Some(unsealed(name))),
                 |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
@@ -2846,7 +2871,7 @@ mod tests {
                         plan_lowering: true,
                         diagnostic_authority: [0; 32],
                     },
-                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                    |name, _, _| Ok(Some(unsealed(name))),
                     |_| panic!("valid sources must never need a diagnostic"),
                 )
             };

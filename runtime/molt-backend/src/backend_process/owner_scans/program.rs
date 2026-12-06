@@ -150,6 +150,18 @@ enum SourceInputError {
     Refused(ProgramSourceRefusal),
 }
 
+struct ProgramBinding<'a> {
+    name: &'a str,
+    context: Option<&'a str>,
+    resolver_context: Option<&'a str>,
+    package: Option<&'a str>,
+    is_package: bool,
+    canonical: bool,
+    namespace_reflected: bool,
+    native_class: bool,
+    premise: &'a wire::OwnerScanPremise,
+}
+
 impl From<String> for SourceInputError {
     fn from(message: String) -> Self {
         Self::Unavailable(message)
@@ -178,17 +190,6 @@ impl OwnerSession {
         target: TargetMinor,
         id: ModuleId,
     ) -> Result<Arc<Input>, String> {
-        self.program_input_from_source(row, target, id, None)
-            .map_err(|error| error.into_message(&row.name))
-    }
-
-    fn program_input_from_source(
-        &mut self,
-        row: &wire::ProgramSourceInput,
-        target: TargetMinor,
-        id: ModuleId,
-        file: Option<&CapturedSource>,
-    ) -> Result<Arc<Input>, SourceInputError> {
         let input = &row.source;
         if row.name.is_empty()
             || !is_sha256(&input.key)
@@ -203,30 +204,39 @@ impl OwnerSession {
         {
             return Err("invalid complete source revision".into());
         }
-        let acquired = match file {
-            Some(file) => self.revisions.acquire_captured(target, input, file),
-            None => self.revisions.acquire(target, input),
-        };
-        let (revision, _) = acquired
-            .map_err(SourceInputError::Refused)?
+        let (revision, _) = self
+            .revisions
+            .acquire(target, input)
+            .map_err(|error| SourceInputError::Refused(error).into_message(&row.name))?
             .ok_or_else(|| format!("source snapshot unavailable: {}", row.name))?;
-        Self::bind_program_input(row, target, id, revision)
+        let binding = ProgramBinding {
+            name: &row.name,
+            context: row.context_name.as_deref(),
+            resolver_context: row.resolver_context.as_deref(),
+            package: input.package.as_deref(),
+            is_package: row.is_package,
+            canonical: row.canonical_imports,
+            namespace_reflected: row.namespace_reflected,
+            native_class: row.native_class_preparation,
+            premise: &row.premise,
+        };
+        Self::bind_program_input(&binding, target, id, revision)
+            .map_err(|error| error.into_message(&row.name))
     }
 
     fn bind_program_input(
-        row: &wire::ProgramSourceInput,
+        binding: &ProgramBinding<'_>,
         target: TargetMinor,
         id: ModuleId,
         revision: &mut SourceRevision,
     ) -> Result<Arc<Input>, SourceInputError> {
-        let input = &row.source;
         let namespace = revision
             .namespaces
-            .entry(input.package.clone())
+            .entry(binding.package.map(str::to_owned))
             .or_insert_with(|| {
                 OwnerNamespace::from(&namespace_summary(
                     revision.source.tree(),
-                    input.package.as_deref(),
+                    binding.package,
                     target,
                 ))
             });
@@ -235,7 +245,7 @@ impl OwnerSession {
                 .map(|s| Box::<str>::from(s.as_str()))
                 .collect::<Vec<_>>()
         };
-        let premise = &row.premise;
+        let premise = binding.premise;
         let members = |xs: &[u64]| {
             xs.try_into()
                 .map(Bits::<3>)
@@ -245,7 +255,7 @@ impl OwnerSession {
             &revision.source.table().names,
             premise.foreign_writes.as_deref().map(names).as_deref(),
             premise.foreign_universe.as_deref().map(names).as_deref(),
-            if row.namespace_reflected {
+            if binding.namespace_reflected {
                 None
             } else {
                 namespace.own_writes.as_deref()
@@ -262,14 +272,14 @@ impl OwnerSession {
             .transpose()?;
         Ok(Arc::new(Input {
             id,
-            name: row.name.clone(),
-            key: input.key.clone(),
+            name: binding.name.to_owned(),
+            key: revision.digest.clone(),
             source: Arc::clone(&revision.source),
-            context: row.context_name.clone(),
-            resolver_context: row.resolver_context.clone(),
-            package: row.is_package,
-            canonical: row.canonical_imports,
-            native_class: row.native_class_preparation,
+            context: binding.context.map(str::to_owned),
+            resolver_context: binding.resolver_context.map(str::to_owned),
+            package: binding.is_package,
+            canonical: binding.canonical,
+            native_class: binding.native_class,
             premise: premise.clone(),
             callback,
             opaque,
