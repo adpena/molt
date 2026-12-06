@@ -620,6 +620,7 @@ def test_exit_census_drains_survivors_of_a_reserved_group_kill(
     # again, and admit the last census only.
     import signal
 
+    kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
     events = []
     api = _census_os(events)
     armed = threading.Event()
@@ -648,7 +649,7 @@ def test_exit_census_drains_survivors_of_a_reserved_group_kill(
     assert events == [
         "waitid",
         "census",
-        f"killpg:123:{int(signal.SIGKILL)}",
+        f"killpg:123:{int(kill_signal)}",
         "census",
         "wait4:1",
     ]
