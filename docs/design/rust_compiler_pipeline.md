@@ -285,22 +285,21 @@ with an observable nonempty from-list still requires one constant pool for
 the compilation unit. CPython shares these tuple objects across sibling code
 objects and preserves their identities across calls.
 
-The same initializer receipt carries the closed graph's frame-local writer
-premise. A possible writer or missing premise keeps frame reads on Python
-3.13 and later. With no writer, an unchanged parameter can reach type flow
-through its existing SSA binding. Adding or removing a writer changes the
-receipt for a dependent initializer even when its source stays identical.
-The public release LLVM control specializes and inlines an imported integer
-helper while retaining the arbitrary-precision call. The companion import
-edit changes a live parameter through a callback and restores its original
-behavior when the writer is removed.
+The initializer receipt can carry a proof that frame locals are stable.
+With that proof, a parameter reaches type flow through its SSA binding, and
+withdrawing the proof changes the receipt even when the source is identical.
+The public release LLVM experiment specialized and inlined an imported
+integer helper and still handled the arbitrary-precision call.
 
-When Rust asks the Python lowering worker for a callable body, the worker
-uses the same graph premise that formed the Rust frame contract. The module
-namespace summary accounts for `getattr` that can select `f_locals` and
-lets its result be written or escape. Known other attributes and local reads
-preserve the existing writer premise. Escaped builtin getters remain
-conservative until their calls can be resolved.
+The Python-led build currently requests writable frames and uses that
+conservative policy for supplied callable bodies. The experiment at
+`4e4057d37b` classified general attribute forwarding as a frame-local write.
+That expanded the dataclass witness from 15 to 34 modules and lost the
+computed SQL dialect provider in all three binding variants. A stable-frame
+proof must bind the receiver and selected attribute to a real frame and
+account for aliases, callbacks, native code and escaping proxies. Preserve
+the computed frame writer witness and the exact cold and retained import
+edges when enabling the proof in the Rust-led build.
 
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary

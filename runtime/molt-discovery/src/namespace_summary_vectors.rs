@@ -11,7 +11,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
-use crate::namespace_summary::{NamespaceSummary, WriteConstruct, WriteRow, namespace_summary};
+use crate::namespace_summary::{NamespaceSummary, WriteRow, namespace_summary};
 use crate::{SourceKey, TargetMinor, canonical, lower, parse_module, support_slice};
 use serde_json::Value;
 
@@ -94,41 +94,6 @@ fn fixture() -> PathBuf {
 }
 
 #[test]
-fn computed_getattr_preserves_frame_locals_write_premise() {
-    let cases = [
-        ("getattr(frame, name)['value'] = 41", true),
-        ("getattr(*args)['value'] = 41", true),
-        ("getattr(frame, 'f_' + 'locals')['value'] = 41", true),
-        ("getattr(frame, name)['value']", false),
-        ("getattr(frame, f'other_{name}')['value'] = 41", false),
-        (
-            "import builtins as b\nb.getattr(frame, name)['value'] = 41",
-            true,
-        ),
-        (
-            "from builtins import getattr as attr\nattr(frame, name)['value'] = 41",
-            true,
-        ),
-        ("get = getattr\nget(frame, name)['value'] = 41", true),
-    ];
-    let target = TargetMinor::Py315;
-    for (source, writes) in cases {
-        let parsed = parse_module(source, target).unwrap();
-        let mut tree = lower::lower_module(parsed.parsed.syntax(), source, parsed.target);
-        canonical::canonicalize(&mut tree);
-        let summary = namespace_summary(&tree, None, target);
-        assert_eq!(
-            summary
-                .foreign_writes
-                .iter()
-                .any(|row| row.construct == WriteConstruct::FrameLocals),
-            writes,
-            "{source}",
-        );
-    }
-}
-
-#[test]
 fn rust_summaries_equal_recorded_python_summaries() {
     let file = std::fs::File::open(fixture()).expect("the namespace vector fixture exists");
     let mut reader = BufReader::new(file).lines();
@@ -170,15 +135,6 @@ fn rust_summaries_equal_recorded_python_summaries() {
         }
         let actual = lines(&namespace_summary(&tree, package, target));
         if actual != expected {
-            let added: Vec<_> = actual
-                .iter()
-                .filter(|row| !expected.contains(row))
-                .collect();
-            let dropped: Vec<_> = expected
-                .iter()
-                .filter(|row| !actual.contains(row))
-                .collect();
-            eprintln!("{name} py3{minor}: added {added:?}, dropped {dropped:?}");
             mismatched.push(name.to_string());
         }
         cases += 1;
