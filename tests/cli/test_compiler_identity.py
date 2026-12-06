@@ -23,6 +23,16 @@ from molt.host_tool_products import HostToolProduct
 from tests.compiler_identity_helper import compiler_build_admission, write_compiler_lock
 
 
+@pytest.fixture
+def explicit_sdk_environment(tmp_path: Path) -> dict[str, str]:
+    if sys.platform != "darwin":
+        return {}
+    sdk = tmp_path / "MacOSX.sdk"
+    sdk.mkdir()
+    (sdk / "SDKSettings.json").write_text('{"Version":"26.0"}', encoding="utf-8")
+    return {"SDKROOT": str(sdk.resolve())}
+
+
 def lock_identity(root: Path) -> str:
     return cargo_source_closure._cargo_locked_dependency_digest(
         root, root / "runtime/molt-backend"
@@ -298,8 +308,11 @@ def test_daemon_identity_uses_the_admitted_compiler(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("product", list(HostToolProduct))
 def test_prepared_cargo_environment_and_configuration_govern_identity(
-    tmp_path, monkeypatch, product
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    product: HostToolProduct,
+    explicit_sdk_environment: dict[str, str],
+) -> None:
     from molt.cli import cargo_execution, runtime_cargo_plan
 
     seen = []
@@ -363,7 +376,10 @@ def test_prepared_cargo_environment_and_configuration_govern_identity(
         )
 
     monkeypatch.setattr(runtime_cargo_plan, "resolve_runtime_cargo_plan", resolve)
-    baseline_env = {"CARGO_TARGET_DIR": str(tmp_path / "target")}
+    baseline_env = {
+        **explicit_sdk_environment,
+        "CARGO_TARGET_DIR": str(tmp_path / "target"),
+    }
 
     def admission(env, rust_cpu=RustCpuPolicy.BASELINE, *, root=tmp_path):
         return compiler_identity.backend_build_admission(
@@ -402,13 +418,26 @@ def test_prepared_cargo_environment_and_configuration_govern_identity(
         *remaps,
     )
     assert native.fingerprint != baseline.fingerprint
+    if explicit_sdk_environment:
+        from molt import platform_toolchain
+
+        selected_sdk = platform_toolchain.select_darwin_sdk(baseline_env)
+        with monkeypatch.context() as selection:
+            selection.setattr(
+                platform_toolchain, "select_darwin_sdk", lambda env: selected_sdk
+            )
+            implicit = admission({"CARGO_TARGET_DIR": baseline_env["CARGO_TARGET_DIR"]})
+        assert (
+            implicit.plan.environment["SDKROOT"] == baseline.plan.environment["SDKROOT"]
+        )
+        assert implicit.fingerprint == baseline.fingerprint
     # The policy reaches the plan as a value; the Cargo environment the plan
     # starts from carries no Rust CPU flag of its own.
     assert all("target-cpu" not in "".join(env.values()) for env in seen)
     profile = admission({**baseline_env, "CARGO_PROFILE_RELEASE_LTO": "true"})
     assert profile.fingerprint != baseline.fingerprint
     relocated_root = tmp_path / "relocated"
-    relocated_env = {"CARGO_TARGET_DIR": str(tmp_path / "other-target")}
+    relocated_env = {**baseline_env, "CARGO_TARGET_DIR": str(tmp_path / "other-target")}
     relocated = admission(relocated_env, root=relocated_root)
     assert relocated.plan.rustflags != baseline.plan.rustflags
     assert relocated.fingerprint == baseline.fingerprint
@@ -653,8 +682,10 @@ def test_llvm_prefix_bytes_belong_to_selected_compiler_identity(
 
 
 def test_compiler_cargo_projection_never_admits_runtime_build_python(
-    tmp_path, monkeypatch
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit_sdk_environment: dict[str, str],
+) -> None:
     from molt.cli import cargo_execution, runtime_cargo_plan
     from molt.python_runtime_admission import BuildPythonAdmission
 
@@ -689,7 +720,11 @@ def test_compiler_cargo_projection_never_admits_runtime_build_python(
             tmp_path,
             ("native-backend",),
             "release",
-            {"CARGO_TARGET_DIR": str(tmp_path / "target"), "MOLT_BUILD_PYTHON": python},
+            {
+                **explicit_sdk_environment,
+                "CARGO_TARGET_DIR": str(tmp_path / "target"),
+                "MOLT_BUILD_PYTHON": python,
+            },
             rust_cpu=RustCpuPolicy.BASELINE,
         ).fingerprint
 
