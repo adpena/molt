@@ -198,6 +198,7 @@ pub struct ImportPlan {
 /// the errors an absolute or package-anchored request plans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ImportError {
+    BeyondTop,
     EmptyName,
     InvalidPackage,
     NoParent,
@@ -207,6 +208,7 @@ pub enum ImportError {
 impl ImportError {
     pub fn as_str(self) -> &'static str {
         match self {
+            ImportError::BeyondTop => "beyond_top",
             ImportError::EmptyName => "empty_name",
             ImportError::InvalidPackage => "invalid_package",
             ImportError::NoParent => "no_parent",
@@ -240,11 +242,8 @@ impl ImportPlan {
 /// or an import call (`request` `None` when its operands decide it only at
 /// run time).
 ///
-/// Not yet recorded: a relative statement that climbs past the top-level
-/// package, a relative or
-/// package-anchored `import_module` call and a relative `__import__` call.
-/// Their plans carry an error, metadata or a globals state this port does
-/// not model.
+/// Relative statements that climb past the top-level package and relative
+/// `__import__` calls still need additional error or globals-state modeling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportSite {
     pub source: SourceKey,
@@ -514,18 +513,25 @@ fn import_members<'tree>(tree: &'tree Tree, aliases: &[NodeId]) -> Vec<&'tree st
 /// the top-level package.
 fn relative_base(context: &ModuleContext<'_>, level: u32, module: Option<&str>) -> Option<String> {
     let name = context.module_name?;
-    let mut package: Vec<&str> = name.split('.').collect();
-    if !context.is_package {
-        package.pop();
-    }
+    let package = if context.is_package {
+        name
+    } else {
+        name.rsplit_once('.')?.0
+    };
+    package_relative_name(package, level as usize, module.unwrap_or(""))
+}
+
+fn package_relative_name(mut package: &str, level: usize, module: &str) -> Option<String> {
     for _ in 1..level {
-        package.pop()?;
+        package = package.rsplit_once('.')?.0;
     }
     if package.is_empty() {
         return None;
     }
-    let mut base = package.join(".");
-    if let Some(module) = module.filter(|module| !module.is_empty()) {
+    let mut base =
+        String::with_capacity(package.len() + usize::from(!module.is_empty()) + module.len());
+    base.push_str(package);
+    if !module.is_empty() {
         base.push('.');
         base.push_str(module);
     }
@@ -1644,16 +1650,13 @@ fn call_import_transfers(
         package_argument,
         level_is_invalid: false,
     };
-    let Some(mut plan) = plan_call_request(&request) else {
-        return Vec::new();
-    };
+    let mut plan = plan_call_request(&request);
     plan.requires_runtime |= runtime_members;
     plan.requires_runtime_execution |= runtime_members;
     let owner_plan = plan_call_request(&ImportRequest {
         fromlist: Vec::new(),
         ..request.clone()
-    })
-    .expect("the request without its fromlist plans");
+    });
     let site = ImportSite {
         source,
         plan,
@@ -1703,10 +1706,9 @@ fn absolute_dunder_returned_modules(
     returned
 }
 
-/// The plan of an absolute call request (`plan_static_import_request` in
-/// one context), or `None` for a package-anchored relative name, whose
-/// resolution needs the module's import states.
-fn plan_call_request(request: &ImportRequest) -> Option<ImportPlan> {
+/// Plan a bound call from the captured operands. Relative `__import__`
+/// requires globals-state admission and does not reach this planner.
+fn plan_call_request(request: &ImportRequest) -> ImportPlan {
     let failed = |error: ImportError, runtime: bool| ImportPlan {
         modules: Vec::new(),
         errors: vec![error],
@@ -1714,18 +1716,28 @@ fn plan_call_request(request: &ImportRequest) -> Option<ImportPlan> {
         requires_runtime_execution: false,
     };
     if request.name.is_empty() && request.level == 0 {
-        return Some(failed(ImportError::EmptyName, false));
+        return failed(ImportError::EmptyName, false);
     }
     let members: Vec<&str> = request.fromlist.iter().map(String::as_str).collect();
     if request.kind == ImportRequestKind::ImportModule && request.name.starts_with('.') {
+        let tail = request.name.trim_start_matches('.');
+        let level = request.name.len() - tail.len();
         return match &request.package_argument {
-            None | Some(MetadataValue::None) => Some(failed(ImportError::NoParent, false)),
-            Some(MetadataValue::Invalid) => Some(failed(ImportError::InvalidPackage, false)),
-            Some(MetadataValue::Unknown) => Some(failed(ImportError::UnknownPackage, true)),
-            Some(MetadataValue::Known(_)) => None,
+            None | Some(MetadataValue::None) => failed(ImportError::NoParent, false),
+            Some(MetadataValue::Invalid) => failed(ImportError::InvalidPackage, false),
+            Some(MetadataValue::Unknown) => failed(ImportError::UnknownPackage, true),
+            Some(MetadataValue::Known(package)) if package.is_empty() => {
+                failed(ImportError::NoParent, false)
+            }
+            Some(MetadataValue::Known(package)) => {
+                match package_relative_name(package, level, tail) {
+                    Some(base) => ImportPlan::proven(candidates(&base, &members)),
+                    None => failed(ImportError::BeyondTop, false),
+                }
+            }
         };
     }
-    Some(ImportPlan::proven(candidates(&request.name, &members)))
+    ImportPlan::proven(candidates(&request.name, &members))
 }
 
 /// The member writes on source receivers among the unit's regions
@@ -2357,36 +2369,38 @@ impl Projector<'_, '_, '_> {
             self.out.sites.push(ImportSite::runtime(source));
             return;
         };
-        if name.is_empty() || name.starts_with('.') {
-            // A relative request resolves against the caller's package.
-            return;
-        }
         if callable.behavior != ImportBehavior::Dunder {
-            if bound.role(ImportArgumentRole::Package).is_some() {
-                // A package argument names a metadata value.
-                return;
-            }
-            self.out.sites.push(ImportSite::proven(
-                source,
-                ImportRequest {
-                    kind: ImportRequestKind::ImportModule,
-                    name: name.to_string(),
-                    level: 0,
-                    fromlist: Vec::new(),
-                    globals: ImportGlobals::Omitted,
-                    package_argument: None,
-                    level_is_invalid: false,
-                },
-                name,
-            ));
-            self.out.imports.push(name.to_string());
-            if callable.behavior != ImportBehavior::Finder {
+            let package_argument = bound
+                .role(ImportArgumentRole::Package)
+                .map(|node| self.evaluation.metadata_value(node));
+            let request = ImportRequest {
+                kind: ImportRequestKind::ImportModule,
+                name: name.to_owned(),
+                level: 0,
+                fromlist: Vec::new(),
+                globals: ImportGlobals::Omitted,
+                package_argument,
+                level_is_invalid: false,
+            };
+            let plan = plan_call_request(&request);
+            self.out.imports.extend(plan.modules.iter().cloned());
+            if callable.behavior != ImportBehavior::Finder && !plan.modules.is_empty() {
                 self.out.bindings.push(SourceBinding {
-                    alias: tree.source_key(call),
-                    bases: vec![name.to_string()],
+                    alias: source,
+                    bases: plan.modules.clone(),
                     member: None,
                 });
             }
+            self.out.sites.push(ImportSite {
+                source,
+                request: Some(request),
+                owner_plan: plan.clone(),
+                plan,
+                bindings: Vec::new(),
+            });
+            return;
+        }
+        if name.is_empty() || name.starts_with('.') {
             return;
         }
         let level = match bound.role(ImportArgumentRole::Level) {

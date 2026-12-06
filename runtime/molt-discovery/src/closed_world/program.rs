@@ -2742,6 +2742,91 @@ mod tests {
     }
 
     #[test]
+    fn import_module_resolves_from_its_explicit_package() {
+        for (call, expected, errors, runtime) in [
+            (
+                "'.sibling', 'package'",
+                Some("package.sibling"),
+                &[][..],
+                false,
+            ),
+            (
+                "'..sibling', 'package.nested'",
+                Some("package.sibling"),
+                &[][..],
+                false,
+            ),
+            ("'.', 'package'", Some("package"), &[][..], false),
+            (
+                "'package.sibling', None",
+                Some("package.sibling"),
+                &[][..],
+                false,
+            ),
+            (
+                "'..sibling', 'package'",
+                None,
+                &[ImportError::BeyondTop][..],
+                false,
+            ),
+            ("'.sibling', ''", None, &[ImportError::NoParent][..], false),
+            (
+                "'.sibling', 7",
+                None,
+                &[ImportError::InvalidPackage][..],
+                false,
+            ),
+            (
+                "'.sibling', external",
+                None,
+                &[ImportError::UnknownPackage][..],
+                true,
+            ),
+        ] {
+            let source =
+                format!("from importlib import import_module\nresult = import_module({call})\n");
+            let reached = run_program_fixture_with_callback(
+                &[
+                    ("entry", &source),
+                    ("importlib", ""),
+                    ("package", ""),
+                    ("package.sibling", ""),
+                    ("package.nested", ""),
+                ],
+                &[ENTRY],
+                &[],
+                &closed_callback(),
+            )
+            .unwrap();
+            let scan = reached[&ENTRY].initializer.scan();
+            let site = scan
+                .sites
+                .iter()
+                .find(|site| site.source.line == 2)
+                .unwrap();
+            let expected: Vec<_> = expected.into_iter().collect();
+            assert_eq!(site.plan.modules, expected, "{call}");
+            assert_eq!(site.plan.errors, errors, "{call}");
+            assert_eq!(site.plan.requires_runtime, runtime, "{call}");
+            assert_eq!(
+                scan.imports
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| name.starts_with("package"))
+                    .collect::<Vec<_>>(),
+                expected,
+                "{call}"
+            );
+            assert_eq!(
+                reached.contains_key(&ModuleId(3)),
+                expected.contains(&"package.sibling"),
+                "{call}"
+            );
+            assert!(!reached.contains_key(&ModuleId(4)), "{call}");
+        }
+    }
+
+    #[test]
     fn initializer_never_specializes_across_unmodeled_callbacks() {
         for source in [
             // A truth conversion can rebind the initializer callee.

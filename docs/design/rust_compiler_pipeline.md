@@ -876,6 +876,26 @@ Rust result serves the normal consumers and the measured path retires the
 duplicate work. The staged filesystem feature currently builds on Unix hosts.
 Qualify host admission separately from the native and Wasm output matrix.
 
+The resolver and its last admitted graph can transfer together to the next
+Rust worker. The worker keeps its mutable evaluation scratch state local.
+The graph transfer carries parsed source revisions and settled scan results.
+Publication installs a new resolver generation after source and provider
+validation and successful output publication. The daemon still needs to
+own and bound that transfer across client connections for ordinary builds.
+Use the existing daemon admission and retention policy for this work. A
+Salsa database can retain allocation even after a query is evicted, and its
+memory introspection requires exclusive ownership. Measure the retained
+workspace under alternating projects and repeated edits before setting the
+retention policy. An evicted graph can be rediscovered from the same inputs.
+
+The hosted compiler needs the build-record capture, the source codec and
+Astral's runtime resolver. Keep its initialization out of standalone codegen.
+The isolated Cargo feature closure uses the codec without the guest runtime.
+The workspace-wide dependency audit also accounts for optional edges and
+feature unification, including Astral's archive support. Keep the crate graph
+check in force during rollout and quantify the compile cost of the exact
+feature sets before moving shared implementation into new crates.
+
 Lowering inventory consumes the admitted graph and the same Rust source view
 used by syntax facts. It includes dormant definitions that can be lowered,
 while execution discovery follows initialized and activated source. Rust

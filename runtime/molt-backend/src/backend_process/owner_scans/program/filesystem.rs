@@ -31,7 +31,7 @@ pub(super) struct DiscoveredSources {
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
     support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>>,
     providers: ProgramProviderReads,
-    resolved: BTreeMap<Box<str>, SourceAdmission>,
+    resolved: BTreeMap<Box<str>, ProviderSelection>,
     sdk_root: Option<PathBuf>,
     cwd: PathBuf,
     target: TargetMinor,
@@ -115,33 +115,52 @@ impl DiscoveredSources {
         for (name, before) in &self.resolved {
             if matches!(
                 before,
-                SourceAdmission::RuntimeOnly
-                    | SourceAdmission::PolicyExcluded
-                    | SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact)
+                ProviderSelection::Catalog(
+                    SourceAdmission::RuntimeOnly
+                        | SourceAdmission::PolicyExcluded
+                        | SourceAdmission::Leaf(_, ProgramLeafKind::NativeArtifact)
+                )
             ) {
                 continue; // Their authority is already admitted as a build input.
             }
             let now = search.resolve(name).map_err(|error| error.to_string())?;
-            let same = match (*before, now) {
-                (SourceAdmission::ObservedAbsent, FilesystemProvider::Absent) => true,
+            let same = match (before, now) {
                 (
-                    SourceAdmission::Leaf(_, ProgramLeafKind::Namespace),
+                    ProviderSelection::Catalog(SourceAdmission::ObservedAbsent),
+                    FilesystemProvider::Absent,
+                ) => true,
+                (
+                    ProviderSelection::ExcludedSource {
+                        file: selected,
+                        is_package: was_package,
+                    },
+                    FilesystemProvider::Source { file, is_package },
+                ) => *selected == file && *was_package == is_package,
+                (
+                    ProviderSelection::Catalog(SourceAdmission::Leaf(
+                        _,
+                        ProgramLeafKind::Namespace,
+                    )),
                     FilesystemProvider::Namespace(paths),
                 ) => self
                     .namespaces
                     .get(name.as_ref())
                     .is_some_and(|(_, before)| *before == paths),
                 (
-                    SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource),
+                    ProviderSelection::Catalog(SourceAdmission::Leaf(
+                        _,
+                        ProgramLeafKind::RefusedSource,
+                    )),
                     FilesystemProvider::Source { file, is_package },
                 ) => self.refused.get(name.as_ref()).is_some_and(|provider| {
                     provider.is_package == is_package && provider.capture.path() == file
                 }),
-                (SourceAdmission::Admitted(_), FilesystemProvider::Source { file, is_package }) => {
-                    self.sources.get(name.as_ref()).is_some_and(|source| {
-                        source.input.package == is_package && source.capture.path() == file
-                    })
-                }
+                (
+                    ProviderSelection::Catalog(SourceAdmission::Admitted(_)),
+                    FilesystemProvider::Source { file, is_package },
+                ) => self.sources.get(name.as_ref()).is_some_and(|source| {
+                    source.input.package == is_package && source.capture.path() == file
+                }),
                 _ => false,
             };
             if !same {
@@ -342,13 +361,31 @@ pub(super) enum FixedProvider {
     NativeArtifact([u8; 32]),
 }
 
+enum ProviderSelection {
+    Catalog(SourceAdmission),
+    /// The policy excluded a located source without reading its bytes.
+    ExcludedSource {
+        file: PathBuf,
+        is_package: bool,
+    },
+}
+
+impl ProviderSelection {
+    fn admission(&self) -> SourceAdmission {
+        match self {
+            Self::Catalog(admission) => *admission,
+            Self::ExcludedSource { .. } => SourceAdmission::PolicyExcluded,
+        }
+    }
+}
+
 struct DiscoveryStage<'prior> {
     sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
     namespaces: BTreeMap<String, (ModuleId, Vec<PathBuf>)>,
     native_artifacts: BTreeMap<String, (ModuleId, [u8; 32])>,
     providers: ProgramProviderReads,
-    resolved: BTreeMap<Box<str>, SourceAdmission>,
+    resolved: BTreeMap<Box<str>, ProviderSelection>,
     work: VecDeque<Arc<Input>>,
     scheduled: BTreeSet<ModuleId>,
     context: String,
@@ -627,7 +664,7 @@ impl DiscoveryStage<'_> {
         session: &mut OwnerSession,
         search: &PlannedSearch<'_>,
         target: TargetMinor,
-        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
         importer: ModuleId,
         name: &str,
     ) -> Result<SourceAdmission, String> {
@@ -645,40 +682,61 @@ impl DiscoveryStage<'_> {
         session: &mut OwnerSession,
         search: &PlannedSearch<'_>,
         target: TargetMinor,
-        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
         name: &str,
     ) -> Result<SourceAdmission, String> {
         // The filesystem search has one immutable ordered context for this
         // stage. Retain the outcome once, but record each importer's read.
         Ok(match self.resolved.get(name) {
-            Some(&answer) => answer,
+            Some(selection) => selection.admission(),
             None => {
-                let answer = if let Some(&provider) = self.fixed.get(name) {
-                    self.admit_fixed(name, provider)?
+                let selection = if let Some(&provider) = self.fixed.get(name) {
+                    ProviderSelection::Catalog(self.admit_fixed(name, provider)?)
                 } else {
                     match search
                         .resolve(name)
                         .map_err(|error| format!("filesystem provider {name}: {error}"))?
                     {
-                        FilesystemProvider::Absent => SourceAdmission::ObservedAbsent,
-                        FilesystemProvider::Namespace(paths) => SourceAdmission::Leaf(
-                            self.admit_namespace(name, paths)?,
-                            ProgramLeafKind::Namespace,
-                        ),
+                        FilesystemProvider::Absent => {
+                            ProviderSelection::Catalog(SourceAdmission::ObservedAbsent)
+                        }
+                        FilesystemProvider::Namespace(paths) => {
+                            ProviderSelection::Catalog(SourceAdmission::Leaf(
+                                self.admit_namespace(name, paths)?,
+                                ProgramLeafKind::Namespace,
+                            ))
+                        }
                         FilesystemProvider::Source { file, is_package } => {
-                            let mut binding = source_policy(name, &file, is_package)?;
-                            if binding.input.name != name || binding.input.is_package != is_package
-                            {
-                                return Err(format!(
-                                    "provider policy changed the identity of {name}"
-                                ));
+                            match source_policy(name, &file, is_package)? {
+                                Some(mut binding) => {
+                                    if binding.input.name != name
+                                        || binding.input.is_package != is_package
+                                    {
+                                        return Err(format!(
+                                            "provider policy changed the identity of {name}"
+                                        ));
+                                    }
+                                    binding.input.resolver_context = Some(self.context.clone());
+                                    ProviderSelection::Catalog(
+                                        self.admit_source(session, target, file, binding)?,
+                                    )
+                                }
+                                None => {
+                                    if self.sources.contains_key(name)
+                                        || self.refused.contains_key(name)
+                                    {
+                                        return Err(format!(
+                                            "source policy conflicts with an admitted provider for {name}"
+                                        ));
+                                    }
+                                    ProviderSelection::ExcludedSource { file, is_package }
+                                }
                             }
-                            binding.input.resolver_context = Some(self.context.clone());
-                            self.admit_source(session, target, file, binding)?
                         }
                     }
                 };
-                self.resolved.insert(name.into(), answer);
+                let answer = selection.admission();
+                self.resolved.insert(name.into(), selection);
                 answer
             }
         })
@@ -695,7 +753,7 @@ impl DiscoveryStage<'_> {
         session: &mut OwnerSession,
         search: &PlannedSearch<'_>,
         target: TargetMinor,
-        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
         root_slots: &mut Vec<ModuleId>,
         root: &ModuleName,
     ) -> Result<ModuleId, String> {
@@ -737,7 +795,7 @@ impl DiscoveryStage<'_> {
         search: &PlannedSearch<'_>,
         target: TargetMinor,
         platform: Option<&str>,
-        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        source_policy: &mut impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
     ) -> Result<(), String> {
         while let Some(importer) = self.work.pop_front() {
             let policy = importer.policy(target, platform);
@@ -870,7 +928,7 @@ impl OwnerSession {
     pub(super) fn stage_filesystem_revision(
         &mut self,
         request: FilesystemRevisionRequest<'_>,
-        source_policy: impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+        source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
         diagnose: impl FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
     ) -> Result<StagedFilesystemRevision, DiscoveryError> {
         let FilesystemRevisionRequest {
@@ -1084,7 +1142,9 @@ pub(super) fn discover(
     session: &mut OwnerSession,
     resolver: &mut FilesystemResolver,
     request: DiscoveryRequest<'_>,
-    mut source_policy: impl FnMut(&str, &Path, bool) -> Result<SourceBinding, String>,
+    // A located source may be excluded before it is opened. An error aborts
+    // the revision and never becomes a missing provider.
+    mut source_policy: impl FnMut(&str, &Path, bool) -> Result<Option<SourceBinding>, String>,
     mut diagnose: impl FnMut(RejectedSource<'_>) -> Option<SourceAssessment>,
 ) -> Result<DiscoveredSources, DiscoveryError> {
     let DiscoveryRequest {
@@ -1226,7 +1286,12 @@ pub(super) fn discover(
                         _ => parents.push((parent.to_owned(), answer)),
                     }
                 }
-                let binding = source_policy(name, &admitted.file, admitted.is_package)?;
+                let Some(binding) = source_policy(name, &admitted.file, admitted.is_package)?
+                else {
+                    return Err(
+                        format!("Entry module {request} is excluded by the source policy").into(),
+                    );
+                };
                 if binding.input.name != name || binding.input.is_package != admitted.is_package {
                     return Err(format!("provider policy changed the identity of {name}").into());
                 }
@@ -1448,6 +1513,70 @@ mod tests {
     }
 
     #[test]
+    fn excluded_sources_stay_unopened_and_keep_their_provider_fence() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(scratch.path()).unwrap();
+        let vendor = cwd.join("vendor");
+        fs::create_dir(&vendor).unwrap();
+        fs::write(vendor.join("dep.py"), "def invalid(\n").unwrap();
+        let entry = cwd.join("app.py");
+        fs::write(&entry, "import dep\n").unwrap();
+        let plan = SearchPlan::new(vec![cwd.clone(), vendor.clone()]);
+        let target = TargetMinor::Py315;
+        let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
+        let mut session = OwnerSession::default();
+        let run = |session: &mut OwnerSession,
+                   resolver: &mut FilesystemResolver,
+                   prior: Option<&DiscoveredSources>| {
+            discover(
+                session,
+                resolver,
+                DiscoveryRequest {
+                    plan: &plan,
+                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
+                    support: SupportRoots::default(),
+                    target,
+                    platform: None,
+                    prior,
+                    fixed: &BTreeMap::new(),
+                    sdk_sources: SdkSources::Checkout,
+                    plan_lowering: true,
+                    diagnostic_authority: [0; 32],
+                },
+                |name, path, is_package| {
+                    Ok((!path.starts_with(&vendor)).then(|| unsealed(name, is_package)))
+                },
+                |_| panic!("a policy-excluded source must not reach the parser"),
+            )
+            .unwrap()
+        };
+        let excluded = run(&mut session, &mut resolver, None);
+        let app = excluded.sources["app"].input.id;
+        assert_eq!(
+            excluded.providers[&app]["dep"],
+            SourceAdmission::PolicyExcluded
+        );
+        assert!(!excluded.sources.contains_key("dep"));
+        assert!(excluded.refused.is_empty());
+        excluded.validate().unwrap();
+
+        let shadow = cwd.join("dep.py");
+        fs::write(&shadow, "pass\n").unwrap();
+        assert_eq!(
+            excluded.validate().unwrap_err(),
+            "filesystem provider changed during build: dep"
+        );
+        resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
+        let admitted = run(&mut session, &mut resolver, Some(&excluded));
+        assert_eq!(admitted.sources["dep"].capture.path(), shadow);
+        assert_eq!(
+            admitted.providers[&app]["dep"],
+            SourceAdmission::Admitted(admitted.sources["dep"].input.id)
+        );
+        admitted.validate().unwrap();
+    }
+
+    #[test]
     fn profile_roots_and_reached_spawn_share_the_execution_graph() {
         let scratch = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(scratch.path()).unwrap();
@@ -1498,7 +1627,7 @@ mod tests {
                         plan_lowering: true,
                         diagnostic_authority: [0; 32],
                     },
-                    |name, _, is_package| Ok(unsealed(name, is_package)),
+                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
                     |_| panic!("valid sources need no diagnostic"),
                 )
             };
@@ -1646,7 +1775,7 @@ mod tests {
                     if name == "broken" {
                         source.logical_filename = Some(logical_filename.clone());
                     }
-                    Ok(source)
+                    Ok(Some(source))
                 },
                 |rejected| {
                     classifications.set(classifications.get() + 1);
@@ -1919,7 +2048,7 @@ mod tests {
                 },
                 |name, _, is_package| {
                     assert_eq!(name, "package", "the child must not be admitted");
-                    Ok(unsealed(name, is_package))
+                    Ok(Some(unsealed(name, is_package)))
                 },
                 |rejected| {
                     assert_eq!(rejected.capture.path(), init);
@@ -2085,7 +2214,7 @@ mod tests {
                             diagnostic_authority: [0; 32],
                         },
                     },
-                    |name, _, is_package| Ok(unsealed(name, is_package)),
+                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
                     |_| panic!("all files are valid"),
                 )
                 .unwrap()
@@ -2205,7 +2334,7 @@ mod tests {
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
-                |name, _, is_package| Ok(unsealed(name, is_package)),
+                |name, _, is_package| Ok(Some(unsealed(name, is_package))),
                 |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
@@ -2268,7 +2397,7 @@ mod tests {
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
-                |name, _, is_package| Ok(unsealed(name, is_package)),
+                |name, _, is_package| Ok(Some(unsealed(name, is_package))),
                 |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
@@ -2423,7 +2552,7 @@ mod tests {
                     plan_lowering: false,
                     diagnostic_authority: [0; 32],
                 },
-                |name, _, is_package| Ok(unsealed(name, is_package)),
+                |name, _, is_package| Ok(Some(unsealed(name, is_package))),
                 |_| panic!("valid sources must never need a diagnostic"),
             )
             .unwrap()
@@ -2522,7 +2651,7 @@ mod tests {
                         plan_lowering: true,
                         diagnostic_authority: [0; 32],
                     },
-                    |name, _, is_package| Ok(unsealed(name, is_package)),
+                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
                     |_| panic!("valid sources must never need a diagnostic"),
                 )
             };
