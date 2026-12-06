@@ -8958,6 +8958,58 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     assert _postsubmit_starts == [work]
 
 
+@pytest.mark.parametrize("exact", [True, False])
+def test_land_fast_carries_only_exact_consumer_statics(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    exact: bool,
+) -> None:
+    from tools import consumer_gate, landing_receipt
+
+    _, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    static = f"echo static >> {shlex.quote(str(counter))}"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    lane = work.parent / "lane-fast-consumer"
+    _lane(work, "fast-consumer", {"a.py": "a = 1\n"})
+    base = _remote_main(work)
+    tree = _git(lane, "rev-parse", "HEAD^{tree}").stdout.strip()
+    path = consumer_gate.receipt_path(lane, tree)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema": consumer_gate.SCHEMA,
+                "tree": tree,
+                "exact": exact,
+                "static_gates": [static],
+                "importers": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        _land_fast(drv, lane, "--subject", "Land with exact consumer statics")
+        == EXIT_OK
+    )
+
+    assert sorted(counter.read_text(encoding="utf-8").split()) == (
+        ["try"] if exact else ["static", "try"]
+    )
+    receipt = landing_receipt.read_receipt(
+        drv._git_common_directory(lane), tree=tree, base=base
+    )
+    assert receipt is not None
+    assert {gate["phase"] for gate in receipt["gates"]} == (
+        {"consumer", "try-run"} if exact else {"static", "try-run"}
+    )
+
+
 def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
     drv, origin_and_clone, tmp_path, monkeypatch
 ):
