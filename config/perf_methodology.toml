@@ -123,7 +123,7 @@ schema = "molt-perf-methodology-v1"
 # process policy and incident redaction between guard consumers.
 # v218 removes unused resolver traffic from the compiler request schema.
 version = 218
-content_sha256 = "53828fb109751c02c4d960861b2bbe6f885460869a9053076f29b1d640bb7397"
+content_sha256 = "78108322ff0a3a437f775539ee1de88f058a820a315f7eb94bebe3118f26ab69"
 
 [[methodology]]
 path = "tools/safe_run.py"

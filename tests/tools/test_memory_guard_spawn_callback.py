@@ -246,9 +246,8 @@ def test_guard_polls_read_the_tree_not_the_host_table(
     reason="this host reads the process table for custody",
 )
 def test_guard_kill_decides_protection_on_the_host_table(monkeypatch) -> None:
-    # Polls read custody rows; a kill reads the host table before it judges
-    # which groups it may signal. The guard reads it before the enforcer
-    # check (HF-417), so the kill receives the table itself.
+    # Without a reserved root group, polls read custody rows and a kill reads
+    # the host table before it judges which groups it may signal.
     kills: list[tuple[str, object]] = []
     original = memory_guard.terminate_watched_processes
 
@@ -257,6 +256,7 @@ def test_guard_kill_decides_protection_on_the_host_table(monkeypatch) -> None:
         return original(root_pid, **kwargs)
 
     monkeypatch.setattr(memory_guard, "terminate_watched_processes", recording)
+    monkeypatch.setattr(memory_guard, "owned_root_group_signal", lambda *a, **k: None)
 
     result = memory_guard.run_guarded(
         [
@@ -279,6 +279,40 @@ def test_guard_kill_decides_protection_on_the_host_table(monkeypatch) -> None:
     assert decision and isinstance(decision[0], Mapping)
     # Wider than any poll's custody rows: the host table, not the tree.
     assert len(decision[0]) > result.sampling_telemetry.max_process_rows
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group custody")
+def test_memory_kill_signals_the_reserved_root_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The unreaped root reserves its group: the kill signals that group and
+    # judges no sampled member, so it reads no host table first.
+    kills: list[str] = []
+    original = memory_guard.terminate_watched_processes
+
+    def recording(root_pid, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        kills.append(kwargs["reason"])
+        return original(root_pid, **kwargs)
+
+    monkeypatch.setattr(memory_guard, "terminate_watched_processes", recording)
+    result = memory_guard.run_guarded(
+        [sys.executable, "-c", "x=bytearray(200_000_000)\n" + HUNG_CHILD_SOURCE],
+        max_rss_kb=64 * 1024,
+        poll_interval=0.01,
+        capture_output=True,
+    )
+
+    assert result.returncode != 0
+    assert result.descendants_closed
+    assert "rss_limit" not in kills
+    group_signals = [
+        action
+        for report in result.termination_reports
+        if report.reason == "rss_limit"
+        for action in report.actions
+        if action.target_kind == "process_group" and action.signal_name == "SIGTERM"
+    ]
+    assert [action.result for action in group_signals] == ["sent"]
 
 
 @pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows Job telemetry")
@@ -346,3 +380,33 @@ def test_owner_cancellation_uses_guard_custody_and_proves_child_closure(tmp_path
             for report in result.termination_reports
         )
     assert result.child_process.pid not in memory_guard.sample_processes()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group custody")
+def test_termination_closes_group_members_born_after_the_last_sample() -> None:
+    """A member forked after the guard's last sample has no recorded birth.
+
+    Termination must still reach it and prove closure: the unreaped root
+    reserves its process group. Matching members against the last sample
+    skipped the SIGKILL and left closure indeterminate (0f335109f post-submit,
+    an owner cancellation). The root traps SIGTERM and forks inside the trap,
+    so the member is born after the guard's pre-signal sample and lives through
+    the timeout's 0.25 s grace. A shell root has no Python stack dump.
+    """
+    token = f"{30 + (os.getpid() % 1000) / 1000 + time.monotonic_ns() % 997 / 1e6:.6f}"
+    result = memory_guard.run_guarded(
+        ["sh", "-c", f"trap 'sleep {token} &' TERM; while :; do sleep 0.05; done"],
+        max_rss_kb=512 * 1024,
+        max_total_rss_kb=768 * 1024,
+        poll_interval=0.05,
+        timeout=0.5,
+        capture_output=True,
+    )
+    assert result.timed_out
+    assert result.descendants_closed
+    assert result.infrastructure_failure is None
+    assert not [
+        sample
+        for sample in memory_guard.sample_processes().values()
+        if token in sample.command
+    ]

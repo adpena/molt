@@ -1702,12 +1702,6 @@ def run_guarded(
                 interruption_inventory = CargoInterruptionInventory(
                     "native interruption inventory lacks a process-birth fence"
                 )
-            # The protection decision reads the host table when polls read
-            # partial rows. That read can stall, so it comes before the check
-            # that defers to the enforcer, which may have signalled meanwhile.
-            decision_samples = (
-                sampler() if decide_on_host_table and custody_rows_partial else samples
-            )
             if enforcer is not None and not enforcer.begin(reason):
                 # The enforcer signalled the root group while this loop was
                 # stalled. Its strike ends in the reap; the closure after the
@@ -1715,11 +1709,13 @@ def run_guarded(
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=termination_wait_s)
                 return
-            if (
-                dump_python_timeout
-                and root_signal is not None
-                and reason in {"timeout", "output_stalled"}
-            ):
+            if root_signal is not None:
+                # The unreaped root reserves its group, so this signal reaches
+                # members born after any sample. Identity matching against the
+                # last sample cannot: a member forked during the grace has no
+                # recorded birth, its SIGKILL is skipped, and closure stays
+                # indeterminate (the 0f335109f post-submit). The signal also
+                # owns the timeout stack dump.
                 _signalled, report = root_signal(reason, grace)
                 if report is not None:
                     direct_root_reports.append(report)
@@ -1728,6 +1724,12 @@ def run_guarded(
                 # Post-exit cleanup still observes and closes every tracked
                 # descendant; no stale sampled root signal follows its reap.
                 return
+            # Without a reserved group, the kill judges protected groups. It
+            # reads the host table when polls read partial rows. No enforcer
+            # acts here: it signals through the reserved group only.
+            decision_samples = (
+                sampler() if decide_on_host_table and custody_rows_partial else samples
+            )
             termination_reports.append(
                 _validated_termination_report(
                     terminate_watched_processes(
@@ -2538,6 +2540,11 @@ def run_guarded(
                 )
             if exit_census_error is not None:
                 root_exit_census["error"] = exit_census_error
+            if child_clock is not None and child_clock.reserved_group_kills:
+                # Survivors of the group SIGKILL, killed again before the reap.
+                root_exit_census["reserved_group_kills"] = (
+                    child_clock.reserved_group_kills
+                )
             if (
                 cleanup_orphans
                 and not guard_interrupted

@@ -149,9 +149,8 @@ def _backend_admission_lock(
     """Hold the lock over the Cargo output ``coordinate``'s variants publish from.
 
     Every feature variant of one target publishes from Cargo's one output in
-    ``coordinate``'s profile directory, so the lock lives in that target's
-    build control. A waiter waits while the holder builds, probes and
-    publishes, by the one build-lock policy (``molt.file_locks.lock_wait_s``).
+    ``coordinate``'s profile directory. The target-local lock covers Cargo,
+    input verification and publication across artifact root selections.
     """
     with ExitStack() as stack:
         try:

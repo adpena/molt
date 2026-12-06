@@ -2,7 +2,12 @@ from __future__ import annotations
 import threading
 import time
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
 from tools.memory_guard_core import process_custody
+
+if TYPE_CHECKING:
+    import pytest
 
 # A wait's bound detects a hang; it never asserts speed. Presubmit runs these
 # tests beside builds, where a slow thread or child is not a stuck one. The
@@ -605,6 +610,50 @@ def test_kqueue_exit_census_precedes_the_reap(monkeypatch):
         # No WNOHANG reap may precede the census, even for a child that had
         # already exited when the watch began.
         assert events == ["census", "wait4:0"], exit_evidence
+
+
+def test_exit_census_drains_survivors_of_a_reserved_group_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A member forked while the guard's group SIGKILL landed can survive it.
+    # The unreaped root still reserves the group: SIGKILL it again, observe
+    # again, and admit the last census only.
+    import signal
+
+    events = []
+    api = _census_os(events)
+    armed = threading.Event()
+
+    def waitid(*_args: object) -> None:
+        assert armed.wait(timeout=_HANG_BOUND_S)
+        events.append("waitid")
+
+    api.waitid = waitid
+    api.killpg = lambda pgid, signum: events.append(f"killpg:{pgid}:{signum}")
+    monkeypatch.setattr(process_custody, "os", api)
+    survivor = SimpleNamespace(pid=7, pgid=123)
+    censuses = iter([{7: survivor}, {}])
+
+    def take() -> dict[int, SimpleNamespace]:
+        events.append("census")
+        return next(censuses)
+
+    proc = _owned_handle()
+    clock = process_custody.ChildExecutionClock(
+        proc, time.perf_counter(), exit_census=take
+    )
+    clock.group_killed = True
+    armed.set()
+    assert proc.wait(timeout=_HANG_BOUND_S) == 0
+    assert events == [
+        "waitid",
+        "census",
+        f"killpg:123:{int(signal.SIGKILL)}",
+        "census",
+        "wait4:1",
+    ]
+    assert clock.reserved_group_kills == 1
+    assert process_custody.take_child_exit_census(proc) == ({}, None)
 
 
 def test_uncertain_exit_takes_no_census(monkeypatch):

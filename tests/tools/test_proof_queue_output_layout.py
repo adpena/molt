@@ -1588,6 +1588,116 @@ def test_independent_guest_root_refuses_before_queue_output_side_effects(
     assert not (tmp_path / "independent-output").exists()
 
 
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "plain",
+        "external-link",
+        "dangling-link",
+        "cas-link",
+        "loop",
+        "parent-loop",
+        "hidden-loop",
+    ],
+)
+@pytest.mark.parametrize("legacy", [False, True], ids=["native-api", "older-api"])
+def test_queue_output_admission_distinguishes_missing_locations_from_loops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str, legacy: bool
+) -> None:
+    if legacy:
+        install_module_view(
+            monkeypatch,
+            "os",
+            os,
+            admission,
+            path=SimpleNamespace(abspath=os.path.abspath, realpath=os.path.realpath),
+        )
+    source = tmp_path / "source"
+    source.mkdir()
+    output = tmp_path / "output"
+    target = tmp_path / "target"
+    if layout == "cas-link":
+        output.mkdir()
+    elif layout == "external-link":
+        target.mkdir()
+    if layout != "plain":
+        link = output / "custody-cas" if layout == "cas-link" else output
+        try:
+            link.symlink_to(target, target_is_directory=True)
+            if layout.endswith("loop"):
+                target.symlink_to(output, target_is_directory=True)
+                if layout != "loop":
+                    output = tmp_path / "missing" / ".." / output.name
+                output = (
+                    output / ".." / "new" if layout == "hidden-loop" else output / "new"
+                )
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+    before = set(tmp_path.rglob("*"))
+    receipt = output / "receipt.json"
+
+    # Win32 collapses parent traversals before following symbolic links.
+    if layout in {"loop", "parent-loop"} or (
+        layout == "hidden-loop" and os.name != "nt"
+    ):
+        with pytest.raises((OSError, RuntimeError, ValueError)) as refused:
+            admission._require_external_execution_outputs(
+                result_path=receipt,
+                effective_source=source,
+                require_existing_parent=False,
+            )
+        assert not isinstance(refused.value, FileNotFoundError)
+    else:
+        admission._require_external_execution_outputs(
+            result_path=receipt,
+            effective_source=source,
+            require_existing_parent=layout == "cas-link",
+        )
+    assert not receipt.exists()
+    assert set(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions")
+@pytest.mark.parametrize("legacy", [False, True], ids=["native-api", "older-api"])
+def test_queue_output_admission_refuses_access_denied_after_missing_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can traverse the denied directory")
+    if legacy:
+        install_module_view(
+            monkeypatch,
+            "os",
+            os,
+            admission,
+            path=SimpleNamespace(realpath=os.path.realpath),
+        )
+    source = tmp_path / "source"
+    source.mkdir()
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    blocked.chmod(0)
+    try:
+        result = (
+            tmp_path
+            / "missing"
+            / ".."
+            / "blocked"
+            / "child"
+            / ".."
+            / ".."
+            / "result.json"
+        )
+        with pytest.raises(PermissionError):
+            admission._require_external_execution_outputs(
+                result_path=result,
+                effective_source=source,
+                require_existing_parent=False,
+            )
+    finally:
+        blocked.chmod(0o700)
+
+
 def test_runtime_cargo_intermediate_base_is_owned_by_the_payload_lease(tmp_path):
     target = tmp_path / "leased"
     target.mkdir()

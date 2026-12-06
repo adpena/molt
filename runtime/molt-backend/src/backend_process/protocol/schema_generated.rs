@@ -51,6 +51,14 @@ pub(crate) enum InitializerShape {
     Unsupported,
 }
 
+/// Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramFrameLocals {
+    Stable,
+    MayWrite,
+}
+
 /// The admitted program's statement import dispatch premise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -711,6 +719,7 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) package_directory: Option<String>,
     pub(crate) global_layout: Vec<String>,
     pub(crate) import_hook: ProgramImportHook,
+    pub(crate) frame_locals: ProgramFrameLocals,
 }
 
 /// Batch of complete initializer requests, sharing one compiler generation.

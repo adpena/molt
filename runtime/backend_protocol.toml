@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 26
+version = 27
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -649,7 +649,13 @@ fields = [
   { name = "package_directory", type = "str?" },
   { name = "global_layout", type = "[str]" },
   { name = "import_hook", type = "ProgramImportHook" },
+  { name = "frame_locals", type = "ProgramFrameLocals" },
 ]
+
+[[enum]]
+name = "ProgramFrameLocals"
+doc = "Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write."
+variants = ["stable", "may_write"]
 
 [[enum]]
 name = "ProgramImportHook"

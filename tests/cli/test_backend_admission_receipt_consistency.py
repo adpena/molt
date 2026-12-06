@@ -256,6 +256,35 @@ def test_the_backend_lock_guards_the_cargo_output_of_its_coordinates_target(
                 pytest.fail("two variants of one target held its lock at once")
 
 
+def test_shared_cargo_output_lock_survives_a_different_artifact_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    artifacts = tmp_path / "artifacts"
+    alternate = tmp_path / "alternate"
+    for path in (project, artifacts, alternate):
+        path.mkdir()
+    native = (
+        artifacts
+        / "target"
+        / "checkouts"
+        / "shared"
+        / "release"
+        / "molt-backend.native_backend"
+    )
+    wasm = native.with_name("molt-backend.llvm_native_backend")
+    monkeypatch.delenv("MOLT_BUILD_STATE_DIR", raising=False)
+    monkeypatch.setenv("MOLT_BUILD_LOCK_TIMEOUT", "0.2")
+    monkeypatch.setenv("MOLT_EXT_ROOT", str(artifacts))
+    with backend_binary._backend_admission_lock(project, native, "release"):
+        monkeypatch.setenv("MOLT_EXT_ROOT", str(alternate))
+        with pytest.raises(
+            backend_binary._BackendAdmissionLockError, match="Timed out"
+        ):
+            with backend_binary._backend_admission_lock(project, wasm, "release"):
+                pytest.fail("the shared Cargo output has two competing writers")
+
+
 @pytest.mark.parametrize("target", ["native", "wasm"])
 def test_an_incomplete_identity_never_selects_or_renames_a_stored_compiler(
     target, tmp_path, monkeypatch, capsys

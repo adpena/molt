@@ -874,7 +874,7 @@ fn two_counter_consumers() -> (TirFunction, crate::tir::blocks::BlockId) {
 #[test]
 fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
     use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-    use crate::tir::passes::async_work_poll::check_coverage;
+    use crate::tir::passes::async_work_poll::check_fused_coverage;
     let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
         "name":"counter_poll", "return_abi":"value", "params":["self"],
         "param_types":["i64"], "execution_context":"local",
@@ -956,7 +956,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let stats = run_generator_fusion(&mut module, &graph, &target);
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
         let caller = &module.functions[1];
-        assert!(check_coverage(caller).is_ok());
+        assert!(check_fused_coverage(caller).is_ok());
         assert!(
             !caller
                 .blocks
@@ -995,7 +995,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
             else_args: vec![],
         };
         crate::tir::verify::verify_function(&bypass).unwrap();
-        assert!(check_coverage(&bypass).is_err());
+        assert!(check_fused_coverage(&bypass).is_err());
     }
 }
 
