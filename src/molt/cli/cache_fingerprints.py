@@ -293,6 +293,8 @@ _FRONTEND_COMPILER_INPUTS: Mapping[str, _FrontendInputRole] = MappingProxyType(
         "host_capacity.py": _BUILD,
         # Admits or refuses the host interpreter; it never shapes a record.
         "host_python.py": _BUILD,
+        # Names the executable the syntax-facts producer process runs.
+        "process_spawn.py": _BUILD,
         "source_root.py": _BUILD,
     }
 )
