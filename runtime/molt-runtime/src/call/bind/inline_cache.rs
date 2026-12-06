@@ -4,7 +4,7 @@
 
 use super::arguments::{ArgumentCustody, CallArguments};
 use super::constructors::is_default_type_call;
-use super::frame_binding::{call_owned_function, function_requires_full_binding};
+use super::frame_binding::{DIRECT_ARGV_MAX, call_owned_function, function_requires_full_binding};
 use super::*;
 use crate::BuiltinExc;
 use crate::object::layout::function_mutation_version;
@@ -83,13 +83,38 @@ pub(super) const CALL_BIND_IC_KIND_TYPE_CALL: u8 = 5;
 // This replaces a Mutex<HashMap> that required a lock on every call.
 const IC_TLS_SIZE: usize = 256; // Must be power of 2
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CallBindSite {
+    Call(u64),
+    ClassStatement(u64),
+}
+
+impl CallBindSite {
+    fn index(self) -> usize {
+        let id = match self {
+            Self::Call(id) => id,
+            Self::ClassStatement(slot) => slot ^ (IC_TLS_SIZE as u64 / 2),
+        };
+        (id as usize) & (IC_TLS_SIZE - 1)
+    }
+}
+
+impl std::fmt::Display for CallBindSite {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Call(id) => id.fmt(formatter),
+            Self::ClassStatement(slot) => write!(formatter, "class-statement:{slot}"),
+        }
+    }
+}
+
 #[inline]
-pub(super) fn ic_tls_lookup(site_id: u64) -> Option<CallBindIcEntry> {
+pub(super) fn ic_tls_lookup(site: CallBindSite) -> Option<CallBindIcEntry> {
     REF_OWNING_IC_TLS.with(|cache| {
         let cache = cache.borrow();
-        let idx = (site_id as usize) & (IC_TLS_SIZE - 1);
+        let idx = site.index();
         let (stored_id, entry) = cache.call[idx];
-        if stored_id == site_id && entry.kind != 0 {
+        if stored_id == site && entry.kind != 0 {
             Some(entry)
         } else {
             None
@@ -106,15 +131,15 @@ fn call_bind_ic_owns_target(entry: CallBindIcEntry) -> bool {
 }
 
 #[inline]
-pub(super) fn ic_tls_insert(_py: &PyToken<'_>, site_id: u64, entry: CallBindIcEntry) {
+pub(super) fn ic_tls_insert(_py: &PyToken<'_>, site: CallBindSite, entry: CallBindIcEntry) {
     if call_bind_ic_owns_target(entry) {
         inc_ref_bits(_py, entry.target_bits);
     }
     let previous = REF_OWNING_IC_TLS.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let idx = (site_id as usize) & (IC_TLS_SIZE - 1);
+        let idx = site.index();
         let previous = cache.call[idx].1;
-        cache.call[idx] = (site_id, entry);
+        cache.call[idx] = (site, entry);
         previous
     });
     if call_bind_ic_owns_target(previous) {
@@ -127,7 +152,7 @@ pub(crate) fn clear_call_bind_ic_cache(_py: &PyToken<'_>) -> bool {
     let previous = REF_OWNING_IC_TLS.with(|cache| {
         std::mem::replace(
             &mut cache.borrow_mut().call,
-            [(0, EMPTY_CALL_IC_ENTRY); IC_TLS_SIZE],
+            [(CallBindSite::Call(0), EMPTY_CALL_IC_ENTRY); IC_TLS_SIZE],
         )
     });
     release_call_ic_entries(_py, &previous)
@@ -217,14 +242,14 @@ const EMPTY_SUPER_IC_ENTRY: SuperIcEntry = SuperIcEntry {
 };
 
 struct RefOwningIcTls {
-    call: [(u64, CallBindIcEntry); IC_TLS_SIZE],
+    call: [(CallBindSite, CallBindIcEntry); IC_TLS_SIZE],
     super_method: [(u64, SuperIcEntry); SUPER_IC_TLS_SIZE],
 }
 
 impl RefOwningIcTls {
     const fn new() -> Self {
         Self {
-            call: [(0, EMPTY_CALL_IC_ENTRY); IC_TLS_SIZE],
+            call: [(CallBindSite::Call(0), EMPTY_CALL_IC_ENTRY); IC_TLS_SIZE],
             super_method: [(0, EMPTY_SUPER_IC_ENTRY); SUPER_IC_TLS_SIZE],
         }
     }
@@ -262,7 +287,7 @@ pub(crate) fn detach_callable_ic_caches() -> DetachedCallableIcCaches {
     DetachedCallableIcCaches { entries }
 }
 
-fn release_call_ic_entries(py: &PyToken<'_>, entries: &[(u64, CallBindIcEntry)]) -> bool {
+fn release_call_ic_entries(py: &PyToken<'_>, entries: &[(CallBindSite, CallBindIcEntry)]) -> bool {
     let mut detached = false;
     for &(_, entry) in entries {
         if call_bind_ic_owns_target(entry) {
@@ -458,8 +483,16 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                 let class_bits = MoltObject::from_ptr(call_ptr).bits();
                 // Builtin types have dedicated fast paths in call_type_with_arguments;
                 // the IC is for user-defined classes only.
-                if is_builtin_class_bits(_py, class_bits) {
-                    trace_call_bind_ic_bypass("type_call", "builtin_class");
+                let classes = builtin_classes(_py);
+                if is_builtin_class_bits(_py, class_bits)
+                    || crate::object::class_layout::is_real_subtype(
+                        _py,
+                        class_bits,
+                        classes.base_exception,
+                    )
+                    || crate::builtins::structseq::disallows_instantiation(_py, call_ptr)
+                {
+                    trace_call_bind_ic_bypass("type_call", "specialized_class_construction");
                     return None;
                 }
                 let type_version = crate::object::global_type_version();
@@ -520,9 +553,8 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                     return None;
                 }
                 let init_arity = function_arity(init_ptr);
-                // __init__ arity includes `self`, so cacheable range is 1..=5
-                // (0 args up to 4 user args).
-                if !(1..=5).contains(&init_arity) {
+                // The entry vector includes the receiver.
+                if !(1..=DIRECT_ARGV_MAX as u64).contains(&init_arity) {
                     trace_call_bind_ic_bypass("type_call", "init_arity_out_of_range");
                     return None;
                 }
@@ -780,14 +812,28 @@ pub(super) unsafe fn try_call_bind_ic_fast(
             if positional.len() != entry.arity as usize {
                 return None;
             }
-            // Verify the cached __init__ function pointer is still valid.
-            let init_ptr = obj_from_bits(entry.target_bits).as_ptr()?;
-            if object_type_id(init_ptr) != TYPE_ID_FUNCTION {
+            // Typed class sites retain the proof, not the initializer. Its
+            // declaring namespace stays the lifetime and resolution authority.
+            let target = if entry.target_bits == 0 {
+                crate::builtins::attr::class_namespace_lookup_mro_pure(
+                    _py,
+                    call_ptr,
+                    crate::NameId::DunderInit.bits(_py),
+                    None,
+                    crate::builtins::attr::NamespacePreparation::Unresolved,
+                )??
+            } else {
+                entry.target_bits
+            };
+            let init_ptr = obj_from_bits(target).as_ptr()?;
+            if object_type_id(init_ptr) != TYPE_ID_FUNCTION
+                || function_fn_ptr(init_ptr) != entry.fn_ptr
+                || function_mutation_version(init_ptr) != entry.function_version
+            {
                 return None;
             }
-            if function_fn_ptr(init_ptr) != entry.fn_ptr {
-                return None;
-            }
+            let _target_owner = (entry.target_bits == 0)
+                .then(|| crate::builtins::exceptions::ExceptionValue::pin(_py, target));
             // Allocate instance using the IC-cached allocation size.
             // This skips the entire class_layout_size recomputation
             // (MRO walks, dict probes, issubclass checks) on every
@@ -805,162 +851,39 @@ pub(super) unsafe fn try_call_bind_ic_fast(
                 }
                 bits
             };
-            // Fast-path __init__ call: bypass call_function_obj_vec to skip
-            // profiling, exception baseline, trampoline probe, arity check,
-            // and double enforce_no_pending.  We already validated fn_ptr,
-            // arity, and no-full-binding in call_bind_ic_entry_for_call.
-            //
-            // `inst_bits` is passed as a borrowed parameter. The constructor's
-            // single owning reference is the result returned to the caller; an
-            // extra retain here leaks finalizer-bearing instances at rc=1 after
-            // the caller's TIR drop runs.
-            //
-            // `entry.fn_ptr` is the value stored in the function object's
-            // identity slot, not necessarily an executable address. Synthetic
-            // runtime functions carry a generated runtime-callable key there,
-            // while compiler-emitted native functions publish their executable
-            // address through the function call-target slot. The IC fast path
-            // uses the same required-target authority as the slow fixed-arity
-            // path and fails closed if construction did not initialize it.
-            //
-            // Every target calls the function's published call target, never
-            // its identity word: a runtime callable's identity is a key.
-            let call_target = {
-                let Some(call_target) =
-                    crate::call::function::function_required_call_target_ptr(init_ptr)
-                else {
-                    dec_ref_bits(_py, inst_bits);
-                    return Some(raise_exception::<_>(
-                        _py,
-                        BuiltinExc::RuntimeError,
-                        "type-call inline cache function target is not initialized",
-                    ));
-                };
-                call_target
-            };
-            let closure_bits = function_execution_closure_bits(init_ptr);
-            let Some(_recursion) = RecursionGuard::enter(_py) else {
-                dec_ref_bits(_py, inst_bits);
+            if exception_pending(_py) {
+                crate::call::discard_owned_call_result(_py, inst_bits);
                 return Some(MoltObject::none().bits());
-            };
-            // Direct IC calls borrow `self` exactly like the generic function
-            // call path. The freshly allocated instance's original ref remains
-            // the constructor result; no extra callee-owned self lane exists.
-            let _invocation = FrameInvocationGuard::for_function(_py, init_ptr);
-            // The direct entry calls below bypass the runtime's borrowed lane,
-            // so an adopting `__init__` receives its own reference to the
-            // instance and to each argument here. Construction keeps the
-            // instance as its result and the arguments as the call's.
-            if positional.len() <= 3
-                && crate::object::layout::function_entry_custody(init_ptr)
-                    == crate::object::layout::EntryCustody::Adopting
-            {
-                inc_ref_bits(_py, inst_bits);
-                for &bits in positional {
-                    inc_ref_bits(_py, bits);
-                }
             }
-            let init_result = if closure_bits != 0 {
-                match positional.len() {
-                    0 => {
-                        let f: extern "C" fn(u64, u64, u64) -> i64 =
-                            std::mem::transmute(call_target);
-                        f(_py.attached_context(), closure_bits, inst_bits) as u64
-                    }
-                    1 => {
-                        let f: extern "C" fn(u64, u64, u64, u64) -> i64 =
-                            std::mem::transmute(call_target);
-                        f(
-                            _py.attached_context(),
-                            closure_bits,
-                            inst_bits,
-                            positional[0],
-                        ) as u64
-                    }
-                    2 => {
-                        let f: extern "C" fn(u64, u64, u64, u64, u64) -> i64 =
-                            std::mem::transmute(call_target);
-                        f(
-                            _py.attached_context(),
-                            closure_bits,
-                            inst_bits,
-                            positional[0],
-                            positional[1],
-                        ) as u64
-                    }
-                    3 => {
-                        let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> i64 =
-                            std::mem::transmute(call_target);
-                        f(
-                            _py.attached_context(),
-                            closure_bits,
-                            inst_bits,
-                            positional[0],
-                            positional[1],
-                            positional[2],
-                        ) as u64
-                    }
-                    _ => {
-                        let mut argv = [0u64; 5];
-                        argv[0] = inst_bits;
-                        for (idx, arg) in positional.iter().copied().enumerate() {
-                            argv[idx + 1] = arg;
-                        }
-                        call_function_obj_bound_vec(
-                            _py,
-                            entry.target_bits,
-                            &argv[..positional.len() + 1],
-                        )
-                    }
+            if !type_epoch_matches(entry.type_version)
+                || function_mutation_version(init_ptr) != entry.function_version
+                || type_of_bits(_py, inst_bits) != class_bits
+            {
+                if let Err(error) = args.prepare_constructor_mapping() {
+                    return Some(crate::call::class_init::resolve_construct_after_init(
+                        _py, inst_bits, error,
+                    ));
                 }
+                return Some(
+                    crate::call::class_init::initialize_constructed_regular_instance(
+                        _py, call_ptr, inst_bits, args, None,
+                    ),
+                );
+            }
+            // The initializer's ordinary entry owns the calling convention,
+            // recursion, frame and argument transfer for every arity.
+            let mut storage = [0; DIRECT_ARGV_MAX];
+            let words = &mut storage[..positional.len() + 1];
+            words[0] = inst_bits;
+            words[1..].copy_from_slice(positional);
+            let init_result = if function_bits_adopt_arguments(target) {
+                for &word in words.iter() {
+                    inc_ref_bits(_py, word);
+                }
+                call_function_obj_moved(_py, target, words)
             } else {
-                match positional.len() {
-                    0 => {
-                        let f: extern "C" fn(u64, u64) -> i64 = std::mem::transmute(call_target);
-                        f(_py.attached_context(), inst_bits) as u64
-                    }
-                    1 => {
-                        let f: extern "C" fn(u64, u64, u64) -> i64 =
-                            std::mem::transmute(call_target);
-                        f(_py.attached_context(), inst_bits, positional[0]) as u64
-                    }
-                    2 => {
-                        let f: extern "C" fn(u64, u64, u64, u64) -> i64 =
-                            std::mem::transmute(call_target);
-                        f(
-                            _py.attached_context(),
-                            inst_bits,
-                            positional[0],
-                            positional[1],
-                        ) as u64
-                    }
-                    3 => {
-                        let f: extern "C" fn(u64, u64, u64, u64, u64) -> i64 =
-                            std::mem::transmute(call_target);
-                        f(
-                            _py.attached_context(),
-                            inst_bits,
-                            positional[0],
-                            positional[1],
-                            positional[2],
-                        ) as u64
-                    }
-                    _ => {
-                        let mut argv = [0u64; 5];
-                        argv[0] = inst_bits;
-                        for (idx, arg) in positional.iter().copied().enumerate() {
-                            argv[idx + 1] = arg;
-                        }
-                        call_function_obj_bound_vec(
-                            _py,
-                            entry.target_bits,
-                            &argv[..positional.len() + 1],
-                        )
-                    }
-                }
+                call_function_obj_bound_vec(_py, target, words)
             };
-            drop(_invocation);
-            drop(_recursion);
             // Same post-`__init__` resolution as every other constructor path:
             // consume and validate the owned result, then drop the instance and
             // yield `none` on either a pending exception or a non-None return.
@@ -1428,27 +1351,42 @@ unsafe fn call_bind_ic_with_arguments(
     _py: &PyToken<'_>,
     site_bits: u64,
     call_bits: u64,
-    mut args: CallArguments<'_, '_>,
+    args: CallArguments<'_, '_>,
 ) -> u64 {
     unsafe {
         let Some(site_id) = ic_site_from_bits(site_bits) else {
             return call_bind_with_arguments(_py, call_bits, args);
         };
+        call_with_dispatch_cache(_py, CallBindSite::Call(site_id), call_bits, args, |args| {
+            call_bind_with_arguments(_py, call_bits, args)
+        })
+    }
+}
+
+/// Source CALL and typed construction share one versioned allocation and
+/// binding cache. A miss resumes the caller's established slow path.
+pub(super) unsafe fn call_with_dispatch_cache<'a, 'py>(
+    _py: &'a PyToken<'py>,
+    site: CallBindSite,
+    call_bits: u64,
+    mut args: CallArguments<'a, 'py>,
+    fallback: impl FnOnce(CallArguments<'a, 'py>) -> u64,
+) -> u64 {
+    unsafe {
         if disable_call_bind_ic_enabled() {
             if trace_call_bind_ic_enabled() {
                 eprintln!(
                     "[molt call_bind_ic] bypass site={} reason=disabled_via_env",
-                    site_id
+                    site
                 );
             }
-            return call_bind_with_arguments(_py, call_bits, args);
+            return fallback(args);
         }
-        // The call instruction decides custody from its callee before any
-        // cached shortcut borrows the arguments.
-        args.admit_custody(callee_custody(_py, call_bits, args.form));
-
+        if matches!(site, CallBindSite::Call(_)) {
+            args.admit_custody(callee_custody(_py, call_bits, args.form));
+        }
         // Thread-local IC lookup — zero synchronization overhead on hits.
-        if let Some(entry) = ic_tls_lookup(site_id)
+        if let Some(entry) = ic_tls_lookup(site)
             && let Some(res) = try_call_bind_ic_fast(_py, entry, call_bits, &mut args)
         {
             // An inlined frame's borrow made the vector its parameters.
@@ -1464,7 +1402,7 @@ unsafe fn call_bind_ic_with_arguments(
                 };
                 eprintln!(
                     "[molt call_bind_ic] hit site={} kind={} arity={} fn_ptr=0x{:x}",
-                    site_id, kind, entry.arity, entry.fn_ptr,
+                    site, kind, entry.arity, entry.fn_ptr,
                 );
             }
             profile_hit_unchecked(&CALL_BIND_IC_HIT_COUNT);
@@ -1476,19 +1414,23 @@ unsafe fn call_bind_ic_with_arguments(
             let call_type = type_name(_py, obj_from_bits(call_bits));
             eprintln!(
                 "[molt call_bind_ic] miss site={} callee_type={} pos_len={} kw_len={}",
-                site_id,
+                site,
                 call_type,
                 args.positional().len(),
                 args.keyword_count()
             );
         }
-        let res = call_bind_with_arguments(_py, call_bits, args);
+        let res = fallback(args);
         // Failed calls never populate the cache. Optional preparation itself
         // uses only callback-free metadata and declines undecidable probes.
         if !exception_pending(_py)
-            && let Some(entry) = call_bind_ic_entry_for_call(_py, call_bits)
+            && let Some(mut entry) = call_bind_ic_entry_for_call(_py, call_bits)
         {
-            ic_tls_insert(_py, site_id, entry);
+            if matches!(site, CallBindSite::ClassStatement(_)) {
+                debug_assert_eq!(entry.kind, CALL_BIND_IC_KIND_TYPE_CALL);
+                entry.target_bits = 0;
+            }
+            ic_tls_insert(_py, site, entry);
         }
         res
     }
@@ -1809,7 +1751,7 @@ mod super_cache_tests {
                 || unsafe { (*crate::object::header_from_obj_ptr(pointer)).ref_count_snapshot() };
             ic_tls_insert(
                 py,
-                811,
+                CallBindSite::Call(811),
                 CallBindIcEntry {
                     target_bits: bits,
                     kind: CALL_BIND_IC_KIND_HEAP_CALL_SIMPLE_BOUND_FUNC,
@@ -1830,7 +1772,7 @@ mod super_cache_tests {
             assert_eq!(count(), 6);
 
             let detached = detach_callable_ic_caches();
-            assert!(ic_tls_lookup(811).is_none());
+            assert!(ic_tls_lookup(CallBindSite::Call(811)).is_none());
             assert!(super_ic_entry(813).is_none());
             assert_eq!(count(), 6, "detachment cannot run a finalizer");
             assert!(detached.release(py));

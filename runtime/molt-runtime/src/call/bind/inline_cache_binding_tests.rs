@@ -67,10 +67,14 @@ ic_init_fixture!(ic_init0,);
 ic_init_fixture!(ic_init1, a);
 ic_init_fixture!(ic_init2, a, b);
 ic_init_fixture!(ic_init3, a, b, c);
+ic_init_fixture!(ic_init4, a, b, c, d);
+ic_init_fixture!(ic_init5, a, b, c, d, e);
 ic_init_fixture!(ic_closure_init0, closure;);
 ic_init_fixture!(ic_closure_init1, closure; a);
 ic_init_fixture!(ic_closure_init2, closure; a, b);
 ic_init_fixture!(ic_closure_init3, closure; a, b, c);
+ic_init_fixture!(ic_closure_init4, closure; a, b, c, d);
+ic_init_fixture!(ic_closure_init5, closure; a, b, c, d, e);
 
 #[test]
 fn type_call_ic_forwards_context_self_closure_and_all_small_argument_widths() {
@@ -85,6 +89,8 @@ fn type_call_ic_forwards_context_self_closure_and_all_small_argument_widths() {
                     ic_init1 as *const (),
                     ic_init2 as *const (),
                     ic_init3 as *const (),
+                    ic_init4 as *const (),
+                    ic_init5 as *const (),
                 ],
             ),
             (
@@ -94,6 +100,8 @@ fn type_call_ic_forwards_context_self_closure_and_all_small_argument_widths() {
                     ic_closure_init1 as *const (),
                     ic_closure_init2 as *const (),
                     ic_closure_init3 as *const (),
+                    ic_closure_init4 as *const (),
+                    ic_closure_init5 as *const (),
                 ],
             ),
         ] {
@@ -153,7 +161,7 @@ fn type_call_ic_forwards_context_self_closure_and_all_small_argument_widths() {
                     arity: width as u8,
                     kind: CALL_BIND_IC_KIND_TYPE_CALL,
                 };
-                let values = [17, 29, 41].map(|value| MoltObject::from_int(value).bits());
+                let values = [17, 29, 41, 51, 63].map(|value| MoltObject::from_int(value).bits());
                 IC_INIT_ARGUMENTS.lock().unwrap().clear();
                 for _ in 0..2 {
                     let mut arguments = crate::call::bind::arguments::CallArguments::retained(
@@ -181,11 +189,56 @@ fn type_call_ic_forwards_context_self_closure_and_all_small_argument_widths() {
                     );
                     dec_ref_bits(py, instance);
                 }
+                if width == 5 {
+                    // Each execution of the same class statement may produce
+                    // a different class object. The existing cache entry
+                    // must decline that object until live admission succeeds.
+                    const SLOT: u64 = 19;
+                    let definition =
+                        crate::object::layout::ClassDefinition::from_program_slot(SLOT).unwrap();
+                    assert!(unsafe {
+                        crate::object::layout::class_set_definition(class_ptr, definition)
+                    });
+                    let references =
+                        || unsafe { (*crate::header_from_obj_ptr(function)).ref_count_snapshot() };
+                    let before = references();
+                    for _ in 0..2 {
+                        inc_ref_bits(py, class);
+                        let instance = unsafe {
+                            super::super::call_owned_class_candidate(
+                                py,
+                                class,
+                                &values,
+                                SLOT,
+                                entry.fn_ptr,
+                            )
+                        };
+                        assert!(!crate::exception_pending(py));
+                        assert_eq!(
+                            IC_INIT_ARGUMENTS
+                                .lock()
+                                .unwrap()
+                                .pop()
+                                .expect("initializer called"),
+                            (closure, instance, values.to_vec())
+                        );
+                        let selected = ic_tls_lookup(CallBindSite::ClassStatement(SLOT)).unwrap();
+                        assert_eq!(selected.class_bits, class);
+                        assert_eq!(selected.target_bits, 0);
+                        assert_eq!(
+                            references(),
+                            before,
+                            "the typed site does not retain the initializer"
+                        );
+                        dec_ref_bits(py, instance);
+                    }
+                }
                 for bits in [class, function_bits, init_name, name] {
                     dec_ref_bits(py, bits);
                 }
             }
         }
+        clear_call_bind_ic_cache(py);
     });
 }
 
@@ -373,10 +426,10 @@ fn clear_call_bind_ic_cache_clears_thread_local_cache() {
             arity: 1,
             kind: CALL_BIND_IC_KIND_DIRECT_FUNC,
         };
-        ic_tls_insert(_py, 99, entry);
-        assert!(ic_tls_lookup(99).is_some());
+        ic_tls_insert(_py, CallBindSite::Call(99), entry);
+        assert!(ic_tls_lookup(CallBindSite::Call(99)).is_some());
         clear_call_bind_ic_cache(_py);
-        assert!(ic_tls_lookup(99).is_none());
+        assert!(ic_tls_lookup(CallBindSite::Call(99)).is_none());
     });
 }
 
@@ -406,7 +459,7 @@ fn mro_resolved_call_cache_owns_and_releases_target() {
             arity: 0,
             kind: CALL_BIND_IC_KIND_HEAP_CALL_SIMPLE_BOUND_FUNC,
         };
-        ic_tls_insert(_py, 101, entry);
+        ic_tls_insert(_py, CallBindSite::Call(101), entry);
         let retained = unsafe { (*crate::header_from_obj_ptr(func_ptr)).ref_count_snapshot() };
         assert_eq!(retained, before + 1);
         clear_call_bind_ic_cache(_py);
@@ -437,7 +490,7 @@ fn public_gil_release_drains_foreign_thread_call_cache_owners() {
         let retained = crate::with_gil_entry_nopanic!(_py, {
             ic_tls_insert(
                 _py,
-                0x4d4f_4c54,
+                CallBindSite::Call(0x4d4f_4c54),
                 CallBindIcEntry {
                     fn_ptr: crate::provenance::abi::expose_function_address(
                         compiled_init_borrows_self_for_type_call_ic as *const (),
