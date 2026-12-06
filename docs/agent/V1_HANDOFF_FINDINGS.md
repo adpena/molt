@@ -429,6 +429,18 @@ and linked Wasm also preserved the integer and BigInt results and the
 computed frame-writer sequence across withdrawal and restoration.
 [Synchronous home forwarding](../design/foundation/call_anatomy.md#43-frame-records-and-lazy-frame-objects)
 
+The immutable callable cell already owns the imported helper across a
+frame-elided splice (HF-847). Reusing that lifetime fact removes an extra
+reference and lets the existing frame-home pass place writes off the hot
+path. A matched LLVM release pair at `434a907d10` measured 37.11 to 10.10
+retired instructions per iteration, with 942.60 on pinned CPython 3.15.2.
+All 24 paired outputs agree, including the BigInt result. Release LLVM,
+release Cranelift and linked Wasm preserve the writable-frame sequence
+42, 7, 42. The LLVM signed image size is unchanged and its text section
+grows by 832 bytes. The samples
+establish the instruction change for this workload. Wall-clock slopes
+remain inconclusive.
+
 User-code compilation and edit/rebuild latency take priority over compiler
 self-build cost, while preserving correctness, conformance and generated-program
 performance. Keep cold user compilation, whole-build reuse, full-pipeline reuse

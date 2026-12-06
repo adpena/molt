@@ -101,8 +101,9 @@ pub(super) fn splice_call_site(
     }
     let success_only =
         call_result.is_none_or(|result| activations.checked_result_is_success_only(result));
-    let needs_callable_owner =
-        captured_callable.is_some_and(|value| !activations.caller_keeps_alive(site, value));
+    let needs_callable_owner = captured_callable.is_some_and(|value| {
+        !activations.caller_keeps_alive(site, value) && !activations.immutable_cell_holds(value)
+    });
     let callee = activations.prepare(site.callee, callee, &bindings)?;
     // A frame-entering callee stays observable: frame states at its observer
     // points, its entry charged and its exits retired (spliced_frames.md).

@@ -24,6 +24,39 @@ fn splice_removes_call_and_passes_verify() {
 }
 
 #[test]
+fn a_frameless_splice_borrows_its_callable_from_an_immutable_cell() {
+    let callee = const_callee();
+    let mut caller = caller_calling_const("constfn");
+    let entry = caller.entry_block;
+    let callable = caller.fresh_value();
+    caller.value_types.insert(callable, TirType::DynBox);
+    let mut load = TirOp::new(OpCode::StaticCellLoad, vec![], vec![callable]);
+    load.set_global_slot(Some(&molt_ir::ir::GlobalSlotRef {
+        module: "provider".into(),
+        index: 0,
+        cell: true,
+        init_once: true,
+    }));
+    let block = caller.blocks.get_mut(&entry).unwrap();
+    let call = &mut block.ops[0];
+    call.origin = Some(molt_ir::OpKind::CallGuarded);
+    call.set_proven_target(true);
+    call.operands.push(callable);
+    block.ops.insert(0, load);
+
+    let (mut caller, sites) = sites_in(caller, &["constfn"]);
+    assert_eq!(sites.len(), 1);
+    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).unwrap();
+    let made_copy = caller
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .any(|op| op.origin == Some(molt_ir::OpKind::BindingAlias) && op.operands == [callable]);
+    assert!(!made_copy, "the cell already keeps the callable alive");
+    crate::tir::verify::verify_function(&caller).unwrap();
+}
+
+#[test]
 fn splice_moves_loop_condition_with_the_conditional_terminator() {
     let callee = const_callee();
     let mut caller = caller_calling_const("constfn");
