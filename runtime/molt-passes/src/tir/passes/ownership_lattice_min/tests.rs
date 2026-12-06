@@ -185,13 +185,11 @@ fn iter_next_region(
     let aliases = build_alias_union_find(&f);
     let facts = OwnershipRootFacts::compute(&f, &aliases);
     let ownership_region = facts.conditionally_valid_region(aliases.root(value));
-    if !split {
-        return (ownership_region, body);
-    }
-    // A representation projection does not change the runtime drop contract.
-    assert_eq!(ownership_region, None);
-    let regions = conditionally_valid_regions(&f, &aliases, CompletionPath::ExclusiveEmptyBlocks);
-    (regions.get(&aliases.root(value)).copied(), body)
+    // Drop insertion and the iterator projections read one initialized region,
+    // including across an empty block before the completion test (HF-1055).
+    let regions = conditionally_valid_regions(&f, &aliases);
+    assert_eq!(ownership_region, regions.get(&aliases.root(value)).copied());
+    (ownership_region, body)
 }
 
 #[test]
@@ -258,7 +256,7 @@ fn pending_step_projection_refuses_a_handler_using_the_item_before_another_step(
     f.blocks.get_mut(&test).unwrap().terminator = branch(done, exit, success);
     let region = |f: &TirFunction| {
         let aliases = build_alias_union_find(f);
-        conditionally_valid_regions(f, &aliases, CompletionPath::ExclusiveEmptyBlocks)
+        conditionally_valid_regions(f, &aliases)
             .get(&aliases.root(item))
             .copied()
     };

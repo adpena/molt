@@ -85,6 +85,19 @@ pub(super) fn visit_simple_ir_ssa_result_slots<'a>(
     });
 }
 
+/// The Python binding a store replaces, or None. A `bound_local` STORE_VAR
+/// binds a Python name in a slot that has no physical home (a comprehension's
+/// hidden local in module code or a class body). CPython's STORE_FAST drops
+/// the name's previous value after it binds the new one, so this store reads
+/// the slot's previous definition (liveness) and releases it (the rename walk
+/// places a DelBoundary right after the store). HF-1055.
+pub(super) fn store_replaced_binding(op: &OpIR) -> Option<&str> {
+    if op.kind != crate::OpKind::StoreVar || op.bound_local != Some(true) {
+        return None;
+    }
+    op.var.as_deref().filter(|name| is_variable(name))
+}
+
 pub(super) fn simple_var_field_is_transport_fact(kind: crate::OpKind) -> bool {
     simpleir_var_field_role_table(kind) != SimpleIrVarFieldRole::Result
 }

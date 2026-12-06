@@ -288,12 +288,6 @@ fn conditionally_valid_result_roots(
     roots
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CompletionPath {
-    ProducerTerminator,
-    ExclusiveEmptyBlocks,
-}
-
 /// The initialized region of each conditionally-valid result root. The
 /// generated validity row marks a result written only on its producer's
 /// continuation edge. That edge is the `else` arm of the
@@ -302,18 +296,23 @@ pub(super) enum CompletionPath {
 /// devirtualization also consume. The region is that arm's target, and only
 /// when the arm is the target's sole entry, normal or exceptional. Any other
 /// shape records no region, so the root stays uninitialized at every point.
+///
+/// The test may follow the producer through empty, uniquely entered blocks,
+/// and through a pending-exception test whose cold arm cannot reach the item
+/// before the producer runs again. Every consumer reads this one region: the
+/// iterator projections read the item there, and drop insertion releases it
+/// there. Both are sound on each path that reaches the region, because the
+/// producer ran on it, and a step that yields no item writes the immortal
+/// `None` to the value slot (HF-1055).
 pub(super) fn conditionally_valid_regions(
     func: &TirFunction,
     aliases: &AliasUnionFind,
-    path: CompletionPath,
 ) -> HashMap<ValueId, BlockId> {
     let labels = crate::tir::dominators::exception_label_to_block(func);
     let mut entries: HashMap<BlockId, usize> = HashMap::default();
-    if path == CompletionPath::ExclusiveEmptyBlocks {
-        // The initial invocation is also an entry, even when a backedge
-        // targets the function entry block.
-        entries.insert(func.entry_block, 1);
-    }
+    // The initial invocation is also an entry, even when a backedge targets
+    // the function entry block.
+    entries.insert(func.entry_block, 1);
     for block in func.blocks.values() {
         for target in block.terminator.successors() {
             *entries.entry(target).or_default() += 1;
@@ -335,9 +334,7 @@ pub(super) fn conditionally_valid_regions(
         let continuation = |root| {
             let mut current = block;
             for _ in 0..func.blocks.len() {
-                if path == CompletionPath::ExclusiveEmptyBlocks
-                    && let Some((pending, clear)) = current.current_exception_branch()
-                {
+                if let Some((pending, clear)) = current.current_exception_branch() {
                     let cold = func.blocks.get(&pending)?;
                     let rejoins = matches!(&cold.terminator, Terminator::Branch {target, args}
                         if *target == clear && args.is_empty());
@@ -393,10 +390,7 @@ pub(super) fn conditionally_valid_regions(
                         return Some((aliases.root(*cond), *else_block));
                     }
                     Terminator::Branch { target, args }
-                        if path == CompletionPath::ExclusiveEmptyBlocks
-                            && args.is_empty()
-                            && *target != bid
-                            && entries.get(target) == Some(&1) =>
+                        if args.is_empty() && *target != bid && entries.get(target) == Some(&1) =>
                     {
                         current = func.blocks.get(target)?;
                         if !current.args.is_empty() || !current.ops.is_empty() {
@@ -596,11 +590,7 @@ impl OwnershipRootFacts {
         Self {
             borrowed_parameter_roots: parameter_roots(func, aliases, false),
             conditionally_valid_result_roots: conditionally_valid_result_roots(func, aliases),
-            conditionally_valid_regions: conditionally_valid_regions(
-                func,
-                aliases,
-                CompletionPath::ProducerTerminator,
-            ),
+            conditionally_valid_regions: conditionally_valid_regions(func, aliases),
             non_owning_copy_result_roots: non_owning_copy_result_roots(func, aliases),
             binding_view_roots: binding_view_roots(func, aliases),
             held_view_roots: held_view_roots(func, aliases),

@@ -34,7 +34,7 @@ mod undefined_tests;
 #[path = "ssa/variables.rs"]
 mod variables;
 
-use self::variables::visit_simple_ir_ssa_definitions;
+use self::variables::{store_replaced_binding, visit_simple_ir_ssa_definitions};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -367,6 +367,8 @@ impl<'a> SsaContext<'a> {
                 let op = &self.ops[op_idx];
 
                 let tir_op = self.translate_op(bid, op_idx, op, &var_stacks);
+                let replaced =
+                    store_replaced_binding(op).and_then(|var| Self::resolve_var(var, &var_stacks));
 
                 visit_simple_ir_ssa_definitions(op, |var, result_idx| {
                     let vid = tir_op
@@ -381,7 +383,24 @@ impl<'a> SsaContext<'a> {
                 for const_op in self.pending_inline_consts.drain(..) {
                     tir_blocks[bid].ops.push(const_op);
                 }
+                let source_span = tir_op.source_span;
                 tir_blocks[bid].ops.push(tir_op);
+                if let Some(previous) = replaced {
+                    // STORE_FAST: the previous binding dies after the new one
+                    // is bound. The drop phase turns this boundary into the
+                    // release, or deletes it for a value it does not own.
+                    tir_blocks[bid].ops.push(TirOp {
+                        origin: None,
+                        runtime: None,
+                        callee: None,
+                        dialect: Dialect::Molt,
+                        opcode: OpCode::DelBoundary,
+                        operands: vec![previous],
+                        results: vec![],
+                        attrs: AttrDict::default(),
+                        source_span,
+                    });
+                }
             }
 
             // 3. Build terminator for this block.  `build_terminator` may

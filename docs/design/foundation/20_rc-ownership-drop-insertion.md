@@ -411,9 +411,9 @@ owned by its exception region when `except ... as name` stores the object in a
 home. The home receives its own reference and remains valid after the region
 releases the MatchRef. The same rule applies to explicitly released expression
 captures, including references carried through joins. `PythonLifetimeFacts`
-records positive binding provenance from transferred parameters, `bound_local`,
-legacy finalizer-sensitive local stores, and source deletion/rebinding
-boundaries. It captures source boundaries before `DelBoundary` normalizes to
+records positive binding provenance from transferred parameters, `bound_local`
+stores and source deletion/rebinding boundaries. A finalizer on a stored value
+never makes a compiler slot a binding (HF-1054). It captures source boundaries before `DelBoundary` normalizes to
 `DecRef`, then refreshes the physical release projection after normalization.
 Both binding provenance and boundary-held references follow the existing
 `PointAvailability` move graph. Release placement still consumes the complete
@@ -700,10 +700,16 @@ Both are pinned by `ownership_memory/drop_insertion/phi_transport.rs` and
 `store_var_transfer_phi_live_in_descendant_blocks_old_root_drop`.
 
 **Lexical custody.** Python lifetime sources stay separate from transport. A
-`store_var` local with a Python boundary (`bound_local`, or
-finalizer-sensitive), a transferred parameter and an explicitly released root
-are lexical: they keep
-their objects to a Python boundary rather than their last SSA use. The
+`store_var` local with positive `bound_local` provenance, a transferred
+parameter and an explicitly released root are lexical: they keep their objects
+to a Python boundary rather than their last SSA use. The one `bound_local`
+producer is a comprehension's hidden local in code without frame homes (module
+code, a class body). The SSA lift gives that store CPython's `STORE_FAST` rule:
+it emits a `DelBoundary` of the binding it replaces, right after the store, and
+the scope's exit stores `missing`, which releases the last element. The scope's
+entry store replaces nothing, as `LOAD_FAST_AND_CLEAR` starts from an empty
+slot, so an element abandoned by an exception dies at that exception's landing
+(HF-1055). The
 obligation follows the object. A block argument that some arc moves a lexical
 root into holds that object now, so it is lexical too. SSA placement (last use,
 dead results, dead arguments, edge dying) never releases a lexical root. The
@@ -752,7 +758,10 @@ An RC operation may name a root only where the root's definition reaches on
 every path, exception edges included (`ProgramPointDominance`). A
 conditionally-valid result must also lie inside the region its producer
 initializes, which `OwnershipRootFacts` records: an `IterNextUnboxed` value is
-initialized below its sole not-done entry. The root's name must also still own
+initialized below its sole not-done entry. The completion test may follow the
+step through empty, uniquely entered blocks, as the frontend's loops place it.
+The iterator projections read the item in the same region; one walk,
+`conditionally_valid_regions`, serves both (HF-1055). The root's name must also still own
 its object (§2.5). Block dominance cannot answer this.
 The full-CFG tree lets a definition below a check "dominate" its handler. The
 terminator-only tree ignores the exception entries of a mixed block, such as
