@@ -10,7 +10,6 @@ Build request resolution already admitted the cell
 
 from __future__ import annotations
 
-import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -19,6 +18,7 @@ from typing import Any
 from molt import input_report
 from molt.durable_file_identity import StatToken
 from molt.backend_environment import (
+    backend_output_requested,
     prepare_backend_debug_artifact_dir,
     request_environment_inputs,
 )
@@ -27,7 +27,6 @@ from molt.cli.backend_cache import _validate_shared_stdlib_output_for_link
 from molt.cli import frontend_pipeline as _frontend_pipeline
 from molt.cli import runtime_features as _runtime_features
 from molt.cli.backend_ir import _PreparedBackendIR
-from molt.cli.backend_diagnostics import _env_requests_backend_diagnostics
 from molt.cli.backend_execution import (
     _backend_request_environment,
     _write_backend_ir_lease,
@@ -82,7 +81,7 @@ def jit_image_header(
         "runtime_generation": image_generation_witness(runtime_image),
         "backend_environment": dict(sorted(backend_environment.items())),
         "compiler_diagnostics": (
-            "stream" if _env_requests_backend_diagnostics(os.environ) else "on_failure"
+            "stream" if backend_output_requested() else "on_failure"
         ),
         # The runner's environment and current directory are the program's, so
         # the CLI names the cache root it resolved; the runner keeps its TIR

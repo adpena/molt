@@ -127,6 +127,10 @@ _REQUEST_KEYS = tuple(
 _DIAGNOSTIC_KEYS = tuple(
     key for role in _CATALOG.values() if role.diagnostic_bypass for key in role.keys
 )
+# The artifact directory says where output goes; it requests none.
+_OBSERVATION_KEYS = tuple(
+    key for key in _CATALOG["observation"].keys if key != DEBUG_ARTIFACT_DIR_ENV
+)
 
 
 def environment_keys(*groups: str) -> tuple[str, ...]:
@@ -147,6 +151,21 @@ def compilation_diagnostics_requested(env: Mapping[str, str] | None = None) -> b
     if env is None:
         env = os.environ
     return any(name in env for name in _DIAGNOSTIC_KEYS)
+
+
+def backend_output_requested(env: Mapping[str, str] | None = None) -> bool:
+    """A diagnostic or observation request: the backend must run and its
+    stderr must reach the user, so no recorded build may replace it.
+
+    Presence, including an empty value, is a request. Observation (timing)
+    does not force the daemon's own cache miss; diagnostics do
+    (``compilation_diagnostics_requested``).
+    """
+    if env is None:
+        env = os.environ
+    return compilation_diagnostics_requested(env) or any(
+        name in env for name in _OBSERVATION_KEYS
+    )
 
 
 def _role_inputs(

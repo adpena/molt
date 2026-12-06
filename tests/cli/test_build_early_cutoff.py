@@ -770,6 +770,15 @@ def test_structured_record_cannot_replace_requested_observation(
     assert not build_command._early_cutoff_request(request)
 
 
+def test_an_artifact_directory_alone_requests_no_observation(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It names where backend output goes; a recorded build may still serve.
+    monkeypatch.setenv("MOLT_DEBUG_ARTIFACT_DIR", str(project))
+    request = BuildRequest(file_path=str(project / "app.py"), json_output=True)
+    assert build_command._early_cutoff_request(request)
+
+
 def test_json_without_a_recorded_result_still_runs_the_compiler(
     project: Path, tmp_path: Path
 ) -> None:

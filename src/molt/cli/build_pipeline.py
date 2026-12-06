@@ -22,7 +22,6 @@ from molt.backend_daemon_paths import (
     _unix_socket_path_exceeds_limit as _unix_socket_path_exceeds_limit,
 )
 from molt.cli.backend_diagnostics import (
-    _BACKEND_DIAGNOSTIC_ENV_KNOBS as _BACKEND_DIAGNOSTIC_ENV_KNOBS,
     _PYTHON_WARNING_RE as _PYTHON_WARNING_RE,
 )
 from molt.cli.external_native import (

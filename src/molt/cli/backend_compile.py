@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Callable, ContextManager, Literal, Mappin
 
 from molt.backend_environment import (
     CodegenSelection,
+    backend_output_requested,
     prepare_backend_debug_artifact_dir,
 )
 from molt.backend_daemon_custody import BackendDaemonSlotDigest
@@ -49,7 +50,6 @@ from molt.cli.backend_daemon_logs import (
     _backend_daemon_log_since,
 )
 from molt.cli.backend_daemon_startup import _backend_daemon_start_timeout
-from molt.cli.backend_diagnostics import _env_requests_backend_diagnostics
 from molt.cli.backend_execution import (
     _backend_bin_path,
     _backend_daemon_config_digest,
@@ -1069,9 +1069,7 @@ def _execute_backend_compile(
             # see no output — the daemon writes diagnostics to its log
             # file rather than to the parent's stderr, so the request-scoped
             # delta is the only path that surfaces them.
-            forward_daemon_log = verbose or _env_requests_backend_diagnostics(
-                os.environ
-            )
+            forward_daemon_log = verbose or backend_output_requested()
             if forward_daemon_log and not json_output:
                 daemon_log_path = _backend_daemon_log_path(
                     molt_root,

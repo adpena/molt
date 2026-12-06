@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,6 +18,7 @@ use crate::backend_environment::{self as backend_env, BackendEnv};
 const DEFAULT_DIRNAME: &str = "molt-backend";
 
 static UNIQUE_ARTIFACT_COUNTER: AtomicU64 = AtomicU64::new(0);
+static ROOT_ANNOUNCED: Once = Once::new();
 
 /// The debug artifact root for a `MOLT_DEBUG_ARTIFACT_DIR` value: the value
 /// itself, or `<platform temp dir>/molt-backend` when it is unset or empty.
@@ -76,23 +78,46 @@ pub fn prepare_unique_debug_artifact_path(relative_path: impl AsRef<Path>) -> io
     Ok(unique_sibling(&base))
 }
 
+/// A requested diagnostic is never silent: the first write names the root on
+/// stderr, and every failed write reports its path and error. Callers may then
+/// ignore the result.
+fn reported(relative_path: &Path, result: io::Result<PathBuf>) -> io::Result<PathBuf> {
+    match &result {
+        Ok(_) => ROOT_ANNOUNCED.call_once(|| {
+            eprintln!(
+                "molt-backend: debug artifacts under {}",
+                configured_debug_artifact_root().display()
+            );
+        }),
+        Err(err) => eprintln!(
+            "molt-backend: debug artifact {} not written: {err}",
+            relative_path.display()
+        ),
+    }
+    result
+}
+
 pub fn write_debug_artifact(
     relative_path: impl AsRef<Path>,
     bytes: impl AsRef<[u8]>,
 ) -> io::Result<PathBuf> {
-    let path = prepare_debug_artifact_path(relative_path)?;
-    fs::write(&path, bytes)?;
-    Ok(path)
+    let relative_path = relative_path.as_ref();
+    let written = prepare_debug_artifact_path(relative_path)
+        .and_then(|path| fs::write(&path, bytes).map(|()| path));
+    reported(relative_path, written)
 }
 
 pub fn append_debug_artifact(
     relative_path: impl AsRef<Path>,
     bytes: impl AsRef<[u8]>,
 ) -> io::Result<PathBuf> {
-    let path = prepare_debug_artifact_path(relative_path)?;
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    file.write_all(bytes.as_ref())?;
-    Ok(path)
+    let relative_path = relative_path.as_ref();
+    let appended = prepare_debug_artifact_path(relative_path).and_then(|path| {
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        file.write_all(bytes.as_ref())?;
+        Ok(path)
+    });
+    reported(relative_path, appended)
 }
 
 #[cfg(test)]

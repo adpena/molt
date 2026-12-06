@@ -24,11 +24,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from molt.backend_environment import CodegenSelection, compilation_diagnostics_requested
+from molt.backend_environment import CodegenSelection, backend_output_requested
 from molt import build_record as _build_record
 from molt import input_report as _input_report
 from molt.input_report import BuildOutputRole
-from molt.cli.backend_diagnostics import _env_requests_backend_diagnostics
 from molt.cli.build_request import BuildRequest
 from molt.cli.output import fail as _fail
 from molt.cli.output import reported_warnings as _reported_warnings
@@ -86,8 +85,7 @@ def _early_cutoff_request(request: BuildRequest) -> bool:
         or (isinstance(capabilities, str) and Path(capabilities).exists())
         # `ty` under the trust policy is never cached as a compiler proof.
         or request.type_hint_policy == "trust"
-        or compilation_diagnostics_requested()
-        or _env_requests_backend_diagnostics(os.environ)
+        or backend_output_requested()
         or "MOLT_FRONTEND_TIMINGS" in os.environ
         or os.environ.get("MOLT_TRACE_NATIVE_LINK") == "1"
         or os.environ.get("MOLT_BUILD_DIAGNOSTICS")

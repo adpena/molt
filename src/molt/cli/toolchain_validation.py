@@ -16,7 +16,6 @@ from typing import Any, Literal, Mapping, Sequence, NamedTuple
 from molt.cargo_execution_policy import admit_cargo_build
 from molt.source_root import compiler_source_root
 from molt.cli.atomic_io import _write_json_sidecar
-from molt.cli.backend_diagnostics import _FALSY_ENV_VALUES
 from molt.cli.command_runtime import (
     _CLI_MEMORY_GUARD_PREFIX,
     _load_cli_harness_memory_guard,
@@ -64,6 +63,7 @@ _VALIDATE_PROOF_BYPASS_ENV = frozenset(
         "MOLT_SKIP_CARGO_LOCK",
     }
 )
+_FALSY_ENV_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
 def _admitted_cargo_refusal(

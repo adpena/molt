@@ -12,10 +12,8 @@ from typing import Any, Mapping, Sequence
 
 from molt.build_products import BuildProducts
 from molt.cli import progress as _progress
-from molt.cli.backend_diagnostics import (
-    _env_requests_backend_diagnostics,
-    _forward_compilation_warnings,
-)
+from molt.backend_environment import backend_output_requested
+from molt.cli.backend_diagnostics import _forward_compilation_warnings
 from molt.cli.build_diagnostics import _emit_build_diagnostics
 from molt.cli.command_runtime import _CLI_MEMORY_GUARD_PREFIX, _run_completed_command
 from molt.cli.json_contract import (
@@ -336,9 +334,7 @@ def _run_wrapper_build(
             and cache.get("hit_tier") == "build_record"
         ):
             print("Build record: hit", file=sys.stderr)
-    if stderr and (
-        verbose and not json_output or _env_requests_backend_diagnostics(env)
-    ):
+    if stderr and (verbose and not json_output or backend_output_requested(env)):
         sys.stderr.write(stderr)
         sys.stderr.flush()
     elif stderr and not json_output:
