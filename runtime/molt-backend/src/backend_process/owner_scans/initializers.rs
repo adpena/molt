@@ -390,7 +390,8 @@ impl OwnerSession {
                     wire::ProgramImportHook::ObserveFrame => ImportHook::ObserveFrame,
                 },
             };
-            let frame_locals_may_be_written = shape == InitializerShape::Ordered;
+            let frame_locals_may_be_written =
+                module.frame_locals == wire::ProgramFrameLocals::MayWrite;
             let mut initializer = if let Some((planned, supply)) = completion {
                 planned.complete(&source, supply)?
             } else {
@@ -557,8 +558,75 @@ mod tests {
                 package_directory: None,
                 global_layout: vec!["value".to_owned()],
                 import_hook: wire::ProgramImportHook::ObserveFrame,
+                frame_locals: wire::ProgramFrameLocals::MayWrite,
             },
         }
+    }
+
+    #[test]
+    fn ordered_initializer_replaces_held_callable_when_frame_locals_can_change() {
+        let mut owners = OwnerSession::default();
+        let mut row = initializer("provider", "def advance(value):\n    return value + 1\n");
+        assert_eq!(
+            molt_discovery::closed_world::program::ProgramSource::parse(
+                row.source.text.as_deref().unwrap(),
+                TargetMinor::Py315,
+            )
+            .unwrap()
+            .initializer_shape(),
+            InitializerShape::Ordered,
+        );
+        row.context.frame_locals = wire::ProgramFrameLocals::Stable;
+        let mut request = wire::ProgramInitializers {
+            store: std::env::temp_dir().to_str().unwrap().to_owned(),
+            modules: vec![row],
+            hold_for_link: true,
+            request_callables: None,
+            materialize: None,
+        };
+
+        let callable = |owners: &mut OwnerSession, request: &wire::ProgramInitializers| {
+            let results = owners
+                .publish_initializers(TargetMinor::Py315, None, Some(request))
+                .unwrap();
+            let [initializer] = results.as_slice() else {
+                panic!("expected exactly one initializer")
+            };
+            let [_, callable] = initializer.bodies.as_slice() else {
+                panic!("expected one callable in the ordered initializer")
+            };
+            let digest = FunctionDigest::parse_concatenated_hex(&callable.digest).unwrap()[0];
+            let bytes = owners.held_initializers["provider"]
+                .program
+                .encode_compiler_body(&digest)
+                .unwrap();
+            let body: FunctionIR = rmp_serde::from_slice(&bytes).unwrap();
+            assert_eq!(body.name, "py.provider.advance");
+            (digest, body)
+        };
+
+        let (stable_digest, stable) = callable(&mut owners, &request);
+        assert!(!stable.frame_locals_exposed);
+        assert!(stable.ops.iter().all(|op| op.kind != OpKind::FrameHomeLoad));
+
+        // Only the closed graph's writer premise changed, not this file or
+        // the function's signature. The held stable body cannot be linked.
+        request.modules[0].context.frame_locals = wire::ProgramFrameLocals::MayWrite;
+        let (writable_digest, writable) = callable(&mut owners, &request);
+        assert_ne!(stable_digest, writable_digest);
+        assert!(writable.frame_locals_exposed);
+        assert!(
+            writable
+                .ops
+                .iter()
+                .any(|op| op.kind == OpKind::FrameHomeLoad)
+        );
+        assert!(!owners.holds_initializer(&stable_digest));
+
+        request.modules[0].context.frame_locals = wire::ProgramFrameLocals::Stable;
+        let (restored_digest, _) = callable(&mut owners, &request);
+        assert_eq!(restored_digest, stable_digest);
+        assert!(!owners.holds_initializer(&writable_digest));
     }
 
     #[test]

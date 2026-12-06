@@ -21,6 +21,8 @@ use crate::tir::op_kinds_generated::opcode_requires_async_work_poll_after_table;
 use crate::tir::ops::{OpCode, TirOp};
 
 use super::PassStats;
+
+mod poll_cycles;
 use super::check_exception_elim::classify::{RaiseFacts, op_clears_pending_exception};
 #[cfg(test)]
 use super::exception_observation::is_deferred_finally_observer;
@@ -503,24 +505,7 @@ fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacement
     let raise = RaiseFacts::of(func);
     let latches = polled_latches(func, &loops, &predecessors);
 
-    // The materializer, marker and coverage verifier consume this same plan.
-    // Native glue returns to its caller before observing pending work.
-    let mut call_sites = Vec::new();
-    if func.execution_kind.polls_call_returns() {
-        for (&block_id, block) in &func.blocks {
-            for (index, op) in block.ops.iter().enumerate() {
-                if is_call_return_poll(op) {
-                    let position = ExceptionOpPosition {
-                        block: block_id,
-                        op_index: index + 1,
-                    };
-                    if let Some(target) = reachable_lexical_handler(&region_facts, func, position) {
-                        call_sites.push((block_id, index, target));
-                    }
-                }
-            }
-        }
-    }
+    let call_sites = call_poll_boundaries(func, &region_facts);
     let mut latch_sites_by_block: BTreeMap<_, (BTreeSet<_>, Option<i64>)> = BTreeMap::new();
     for (latch, header) in latches {
         let position = ExceptionOpPosition {
@@ -550,6 +535,31 @@ fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacement
         predecessors,
         raise,
     }
+}
+
+/// One lexical authority for authored call-return checks and the verifier.
+fn call_poll_boundaries(
+    func: &TirFunction,
+    region_facts: &ExceptionRegionFacts,
+) -> Vec<(BlockId, usize, Option<i64>)> {
+    // Native glue returns to its caller before observing pending work.
+    let mut call_sites = Vec::new();
+    if func.execution_kind.polls_call_returns() {
+        for (&block_id, block) in &func.blocks {
+            for (index, op) in block.ops.iter().enumerate() {
+                if is_call_return_poll(op) {
+                    let position = ExceptionOpPosition {
+                        block: block_id,
+                        op_index: index + 1,
+                    };
+                    if let Some(target) = reachable_lexical_handler(region_facts, func, position) {
+                        call_sites.push((block_id, index, target));
+                    }
+                }
+            }
+        }
+    }
+    call_sites
 }
 
 fn observation_is_marked(func: &TirFunction, observation: PostOperationObservation) -> bool {
@@ -626,21 +636,38 @@ fn has_conditional_latch_poll(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UncoveredPoll {
     Call { block: BlockId, op_index: usize },
-    Latch { block: BlockId, header: BlockId },
+    Cycle { from: BlockId, to: BlockId },
+    Resume { block: BlockId, header: BlockId },
 }
 
-/// Check required observations in the current CFG. A rejected rewrite
-/// retains the exact producer or edge whose async-work proof is missing.
+/// Independently check that every executable cycle observes pending work.
+/// The placement pass can use a natural-loop forest to choose where to emit
+/// polls, but a rewrite need not preserve the shape of any particular latch.
 pub(crate) fn check_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
-    let mut analyses = AnalysisManager::new();
-    let plan = placement_plan(func, &mut analyses);
-    for &(block, op_index, _) in &plan.call_sites {
-        if !post_operation_observation(func, block, op_index, &plan.predecessors, &plan.raise)
-            .is_some_and(|observation| observation_is_marked(func, observation))
-        {
-            return Err(UncoveredPoll::Call { block, op_index });
+    if func.execution_kind.polls_call_returns() {
+        let mut analyses = AnalysisManager::new();
+        let sites = call_poll_boundaries(func, analyses.get::<ExceptionRegions>(func));
+        if !sites.is_empty() {
+            let predecessors = crate::tir::dominators::build_pred_map(func);
+            let raise = RaiseFacts::of(func);
+            for (block, op_index, _) in sites {
+                if !post_operation_observation(func, block, op_index, &predecessors, &raise)
+                    .is_some_and(|observation| observation_is_marked(func, observation))
+                {
+                    return Err(UncoveredPoll::Call { block, op_index });
+                }
+            }
         }
     }
+    poll_cycles::verify(func)
+}
+
+/// A fused generator must also preserve the authored resume observations.
+/// Other polls in its loop may precede the resume, so cycle coverage alone
+/// cannot prove that the splice preserved the observable generator boundary.
+pub(super) fn check_fused_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
+    check_coverage(func)?;
+    let plan = placement_plan(func, &mut AnalysisManager::new());
     for (latch, headers, _) in &plan.latch_sites {
         if latch_check_site(func, *latch, &plan.predecessors, &plan.raise)
             .is_some_and(|(block, index)| func.blocks[&block].ops[index].is_async_work_poll())
@@ -652,7 +679,7 @@ pub(crate) fn check_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
         if let Some(&header) = headers.iter().find(|header| {
             !super::spliced_frame::starts_with_poll_bracket(&func.blocks[header].ops)
         }) {
-            return Err(UncoveredPoll::Latch {
+            return Err(UncoveredPoll::Resume {
                 block: *latch,
                 header,
             });
@@ -672,8 +699,11 @@ impl UncoveredPoll {
                     op.opcode, op.runtime, op.source_span
                 )
             }
-            Self::Latch { block, header } => {
-                format!("latch {block:?} into loop header {header:?} has no async-work poll")
+            Self::Resume { block, header } => format!(
+                "resume latch {block:?} into loop header {header:?} has no authored async-work poll"
+            ),
+            Self::Cycle { from, to } => {
+                format!("execution cycle through {from:?} -> {to:?} has no async-work observation")
             }
         }
     }
@@ -1650,6 +1680,95 @@ mod tests {
             },
         );
         (func, header, latch)
+    }
+
+    #[test]
+    fn coverage_follows_a_two_entry_cycle_and_keeps_pre_poll_exception_edges() {
+        let (mut func, first, second) = call_then_latch("two_entries");
+        let entry = func.fresh_block();
+        let cond = func.fresh_value();
+        let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![cond]);
+        constant.attrs.insert("value".into(), AttrValue::Bool(true));
+        func.blocks.insert(
+            entry,
+            TirBlock {
+                id: entry,
+                args: vec![],
+                ops: vec![constant],
+                terminator: Terminator::CondBranch {
+                    cond,
+                    then_block: first,
+                    then_args: vec![],
+                    else_block: second,
+                    else_args: vec![],
+                },
+            },
+        );
+        func.entry_block = entry;
+        let mut poll = check(70);
+        poll.mark_async_work_poll();
+        func.blocks.get_mut(&first).unwrap().ops.clear();
+        func.blocks.get_mut(&second).unwrap().ops = vec![poll];
+        assert_eq!(check_coverage(&func), Ok(()));
+
+        let mut registration = TirOp::new(OpCode::TryStart, vec![], vec![]);
+        registration
+            .attrs
+            .insert("value".into(), AttrValue::Int(71));
+        func.label_id_map.insert(second.0, 71);
+        func.blocks
+            .get_mut(&second)
+            .unwrap()
+            .ops
+            .insert(0, registration);
+        // A try region registration is not a jump past its own poll.
+        assert_eq!(poll_cycles::verify(&func), Ok(()));
+        func.blocks.get_mut(&second).unwrap().ops[0] = check(71);
+        assert_eq!(
+            poll_cycles::verify(&func),
+            Err(UncoveredPoll::Cycle {
+                from: second,
+                to: second
+            }),
+        );
+        func.blocks.get_mut(&second).unwrap().ops.remove(0);
+        func.blocks.get_mut(&second).unwrap().ops[0].clear_async_work_poll();
+        assert!(matches!(
+            check_coverage(&func),
+            Err(UncoveredPoll::Cycle { .. })
+        ));
+    }
+
+    #[test]
+    fn a_pending_test_only_discharges_the_no_work_edge() {
+        let (mut func, probe, cycle) = call_then_latch("pending_path");
+        let cond = func.fresh_value();
+        let pending = TirOp::new(OpCode::AsyncWorkPending, vec![], vec![cond]);
+        let handler = func
+            .label_id_map
+            .iter()
+            .find_map(|(&id, &label)| (label == 70).then_some(BlockId(id)))
+            .unwrap();
+        let block = func.blocks.get_mut(&probe).unwrap();
+        block.ops = vec![pending];
+        block.terminator = Terminator::CondBranch {
+            cond,
+            then_block: handler,
+            then_args: vec![],
+            else_block: cycle,
+            else_args: vec![],
+        };
+        assert_eq!(poll_cycles::verify(&func), Ok(()));
+        let Terminator::CondBranch { then_block, .. } =
+            &mut func.blocks.get_mut(&probe).unwrap().terminator
+        else {
+            unreachable!()
+        };
+        *then_block = cycle;
+        assert!(matches!(
+            poll_cycles::verify(&func),
+            Err(UncoveredPoll::Cycle { .. })
+        ));
     }
 
     #[test]
