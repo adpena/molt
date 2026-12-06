@@ -348,9 +348,13 @@ def _prepare_frontend_analysis(
     module_is_package = module_graph_metadata.module_is_package_by_module
     for module_name, module_path in module_graph.items():
         try:
-            snapshot = snapshots[module_name] = PythonSourceSnapshot.capture(
-                module_path
+            authority = source_authorities[module_name]
+            snapshot = module_resolution_cache.source_cache.pop(
+                authority.source_path, None
             )
+            if snapshot is None or snapshot.sha256 != authority.source_sha256:
+                snapshot = PythonSourceSnapshot.capture(module_path)
+            snapshots[module_name] = snapshot
             # The lowered selection's raw namespace summary rides the same
             # wave as the module's declarations.
             syntax_facts.expect(

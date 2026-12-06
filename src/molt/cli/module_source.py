@@ -62,6 +62,7 @@ class PythonSourceSnapshot:
 
     path: Path
     content: bytes
+    _file_backed: bool = field(default=False, kw_only=True, compare=False)
     _reported_session: object | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -71,7 +72,7 @@ class PythonSourceSnapshot:
         from molt import input_report
 
         if not input_report.active():
-            return cls(path, path.read_bytes())
+            return cls(path, path.read_bytes(), _file_backed=True)
         from molt.toolchain_identity import iter_captured_file_chunks
 
         def consume(
@@ -79,7 +80,7 @@ class PythonSourceSnapshot:
             size: int,
         ) -> tuple[PythonSourceSnapshot, str]:
             content = b"".join(iter_captured_file_chunks(handle, size=size))
-            snapshot = cls(path, content)
+            snapshot = cls(path, content, _file_backed=True)
             return snapshot, snapshot._sha256
 
         snapshot = input_report.read_consumed_input(path, consume)
@@ -134,7 +135,16 @@ class PythonSourceSnapshot:
         try:
             return self._decoded_text
         except (SyntaxError, UnicodeDecodeError) as decode_error:
-            ast.parse(self.content, filename=filename)
+            try:
+                ast.parse(self.content, filename=filename)
+            except SyntaxError:
+                # CPython can reopen the filename to render the error line.
+                if (
+                    self._file_backed
+                    and Path(filename).resolve() == self.path.resolve()
+                ):
+                    _ModuleSourceLease.path_backed(self.path, snapshot=self).validate()
+                raise
             raise RuntimeError(
                 "Python source decoder rejected bytes accepted by the parser"
             ) from decode_error

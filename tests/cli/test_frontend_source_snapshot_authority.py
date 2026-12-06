@@ -58,6 +58,33 @@ from molt.compiler_analysis.python_namespace_graph import (
 pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
 
 
+def test_resolver_caches_bytes_for_decode_errors_and_recovers_missing_sources(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "provider.py"
+    resolver = module_resolution._ModuleResolutionCache()
+    with pytest.raises(FileNotFoundError):
+        resolver.read_module_source(source)
+
+    rejected = b"\xef\xbb\xbf\xff"
+    source.write_bytes(rejected)
+    with pytest.raises(SyntaxError) as first:
+        resolver.read_module_source(source)
+    snapshot = resolver.source_cache[source.resolve()]
+    assert snapshot.content == rejected
+
+    with pytest.raises(SyntaxError) as retained:
+        resolver.read_module_source(source)
+    assert retained.value.args == first.value.args
+
+    source.write_bytes(b"VALUE = 42\n")
+    with pytest.raises(module_source.PythonSourceChangedError):
+        resolver.read_module_source(source)
+    assert module_resolution._ModuleResolutionCache().read_module_source(source) == (
+        "VALUE = 42\n"
+    )
+
+
 def test_discovery_authority_retains_raw_source_generation(
     tmp_path: Path, compiler_sources: Path
 ) -> None:
@@ -1040,11 +1067,13 @@ def test_gpu_reference_capture_is_lazy_and_generation_bound(
 
 
 @pytest.mark.parametrize("syntax_stub", [False, True])
+@pytest.mark.parametrize("admitted_capture", [False, True])
 def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     compiler_sources: Path,
     syntax_stub: bool,
+    admitted_capture: bool,
 ) -> None:
     from molt.cli import frontend_pipeline
     from molt.cli.syntax_facts import SyntaxFactsTable
@@ -1092,6 +1121,17 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
 
     monkeypatch.setattr(SyntaxFactsTable, "lowering_plan", replace_after_admission)
     resolver = module_resolution._ModuleResolutionCache()
+    if admitted_capture:
+        resolver.source_cache[source.resolve()] = snapshot
+    capture = PythonSourceSnapshot.capture
+    reads: list[Path] = []
+
+    def count_capture(path: Path) -> PythonSourceSnapshot:
+        if path == source:
+            reads.append(path)
+        return capture(path)
+
+    monkeypatch.setattr(PythonSourceSnapshot, "capture", staticmethod(count_capture))
     analysis, error = frontend_pipeline._prepare_frontend_analysis(
         module_graph=graph,
         scan_authority=authority,
@@ -1102,6 +1142,7 @@ def test_frontend_analysis_keeps_the_snapshot_that_supplied_its_facts(
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
     )
     assert error is None and analysis is not None
+    assert reads == ([] if admitted_capture else [source])
     assert observed == ([] if syntax_stub else ["dependency"])
     lease = analysis.module_source_catalog.lease_for("dependency", source)
     assert lease.source_sha256 == snapshot.sha256
