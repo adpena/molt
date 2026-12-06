@@ -23,7 +23,7 @@ print(s.encode("utf-8", "backslashreplace"))
 
 
 def literal_parts():
-    """\ud800\ufffd"""
+    """\U0001f600\ufffd"""
     return (
         "\ud83d\ude00",
         "\U0001f600",

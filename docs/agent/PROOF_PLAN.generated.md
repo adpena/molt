@@ -443,7 +443,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `wasm-optimizer-policy` | 6 | 1 |
 | `native-callable-abi` | 18 | 1 |
 | `native-launch-abi` | 9 | 1 |
-| `runtime-regex` | 12 | 2 |
+| `runtime-regex` | 13 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
 | `pending-call-source-authority` | 17 | 1 |
