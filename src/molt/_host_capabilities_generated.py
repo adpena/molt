@@ -133,6 +133,8 @@ class OperationId(StrEnum):
     SIGNAL_GETSIGNAL = "signal.getsignal"
     SIGNAL_RAISE = "signal.raise"
     SIGNAL_ALARM = "signal.alarm"
+    SIGNAL_SETITIMER = "signal.setitimer"
+    SIGNAL_GETITIMER = "signal.getitimer"
     SIGNAL_PAUSE = "signal.pause"
     SIGNAL_SET_WAKEUP_FD = "signal.set_wakeup_fd"
     SIGNAL_PTHREAD_SIGMASK = "signal.pthread_sigmask"
@@ -409,6 +411,8 @@ OPERATION_CAPABILITIES: Final[Mapping[OperationId, tuple[CapabilityId, ...]]] = 
             OperationId.SIGNAL_GETSIGNAL: (CapabilityId.SIGNAL_SIGNAL,),
             OperationId.SIGNAL_RAISE: (CapabilityId.SIGNAL_RAISE,),
             OperationId.SIGNAL_ALARM: (CapabilityId.SIGNAL_ALARM,),
+            OperationId.SIGNAL_SETITIMER: (CapabilityId.SIGNAL_ALARM,),
+            OperationId.SIGNAL_GETITIMER: (CapabilityId.SIGNAL_ALARM,),
             OperationId.SIGNAL_PAUSE: (CapabilityId.SIGNAL_PAUSE,),
             OperationId.SIGNAL_SET_WAKEUP_FD: (CapabilityId.SIGNAL_SET_WAKEUP_FD,),
             OperationId.SIGNAL_PTHREAD_SIGMASK: (CapabilityId.SIGNAL_SIGNAL,),

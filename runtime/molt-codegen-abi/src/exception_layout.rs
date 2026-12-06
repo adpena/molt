@@ -593,6 +593,9 @@ pub struct BuiltinExceptionSpec {
     name: &'static str,
     definition: BuiltinExceptionDefinition,
     minimum_python_minor: u32,
+    /// `(spelling, minor)`: the class's `__name__` before CPython renamed it in
+    /// that minor (3.13 renamed `signal.itimer_error` to `ItimerError`).
+    former_name: Option<(&'static str, u32)>,
     windows_only: bool,
     builtin_binding: bool,
     name_lookup: bool,
@@ -616,6 +619,7 @@ pub(crate) const fn exception_spec(
             introduced_layout_root,
         },
         minimum_python_minor: 12,
+        former_name: None,
         windows_only: false,
         builtin_binding: true,
         name_lookup: true,
@@ -634,6 +638,7 @@ pub(crate) const fn exception_alias(
         name,
         definition: BuiltinExceptionDefinition::Alias { canonical },
         minimum_python_minor: 12,
+        former_name: None,
         windows_only: false,
         builtin_binding: true,
         name_lookup: true,
@@ -732,6 +737,15 @@ impl BuiltinExceptionSpec {
         self
     }
 
+    pub(crate) const fn renamed_in_python_minor(
+        mut self,
+        minor: u32,
+        former: &'static str,
+    ) -> Self {
+        self.former_name = Some((former, minor));
+        self
+    }
+
     pub(crate) const fn on_windows_only(mut self) -> Self {
         self.windows_only = true;
         self
@@ -740,6 +754,14 @@ impl BuiltinExceptionSpec {
     /// The schema spelling, preserving compatibility aliases.
     pub const fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// The class `__name__`/`__qualname__` on the target Python minor.
+    pub fn class_name(&'static self, target_minor: u32) -> &'static str {
+        match self.canonical().former_name {
+            Some((former, minor)) if target_minor < minor => former,
+            _ => self.canonical().name,
+        }
     }
 
     /// Whether string boundaries resolve `name()` to this row.
@@ -1107,7 +1129,17 @@ mod tests {
                 ("herror", "socket"),
                 ("Error", "binascii"),
                 ("Incomplete", "binascii"),
+                ("ItimerError", "signal"),
             ])
+        );
+        // CPython 3.13 renamed `signal.itimer_error`; the row keeps both.
+        let itimer = BuiltinExc::SignalItimerError.spec();
+        assert_eq!(itimer.class_name(12), "itimer_error");
+        assert_eq!(itimer.class_name(13), "ItimerError");
+        assert_eq!(itimer.class_name(15), "ItimerError");
+        assert_eq!(
+            BuiltinExc::OSError.spec().class_name(12),
+            BuiltinExc::OSError.spec().name()
         );
         assert_eq!(
             builtin_exception_spec("SyntaxError").and_then(|spec| spec.introduced_layout_root()),

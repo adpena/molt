@@ -236,6 +236,33 @@ pub(crate) fn raise_os_error_errno_with_class<T: ExceptionSentinel>(
     T::exception_sentinel()
 }
 
+/// CPython `PyErr_SetFromErrno(class)` (Python/errors.c): raise
+/// `class(errno, strerror(errno))`. An exact OSError class becomes its errno
+/// subclass, as OSError's constructor maps it.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn raise_errno_with_class<T: ExceptionSentinel>(
+    py: &PyToken<'_>,
+    class_bits: u64,
+    errno: i32,
+) -> T {
+    raise_os_error_errno_with_class(py, class_bits, i64::from(errno), &strerror(errno))
+}
+
+/// The C library's message for `errno`, which CPython's OSError carries as
+/// `strerror` (Rust's `io::Error` text appends " (os error N)").
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn strerror(errno: i32) -> String {
+    let mut buffer = [0 as libc::c_char; 256];
+    // XSI strerror_r (the libc crate binds glibc's __xpg_strerror_r). For an
+    // unknown errno it still writes the C library's "Unknown error" text and
+    // returns EINVAL, so the buffer is the answer either way; 256 bytes hold
+    // every message, and the zeroed tail keeps it NUL-terminated.
+    unsafe { libc::strerror_r(errno, buffer.as_mut_ptr(), buffer.len() - 1) };
+    unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 pub(crate) fn raise_os_error<T: ExceptionSentinel>(
     _py: &PyToken<'_>,
     err: std::io::Error,

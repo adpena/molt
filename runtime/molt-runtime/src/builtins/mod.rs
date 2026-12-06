@@ -67,6 +67,7 @@ pub(crate) mod platform_mod;
 pub(crate) mod pprint_ext;
 pub(crate) mod punycode;
 pub(crate) mod pwd;
+pub(crate) mod pytime;
 #[cfg(feature = "stdlib_select")]
 pub(crate) mod select;
 pub(crate) mod shutil;

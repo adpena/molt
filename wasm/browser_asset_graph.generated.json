@@ -227,7 +227,7 @@
       "reference_facts": [],
       "references": [],
       "role": "shared",
-      "sha256": "f2956c39c092dd728274f35d199f3102f7c88324bfa964d304631e5aa2a114e6",
+      "sha256": "ab29f1258c71e232fadf36024a0112513b077d0cf256a7e541ce481e5fb839b9",
       "source_type": "script"
     },
     "host_capabilities_generated.js": {
@@ -236,7 +236,7 @@
       "reference_facts": [],
       "references": [],
       "role": "browser",
-      "sha256": "2c41c5f738bd458cd97052651441badd33ec609d03586e69aba93e9defe1ae09",
+      "sha256": "05eeccb9b8d78975f0e8d129030cd8649e643643fbeee593d33c2595728832a8",
       "source_type": "module"
     },
     "loader_bridge.js": {
@@ -510,7 +510,7 @@
       "reference_facts": [],
       "references": [],
       "role": "node",
-      "sha256": "0c5f7aa26749c254e14f5b19bc0e075bc980457ea9831e754856d13e47bf2e82",
+      "sha256": "c26b4ea81f76e38d9b469838d7ce320e5b76f61157f0188b238973e064f22651",
       "source_type": "data"
     }
   },

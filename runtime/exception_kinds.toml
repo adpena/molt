@@ -21,6 +21,9 @@
 #   builtin_binding  bound in the builtins namespace (default: module == "builtins")
 #   heap_type     a heap type although its module is builtins (default false)
 #   since_minor   first Python 3.x minor that binds the name (default 12)
+#   former_name   the class __name__ before CPython renamed it (with renamed_minor,
+#                 the first minor that uses `name`), as 3.13 renamed
+#                 signal.itimer_error to ItimerError
 #   name_lookup   string boundaries (C API, string op kinds) resolve `name` to
 #                 this row (default true); false when `name` is not a builtins
 #                 spelling, as for `binascii.Error`
@@ -499,6 +502,16 @@ bases = ["Warning"]
 [[builtin]]
 name = "EncodingWarning"
 bases = ["Warning"]
+
+# Rows append here so earlier kind codes stay stable.
+[[builtin]]
+name = "ItimerError"
+variant = "SignalItimerError"
+bases = ["OSError"]
+module = "signal"
+name_lookup = false
+former_name = "itimer_error"
+renamed_minor = 13
 
 [[alias]]
 name = "EnvironmentError"

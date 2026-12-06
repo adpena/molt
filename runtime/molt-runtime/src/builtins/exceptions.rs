@@ -99,6 +99,8 @@ pub(crate) mod memory_error;
 mod raised_state;
 mod unraisable;
 pub(crate) use exception_group::molt_exceptiongroup_init_attached_body;
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) use exception_payload::raise_errno_with_class;
 #[cfg(molt_net)]
 pub(crate) use exception_payload::raise_os_error_errno_with_class;
 pub(crate) use exception_payload::{
@@ -3197,7 +3199,10 @@ fn construct_builtin_exception_class(py: &PyToken<'_>, kind: BuiltinExc) -> u64 
                 return 0;
             }
             let tuple_bits = MoltObject::from_ptr(tuple_ptr).bits();
-            let class_ptr = alloc_class_obj_from_name(py, spec.name());
+            let class_ptr = alloc_class_obj_from_name(
+                py,
+                spec.class_name(crate::object::ops_sys::runtime_target_minor(py) as u32),
+            );
             if class_ptr.is_null() {
                 dec_ref_bits(py, tuple_bits);
                 return 0;
@@ -3216,7 +3221,10 @@ fn construct_builtin_exception_class(py: &PyToken<'_>, kind: BuiltinExc) -> u64 
     if base_bits == 0 {
         return 0;
     }
-    let class_ptr = alloc_class_obj_from_name(py, spec.name());
+    let class_ptr = alloc_class_obj_from_name(
+        py,
+        spec.class_name(crate::object::ops_sys::runtime_target_minor(py) as u32),
+    );
     if class_ptr.is_null() {
         return 0;
     }

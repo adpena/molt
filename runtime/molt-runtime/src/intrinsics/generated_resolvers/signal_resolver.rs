@@ -8,6 +8,11 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
             Some(crate::molt_signal_default_int_handler as *const ())
         }
         "molt_signal_getsignal" => Some(crate::molt_signal_getsignal as *const ()),
+        "molt_signal_getitimer" => Some(crate::molt_signal_getitimer as *const ()),
+        "molt_signal_itimer_error_type" => Some(crate::molt_signal_itimer_error_type as *const ()),
+        "molt_signal_itimer_prof" => Some(crate::molt_signal_itimer_prof as *const ()),
+        "molt_signal_itimer_real" => Some(crate::molt_signal_itimer_real as *const ()),
+        "molt_signal_itimer_virtual" => Some(crate::molt_signal_itimer_virtual as *const ()),
         "molt_signal_nsig" => Some(crate::molt_signal_nsig as *const ()),
         "molt_signal_pause" => Some(crate::molt_signal_pause as *const ()),
         "molt_signal_pthread_kill" => Some(crate::molt_signal_pthread_kill as *const ()),
@@ -15,6 +20,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_signal_raise_signal" => Some(crate::molt_signal_raise_signal as *const ()),
         "molt_signal_set_interrupt" => Some(crate::molt_signal_set_interrupt as *const ()),
         "molt_signal_set_wakeup_fd" => Some(crate::molt_signal_set_wakeup_fd as *const ()),
+        "molt_signal_setitimer" => Some(crate::molt_signal_setitimer as *const ()),
         "molt_signal_sig_dfl" => Some(crate::molt_signal_sig_dfl as *const ()),
         "molt_signal_sig_ign" => Some(crate::molt_signal_sig_ign as *const ()),
         "molt_signal_sigabrt" => Some(crate::molt_signal_sigabrt as *const ()),

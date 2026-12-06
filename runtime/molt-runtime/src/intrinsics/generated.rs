@@ -14084,12 +14084,52 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_default_int_handler),
     },
     IntrinsicSpec {
+        name: "molt_signal_getitimer",
+        symbol: "molt_signal_getitimer",
+        arity: 1,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::SignalGetitimer),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_getitimer),
+    },
+    IntrinsicSpec {
         name: "molt_signal_getsignal",
         symbol: "molt_signal_getsignal",
         arity: 1,
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::SignalGetsignal),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_getsignal),
+    },
+    IntrinsicSpec {
+        name: "molt_signal_itimer_error_type",
+        symbol: "molt_signal_itimer_error_type",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_itimer_error_type),
+    },
+    IntrinsicSpec {
+        name: "molt_signal_itimer_prof",
+        symbol: "molt_signal_itimer_prof",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_itimer_prof),
+    },
+    IntrinsicSpec {
+        name: "molt_signal_itimer_real",
+        symbol: "molt_signal_itimer_real",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_itimer_real),
+    },
+    IntrinsicSpec {
+        name: "molt_signal_itimer_virtual",
+        symbol: "molt_signal_itimer_virtual",
+        arity: 0,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_itimer_virtual),
     },
     IntrinsicSpec {
         name: "molt_signal_nsig",
@@ -14146,6 +14186,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         defaults: &[],
         public: Some(super::public_objects_generated::PublicObjectId::SignalSetWakeupFd),
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_set_wakeup_fd),
+    },
+    IntrinsicSpec {
+        name: "molt_signal_setitimer",
+        symbol: "molt_signal_setitimer",
+        arity: 3,
+        defaults: &[],
+        public: Some(super::public_objects_generated::PublicObjectId::SignalSetitimer),
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_signal_setitimer),
     },
     IntrinsicSpec {
         name: "molt_signal_sig_block",
@@ -18869,4 +18917,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xdbceab991ffa8240;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xd65b49638298061f;

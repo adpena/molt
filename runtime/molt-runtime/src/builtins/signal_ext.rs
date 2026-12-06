@@ -41,6 +41,8 @@ use crate::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+use crate::builtins::exceptions::raise_errno_with_class;
 #[cfg(target_arch = "wasm32")]
 use crate::libc_compat as libc;
 
@@ -1079,6 +1081,178 @@ pub(crate) fn molt_signal_alarm_attached_body(_py: &crate::PyToken<'_>, seconds_
     })
 }
 
+// ── Interval timers (CPython Modules/signalmodule.c) ─────────────────────
+
+pub(crate) fn molt_signal_itimer_real_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        crate::with_attached_entry_nopanic!(_py, _py, {
+            int_bits_from_i64(_py, libc::ITIMER_REAL as i64)
+        })
+    }
+    #[cfg(any(not(unix), target_arch = "wasm32"))]
+    {
+        crate::with_attached_entry_nopanic!(_py, _py, { int_bits_from_i64(_py, 0_i64) })
+    }
+}
+
+pub(crate) fn molt_signal_itimer_virtual_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        crate::with_attached_entry_nopanic!(_py, _py, {
+            int_bits_from_i64(_py, libc::ITIMER_VIRTUAL as i64)
+        })
+    }
+    #[cfg(any(not(unix), target_arch = "wasm32"))]
+    {
+        crate::with_attached_entry_nopanic!(_py, _py, { int_bits_from_i64(_py, 1_i64) })
+    }
+}
+
+pub(crate) fn molt_signal_itimer_prof_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    {
+        crate::with_attached_entry_nopanic!(_py, _py, {
+            int_bits_from_i64(_py, libc::ITIMER_PROF as i64)
+        })
+    }
+    #[cfg(any(not(unix), target_arch = "wasm32"))]
+    {
+        crate::with_attached_entry_nopanic!(_py, _py, { int_bits_from_i64(_py, 2_i64) })
+    }
+}
+
+/// `signal.ItimerError`: CPython creates it as `signal.itimer_error`, an
+/// OSError subclass.
+pub(crate) fn molt_signal_itimer_error_type_attached_body(_py: &crate::PyToken<'_>) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        let bits = exception_class_bits(_py, BuiltinExc::SignalItimerError);
+        inc_ref_bits(_py, bits);
+        bits
+    })
+}
+
+/// CPython `timeval_from_double`: seconds rounded toward +inf, first to
+/// nanoseconds, then to microseconds.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn itimer_timeval(py: &PyToken<'_>, seconds_bits: u64) -> Result<libc::timeval, u64> {
+    use crate::builtins::pytime::{
+        PyTimeRound, nanoseconds_from_seconds_object, timeval_from_nanoseconds,
+    };
+    let nanos = nanoseconds_from_seconds_object(py, seconds_bits, PyTimeRound::Ceiling)?;
+    timeval_from_nanoseconds(py, nanos, PyTimeRound::Ceiling)
+}
+
+/// CPython `itimer_retval`: `(it_value, it_interval)` as float seconds.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn itimer_tuple(py: &PyToken<'_>, timer: &libc::itimerval) -> u64 {
+    let seconds = |tv: &libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 / 1_000_000.0;
+    let items = [
+        MoltObject::from_float(seconds(&timer.it_value)).bits(),
+        MoltObject::from_float(seconds(&timer.it_interval)).bits(),
+    ];
+    let ptr = alloc_tuple(py, &items);
+    if ptr.is_null() {
+        return MoltObject::none().bits();
+    }
+    MoltObject::from_ptr(ptr).bits()
+}
+
+/// CPython `PyErr_SetFromErrno(itimer_error)` after a failed timer call.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn raise_itimer_error(py: &PyToken<'_>) -> u64 {
+    let errno = raw_errno::get();
+    let class_bits = exception_class_bits(py, BuiltinExc::SignalItimerError);
+    raise_errno_with_class::<u64>(py, class_bits, errno)
+}
+
+pub(crate) fn molt_signal_setitimer_attached_body(
+    _py: &crate::PyToken<'_>,
+    which_bits: u64,
+    seconds_bits: u64,
+    interval_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        if let Err(err) =
+            crate::require_operation(_py, crate::OperationId::SignalSetitimer, AuditArgs::None)
+        {
+            return err;
+        }
+        if let Err(err) = require_active_signal_runtime(_py) {
+            return err;
+        }
+        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        {
+            // Argument Clinic order: `which` (C int), then both timevals.
+            let Some(which) = crate::builtins::numbers::index_c_int_from_obj(_py, which_bits)
+            else {
+                return MoltObject::none().bits();
+            };
+            let it_value = match itimer_timeval(_py, seconds_bits) {
+                Ok(value) => value,
+                Err(err) => return err,
+            };
+            let it_interval = match itimer_timeval(_py, interval_bits) {
+                Ok(value) => value,
+                Err(err) => return err,
+            };
+            let new = libc::itimerval {
+                it_interval,
+                it_value,
+            };
+            let mut old = std::mem::MaybeUninit::<libc::itimerval>::uninit();
+            // The OS checks `which`, as CPython leaves it to.
+            if unsafe { libc::setitimer(which, &new, old.as_mut_ptr()) } != 0 {
+                return raise_itimer_error(_py);
+            }
+            itimer_tuple(_py, unsafe { old.assume_init_ref() })
+        }
+        #[cfg(any(not(unix), target_arch = "wasm32"))]
+        {
+            let _ = (which_bits, seconds_bits, interval_bits);
+            raise_exception::<u64>(
+                _py,
+                BuiltinExc::OSError,
+                "signal.setitimer not available on this platform",
+            )
+        }
+    })
+}
+
+pub(crate) fn molt_signal_getitimer_attached_body(
+    _py: &crate::PyToken<'_>,
+    which_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, _py, {
+        if let Err(err) =
+            crate::require_operation(_py, crate::OperationId::SignalGetitimer, AuditArgs::None)
+        {
+            return err;
+        }
+        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        {
+            let Some(which) = crate::builtins::numbers::index_c_int_from_obj(_py, which_bits)
+            else {
+                return MoltObject::none().bits();
+            };
+            let mut current = std::mem::MaybeUninit::<libc::itimerval>::uninit();
+            if unsafe { libc::getitimer(which, current.as_mut_ptr()) } != 0 {
+                return raise_itimer_error(_py);
+            }
+            itimer_tuple(_py, unsafe { current.assume_init_ref() })
+        }
+        #[cfg(any(not(unix), target_arch = "wasm32"))]
+        {
+            let _ = which_bits;
+            raise_exception::<u64>(
+                _py,
+                BuiltinExc::OSError,
+                "signal.getitimer not available on this platform",
+            )
+        }
+    })
+}
+
 pub(crate) fn molt_signal_pause_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         if let Err(err) =
@@ -1723,10 +1897,11 @@ pub(crate) fn molt_signal_pthread_kill_attached_body(
             };
             let rc = unsafe { libc::pthread_kill(tid, signum) };
             if rc != 0 {
-                return raise_exception::<u64>(
+                // CPython: `errno = err; PyErr_SetFromErrno(PyExc_OSError)`.
+                return raise_errno_with_class::<u64>(
                     _py,
-                    BuiltinExc::OSError,
-                    &std::io::Error::from_raw_os_error(rc).to_string(),
+                    exception_class_bits(_py, BuiltinExc::OSError),
+                    rc,
                 );
             }
             MoltObject::none().bits()
@@ -1811,10 +1986,11 @@ pub(crate) fn molt_signal_sigwait_attached_body(_py: &crate::PyToken<'_>, sigset
                 unsafe { libc::sigwait(&wait_set, &mut sig) }
             };
             if rc != 0 {
-                return raise_exception::<u64>(
+                // CPython: `errno = err; PyErr_SetFromErrno(PyExc_OSError)`.
+                return raise_errno_with_class::<u64>(
                     _py,
-                    BuiltinExc::OSError,
-                    &std::io::Error::from_raw_os_error(rc).to_string(),
+                    exception_class_bits(_py, BuiltinExc::OSError),
+                    rc,
                 );
             }
             int_bits_from_i64(_py, sig as i64)

@@ -145,6 +145,8 @@ This is the generated human projection of the canonical built-in host permission
 | `signal.getsignal` | `signal.signal` | all | all | all | all |
 | `signal.raise` | `signal.raise` | all | all | all | all |
 | `signal.alarm` | `signal.alarm` | all | all | all | all |
+| `signal.setitimer` | `signal.alarm` | all | all | all | all |
+| `signal.getitimer` | `signal.alarm` | all | all | all | all |
 | `signal.pause` | `signal.pause` | all | all | all | all |
 | `signal.set_wakeup_fd` | `signal.set_wakeup_fd` | all | all | all | all |
 | `signal.pthread_sigmask` | `signal.signal` | `native` | `linux`, `macos` | all | all |

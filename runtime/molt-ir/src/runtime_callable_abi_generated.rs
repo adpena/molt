@@ -9068,8 +9068,33 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
+        symbol: "molt_signal_getitimer",
+        arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
         symbol: "molt_signal_getsignal",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_signal_itimer_error_type",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_signal_itimer_prof",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_signal_itimer_real",
+        arity: 0,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_signal_itimer_virtual",
+        arity: 0,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -9105,6 +9130,11 @@ pub const RUNTIME_CALLABLE_ABIS: &[RuntimeCallableAbi] = &[
     RuntimeCallableAbi {
         symbol: "molt_signal_set_wakeup_fd",
         arity: 1,
+        trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
+    },
+    RuntimeCallableAbi {
+        symbol: "molt_signal_setitimer",
+        arity: 3,
         trampoline_abi: RuntimeCallableTrampolineAbi::UnpackArgs,
     },
     RuntimeCallableAbi {
@@ -24662,9 +24692,29 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_signal_default_int_handler__molt_context_66fa900595616b00",
         },
+        "molt_signal_getitimer" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_signal_getitimer__molt_context_66fa900595616b00",
+        },
         "molt_signal_getsignal" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_signal_getsignal__molt_context_66fa900595616b00",
+        },
+        "molt_signal_itimer_error_type" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_signal_itimer_error_type__molt_context_66fa900595616b00",
+        },
+        "molt_signal_itimer_prof" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_signal_itimer_prof__molt_context_66fa900595616b00",
+        },
+        "molt_signal_itimer_real" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_signal_itimer_real__molt_context_66fa900595616b00",
+        },
+        "molt_signal_itimer_virtual" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_signal_itimer_virtual__molt_context_66fa900595616b00",
         },
         "molt_signal_nsig" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
@@ -24693,6 +24743,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
         "molt_signal_set_wakeup_fd" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_signal_set_wakeup_fd__molt_context_66fa900595616b00",
+        },
+        "molt_signal_setitimer" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_signal_setitimer__molt_context_66fa900595616b00",
         },
         "molt_signal_sig_block" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

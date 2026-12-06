@@ -46,6 +46,9 @@ _consts = {{
     "molt_signal_sigprof": 27,
     "molt_signal_sigwinch": 28,
     "molt_signal_sigsys": 31,
+    "molt_signal_itimer_real": 0,
+    "molt_signal_itimer_virtual": 1,
+    "molt_signal_itimer_prof": 2,
 }}
 
 _handlers = {{}}
@@ -63,6 +66,9 @@ install_registry({{
     "molt_signal_raise_signal": lambda sig: None,
     "molt_signal_alarm": lambda seconds: int(seconds),
     "molt_signal_pause": lambda: None,
+    "molt_signal_setitimer": lambda which, seconds, interval: (float(seconds), float(interval)),
+    "molt_signal_getitimer": lambda which: (0.0, 0.0),
+    "molt_signal_itimer_error_type": lambda: type("ItimerError", (OSError,), {{"__module__": "signal"}}),
     "molt_signal_set_wakeup_fd": lambda fd: int(fd),
     "molt_signal_valid_signals": lambda: [2, 15],
     "molt_signal_strsignal": lambda sig: f"sig{{sig}}",
@@ -98,6 +104,9 @@ checks = {{
         _private.SIGINT == 2
         and _private.NSIG == 32
         and _private.alarm(5) == 5
+        and _private.setitimer(_private.ITIMER_REAL, 2, 0.5) == (2.0, 0.5)
+        and _private.getitimer(_private.ITIMER_PROF) == (0.0, 0.0)
+        and issubclass(_private.ItimerError, OSError)
         and _private.set_wakeup_fd(9) == 9
         and _private.valid_signals() == {{2, 15}}
         and _private.strsignal(2) == "sig2"

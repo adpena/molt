@@ -95,6 +95,8 @@ BUILTIN_KEYS = {
     "heap_type",
     "since_minor",
     "name_lookup",
+    "former_name",
+    "renamed_minor",
 }
 ALIAS_KEYS = {"name", "canonical", "windows_only"}
 MODULE_KEYS = {"owner", "name", "variant", "base"}
@@ -198,6 +200,14 @@ def load_table(path: Path = TABLE) -> dict:
             _fail(f"builtin {name!r} has unknown layout_root")
         if row.get("str_slot") not in (None, *STR_SLOTS):
             _fail(f"builtin {name!r} has unknown str_slot")
+        if ("former_name" in row) != ("renamed_minor" in row):
+            _fail(f"builtin {name!r} needs former_name and renamed_minor together")
+        if "former_name" in row and (
+            not _IDENT.match(row["former_name"])
+            or not isinstance(row["renamed_minor"], int)
+            or row["renamed_minor"] <= row["since_minor"]
+        ):
+            _fail(f"builtin {name!r} has an invalid rename")
         if row["builtin_binding"] and row["module"] != "builtins":
             _fail(f"builtin {name!r} binds in builtins but belongs to {row['module']}")
     for row in aliases:
@@ -471,6 +481,11 @@ def render_model(table: dict) -> str:
             expr += f"\n        .since_python_minor({row['since_minor']})"
         if not row["name_lookup"]:
             expr += "\n        .without_name_lookup()"
+        if "former_name" in row:
+            expr += (
+                f"\n        .renamed_in_python_minor({row['renamed_minor']}, "
+                f"{_rust_str(row['former_name'])})"
+            )
         out.append(expr + ",\n")
     for row in table["alias"]:
         expr = (

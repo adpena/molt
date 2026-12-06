@@ -1891,6 +1891,11 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_signal_alarm": ("molt_signal_alarm", 1),
     "molt_signal_default_int_handler": ("molt_signal_default_int_handler", 2),
     "molt_signal_getsignal": ("molt_signal_getsignal", 1),
+    "molt_signal_getitimer": ("molt_signal_getitimer", 1),
+    "molt_signal_itimer_error_type": ("molt_signal_itimer_error_type", 0),
+    "molt_signal_itimer_prof": ("molt_signal_itimer_prof", 0),
+    "molt_signal_itimer_real": ("molt_signal_itimer_real", 0),
+    "molt_signal_itimer_virtual": ("molt_signal_itimer_virtual", 0),
     "molt_signal_nsig": ("molt_signal_nsig", 0),
     "molt_signal_pause": ("molt_signal_pause", 0),
     "molt_signal_pthread_kill": ("molt_signal_pthread_kill", 2),
@@ -1898,6 +1903,7 @@ INTRINSIC_SIGNATURES: dict[str, tuple[str, int]] = {
     "molt_signal_raise_signal": ("molt_signal_raise_signal", 1),
     "molt_signal_set_interrupt": ("molt_signal_set_interrupt", 1),
     "molt_signal_set_wakeup_fd": ("molt_signal_set_wakeup_fd", 1),
+    "molt_signal_setitimer": ("molt_signal_setitimer", 3),
     "molt_signal_sig_dfl": ("molt_signal_sig_dfl", 0),
     "molt_signal_sig_ign": ("molt_signal_sig_ign", 0),
     "molt_signal_sigabrt": ("molt_signal_sigabrt", 0),
@@ -2404,7 +2410,7 @@ INTRINSIC_RUNTIME_ROOTS: dict[str, tuple[str, ...]] = {
     "molt_urllib_request_open": ("socketserver",),
 }
 RUNTIME_ROOTS_FINGERPRINT = 0x650eaa14af1188ea
-INTRINSIC_MANIFEST_FINGERPRINT = 0xdbceab991ffa8240
+INTRINSIC_MANIFEST_FINGERPRINT = 0xd65b49638298061f
 
 
 def intrinsic_runtime_symbol_name(name: str) -> str:

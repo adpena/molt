@@ -9,10 +9,10 @@
 
 use crate::BuiltinExc;
 use crate::builtins::numbers::int_bits_from_i64;
+use crate::builtins::pytime::{PyTimeRound, nanoseconds_from_seconds_object};
 use crate::object::builders::{alloc_string, alloc_tuple};
 use crate::{
     MoltObject, PyToken, bits_from_ptr, call_callable3, is_truthy, obj_from_bits, raise_exception,
-    type_name,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -71,61 +71,11 @@ pub(crate) fn molt_thread_timeout_max_attached_body(_py: &crate::PyToken<'_>) ->
     MoltObject::from_float((THREAD_TIMEOUT_MAX_MICROS / 1_000_000) as f64).bits()
 }
 
-fn timeout_nanoseconds(py: &PyToken<'_>, bits: u64) -> Result<i64, u64> {
-    use num_traits::ToPrimitive;
-    let object = obj_from_bits(bits);
-    let float = crate::as_float_extended(object);
-    if let Some(seconds) = float {
-        if seconds.is_nan() {
-            return Err(raise_exception::<u64>(
-                py,
-                BuiltinExc::ValueError,
-                "Invalid value NaN (not a number)",
-            ));
-        }
-        // Timeout rounding is away from zero, preserving positive sub-nanosecond
-        // waits. Check the signed time range before any integer cast.
-        let nanos = if seconds >= 0.0 {
-            (seconds * 1_000_000_000.0).ceil()
-        } else {
-            (seconds * 1_000_000_000.0).floor()
-        };
-        if !nanos.is_finite() || nanos >= i64::MAX as f64 || nanos < i64::MIN as f64 {
-            return Err(raise_exception::<u64>(
-                py,
-                BuiltinExc::OverflowError,
-                "timestamp out of range for platform time_t",
-            ));
-        }
-        return Ok(nanos as i64);
-    }
-    // PyTime accepts actual floats or __index__, never the broader float()
-    // protocol (which accepts strings and __float__-only objects).
-    let message = format!(
-        "'{}' object cannot be interpreted as an integer",
-        type_name(py, object)
-    );
-    let Some(seconds) = crate::builtins::numbers::index_bigint_from_obj(py, bits, &message) else {
-        return Err(MoltObject::none().bits());
-    };
-    match seconds
-        .to_i64()
-        .and_then(|value| value.checked_mul(1_000_000_000))
-    {
-        Some(value) => Ok(value),
-        None => Err(raise_exception::<u64>(
-            py,
-            BuiltinExc::OverflowError,
-            "timestamp too large to convert to C _PyTime_t",
-        )),
-    }
-}
-
 fn positive_timeout_duration(py: &PyToken<'_>, nanos: i64) -> Result<std::time::Duration, u64> {
     debug_assert!(nanos >= 0);
     // The timed-lock API consumes microseconds rounded up. Validate this
     // exact projection, including the fractional interval above TIMEOUT_MAX.
-    let micros = nanos / 1_000 + i64::from(nanos % 1_000 != 0);
+    let micros = PyTimeRound::Timeout.divide(nanos, 1_000);
     if micros > THREAD_TIMEOUT_MAX_MICROS {
         return Err(raise_exception::<u64>(
             py,
@@ -174,7 +124,7 @@ pub(crate) fn parse_thread_timeout(
             true
         }
     };
-    let nanos = timeout_nanoseconds(py, bits)?;
+    let nanos = nanoseconds_from_seconds_object(py, bits, PyTimeRound::Timeout)?;
     if !blocking && nanos != -1_000_000_000 {
         return Err(raise_exception::<u64>(
             py,

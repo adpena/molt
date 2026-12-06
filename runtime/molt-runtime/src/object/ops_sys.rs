@@ -2402,44 +2402,21 @@ pub(crate) fn molt_time_time_ns_attached_body(_py: &crate::PyToken<'_>) -> u64 {
 
 pub(crate) fn molt_time_sleep_attached_body(_py: &crate::PyToken<'_>, secs_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(secs) = to_f64(obj_from_bits(secs_bits)) else {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::TypeError,
-                "an integer or float is required",
-            );
+        // CPython time_sleep: `_PyTime_FromSecondsObject` with timeout
+        // rounding, then the sign check.
+        use crate::builtins::pytime::{PyTimeRound, nanoseconds_from_seconds_object};
+        let nanos = match nanoseconds_from_seconds_object(_py, secs_bits, PyTimeRound::Timeout) {
+            Ok(nanos) => nanos,
+            Err(err) => return err,
         };
-        if secs.is_nan() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::ValueError,
-                "Invalid value NaN (not a number)",
-            );
-        }
-        if secs < 0.0 {
+        let Ok(nanos) = u64::try_from(nanos) else {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::ValueError,
                 "sleep length must be non-negative",
             );
-        }
-        if !secs.is_finite() {
-            return raise_exception::<_>(
-                _py,
-                BuiltinExc::OverflowError,
-                "timestamp out of range for platform time_t",
-            );
-        }
-        let duration = match std::time::Duration::try_from_secs_f64(secs) {
-            Ok(duration) => duration,
-            Err(_) => {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::OverflowError,
-                    "timestamp out of range for platform time_t",
-                );
-            }
         };
+        let duration = std::time::Duration::from_nanos(nanos);
         if !duration.is_zero() {
             let _release = GilReleaseGuard::suspend();
             std::thread::sleep(duration);

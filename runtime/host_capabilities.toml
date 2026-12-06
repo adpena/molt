@@ -275,6 +275,15 @@ capabilities = ["signal.raise"]
 name = "signal.alarm"
 capabilities = ["signal.alarm"]
 
+# An interval timer delivers SIGALRM, SIGVTALRM or SIGPROF, as alarm does.
+[[operation]]
+name = "signal.setitimer"
+capabilities = ["signal.alarm"]
+
+[[operation]]
+name = "signal.getitimer"
+capabilities = ["signal.alarm"]
+
 [[operation]]
 name = "signal.pause"
 capabilities = ["signal.pause"]

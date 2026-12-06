@@ -2414,7 +2414,12 @@ pub enum RuntimeCallable {
     molt_shutil_which = 0xFFFFFFAAFBF17555,
     molt_signal_alarm = 0xFFFFFF1D70ED5A10,
     molt_signal_default_int_handler = 0xFFFFFF8436EB24AD,
+    molt_signal_getitimer = 0xFFFFFF583E9ED0A8,
     molt_signal_getsignal = 0xFFFFFF5A7F1632D4,
+    molt_signal_itimer_error_type = 0xFFFFFFDECF6A9D34,
+    molt_signal_itimer_prof = 0xFFFFFFF032343BF6,
+    molt_signal_itimer_real = 0xFFFFFFEAC7543199,
+    molt_signal_itimer_virtual = 0xFFFFFF81B3849D96,
     molt_signal_nsig = 0xFFFFFF0AF1B1D928,
     molt_signal_pause = 0xFFFFFF3FCD9C214D,
     molt_signal_pthread_kill = 0xFFFFFF75291C6215,
@@ -2422,6 +2427,7 @@ pub enum RuntimeCallable {
     molt_signal_raise_signal = 0xFFFFFFB828341C4D,
     molt_signal_set_interrupt = 0xFFFFFFA0348CDCF5,
     molt_signal_set_wakeup_fd = 0xFFFFFF6929146403,
+    molt_signal_setitimer = 0xFFFFFFEA65E82AE4,
     molt_signal_sig_block = 0xFFFFFF5C2B0B4B6A,
     molt_signal_sig_dfl = 0xFFFFFF76491B77A3,
     molt_signal_sig_ign = 0xFFFFFF9196AC312A,
@@ -5604,7 +5610,12 @@ const _: () = {
     assert!(RuntimeCallable::molt_shutil_which.key() == runtime_callable_key("molt_shutil_which"));
     assert!(RuntimeCallable::molt_signal_alarm.key() == runtime_callable_key("molt_signal_alarm"));
     assert!(RuntimeCallable::molt_signal_default_int_handler.key() == runtime_callable_key("molt_signal_default_int_handler"));
+    assert!(RuntimeCallable::molt_signal_getitimer.key() == runtime_callable_key("molt_signal_getitimer"));
     assert!(RuntimeCallable::molt_signal_getsignal.key() == runtime_callable_key("molt_signal_getsignal"));
+    assert!(RuntimeCallable::molt_signal_itimer_error_type.key() == runtime_callable_key("molt_signal_itimer_error_type"));
+    assert!(RuntimeCallable::molt_signal_itimer_prof.key() == runtime_callable_key("molt_signal_itimer_prof"));
+    assert!(RuntimeCallable::molt_signal_itimer_real.key() == runtime_callable_key("molt_signal_itimer_real"));
+    assert!(RuntimeCallable::molt_signal_itimer_virtual.key() == runtime_callable_key("molt_signal_itimer_virtual"));
     assert!(RuntimeCallable::molt_signal_nsig.key() == runtime_callable_key("molt_signal_nsig"));
     assert!(RuntimeCallable::molt_signal_pause.key() == runtime_callable_key("molt_signal_pause"));
     assert!(RuntimeCallable::molt_signal_pthread_kill.key() == runtime_callable_key("molt_signal_pthread_kill"));
@@ -5612,6 +5623,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_signal_raise_signal.key() == runtime_callable_key("molt_signal_raise_signal"));
     assert!(RuntimeCallable::molt_signal_set_interrupt.key() == runtime_callable_key("molt_signal_set_interrupt"));
     assert!(RuntimeCallable::molt_signal_set_wakeup_fd.key() == runtime_callable_key("molt_signal_set_wakeup_fd"));
+    assert!(RuntimeCallable::molt_signal_setitimer.key() == runtime_callable_key("molt_signal_setitimer"));
     assert!(RuntimeCallable::molt_signal_sig_block.key() == runtime_callable_key("molt_signal_sig_block"));
     assert!(RuntimeCallable::molt_signal_sig_dfl.key() == runtime_callable_key("molt_signal_sig_dfl"));
     assert!(RuntimeCallable::molt_signal_sig_ign.key() == runtime_callable_key("molt_signal_sig_ign"));

@@ -47,6 +47,67 @@ pub unsafe extern "C" fn molt_signal_alarm(__context: u64, seconds_bits: u64) ->
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_signal_alarm_attached_body(_py, seconds_bits)
 }
+#[unsafe(export_name = "molt_signal_itimer_real__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_signal_itimer_real(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_signal_itimer_real,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_signal_itimer_real_attached_body(_py)
+}
+#[unsafe(export_name = "molt_signal_itimer_virtual__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_signal_itimer_virtual(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_signal_itimer_virtual,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_signal_itimer_virtual_attached_body(_py)
+}
+#[unsafe(export_name = "molt_signal_itimer_prof__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_signal_itimer_prof(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_signal_itimer_prof,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_signal_itimer_prof_attached_body(_py)
+}
+#[unsafe(export_name = "molt_signal_itimer_error_type__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_signal_itimer_error_type(__context: u64) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_signal_itimer_error_type,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_signal_itimer_error_type_attached_body(_py)
+}
+#[unsafe(export_name = "molt_signal_setitimer__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_signal_setitimer(
+    __context: u64,
+    which_bits: u64,
+    seconds_bits: u64,
+    interval_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_signal_setitimer);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_signal_setitimer_attached_body(_py, which_bits, seconds_bits, interval_bits)
+}
+#[unsafe(export_name = "molt_signal_getitimer__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_signal_getitimer(__context: u64, which_bits: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_signal_getitimer);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_signal_getitimer_attached_body(_py, which_bits)
+}
 #[unsafe(export_name = "molt_signal_pause__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_signal_pause(__context: u64) -> u64 {

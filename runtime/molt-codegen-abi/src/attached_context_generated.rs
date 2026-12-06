@@ -2978,7 +2978,12 @@ macro_rules! attached_symbol {
     ("molt_shutil_which") => { "molt_shutil_which__molt_context_66fa900595616b00" };
     ("molt_signal_alarm") => { "molt_signal_alarm__molt_context_66fa900595616b00" };
     ("molt_signal_default_int_handler") => { "molt_signal_default_int_handler__molt_context_66fa900595616b00" };
+    ("molt_signal_getitimer") => { "molt_signal_getitimer__molt_context_66fa900595616b00" };
     ("molt_signal_getsignal") => { "molt_signal_getsignal__molt_context_66fa900595616b00" };
+    ("molt_signal_itimer_error_type") => { "molt_signal_itimer_error_type__molt_context_66fa900595616b00" };
+    ("molt_signal_itimer_prof") => { "molt_signal_itimer_prof__molt_context_66fa900595616b00" };
+    ("molt_signal_itimer_real") => { "molt_signal_itimer_real__molt_context_66fa900595616b00" };
+    ("molt_signal_itimer_virtual") => { "molt_signal_itimer_virtual__molt_context_66fa900595616b00" };
     ("molt_signal_nsig") => { "molt_signal_nsig__molt_context_66fa900595616b00" };
     ("molt_signal_pause") => { "molt_signal_pause__molt_context_66fa900595616b00" };
     ("molt_signal_pthread_kill") => { "molt_signal_pthread_kill__molt_context_66fa900595616b00" };
@@ -2986,6 +2991,7 @@ macro_rules! attached_symbol {
     ("molt_signal_raise_signal") => { "molt_signal_raise_signal__molt_context_66fa900595616b00" };
     ("molt_signal_set_interrupt") => { "molt_signal_set_interrupt__molt_context_66fa900595616b00" };
     ("molt_signal_set_wakeup_fd") => { "molt_signal_set_wakeup_fd__molt_context_66fa900595616b00" };
+    ("molt_signal_setitimer") => { "molt_signal_setitimer__molt_context_66fa900595616b00" };
     ("molt_signal_sig_block") => { "molt_signal_sig_block__molt_context_66fa900595616b00" };
     ("molt_signal_sig_dfl") => { "molt_signal_sig_dfl__molt_context_66fa900595616b00" };
     ("molt_signal_sig_ign") => { "molt_signal_sig_ign__molt_context_66fa900595616b00" };

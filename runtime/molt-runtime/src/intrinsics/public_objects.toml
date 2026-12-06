@@ -1785,6 +1785,24 @@ bindings = ["_signal.alarm", "signal.alarm"]
 producer = "compiled"
 publisher = "_signal.alarm"
 
+[object.molt_signal_setitimer]
+kind = "builtin_function_or_method"
+name = "setitimer"
+qualname = "setitimer"
+module = "_signal"
+bindings = ["_signal.setitimer", "signal.setitimer"]
+producer = "compiled"
+publisher = "_signal.setitimer"
+
+[object.molt_signal_getitimer]
+kind = "builtin_function_or_method"
+name = "getitimer"
+qualname = "getitimer"
+module = "_signal"
+bindings = ["_signal.getitimer", "signal.getitimer"]
+producer = "compiled"
+publisher = "_signal.getitimer"
+
 [object.molt_signal_pause]
 kind = "builtin_function_or_method"
 name = "pause"

@@ -800,6 +800,12 @@ PUBLIC_OBJECTS: dict[str, PublicObjectIdentity] = {
     "molt_signal_alarm": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "alarm", "alarm", "_signal"
     ),
+    "molt_signal_setitimer": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "setitimer", "setitimer", "_signal"
+    ),
+    "molt_signal_getitimer": PublicObjectIdentity(
+        PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "getitimer", "getitimer", "_signal"
+    ),
     "molt_signal_pause": PublicObjectIdentity(
         PublicObjectKind.BUILTIN_FUNCTION_OR_METHOD, "pause", "pause", "_signal"
     ),
