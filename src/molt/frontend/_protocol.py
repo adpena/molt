@@ -56,6 +56,7 @@ from molt.frontend._types import (
     GeneratedCallableReservation,
     HandlerLevel,
     ImportForm,
+    IteratorSource,
     LoadedContextExit,
     LoopScope,
     MethodDescriptor,
@@ -1271,6 +1272,8 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
         node: ast.For,
         iterable: MoltValue,
         loop_break_flag: ScratchCell | None = ...,
+        *,
+        source: IteratorSource = ...,
     ) -> None: ...
 
     def _emit_iter_new(self, iterable: MoltValue) -> MoltValue: ...

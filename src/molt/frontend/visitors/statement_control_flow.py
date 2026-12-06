@@ -16,6 +16,7 @@ from molt.compiler_analysis.static_truth import static_expression_result
 from molt.frontend._types import (
     ActiveException,
     ExactClassFact,
+    IteratorSource,
     MoltOp,
     MoltValue,
     ScratchCell,
@@ -225,7 +226,12 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
         if iterator is not None:
             # The generator constructor already acquired the outer iterator.
             # Consume it without revisiting the iterable's source expression.
-            self._emit_iter_loop(node, iterator, loop_break_flag=break_name)
+            self._emit_iter_loop(
+                node,
+                iterator,
+                loop_break_flag=break_name,
+                source=IteratorSource.FRAME,
+            )
             if break_name is not None:
                 self._emit_loop_orelse(break_name, node.orelse)
             self._clear_exact_bindings(exact_assigned)
