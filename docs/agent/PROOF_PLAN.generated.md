@@ -399,7 +399,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
 | `build-early-cutoff` | 17 | 0 |
-| `runtime-wasm-signatures` | 27 | 1 |
+| `runtime-wasm-signatures` | 29 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `cargo-lock-consistency` | 5 | 1 |
 | `rust-toolchain` | 11 | 1 |

@@ -11464,6 +11464,8 @@
           "runtime/molt-runtime/**",
           "runtime/molt-runtime-*/**",
           "runtime/molt-stdlib-*/**",
+          "runtime/molt-python-codec/**",
+          "runtime/molt-text-storage/**",
           "runtime/molt-obj-model/**",
           "runtime/molt-codegen-abi/**",
           "runtime/molt-cpython-abi/**",
@@ -12407,6 +12409,7 @@
         "command_ids": [
           "local.rust-clippy-changed.0"
         ],
+        "commit": true,
         "description": "Clippy with Cargo-owned warning denial and the proof plan's feature, target and profile cells for every Cargo package a change reaches.",
         "gates": [
           "python tools/check_changed_clippy.py --base {integration_upstream_commit}"

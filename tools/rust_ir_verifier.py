@@ -24,7 +24,7 @@ SRC = ROOT / "src"
 
 
 from molt.process_environment import ProcessEnvironment  # noqa: E402
-from molt.cargo_execution_policy import require_cargo_build_capacity  # noqa: E402
+from tools.disk_guard import admit_cargo_build_capacity  # noqa: E402
 from molt.dx import development_artifact_env  # noqa: E402
 from molt.file_locks import _acquire_file_lock, _release_file_lock  # noqa: E402
 from molt.checkout_state import (  # noqa: E402
@@ -218,7 +218,7 @@ def verifier_binary(*, env: Mapping[str, str] | None = None) -> Path:
             return pinned
         # Cargo compiles whenever the binary is stale; below the build
         # floor no Cargo starts, even for an up-to-date binary.
-        require_cargo_build_capacity(_BUILD_COMMAND, cwd=ROOT, env=env)
+        admit_cargo_build_capacity(_BUILD_COMMAND, cwd=ROOT, env=env)
         lock_path = target_root / _PIN_DIRECTORY / ".build.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         handle = _acquire_file_lock(

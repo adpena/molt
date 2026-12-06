@@ -23,7 +23,7 @@ use molt_ir::addressed_program::FunctionDigest;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::protocol::schema_generated as wire;
-use super::syntax_facts::{CapturedSource, is_sha256, source_text, text_key};
+use super::syntax_facts::{is_sha256, source_text, text_key};
 use transfer::SourceKeys;
 
 fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, String> {

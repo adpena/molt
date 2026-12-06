@@ -555,8 +555,12 @@ had `max_bytes: null`, so nothing reacted to bytes or free space.
    root (`reclaim_roots`). A target's toolchain partitions
    (`.molt-toolchains/<digest>`, one per external-input identity) other than
    its newest retire after 7 idle days under the target's exclusive lock.
-   Under the standing volume free-space floor, the existing collector uses
-   the one-day idle window. It refreshes partition activity and volume pressure
+   Under the standing volume free-space floor, or a measured admission
+   shortfall (`ensure_free` discovers partitions too), every unlocked
+   partition but the newest retires with no idle window of its own; the
+   guard's 15-minute rail still applies (HF-1047:
+   successive compiler identities wrote two 9 GB partitions within an hour,
+   and a refused gate costs more than one rebuild). It refreshes partition activity and volume pressure
    under that lock before removal. Partition and quarantine planning share one
    Cargo target inventory and reuse partition activity for candidate ordering.
    Slot-07's target held 9 partitions, 22.9

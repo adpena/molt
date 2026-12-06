@@ -1452,12 +1452,11 @@ pub use {
     ops_string_split::molt_string_partition, ops_string_split::molt_string_rpartition,
     ops_string_split::molt_string_rsplit, ops_string_split::molt_string_rsplit_max,
     ops_string_split::molt_string_split, ops_string_split::molt_string_split_field,
-    ops_string_split::molt_string_split_field_end, ops_string_split::molt_string_split_field_eq,
-    ops_string_split::molt_string_split_field_is_ascii,
+    ops_string_split::molt_string_split_field_eq,
+    ops_string_split::molt_string_split_field_eq_at_bounds,
     ops_string_split::molt_string_split_field_len,
-    ops_string_split::molt_string_split_field_len_from_bounds,
     ops_string_split::molt_string_split_field_ord_at_bounds,
-    ops_string_split::molt_string_split_field_start, ops_string_split::molt_string_split_max,
+    ops_string_split::molt_string_split_field_span, ops_string_split::molt_string_split_max,
     ops_string_split::molt_string_split_validate, ops_string_split::molt_string_splitlines,
 };
 

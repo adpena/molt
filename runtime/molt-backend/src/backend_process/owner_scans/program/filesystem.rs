@@ -17,9 +17,11 @@ use molt_discovery::filesystem::{
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_source_capture::SourceCapture;
 
+use crate::backend_process::syntax_facts::CapturedSource;
+
 use super::{
-    CapturedSource, Input, OwnerSession, ProgramBinding, ProgramSourceRefusal, ProgramState,
-    SourceInputError, SourceRevisions, SourceView, project_lowering, wire,
+    Input, OwnerSession, ProgramBinding, ProgramSourceRefusal, ProgramState, SourceInputError,
+    SourceRevisions, SourceView, project_lowering, wire,
 };
 
 /// The provider reads and byte observations that gave the settled program

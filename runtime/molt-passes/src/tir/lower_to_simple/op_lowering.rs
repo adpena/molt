@@ -525,14 +525,29 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             assign_multi_result_transport(&mut simple, op);
             Some(simple)
         }
-        OpCode::IterNextUnpack2 => {
+        OpCode::IterNextUnpack2 | OpCode::StringSplitFieldSpan => {
+            let kind = if op.opcode == OpCode::IterNextUnpack2 {
+                molt_ir::OpKind::IterNextUnpack2
+            } else {
+                molt_ir::OpKind::StringSplitFieldSpan
+            };
             let mut simple = OpIR {
-                kind: molt_ir::OpKind::IterNextUnpack2,
+                kind,
                 args: Some(operand_args(op)),
-                ..OpIR::new(molt_ir::OpKind::IterNextUnpack2)
+                ..OpIR::new(kind)
             };
             assign_multi_result_transport(&mut simple, op);
             Some(simple)
+        }
+        OpCode::StringSplitFieldOrdAtBounds | OpCode::StringSplitFieldEqAtBounds => {
+            let kind = crate::tir::op_kinds_generated::opcode_canonical_kind_table(op.opcode)
+                .expect("span operations have one typed wire kind");
+            Some(OpIR {
+                kind,
+                args: Some(operand_args(op)),
+                out: out_var,
+                ..OpIR::new(kind)
+            })
         }
         OpCode::UnpackSequence => {
             let mut simple = OpIR {

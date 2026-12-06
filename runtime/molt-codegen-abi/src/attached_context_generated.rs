@@ -3299,13 +3299,11 @@ macro_rules! attached_symbol {
     ("molt_string_rstrip") => { "molt_string_rstrip__molt_context_66fa900595616b00" };
     ("molt_string_split") => { "molt_string_split__molt_context_66fa900595616b00" };
     ("molt_string_split_field") => { "molt_string_split_field__molt_context_66fa900595616b00" };
-    ("molt_string_split_field_end") => { "molt_string_split_field_end__molt_context_66fa900595616b00" };
     ("molt_string_split_field_eq") => { "molt_string_split_field_eq__molt_context_66fa900595616b00" };
-    ("molt_string_split_field_is_ascii") => { "molt_string_split_field_is_ascii__molt_context_66fa900595616b00" };
+    ("molt_string_split_field_eq_at_bounds") => { "molt_string_split_field_eq_at_bounds__molt_context_66fa900595616b00" };
     ("molt_string_split_field_len") => { "molt_string_split_field_len__molt_context_66fa900595616b00" };
-    ("molt_string_split_field_len_from_bounds") => { "molt_string_split_field_len_from_bounds__molt_context_66fa900595616b00" };
     ("molt_string_split_field_ord_at_bounds") => { "molt_string_split_field_ord_at_bounds__molt_context_66fa900595616b00" };
-    ("molt_string_split_field_start") => { "molt_string_split_field_start__molt_context_66fa900595616b00" };
+    ("molt_string_split_field_span") => { "molt_string_split_field_span__molt_context_66fa900595616b00" };
     ("molt_string_split_field_to_int") => { "molt_string_split_field_to_int__molt_context_66fa900595616b00" };
     ("molt_string_split_max") => { "molt_string_split_max__molt_context_66fa900595616b00" };
     ("molt_string_split_sep_dict_inc") => { "molt_string_split_sep_dict_inc__molt_context_66fa900595616b00" };

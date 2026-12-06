@@ -1038,65 +1038,6 @@ fn bytes_split<'a>(text: &'a [u8], delimiter: &[u8], maxsplit: usize) -> Vec<&'a
     parts
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::PythonString;
-
-    #[test]
-    fn surrogate_strings_fold_split_and_strip_by_python_code_point() {
-        let text = |points| Scalar::Str(PythonString::from_code_points(points));
-        let points = |value: &Scalar| match value {
-            Scalar::Str(text) => text.code_points().collect::<Vec<_>>(),
-            _ => panic!("expected a known string, got {value:?}"),
-        };
-        let mut results = Results::new();
-        let source = results.scalar(text(&[0xd800, 0x7c, 0xfffd]), false);
-        let separator = results.scalar(Scalar::Str("|".into()), false);
-        let parts = split_items(&mut results, source, Some(separator), None).unwrap();
-        let values: Vec<_> = results
-            .item_list(parts)
-            .iter()
-            .map(|part| points(&results.get(part.result).value.as_ref().unwrap().0))
-            .collect();
-        assert_eq!(values, [vec![0xd800], vec![0xfffd]]);
-
-        let source = results.scalar(text(&[0x20, 0xd800, 0x1e, 0xfffd, 0x20]), false);
-        let maxsplit = results.scalar(Scalar::Int(PyInt::Small(1)), false);
-        let parts = split_items(&mut results, source, None, Some(maxsplit)).unwrap();
-        let values: Vec<_> = results
-            .item_list(parts)
-            .iter()
-            .map(|part| points(&results.get(part.result).value.as_ref().unwrap().0))
-            .collect();
-        assert_eq!(values, [vec![0xd800], vec![0xfffd, 0x20]]);
-
-        let source = results.scalar(text(&[0xd800, 0xfffd, 0xdfff]), false);
-        let remove = results.scalar(text(&[0xd800, 0xdfff]), false);
-        for (method, expected) in [
-            ("strip", &[0xfffd][..]),
-            ("lstrip", &[0xfffd, 0xdfff]),
-            ("rstrip", &[0xd800, 0xfffd]),
-        ] {
-            let shape = builtin_method_call_shape(
-                &mut results,
-                source,
-                method,
-                &[Argument {
-                    keyword: None,
-                    starred: false,
-                    result: remove,
-                }],
-            )
-            .unwrap();
-            assert_eq!(
-                points(&results.get(shape.result).value.as_ref().unwrap().0),
-                expected
-            );
-        }
-    }
-}
-
 /// `builtin_method_call_shape`: classify a call of an exact builtin method
 /// (`receiver.method(...)`), or `None` when the receiver kind or method has
 /// no catalogued shape.
@@ -1653,4 +1594,63 @@ pub fn builtin_method_call_shape(
         _ => {}
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PythonString;
+
+    #[test]
+    fn surrogate_strings_fold_split_and_strip_by_python_code_point() {
+        let text = |points| Scalar::Str(PythonString::from_code_points(points));
+        let points = |value: &Scalar| match value {
+            Scalar::Str(text) => text.code_points().collect::<Vec<_>>(),
+            _ => panic!("expected a known string, got {value:?}"),
+        };
+        let mut results = Results::new();
+        let source = results.scalar(text(&[0xd800, 0x7c, 0xfffd]), false);
+        let separator = results.scalar(Scalar::Str("|".into()), false);
+        let parts = split_items(&mut results, source, Some(separator), None).unwrap();
+        let values: Vec<_> = results
+            .item_list(parts)
+            .iter()
+            .map(|part| points(&results.get(part.result).value.as_ref().unwrap().0))
+            .collect();
+        assert_eq!(values, [vec![0xd800], vec![0xfffd]]);
+
+        let source = results.scalar(text(&[0x20, 0xd800, 0x1e, 0xfffd, 0x20]), false);
+        let maxsplit = results.scalar(Scalar::Int(PyInt::Small(1)), false);
+        let parts = split_items(&mut results, source, None, Some(maxsplit)).unwrap();
+        let values: Vec<_> = results
+            .item_list(parts)
+            .iter()
+            .map(|part| points(&results.get(part.result).value.as_ref().unwrap().0))
+            .collect();
+        assert_eq!(values, [vec![0xd800], vec![0xfffd, 0x20]]);
+
+        let source = results.scalar(text(&[0xd800, 0xfffd, 0xdfff]), false);
+        let remove = results.scalar(text(&[0xd800, 0xdfff]), false);
+        for (method, expected) in [
+            ("strip", &[0xfffd][..]),
+            ("lstrip", &[0xfffd, 0xdfff]),
+            ("rstrip", &[0xd800, 0xfffd]),
+        ] {
+            let shape = builtin_method_call_shape(
+                &mut results,
+                source,
+                method,
+                &[Argument {
+                    keyword: None,
+                    starred: false,
+                    result: remove,
+                }],
+            )
+            .unwrap();
+            assert_eq!(
+                points(&results.get(shape.result).value.as_ref().unwrap().0),
+                expected
+            );
+        }
+    }
 }

@@ -997,6 +997,19 @@ pub(crate) fn sequence_index_i64_with_type_error(
     index_i64_with_overflow(_py, key_bits, type_err, None)
 }
 
+pub(crate) fn string_index_i64(py: &PyToken<'_>, index_bits: u64) -> Option<i64> {
+    sequence_index_i64_with_type_error(
+        py,
+        index_bits,
+        LazyMessage(|| {
+            format!(
+                "string indices must be integers, not '{}'",
+                crate::type_name(py, obj_from_bits(index_bits))
+            )
+        }),
+    )
+}
+
 pub(crate) fn sequence_index_bigint(
     _py: &PyToken<'_>,
     key_bits: u64,

@@ -45,9 +45,8 @@ if TYPE_CHECKING:
     from _thread import LockType
 
     from molt.disk_capacity import (
-        DiskCapacityError,
+        CapacityShortfall,
         DiskCapacityProbe,
-        DiskCapacityReceipt,
     )
     from molt.host_capacity import HostWorkDemand, HostWorkGrant
     from tools.disk_guard import ReclaimResult
@@ -595,59 +594,12 @@ def concurrent_gate_limit() -> int:
     )
 
 
-def reclaim_capacity_shortfall(
-    error: DiskCapacityError,
-    environment: Mapping[str, str],
-    attempted: set[Path],
-) -> ReclaimResult | None:
-    """Run the collector once for a measured shortfall on a Molt-owned root.
-
-    The disk guard reclaims regenerable artifacts under custody on the volume
-    the shortfall names: the bound hot mirror or the artifact root itself
-    (HF-1047). None when nothing Molt owns can restore the capacity: a
-    failed probe, a path outside both roots, or a root this run already tried.
-    """
-    shortfall = error.shortfall()
-    if shortfall is None or shortfall.pressure_root in attempted:
-        return None
-    root = shortfall.pressure_root
-    try:
-        device = root.stat().st_dev
-        for probe in error.rejected:
-            measured = probe.measured_path
-            if (
-                measured is None
-                or not measured.is_relative_to(root)
-                or measured.stat().st_dev != device
-            ):
-                return None
-    except OSError:
-        return None
-
-    from tools import disk_guard
-
-    attempted.add(root)
-    result = disk_guard.reclaim_shortfall(shortfall, env=environment)
+def _report_reclaim(shortfall: CapacityShortfall, result: ReclaimResult) -> None:
     _say(
         f"    {shortfall.volume} capacity cleanup: {len(result.reclaimed)} retired, "
-        f"{result.free_before} -> {result.free_after} bytes free on {root}"
+        f"{result.free_before} -> {result.free_after} bytes free on "
+        f"{shortfall.pressure_root}"
     )
-    return result
-
-
-def require_after_reclaim(
-    paths: tuple[Path, ...],
-    environment: Mapping[str, str],
-    reclaimed: ReclaimResult,
-) -> DiskCapacityReceipt:
-    """Recheck capacity after a reclaim. A refusal names what the reclaim
-    retired and each guard record that kept a candidate (HF-1047)."""
-    from molt.disk_capacity import DiskCapacityError, require_build_capacity
-
-    try:
-        return require_build_capacity(paths, env=environment)
-    except DiskCapacityError as error:
-        raise error.annotated("reclaim", reclaimed.outcome()) from error
 
 
 def admit_selected_output_capacity(
@@ -655,11 +607,8 @@ def admit_selected_output_capacity(
     environments: dict[tuple[str, ...], GateEnvironment],
 ) -> dict[tuple[str, ...], int]:
     """Observe output capacity, reclaim once per short root, then recheck."""
-    from molt.disk_capacity import (
-        DiskCapacityError,
-        minimum_headroom_bytes,
-        require_build_capacity,
-    )
+    from molt.disk_capacity import minimum_headroom_bytes
+    from tools.disk_guard import admit_build_capacity
 
     requirements = {}
     observed: set[tuple[tuple[Path, ...], int]] = set()
@@ -671,13 +620,9 @@ def admit_selected_output_capacity(
         key = (paths, required)
         if key in observed:
             continue
-        try:
-            receipt = require_build_capacity(paths, env=environment)
-        except DiskCapacityError as error:
-            reclaimed = reclaim_capacity_shortfall(error, environment, attempted)
-            if reclaimed is None:
-                raise
-            receipt = require_after_reclaim(paths, environment, reclaimed)
+        receipt = admit_build_capacity(
+            paths, env=environment, attempted=attempted, report=_report_reclaim
+        )
         observed.add(key)
         _say(
             "    selected output capacity: "
@@ -754,31 +699,25 @@ def _admit_gate_launch_capacity(
     if not paths:
         return ()
     from molt.disk_capacity import DiskCapacityError, require_build_capacity
+    from tools.disk_guard import admit_build_capacity
 
     env = environment.environment
     try:
         receipt = require_build_capacity(paths, env=env)
     except DiskCapacityError as first:
-        if first.shortfall() is None:
+        shortfall = first.shortfall()
+        if shortfall is None:
             raise
         # Only one launch can reclaim. Recheck under the lock so peers reuse
         # recovered capacity or see the same unresolved shortfall.
         with runtime.capacity_recovery_lock:
-            try:
-                receipt = require_build_capacity(paths, env=env)
-            except DiskCapacityError as current:
-                shortfall = current.shortfall()
-                reclaimed = (
-                    None
-                    if shortfall is None
-                    else reclaim_capacity_shortfall(
-                        current, env, runtime.failed_capacity_roots
-                    )
-                )
-                if shortfall is None or reclaimed is None:
-                    raise
-                receipt = require_after_reclaim(paths, env, reclaimed)
-                runtime.failed_capacity_roots.discard(shortfall.pressure_root)
+            receipt = admit_build_capacity(
+                paths,
+                env=env,
+                attempted=runtime.failed_capacity_roots,
+                report=_report_reclaim,
+            )
+            runtime.failed_capacity_roots.discard(shortfall.pressure_root)
     runtime.observe_capacity(
         paths,
         required_bytes=receipt.required_bytes,

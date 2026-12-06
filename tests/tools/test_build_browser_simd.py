@@ -165,7 +165,7 @@ def cargo_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         )
 
     monkeypatch.setattr(builder, "RunContext", context)
-    monkeypatch.setattr(builder, "require_cargo_build_capacity", capacity)
+    monkeypatch.setattr(builder, "admit_cargo_build_capacity", capacity)
     monkeypatch.setattr(builder, "_COMMANDS", SimpleNamespace(run=run))
     monkeypatch.setattr(builder, "ROOT", root)
     return SimpleNamespace(
@@ -450,7 +450,7 @@ def test_capacity_refusal_does_not_run_cargo_or_publish(cargo_boundary, monkeypa
     def refuse(*_args, **_kwargs):
         raise ValueError("insufficient build capacity")
 
-    monkeypatch.setattr(builder, "require_cargo_build_capacity", refuse)
+    monkeypatch.setattr(builder, "admit_cargo_build_capacity", refuse)
     with pytest.raises(ValueError, match="insufficient build capacity"):
         builder.build_browser_simd(
             cargo_boundary.output, project_root=cargo_boundary.root
