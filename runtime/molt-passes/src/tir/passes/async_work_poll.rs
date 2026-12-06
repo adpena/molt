@@ -10,7 +10,7 @@ use molt_ir::deterministic_hash::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{FunctionIR, OpIR};
-use crate::tir::analysis::{AnalysisManager, LoopForest, LoopForestResult};
+use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::cfg::CFG;
 use crate::tir::exception_regions::{
@@ -286,34 +286,82 @@ pub(crate) fn reachable_lexical_handler(
 #[derive(Debug)]
 struct PollPlacementPlan {
     call_sites: Vec<(BlockId, usize, Option<i64>)>,
-    latch_sites: Vec<(BlockId, BTreeSet<BlockId>, Option<i64>)>,
+    /// Each polled latch and the handler its poll raises to.
+    latch_sites: Vec<(BlockId, Option<i64>)>,
     predecessors: HashMap<BlockId, Vec<BlockId>>,
     raise: RaiseFacts,
 }
 
-/// Each (latch, header) back edge that needs a poll of its own.
+/// Each latch whose back edge needs a poll of its own: the source of a retreating
+/// terminator edge of a depth-first walk from the entry over the full CFG,
+/// the edges `LoopForest` reads. Every cycle contains a retreating edge,
+/// reducible or not. On a reducible CFG the retreating edges are exactly the
+/// natural-loop back edges, so those latches are the loop forest's. A
+/// generator's resume dispatch enters a loop mid-body: that loop has no
+/// natural header, and only the walk finds its back edge (HF-1052).
+///
+/// The body that decides whether a back edge tests pending work is the
+/// header and every reachable block that reaches one of its retreating
+/// sources without passing the header: the natural loop body when the header
+/// dominates its sources.
 fn polled_latches(
     func: &TirFunction,
-    loops: &LoopForestResult,
     predecessors: &HashMap<BlockId, Vec<BlockId>>,
-) -> BTreeSet<(BlockId, BlockId)> {
-    let mut latches = BTreeSet::new();
-    for &header in &loops.headers {
-        let Some(body) = loops.bodies.get(&header) else {
+) -> BTreeSet<BlockId> {
+    use molt_ir::deterministic_hash::HashSet;
+    let mut successors: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
+    for (&block, preds) in predecessors {
+        for &pred in preds {
+            successors.entry(pred).or_default().push(block);
+        }
+    }
+    for next in successors.values_mut() {
+        next.sort_unstable();
+    }
+    let mut sources: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    let mut visited: HashSet<BlockId> = HashSet::from_iter([func.entry_block]);
+    let mut on_stack = visited.clone();
+    let mut stack = vec![(func.entry_block, 0usize)];
+    while let Some(top) = stack.last_mut() {
+        let block = top.0;
+        let Some(&target) = successors.get(&block).and_then(|next| next.get(top.1)) else {
+            on_stack.remove(&block);
+            stack.pop();
             continue;
         };
-        for &block_id in body {
-            let Some(block) = func.blocks.get(&block_id) else {
-                continue;
-            };
+        top.1 += 1;
+        if on_stack.contains(&target) {
+            sources.entry(target).or_default().push(block);
+        } else if visited.insert(target) {
+            on_stack.insert(target);
+            stack.push((target, 0));
+        }
+    }
+    let mut latches = BTreeSet::new();
+    for (&header, tails) in &sources {
+        let mut body: HashSet<BlockId> = HashSet::from_iter([header]);
+        let mut work: Vec<BlockId> = tails
+            .iter()
+            .copied()
+            .filter(|&tail| body.insert(tail))
+            .collect();
+        while let Some(block) = work.pop() {
+            for &pred in predecessors.get(&block).into_iter().flatten() {
+                if visited.contains(&pred) && body.insert(pred) {
+                    work.push(pred);
+                }
+            }
+        }
+        for &tail in tails {
+            let latch = &func.blocks[&tail];
             let mut reaches_header = false;
-            block
+            latch
                 .terminator
                 .for_each_edge(|target, _| reaches_header |= target == header);
             if reaches_header
-                && !back_edge_tests_pending_work(func, predecessors, block, header, body)
+                && !back_edge_tests_pending_work(func, predecessors, latch, header, &body)
             {
-                latches.insert((block_id, header));
+                latches.insert(tail);
             }
         }
     }
@@ -362,13 +410,11 @@ pub(crate) fn retire_inlined_call_polls(
     if polls.is_empty() {
         return 0;
     }
-    let mut am = AnalysisManager::new();
-    let loops = am.get::<LoopForest>(func).clone();
     let predecessors = crate::tir::dominators::build_pred_map(func);
     let raise = RaiseFacts::of(func);
-    let mut required: BTreeSet<(BlockId, usize)> = polled_latches(func, &loops, &predecessors)
+    let mut required: BTreeSet<(BlockId, usize)> = polled_latches(func, &predecessors)
         .into_iter()
-        .filter_map(|(latch, _)| latch_check_site(func, latch, &predecessors, &raise))
+        .filter_map(|latch| latch_check_site(func, latch, &predecessors, &raise))
         .collect();
     for (&block_id, block) in &func.blocks {
         for index in 0..block.ops.len() {
@@ -477,8 +523,9 @@ pub(crate) fn retire_spliced_polls(func: &mut TirFunction) -> usize {
 }
 
 /// Whether the poll at `index` services work inside a spliced frame's
-/// published records (a link before it or an unlink after it): that poll
-/// covers its latch as a bracket, which coverage reads by shape.
+/// published records (a link before it or an unlink after it). Such a poll
+/// is frame elision's poll service, not an inlined call's, so retirement
+/// never considers it.
 fn in_frame_bracket(ops: &[TirOp], index: usize) -> bool {
     use molt_ir::runtime_fn_generated::RuntimeFn;
     let linked = |op: &TirOp| {
@@ -497,11 +544,10 @@ fn in_frame_bracket(ops: &[TirOp], index: usize) -> bool {
 }
 
 fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacementPlan {
-    let loops = am.get::<LoopForest>(func).clone();
     let region_facts = am.get::<ExceptionRegions>(func).clone();
     let predecessors = crate::tir::dominators::build_pred_map(func);
     let raise = RaiseFacts::of(func);
-    let latches = polled_latches(func, &loops, &predecessors);
+    let latches = polled_latches(func, &predecessors);
 
     // The materializer, marker and coverage verifier consume this same plan.
     // Native glue returns to its caller before observing pending work.
@@ -521,27 +567,15 @@ fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacement
             }
         }
     }
-    let mut latch_sites_by_block: BTreeMap<_, (BTreeSet<_>, Option<i64>)> = BTreeMap::new();
-    for (latch, header) in latches {
-        let position = ExceptionOpPosition {
-            block: latch,
-            op_index: func.blocks[&latch].ops.len(),
-        };
-        let Some(target) = reachable_lexical_handler(&region_facts, func, position) else {
-            continue;
-        };
-        let entry = latch_sites_by_block
-            .entry(latch)
-            .or_insert_with(|| (BTreeSet::new(), target));
-        assert_eq!(
-            entry.1, target,
-            "one latch boundary cannot have header-dependent exception custody"
-        );
-        entry.0.insert(header);
-    }
-    let latch_sites = latch_sites_by_block
+    let latch_sites = latches
         .into_iter()
-        .map(|(latch, (headers, target))| (latch, headers, target))
+        .filter_map(|latch| {
+            let position = ExceptionOpPosition {
+                block: latch,
+                op_index: func.blocks[&latch].ops.len(),
+            };
+            reachable_lexical_handler(&region_facts, func, position).map(|target| (latch, target))
+        })
         .collect();
 
     PollPlacementPlan {
@@ -560,77 +594,25 @@ fn observation_is_marked(func: &TirFunction, observation: PostOperationObservati
     func.blocks[&block].ops[index].is_async_work_poll()
 }
 
-/// The cold arm executes the published generator's marked check on pending
-/// work. Every other incoming edge to the join must test that work is absent.
-fn services_pending_before_join(
-    func: &TirFunction,
-    gate: BlockId,
-    service: BlockId,
-    join: BlockId,
-    predecessors: &HashMap<BlockId, Vec<BlockId>>,
-) -> bool {
-    let gate_block = &func.blocks[&gate];
-    let Terminator::CondBranch {
-        cond,
-        then_block,
-        else_block,
-        ..
-    } = &gate_block.terminator
-    else {
-        return false;
-    };
-    let Some((test, before_test)) = gate_block.ops.split_last() else {
-        return false;
-    };
-    if *then_block != service
-        || *else_block != join
-        || test.opcode != OpCode::AsyncWorkPending
-        || test.results.as_slice() != [*cond]
-        || before_test
-            .iter()
-            .any(|op| crate::tir::dominators::is_exception_transfer_edge(op.opcode))
-    {
-        return false;
-    }
-    let cold = &func.blocks[&service];
-    predecessors[&service].as_slice() == [gate]
-        && matches!(cold.terminator, Terminator::Branch {target, ..} if target == join)
-        && super::spliced_frame::poll_service(&cold.ops)
-            .is_some_and(|poll| check_label(poll) != func.label_id_map.get(&join.0).copied())
-}
-
-/// A fused generator's fast and cold arms can share a chain of empty blocks
-/// before the backedge. A third predecessor could have bypassed both arms.
-fn has_conditional_latch_poll(
-    func: &TirFunction,
-    mut join: BlockId,
-    predecessors: &HashMap<BlockId, Vec<BlockId>>,
-) -> bool {
-    let mut seen = BTreeSet::new();
-    while func.blocks[&join].ops.is_empty() && seen.insert(join) {
-        match predecessors[&join].as_slice() {
-            [only] if matches!(func.blocks[only].terminator, Terminator::Branch { target, .. } if target == join) =>
-            {
-                join = *only;
-            }
-            &[left, right] => {
-                return services_pending_before_join(func, left, right, join, predecessors)
-                    || services_pending_before_join(func, right, left, join, predecessors);
-            }
-            _ => return false,
-        }
-    }
-    false
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UncoveredPoll {
-    Call { block: BlockId, op_index: usize },
-    Latch { block: BlockId, header: BlockId },
+    Call {
+        block: BlockId,
+        op_index: usize,
+    },
+    /// The edge `from -> to` closes an executable cycle that services no
+    /// pending async work.
+    Cycle {
+        from: BlockId,
+        to: BlockId,
+    },
 }
 
-/// Check required observations in the current CFG. A rejected rewrite
-/// retains the exact producer or edge whose async-work proof is missing.
+/// Check the async-work contract in the current CFG: every call return the
+/// target polls is observed, and every executable cycle services pending work
+/// (HF-1045). The cycle half reads the CFG only, never placement's latches, so
+/// it checks placement independently. A rejected rewrite retains the exact
+/// producer or edge whose async-work proof is missing.
 pub(crate) fn check_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
     let mut analyses = AnalysisManager::new();
     let plan = placement_plan(func, &mut analyses);
@@ -641,24 +623,95 @@ pub(crate) fn check_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
             return Err(UncoveredPoll::Call { block, op_index });
         }
     }
-    for (latch, headers, _) in &plan.latch_sites {
-        if latch_check_site(func, *latch, &plan.predecessors, &plan.raise)
-            .is_some_and(|(block, index)| func.blocks[&block].ops[index].is_async_work_poll())
-            || super::spliced_frame::ends_with_poll_bracket(&func.blocks[latch].ops)
-            || has_conditional_latch_poll(func, *latch, &plan.predecessors)
+    match unserviced_cycle(func) {
+        Some((from, to)) => Err(UncoveredPoll::Cycle { from, to }),
+        None => Ok(()),
+    }
+}
+
+/// The executable control edges out of `block` that can reach the next
+/// iteration without servicing pending async work. An op that services
+/// (`is_async_work_poll`) cuts its block: the block keeps the exception edges
+/// of the ops before the first servicing op and loses every other outgoing
+/// edge (the poll's own raise leaves after servicing). A block that ends in
+/// `CondBranch` on its own `AsyncWorkPending` result loses the Else edge:
+/// nothing was pending there. Only edges that transfer control count, never
+/// `TryStart`'s registration edge.
+fn unserviced_successors(
+    block: &crate::tir::blocks::TirBlock,
+    labels: &HashMap<i64, BlockId>,
+    out: &mut Vec<BlockId>,
+) {
+    let first_service = block.ops.iter().position(TirOp::is_async_work_poll);
+    for op in &block.ops[..first_service.unwrap_or(block.ops.len())] {
+        if crate::tir::dominators::exception_edge_binds_handler_arguments(op.opcode)
+            && let Some(target) = crate::tir::dominators::exception_transfer_target(op, labels)
         {
-            continue;
-        }
-        if let Some(&header) = headers.iter().find(|header| {
-            !super::spliced_frame::starts_with_poll_bracket(&func.blocks[header].ops)
-        }) {
-            return Err(UncoveredPoll::Latch {
-                block: *latch,
-                header,
-            });
+            out.push(target);
         }
     }
-    Ok(())
+    if first_service.is_some() {
+        return;
+    }
+    match &block.terminator {
+        Terminator::CondBranch {
+            cond, then_block, ..
+        } if block.ops.iter().any(|op| {
+            op.opcode == OpCode::AsyncWorkPending && op.results.first() == Some(cond)
+        }) =>
+        {
+            out.push(*then_block);
+        }
+        terminator => terminator.append_successors(out),
+    }
+}
+
+/// One edge `(from, to)` that closes an executable cycle servicing no pending
+/// work, or None when every cycle services (HF-1045). Iterative three-colour
+/// DFS over executable-reachable blocks, in block order for a stable report.
+fn unserviced_cycle(func: &TirFunction) -> Option<(BlockId, BlockId)> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Colour {
+        OnStack,
+        Done,
+    }
+    let reachable = crate::tir::dominators::executable_reachable_blocks(func);
+    let labels = crate::tir::dominators::exception_label_to_block(func);
+    let mut colour: HashMap<BlockId, Colour> = HashMap::default();
+    let mut roots: Vec<BlockId> = reachable.iter().copied().collect();
+    roots.sort_unstable();
+    let successors_of = |block: BlockId| {
+        let mut out = Vec::new();
+        unserviced_successors(&func.blocks[&block], &labels, &mut out);
+        out
+    };
+    for root in roots {
+        if colour.contains_key(&root) {
+            continue;
+        }
+        colour.insert(root, Colour::OnStack);
+        let mut stack = vec![(root, successors_of(root), 0usize)];
+        while let Some((block, next, index)) = stack.last_mut() {
+            let Some(&target) = next.get(*index) else {
+                colour.insert(*block, Colour::Done);
+                stack.pop();
+                continue;
+            };
+            *index += 1;
+            if !reachable.contains(&target) {
+                continue;
+            }
+            match colour.get(&target) {
+                Some(Colour::OnStack) => return Some((*block, target)),
+                Some(Colour::Done) => {}
+                None => {
+                    colour.insert(target, Colour::OnStack);
+                    stack.push((target, successors_of(target), 0));
+                }
+            }
+        }
+    }
+    None
 }
 
 impl UncoveredPoll {
@@ -672,9 +725,9 @@ impl UncoveredPoll {
                     op.opcode, op.runtime, op.source_span
                 )
             }
-            Self::Latch { block, header } => {
-                format!("latch {block:?} into loop header {header:?} has no async-work poll")
-            }
+            Self::Cycle { from, to } => format!(
+                "edge {from:?} -> {to:?} closes a cycle that services no pending async work"
+            ),
         }
     }
 }
@@ -823,7 +876,7 @@ pub(crate) fn materialize_before_ssa(
             }
         }
     }
-    for (latch, _, target) in &plan.latch_sites {
+    for (latch, target) in &plan.latch_sites {
         if latch_check_site(preview, *latch, &plan.predecessors, &plan.raise).is_none() {
             record(
                 latch_insertion_index(ir, &simple_cfg, *latch),
@@ -925,7 +978,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         );
     }
 
-    for (latch, _headers, _) in plan.latch_sites {
+    for (latch, _) in plan.latch_sites {
         let existing_site = latch_check_site(func, latch, &plan.predecessors, &plan.raise);
         if let Some((existing_block, existing_index)) = existing_site {
             let check = &mut func.blocks.get_mut(&existing_block).unwrap().ops[existing_index];
@@ -2167,6 +2220,119 @@ mod tests {
     /// Module-slot promotion's loop: the latch tests the pending-work word and
     /// leaves, on work, for a loop that polls. A poll here would run handlers
     /// while module slots sit in registers.
+    /// A loop entered at two blocks: entry branches to `left` or `right`, and
+    /// they branch to each other until `right` leaves. Neither block dominates
+    /// the other, so the loop has no natural header (a generator's resume
+    /// dispatch makes this shape). Each loop block holds one exception check.
+    fn two_entry_loop(name: &str) -> (TirFunction, BlockId, BlockId) {
+        let mut func = TirFunction::new(
+            name.into(),
+            vec![TirType::Bool],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let cond = ValueId(0);
+        let entry = func.entry_block;
+        let left = func.fresh_block();
+        let right = func.fresh_block();
+        let leave = func.fresh_block();
+        add_handler(&mut func, 71, vec![]);
+        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+            cond,
+            then_block: left,
+            then_args: vec![],
+            else_block: right,
+            else_args: vec![],
+        };
+        for (block, terminator) in [
+            (
+                left,
+                Terminator::Branch {
+                    target: right,
+                    args: vec![],
+                },
+            ),
+            (
+                right,
+                Terminator::CondBranch {
+                    cond,
+                    then_block: left,
+                    then_args: vec![],
+                    else_block: leave,
+                    else_args: vec![],
+                },
+            ),
+            (leave, Terminator::Return { values: vec![] }),
+        ] {
+            let ops = if block == leave {
+                vec![]
+            } else {
+                vec![check(71)]
+            };
+            func.blocks.insert(
+                block,
+                TirBlock {
+                    id: block,
+                    args: vec![],
+                    ops,
+                    terminator,
+                },
+            );
+        }
+        (func, left, right)
+    }
+
+    /// The contract is "every executable cycle services pending work"
+    /// (HF-1045), checked on the CFG alone: a two-entry cycle with no poll is
+    /// uncovered, a poll in either of its blocks covers it, and a latch split
+    /// after its poll stays covered.
+    #[test]
+    fn coverage_checks_every_cycle_including_two_entry_ones() {
+        let (func, left, right) = two_entry_loop("two_entry");
+        assert_valid(&func);
+        assert!(matches!(
+            check_coverage(&func),
+            Err(UncoveredPoll::Cycle { .. })
+        ));
+        for polled in [left, right] {
+            let mut covered = func.clone();
+            covered.blocks.get_mut(&polled).unwrap().ops[0].mark_async_work_poll();
+            assert_eq!(check_coverage(&covered), Ok(()), "poll in {polled:?}");
+        }
+        let mut split = func.clone();
+        split.blocks.get_mut(&right).unwrap().ops[0].mark_async_work_poll();
+        let tail = split.fresh_block();
+        let back = std::mem::replace(
+            &mut split.blocks.get_mut(&right).unwrap().terminator,
+            Terminator::Branch {
+                target: tail,
+                args: vec![],
+            },
+        );
+        split.blocks.insert(
+            tail,
+            TirBlock {
+                id: tail,
+                args: vec![],
+                ops: vec![],
+                terminator: back,
+            },
+        );
+        assert_valid(&split);
+        assert_eq!(check_coverage(&split), Ok(()));
+    }
+
+    /// Placement polls a loop that has no natural header (HF-1052): the
+    /// retreating edge of the depth-first walk is its back edge.
+    #[test]
+    fn placement_polls_the_back_edge_of_a_two_entry_loop() {
+        let (mut func, _, _) = two_entry_loop("two_entry_placed");
+        assert!(check_coverage(&func).is_err());
+        let stats = run_verified(&mut func);
+        assert_eq!(stats.attrs_changed, 1);
+        assert_eq!(check_coverage(&func), Ok(()));
+    }
+
     #[test]
     fn a_back_edge_that_tests_pending_work_gets_no_poll() {
         for empty_back_block in [false, true] {
@@ -2240,6 +2406,11 @@ mod tests {
                     .values()
                     .flat_map(|block| &block.ops)
                     .all(|op| !op.is_async_work_poll()),
+                "empty_back_block={empty_back_block}"
+            );
+            assert_eq!(
+                check_coverage(&func),
+                Ok(()),
                 "empty_back_block={empty_back_block}"
             );
         }

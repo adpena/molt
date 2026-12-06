@@ -315,6 +315,10 @@ _METHOD_LOOKUP_RULES = {
     "special": "Special",
     "zero_argument_super": "ZeroArgumentSuper",
 }
+_METHOD_PAIR_USES = {
+    "pair": "Pair",
+    "self_word": "SelfWord",
+}
 _SSA_S_VALUE_ATTR_KEYS = {"module", "name", "method"}
 _EXCEPTION_REGION_NESTING_ROLES = {
     "none": "None",
@@ -535,6 +539,7 @@ __all__ = (
     "_CANONICALIZE_COMMUTATIVE_DOMAINS",
     "_CHECKED_DEMOTION_RULES",
     "_METHOD_LOOKUP_RULES",
+    "_METHOD_PAIR_USES",
     "_CHECKED_INT_LOOP_RULES",
     "_CLASSIFIER_SETS",
     "_COUNTED_LOOP_COMPARISON_ROLES",
