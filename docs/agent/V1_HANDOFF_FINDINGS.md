@@ -792,6 +792,34 @@ path to Rust (HF-908, HF-938, HF-981, HF-982). Use SQLGlot as the first installe
 application witness. Measure emitted-program runtime separately from cold
 builds, unchanged rebuilds and edits.
 
+Compiler order (owner-approved 2026-12-06), each step a dependency of the next;
+size never defers a step:
+
+1. Measurement truth: a nightly quiet-host scoreboard over the core and
+   application sets (instructions retired and wall time) and a nightly checked
+   build (`MOLT_PROOF_WITNESSES=1`) over the full differential corpus. Stage
+   status in `call_anatomy.md` comes from that board (HF-222, HF-616, HF-1029).
+2. One Rust front half that emits typed TIR directly: discovery, binding facts
+   and lowering in Rust, then SimpleIR and its lift deleted, so no fact is
+   re-derived after the frontend knows it (HF-938, HF-981, HF-982, HF-847).
+3. One whole-program fact engine: a sound type-flow and points-to solve over
+   the program and its stdlib, facts on typed SSA values, one body per
+   argument-type context. Call-anatomy stages 3, 4, 6 and 7 become its
+   consumers; inline caches serve only unproven sites; every fact has a
+   witness in the checked build (HF-847, HF-1029, HF-821).
+4. Closed-world stdlib with a build-time image heap: CPython's pinned `Lib`
+   compiles through the same pipeline, and pure module bodies initialize an
+   immortal heap, so the closure, not a guess, decides which support modules
+   ship (V1-18, HF-820, HF-1058).
+5. Object model and memory as general mechanisms on those facts: inline
+   allocation and free, escape analysis with scalar replacement, refcount
+   elision, generators as compiled state machines, collection cost (HF-202).
+6. Development friction only where it blocks steps 1-5: one build admission
+   entry that reclaims, result reuse, build-once (HF-1047).
+
+Real programs steer every step: SQLGlot, then stock NumPy, pandas and Flask, and
+a census of CPython's `Lib` and the corpus ranks mechanisms (V1-02).
+
 The immediate product frontier is:
 
 1. (Families H, I, M.) Reliable standalone native/WASM programs through the
