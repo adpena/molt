@@ -88,16 +88,6 @@ pub(crate) enum ProgramLoweringProviderKind {
     RefusedSource,
 }
 
-/// A lexical provider answer. Runtime admission and execution are separate obligations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ProgramProviderStatus {
-    Source,
-    ObservedAbsent,
-    RuntimeOnly,
-    PolicyExcluded,
-}
-
 /// The remaining evidence or runtime protocol required at a lowering site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -845,35 +835,6 @@ pub(crate) struct ProgramLoweringRequest {
     pub(crate) since: Option<u64>,
 }
 
-/// A name lookup qualified by the importer's immutable syntax and ordered resolver inputs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramProviderQuery {
-    pub(crate) importer: String,
-    pub(crate) source_key: String,
-    pub(crate) resolver_context: Option<String>,
-    pub(crate) name: String,
-}
-
-/// An exact provider answer. A source result also authenticates the selected source and its resolver scope.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramProviderAnswer {
-    pub(crate) query: ProgramProviderQuery,
-    pub(crate) status: ProgramProviderStatus,
-    pub(crate) provider: Option<String>,
-    pub(crate) provider_source_key: Option<String>,
-    pub(crate) provider_context: Option<String>,
-}
-
-/// Answers to issued provider queries and withdrawn observations, applied with the source revision.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProgramResolverDelta {
-    pub(crate) answers: Vec<ProgramProviderAnswer>,
-    pub(crate) withdrawn: Vec<ProgramProviderQuery>,
-}
-
 /// One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -885,7 +846,6 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) target_sys_platform: Option<String>,
     pub(crate) changed: Vec<ProgramSourceInput>,
     pub(crate) withdrawn: Vec<String>,
-    pub(crate) resolver: Option<ProgramResolverDelta>,
     pub(crate) entries: Vec<ProgramEntryRequest>,
     pub(crate) projections: Option<ProgramProjections>,
     pub(crate) splices: Option<ProgramSpliceInputs>,
