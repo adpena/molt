@@ -778,7 +778,9 @@ Resolve runtime providers against the target's ordered search paths. Use
 Astral's resolver for Python packages and namespace portions after applying
 Molt's source, stdlib and native-provider selection. Keep its Salsa database
 with the compiler operation and synchronize changed filesystem inputs before
-advancing a revision. Each importer's lookup records the selected outcome,
+advancing a revision. Admit each resolver context on its first lookup within
+the ordered search policy. Scopes with the same ordered roots share one
+context. Each importer's lookup records the selected outcome,
 including absence. A file read supplies both the raw-byte checksum used for
 publication and the normalized syntax key used to share the parse. Validate
 replay through the build-record reader. Both discovery and subsequent lowering

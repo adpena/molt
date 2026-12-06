@@ -108,9 +108,7 @@ impl DiscoveredSources {
     fn validate_providers(&self) -> Result<(), String> {
         let mut fresh =
             FilesystemResolver::new(&self.cwd, self.target).map_err(|error| error.to_string())?;
-        let search = fresh
-            .search_plan(&self.search)
-            .map_err(|error| error.to_string())?;
+        let search = fresh.search_plan(&self.search);
         validate_module_entries(&search, &self.entry_modules)?;
         for (name, before) in &self.resolved {
             if matches!(
@@ -1107,9 +1105,7 @@ impl DiscoveryStage<'_> {
             if module_entry {
                 let mut resolver =
                     FilesystemResolver::new(cwd, target).map_err(|error| error.to_string())?;
-                let search = resolver
-                    .search_plan(plan)
-                    .map_err(|error| error.to_string())?;
+                let search = resolver.search_plan(plan);
                 validate_module_entries(&search, entries)?;
                 let current = search.resolve(&name).map_err(|error| error.to_string())?;
                 if !matches!(current, FilesystemProvider::Source { file, is_package }
@@ -1211,9 +1207,7 @@ pub(super) fn discover(
         diagnostic_authority,
         diagnose: &mut diagnose,
     };
-    let search = resolver
-        .search_plan(plan)
-        .map_err(|error| error.to_string())?;
+    let search = resolver.search_plan(plan);
     let mut root_slots =
         Vec::with_capacity(entries.len() + support.core.len() + support.explicit.len());
     let mut support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>> = BTreeMap::new();

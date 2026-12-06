@@ -3,6 +3,8 @@
 //! Molt selects the target and ordered roots. Astral resolves Python source,
 //! package initializers and the ordered portions of namespace packages.
 
+use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -154,7 +156,7 @@ impl SearchPlan {
 pub struct FilesystemResolver {
     db: ResolverDb,
     target: PythonVersion,
-    contexts: HashMap<Vec<PathBuf>, SearchPaths>,
+    contexts: RefCell<HashMap<Vec<PathBuf>, SearchPaths>>,
 }
 
 impl FilesystemResolver {
@@ -170,7 +172,7 @@ impl FilesystemResolver {
                 major: 3,
                 minor: target.minor(),
             },
-            contexts: HashMap::new(),
+            contexts: RefCell::default(),
         })
     }
 
@@ -194,8 +196,9 @@ impl FilesystemResolver {
         TargetMinor::from_minor(self.target.minor).expect("admitted resolver target")
     }
 
-    fn register_search_paths(&mut self, roots: &[PathBuf]) -> Result<(), LookupError> {
-        if !self.contexts.contains_key(roots) {
+    fn environment(&self, roots: &[PathBuf]) -> Result<ResolverEnvironment<'_>, LookupError> {
+        let mut contexts = self.contexts.borrow_mut();
+        if !contexts.contains_key(roots) {
             let search_roots = roots
                 .iter()
                 .map(|path| system_path(path))
@@ -208,62 +211,51 @@ impl FilesystemResolver {
                 )
                 .map_err(LookupError::SearchPaths)?;
             paths.try_register_static_roots(&self.db);
-            self.contexts.insert(roots.to_vec(), paths);
+            contexts.insert(roots.to_vec(), paths);
         }
-        Ok(())
+        Ok(ResolverEnvironment::new(
+            &self.db,
+            self.target,
+            &contexts[roots],
+        ))
     }
 
-    fn registered_search(&self, roots: &[PathBuf]) -> FilesystemSearch<'_> {
-        FilesystemSearch {
-            db: &self.db,
-            environment: ResolverEnvironment::new(&self.db, self.target, &self.contexts[roots]),
-        }
-    }
-
-    /// All scopes borrow the same database revision so lookups cannot cross
-    /// synchronization. The same ordered roots share one Astral context.
-    pub fn search_plan<'db>(
-        &'db mut self,
-        plan: &'db SearchPlan,
-    ) -> Result<PlannedSearch<'db>, LookupError> {
-        self.register_search_paths(plan.default_roots())?;
-        for (_, roots) in plan.package_roots() {
-            self.register_search_paths(roots)?;
-        }
-        let aliases = plan
-            .package_aliases()
-            .map(|(name, root)| (name.as_str(), self.cwd().join(root)))
-            .collect::<Vec<_>>();
-        for (_, root) in &aliases {
-            self.register_search_paths(std::slice::from_ref(root))?;
-        }
-        Ok(PlannedSearch {
-            default: self.registered_search(plan.default_roots()),
+    /// All scopes borrow one revision. A scope registers its filesystem roots
+    /// when a query uses it. Equal ordered roots share one Astral context.
+    pub fn search_plan<'db>(&'db mut self, plan: &'db SearchPlan) -> PlannedSearch<'db> {
+        PlannedSearch {
+            default: self.search(plan.default_roots()),
             packages: plan
                 .package_roots()
-                .map(|(name, roots)| (name, self.registered_search(roots)))
+                .map(|(name, roots)| (name, self.search(roots)))
                 .collect(),
-            aliases: aliases
-                .into_iter()
+            aliases: plan
+                .package_aliases()
                 .map(|(name, root)| {
-                    let search = self.registered_search(std::slice::from_ref(&root));
-                    (name, (root, search))
+                    let search = FilesystemSearch {
+                        resolver: self,
+                        roots: Cow::Owned(vec![self.cwd().join(root)]),
+                        environment: OnceCell::new(),
+                    };
+                    (name.as_str(), search)
                 })
                 .collect(),
-        })
+        }
     }
 
-    #[cfg(test)]
-    fn search(&mut self, roots: &[PathBuf]) -> Result<FilesystemSearch<'_>, LookupError> {
-        self.register_search_paths(roots)?;
-        Ok(self.registered_search(roots))
+    fn search<'db>(&'db self, roots: &'db [PathBuf]) -> FilesystemSearch<'db> {
+        FilesystemSearch {
+            resolver: self,
+            roots: Cow::Borrowed(roots),
+            environment: OnceCell::new(),
+        }
     }
 }
 
 pub struct PlannedSearch<'db> {
     default: FilesystemSearch<'db>,
     packages: BTreeMap<&'db str, FilesystemSearch<'db>>,
-    aliases: BTreeMap<&'db str, (PathBuf, FilesystemSearch<'db>)>,
+    aliases: BTreeMap<&'db str, FilesystemSearch<'db>>,
 }
 
 impl PlannedSearch<'_> {
@@ -307,9 +299,9 @@ impl PlannedSearch<'_> {
 
     fn resolve_alias(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
         for prefix in package_prefixes(name) {
-            if let Some((root, search)) = self.aliases.get(prefix) {
+            if let Some(search) = self.aliases.get(prefix) {
                 return if prefix == name {
-                    search.resolve_alias_root(root)
+                    search.resolve_alias_root()
                 } else {
                     search.resolve(&name[prefix.len() + 1..])
                 };
@@ -326,27 +318,39 @@ fn package_prefixes(name: &str) -> impl Iterator<Item = &str> {
 }
 
 struct FilesystemSearch<'db> {
-    db: &'db ResolverDb,
-    environment: ResolverEnvironment<'db>,
+    resolver: &'db FilesystemResolver,
+    roots: Cow<'db, [PathBuf]>,
+    environment: OnceCell<ResolverEnvironment<'db>>,
 }
 
-impl FilesystemSearch<'_> {
-    fn resolve_alias_root(&self, root: &Path) -> Result<FilesystemProvider, LookupError> {
+impl<'db> FilesystemSearch<'db> {
+    fn environment(&self) -> Result<ResolverEnvironment<'db>, LookupError> {
+        if let Some(environment) = self.environment.get() {
+            return Ok(*environment);
+        }
+        let environment = self.resolver.environment(&self.roots)?;
+        Ok(*self.environment.get_or_init(|| environment))
+    }
+
+    fn resolve_alias_root(&self) -> Result<FilesystemProvider, LookupError> {
+        self.environment()?;
+        let root = &self.roots[0];
+        let db = &self.resolver.db;
         let package = root.join("__init__.py");
-        if system_path_to_file(self.db, system_path(&package)?).is_ok() {
+        if system_path_to_file(db, system_path(&package)?).is_ok() {
             return Ok(FilesystemProvider::Source {
                 file: package,
                 is_package: true,
             });
         }
         let source = root.with_extension("py");
-        if system_path_to_file(self.db, system_path(&source)?).is_ok() {
+        if system_path_to_file(db, system_path(&source)?).is_ok() {
             return Ok(FilesystemProvider::Source {
                 file: source,
                 is_package: false,
             });
         }
-        if system_path_to_file(self.db, system_path(root)?) == Err(FileError::IsADirectory) {
+        if system_path_to_file(db, system_path(root)?) == Err(FileError::IsADirectory) {
             return Ok(FilesystemProvider::Namespace(vec![root.to_owned()]));
         }
         Ok(FilesystemProvider::Absent)
@@ -354,21 +358,22 @@ impl FilesystemSearch<'_> {
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
         let name = ModuleName::new(name).ok_or(LookupError::InvalidName)?;
-        let Some(module) = resolve_real_module_confident(self.db, self.environment, &name) else {
+        let db = &self.resolver.db;
+        let Some(module) = resolve_real_module_confident(db, self.environment()?, &name) else {
             return Ok(FilesystemProvider::Absent);
         };
-        if let Some(file) = module.file(self.db) {
+        if let Some(file) = module.file(db) {
             let path = file
-                .path(self.db)
+                .path(db)
                 .as_system_path()
                 .ok_or(LookupError::UnavailableRuntimeLocation)?;
             return Ok(FilesystemProvider::Source {
                 file: path.as_std_path().to_path_buf(),
-                is_package: module.kind(self.db).is_package(),
+                is_package: module.kind(db).is_package(),
             });
         }
         let directories = module
-            .package_directories(self.db, ModuleResolveMode::Runtime)
+            .package_directories(db, ModuleResolveMode::Runtime)
             .ok_or(LookupError::UnavailableRuntimeLocation)?;
         Ok(FilesystemProvider::Namespace(
             directories
@@ -408,28 +413,28 @@ mod tests {
             is_package: false,
         };
         assert_eq!(
-            resolver.search(&roots).unwrap().resolve("sample").unwrap(),
+            resolver.search(&roots).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::write(&shadow, "value = 2\n").unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).unwrap().resolve("sample").unwrap(),
+            resolver.search(&roots).resolve("sample").unwrap(),
             from(&shadow)
         );
 
         fs::remove_file(&shadow).unwrap();
         resolver.synchronize(std::slice::from_ref(&shadow)).unwrap();
         assert_eq!(
-            resolver.search(&roots).unwrap().resolve("sample").unwrap(),
+            resolver.search(&roots).resolve("sample").unwrap(),
             from(&source)
         );
 
         fs::remove_file(&source).unwrap();
         resolver.synchronize(&[source]).unwrap();
         assert_eq!(
-            resolver.search(&roots).unwrap().resolve("sample").unwrap(),
+            resolver.search(&roots).resolve("sample").unwrap(),
             FilesystemProvider::Absent
         );
     }
@@ -449,9 +454,8 @@ mod tests {
         let implementation = second_part.join("controls.py");
         fs::write(&implementation, "x = 2\n").unwrap();
 
-        let mut resolver =
-            FilesystemResolver::new(&cwd, TargetMinor::from_minor(15).unwrap()).unwrap();
-        let search = resolver.search(&roots).unwrap();
+        let resolver = FilesystemResolver::new(&cwd, TargetMinor::from_minor(15).unwrap()).unwrap();
+        let search = resolver.search(&roots);
         assert_eq!(
             search.resolve("widgets").unwrap(),
             FilesystemProvider::Namespace(vec![first_part, second_part,]),
@@ -463,6 +467,40 @@ mod tests {
                 is_package: false
             },
         );
+    }
+
+    #[test]
+    fn active_lookups_register_only_distinct_used_scopes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let private = cwd.join("private");
+        let unused = cwd.join("unused");
+        fs::create_dir_all(&private).unwrap();
+        fs::create_dir_all(&unused).unwrap();
+        let app = cwd.join("app.py");
+        fs::write(&app, "pass\n").unwrap();
+        let mut plan = SearchPlan::new(vec![cwd.clone()]);
+        for name in ["alpha", "beta"] {
+            plan.restrict_package(name.into(), vec![private.clone()])
+                .unwrap();
+        }
+        plan.restrict_package("unused".into(), vec![unused])
+            .unwrap();
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+
+        let search = resolver.search_plan(&plan);
+        assert_eq!(search.default.resolver.contexts.borrow().len(), 0);
+        assert_eq!(
+            search.resolve("app").unwrap(),
+            FilesystemProvider::Source {
+                file: app,
+                is_package: false
+            },
+        );
+        for name in ["alpha", "beta"] {
+            assert_eq!(search.resolve(name).unwrap(), FilesystemProvider::Absent);
+        }
+        assert_eq!(search.default.resolver.contexts.borrow().len(), 2);
     }
 
     #[test]
@@ -490,7 +528,7 @@ mod tests {
         .unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
         let resolve = |resolver: &mut FilesystemResolver, name: &str| {
-            resolver.search_plan(&plan).unwrap().resolve(name).unwrap()
+            resolver.search_plan(&plan).resolve(name).unwrap()
         };
         assert_eq!(
             resolve(&mut resolver, "test"),
@@ -541,7 +579,7 @@ mod tests {
         plan.alias_package("logical.vendor", broad).unwrap();
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
         let resolve = |resolver: &mut FilesystemResolver, name: &str| {
-            resolver.search_plan(&plan).unwrap().resolve(name).unwrap()
+            resolver.search_plan(&plan).resolve(name).unwrap()
         };
         let source = |file: &Path, is_package| FilesystemProvider::Source {
             file: file.to_owned(),
