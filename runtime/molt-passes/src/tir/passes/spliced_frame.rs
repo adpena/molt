@@ -531,6 +531,39 @@ pub(super) fn poll_service(ops: &[TirOp]) -> Option<&TirOp> {
     .then_some(poll)
 }
 
+pub(super) fn ends_with_poll_bracket(ops: &[TirOp]) -> bool {
+    let Some(check) = ops.len().checked_sub(2) else {
+        return false;
+    };
+    poll_and_unlink(&ops[check..])
+        && ops[..check]
+            .iter()
+            .rev()
+            .take_while(|op| is_link_op(op))
+            .any(|op| op.runtime == Some(RuntimeFn::SplicedFrameLink))
+}
+
+pub(super) fn starts_with_poll_bracket(ops: &[TirOp]) -> bool {
+    // A joined continuation may close the preceding operation's frame and
+    // bind its result into SSA before publishing the poll's frame.
+    let ops = match ops {
+        [close, rest @ ..] if close.runtime == Some(RuntimeFn::SplicedFramePop) => rest,
+        _ => ops,
+    };
+    let aliases = ops
+        .iter()
+        .take_while(|op| {
+            op.opcode == OpCode::Copy && op.origin == Some(molt_ir::OpKind::BindingAlias)
+        })
+        .count();
+    let ops = &ops[aliases..];
+    let links = ops.iter().take_while(|op| is_link_op(op)).count();
+    ops[..links]
+        .iter()
+        .any(|op| op.runtime == Some(RuntimeFn::SplicedFrameLink))
+        && poll_and_unlink(&ops[links..])
+}
+
 /// Delete each bracket whose operations can no longer run an observer, and
 /// the state it linked; return how many. A bracket is a run of link and bind
 /// calls (with their constants), the operations it covers, and the unlink

@@ -398,12 +398,13 @@ def publish_module_initializers(
         if row is None or source is None or module in native_modules:
             continue
         namespace = integration.module_namespace_facts.get(module)
+        premise = namespace.premise if namespace is not None else None
         import_hook: ProgramImportHook = (
             "canonical"
             if not integration.import_redirects.import_hook_writers
             and namespace is not None
-            and namespace.premise is not None
-            and not namespace.premise.code_rebinding
+            and premise is not None
+            and not premise.code_rebinding
             and not namespace.initializer_star_import
             and "__builtins__" not in namespace.initializer_bindings
             and namespace.stable_reason("__builtins__") is None
@@ -439,6 +440,9 @@ def publish_module_initializers(
                 ),
                 global_layout=row.globals,
                 import_hook=import_hook,
+                frame_locals="may_write"
+                if premise is None or premise.frame_locals_writer is not None
+                else "stable",
             ),
         )
     published = table.publish_initializers(
@@ -480,14 +484,11 @@ def publish_module_initializers(
                         )
                 except TimeoutError as error:
                     raise SourceBodyPublicationError(str(error)) from error
-                if lowered is None:
-                    completions.append(candidate)
-                    continue
-                program, locations, method_timings[module] = lowered
-                lease = _write_backend_ir_lease(execution.project_root, program)
-                temporary_leases.callback(lease.path.unlink, missing_ok=True)
-                completions.append(
-                    replace(
+                if lowered is not None:
+                    program, locations, method_timings[module] = lowered
+                    lease = _write_backend_ir_lease(execution.project_root, program)
+                    temporary_leases.callback(lease.path.unlink, missing_ok=True)
+                    candidate = replace(
                         candidate,
                         callable_supply=ProgramInitializerCallableSupply(
                             lease_path=str(lease.path),
@@ -495,7 +496,7 @@ def publish_module_initializers(
                             locations=locations,
                         ),
                     )
-                )
+                completions.append(candidate)
             completed = table.publish_initializers(
                 target_python,
                 execution.target_sys_platform,
@@ -513,13 +514,9 @@ def publish_module_initializers(
                     if module in source_parses and not record.source_parsed
                     else record
                 )
-    records = tuple(
-        ready[module] for module in frontend.module_order if module in ready
-    )
 
-    def admit(record: ProgramInitializerResult) -> dict[str, Any]:
-        module = record.publication.context.module
-        candidate = candidates[module]
+    def admit(module: str) -> dict[str, Any]:
+        candidate, record = candidates[module], ready[module]
 
         def materialize(digest: str) -> bytes:
             answer = table.publish_initializers(
@@ -562,4 +559,6 @@ def publish_module_initializers(
             result["issued_method_timings"] = method_timings[module]
         return result
 
-    return {record.publication.context.module: admit(record) for record in records}
+    return {
+        module: admit(module) for module in frontend.module_order if module in ready
+    }

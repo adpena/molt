@@ -921,7 +921,7 @@ fn counter_poll_ir(with_call: bool) -> crate::ir::FunctionIR {
 /// natural header. The cycle contract still sees it (HF-1052): a poll body
 /// whose loop services nothing fails fusion's precondition.
 #[test]
-#[should_panic(expected = "closes a cycle that services no pending async work")]
+#[should_panic(expected = "has no async-work observation")]
 fn an_unserviced_resume_loop_fails_the_fusion_precondition() {
     let target = TargetInfo::native_release_fast();
     let mut poll =
@@ -938,7 +938,7 @@ fn an_unserviced_resume_loop_fails_the_fusion_precondition() {
 #[test]
 fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
     use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-    use crate::tir::passes::async_work_poll::check_coverage;
+    use crate::tir::passes::async_work_poll::check_fused_coverage;
     let ir = counter_poll_ir(true);
     for target in [
         TargetInfo::native_release_fast(),
@@ -970,22 +970,24 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
             "only the resumed continue owns an Unwind poll"
         );
 
-        // Every iteration passes the call, whose return poll services the
-        // cycle, so the backedge's own poll is not required (HF-1045): the
-        // poll function still fuses without it.
-        let mut latch_unpolled = poll.clone();
-        latch_unpolled
+        let mut unobserved = poll.clone();
+        unobserved
             .blocks
             .values_mut()
             .flat_map(|b| &mut b.ops)
             .find(|op| op.source_op_index() == Some(106) && op.opcode == OpCode::CheckException)
             .unwrap()
             .clear_async_work_poll();
-        let mut accepted = TirModule::decode_spelled("m", vec![latch_unpolled, consumer()]);
-        let graph = crate::tir::call_graph::named::NamedCallGraph::build(&accepted);
-        let stats = run_generator_fusion(&mut accepted, &graph, &target);
-        assert_eq!(stats.frames_elided, 1, "{stats:?}");
-        assert!(check_coverage(&accepted.functions[1]).is_ok());
+        let mut rejected = TirModule::decode_spelled("m", vec![unobserved, consumer()]);
+        let graph = crate::tir::call_graph::named::NamedCallGraph::build(&rejected);
+        let original = canonical_function_bytes(&rejected.functions[1]);
+        let refusal = run_generator_fusion(&mut rejected, &graph, &target);
+        assert_eq!(refusal.frames_elided, 0);
+        assert_eq!(
+            refusal.refused_polls,
+            vec![("counter_poll".into(), PollRefusal::MissingObservation)]
+        );
+        assert_eq!(canonical_function_bytes(&rejected.functions[1]), original);
 
         let (caller, _) = two_counter_consumers();
         let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
@@ -993,7 +995,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let stats = run_generator_fusion(&mut module, &graph, &target);
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
         let caller = &module.functions[1];
-        assert!(check_coverage(caller).is_ok());
+        assert!(check_fused_coverage(caller).is_ok());
         assert!(
             !caller
                 .blocks
@@ -1002,13 +1004,54 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
                 .any(|op| op.opcode == OpCode::AllocTask)
         );
         crate::tir::verify::verify_function(caller).unwrap();
+
+        // A branch into the join can execute the backedge without testing
+        // pending work, so the authored resume observation is lost.
+        assert!(check_fused_coverage(&bypass_the_pending_test(caller)).is_err());
     }
 }
 
-/// The fused loop's pending-work test gates the generator frame's poll
-/// service. When the generator's loop has no call of its own, that service is
-/// the cycle's only one, so a branch into the join around the test leaves a
-/// cycle that services nothing (HF-1045).
+/// The fused caller with a branch that reaches the pending-work test's join
+/// around the test. The valid predicate and service still exist elsewhere.
+fn bypass_the_pending_test(caller: &TirFunction) -> TirFunction {
+    let mut bypass = caller.clone();
+    let (gate, join) = bypass
+        .blocks
+        .iter()
+        .find_map(|(&id, block)| {
+            let Terminator::CondBranch { else_block, .. } = block.terminator else {
+                return None;
+            };
+            block
+                .ops
+                .last()
+                .is_some_and(|op| op.opcode == OpCode::AsyncWorkPending)
+                .then_some((id, else_block))
+        })
+        .expect("fusion must condition the original poll on pending work");
+    let condition = bypass.blocks[&bypass.entry_block].args[0].id;
+    let source = bypass
+        .blocks
+        .values_mut()
+        .find(
+            |block| matches!(block.terminator, Terminator::Branch { target, .. } if target == gate),
+        )
+        .unwrap();
+    source.terminator = Terminator::CondBranch {
+        cond: condition,
+        then_block: gate,
+        then_args: vec![],
+        else_block: join,
+        else_args: vec![],
+    };
+    crate::tir::verify::verify_function(&bypass).unwrap();
+    bypass
+}
+
+/// Without a call of its own, the generator's loop services pending work only
+/// at the fused pending test. A branch around that test leaves an executable
+/// cycle that observes nothing, which the cycle contract alone rejects
+/// (HF-1045).
 #[test]
 fn a_branch_around_the_fused_pending_test_is_uncovered() {
     use crate::tir::passes::async_work_poll::check_coverage;
@@ -1028,37 +1071,10 @@ fn a_branch_around_the_fused_pending_test_is_uncovered() {
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
         let caller = &module.functions[1];
         assert!(check_coverage(caller).is_ok());
-
-        // A branch into the join can execute the backedge without testing
-        // pending work. The valid predicate and service still exist elsewhere.
-        let mut bypass = caller.clone();
-        let (gate, join) = bypass
-            .blocks
-            .iter()
-            .find_map(|(&id, block)| {
-                let Terminator::CondBranch { else_block, .. } = block.terminator else {
-                    return None;
-                };
-                block
-                    .ops
-                    .last()
-                    .is_some_and(|op| op.opcode == OpCode::AsyncWorkPending)
-                    .then_some((id, else_block))
-            })
-            .expect("fusion must condition the original poll on pending work");
-        let condition = bypass.blocks[&bypass.entry_block].args[0].id;
-        let source = bypass.blocks.values_mut().find(|block|
-            matches!(block.terminator, Terminator::Branch { target, .. } if target == gate)
-        ).unwrap();
-        source.terminator = Terminator::CondBranch {
-            cond: condition,
-            then_block: gate,
-            then_args: vec![],
-            else_block: join,
-            else_args: vec![],
-        };
-        crate::tir::verify::verify_function(&bypass).unwrap();
-        assert!(check_coverage(&bypass).is_err());
+        assert!(matches!(
+            check_coverage(&bypass_the_pending_test(caller)),
+            Err(crate::tir::passes::async_work_poll::UncoveredPoll::Cycle { .. })
+        ));
     }
 }
 
@@ -1117,7 +1133,8 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
 }
 
 #[test]
-fn a_poll_service_requires_its_own_credit_without_an_intervening_guest_operation() {
+fn a_spliced_latch_requires_a_marked_poll_without_an_intervening_guest_operation() {
+    use super::super::spliced_frame::{ends_with_poll_bracket, starts_with_poll_bracket};
     use molt_ir::runtime_fn_generated::RuntimeFn;
     let frame_call = |target| {
         let mut call = op(OpCode::Call, vec![], vec![]);
@@ -1132,6 +1149,7 @@ fn a_poll_service_requires_its_own_credit_without_an_intervening_guest_operation
         check,
         frame_call(RuntimeFn::SplicedFramePop),
     ];
+    assert!(starts_with_poll_bracket(&bracket) && ends_with_poll_bracket(&bracket));
     let mut credited = bracket.clone();
     credited[1].operands = vec![ValueId(1), ValueId(2), ValueId(3)];
     credited[2].set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind);
@@ -1152,6 +1170,15 @@ fn a_poll_service_requires_its_own_credit_without_an_intervening_guest_operation
     assert!(super::super::spliced_frame::poll_service(&interrupted_credit).is_none());
     credited.last_mut().unwrap().operands[0] = ValueId(3);
     assert!(super::super::spliced_frame::poll_service(&credited).is_none());
+    let mut unmarked = bracket.clone();
+    unmarked[2].clear_async_work_poll();
+    assert!(!starts_with_poll_bracket(&unmarked) && !ends_with_poll_bracket(&unmarked));
+    let mut interrupted = bracket.clone();
+    interrupted.insert(2, op(OpCode::Call, vec![], vec![]));
+    assert!(!starts_with_poll_bracket(&interrupted) && !ends_with_poll_bracket(&interrupted));
+    let mut delayed = bracket;
+    delayed.push(op(OpCode::Call, vec![], vec![]));
+    assert!(!ends_with_poll_bracket(&delayed));
 }
 
 #[test]

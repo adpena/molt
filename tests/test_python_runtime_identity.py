@@ -1364,7 +1364,7 @@ def test_runtime_external_alias_retarget_during_snapshot_precedes_content_captur
     fixture = external_alias_installation
     other = fixture.directory / "other-provider"
     other.write_bytes(b"unadmitted provider")
-    snapshot = files._external_alias_chain_snapshot
+    snapshot = files.external_alias_chain_snapshot
 
     def retarget(path, *, label):
         captured = snapshot(path, label=label)
@@ -1373,7 +1373,7 @@ def test_runtime_external_alias_retarget_during_snapshot_precedes_content_captur
             path.symlink_to(other)
         return captured
 
-    monkeypatch.setattr(files, "_external_alias_chain_snapshot", retarget)
+    monkeypatch.setattr(files, "external_alias_chain_snapshot", retarget)
     with pytest.raises(
         PythonEnvironmentIdentityError, match="changed during traversal"
     ):
@@ -1601,7 +1601,7 @@ def test_runtime_external_chain_expansion_is_bounded(external_alias_installation
         link.symlink_to(target)
         target = link
     with pytest.raises(PythonEnvironmentIdentityError, match="link expansion limit"):
-        files._external_alias_chain_snapshot(target, label="fixture")
+        files.external_alias_chain_snapshot(target, label="fixture")
 
 
 def test_runtime_external_relative_alias_chain_is_owned(external_alias_installation):
