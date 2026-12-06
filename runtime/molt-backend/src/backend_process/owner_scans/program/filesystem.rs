@@ -1,6 +1,7 @@
 //! Resident execution discovery stages, using the hosted filesystem resolver.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -905,15 +906,16 @@ pub(super) struct StagedFilesystemRevision {
 pub(super) struct FilesystemOutputFence<'a>(&'a DiscoveredSources);
 
 /// Only a successful output commit after validation can advance the graph.
-pub(super) struct PublishedFilesystemOutput<T>(T);
+/// The borrow prevents a receipt from escaping and admitting another revision.
+pub(super) struct PublishedFilesystemOutput<'a, T>(T, PhantomData<&'a DiscoveredSources>);
 
-impl FilesystemOutputFence<'_> {
+impl<'a> FilesystemOutputFence<'a> {
     pub(super) fn commit<T>(
         self,
         write: impl FnOnce() -> Result<T, String>,
-    ) -> Result<PublishedFilesystemOutput<T>, String> {
+    ) -> Result<PublishedFilesystemOutput<'a, T>, String> {
         self.0.validate()?;
-        write().map(PublishedFilesystemOutput)
+        write().map(|product| PublishedFilesystemOutput(product, PhantomData))
     }
 }
 
@@ -1008,7 +1010,9 @@ impl OwnerSession {
     pub(super) fn publish_filesystem_revision<T>(
         &mut self,
         staged: StagedFilesystemRevision,
-        publish: impl FnOnce(FilesystemOutputFence<'_>) -> Result<PublishedFilesystemOutput<T>, String>,
+        publish: impl for<'a> FnOnce(
+            FilesystemOutputFence<'a>,
+        ) -> Result<PublishedFilesystemOutput<'a, T>, String>,
     ) -> Result<T, String> {
         let same_base = match (&staged.base, &self.filesystem.admitted) {
             (Some(base), Some(admitted)) => Arc::ptr_eq(base, admitted),
@@ -1018,7 +1022,8 @@ impl OwnerSession {
         if self.operation != Some(staged.operation) || !same_base {
             return Err("filesystem graph has been superseded".into());
         }
-        let PublishedFilesystemOutput(product) = publish(FilesystemOutputFence(&staged.sources))?;
+        let PublishedFilesystemOutput(product, _) =
+            publish(FilesystemOutputFence(&staged.sources))?;
         // Several module names can share a parsed file. Keep the accepted
         // physical paths and parsed generations instead of counting names.
         let sources = staged
