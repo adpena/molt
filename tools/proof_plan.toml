@@ -499,6 +499,7 @@ always = [
   "python tools/check_test_ownership.py --check",
   "python tools/check_generator_manifest.py --check",
   "python tools/structural_audit.py --check",
+  "python tools/degrade_to_slow_gate.py",
   "python tools/canonicalization_contract.py --check",
   "python tools/check_subprocess_guard_coverage.py",
   "python tools/encoding_gate.py --check",
