@@ -871,11 +871,10 @@ fn two_counter_consumers() -> (TirFunction, crate::tir::blocks::BlockId) {
     (caller, header)
 }
 
-#[test]
-fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
-    use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-    use crate::tir::passes::async_work_poll::check_fused_coverage;
-    let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+/// A generator poll body: a loop that loads an item, optionally calls it,
+/// yields it when true, and continues through a resumed Unwind check.
+fn counter_poll_ir(with_call: bool) -> crate::ir::FunctionIR {
+    let mut ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
         "name":"counter_poll", "return_abi":"value", "params":["self"],
         "param_types":["i64"], "execution_context":"local",
         "ops":[
@@ -901,6 +900,46 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         ]
     }))
     .unwrap();
+    if !with_call {
+        // Without the call the loop's only service is the backedge's poll.
+        let call = ir
+            .ops
+            .iter()
+            .position(|op| op.kind == molt_ir::OpKind::CallFunc)
+            .expect("the call");
+        ir.ops.drain(call..call + 2);
+        for op in &mut ir.ops {
+            if op.kind == molt_ir::OpKind::If {
+                op.args = Some(vec!["item".into()]);
+            }
+        }
+    }
+    ir
+}
+
+/// The resume dispatch enters a generator's loop mid-body, so the loop has no
+/// natural header. The cycle contract still sees it (HF-1052): a poll body
+/// whose loop services nothing fails fusion's precondition.
+#[test]
+#[should_panic(expected = "has no async-work observation")]
+fn an_unserviced_resume_loop_fails_the_fusion_precondition() {
+    let target = TargetInfo::native_release_fast();
+    let mut poll =
+        crate::tir::lower_from_simple::lower_to_tir_for_target(&counter_poll_ir(false), &target);
+    super::super::run_pipeline(&mut poll, &target);
+    for op in poll.blocks.values_mut().flat_map(|b| &mut b.ops) {
+        op.clear_async_work_poll();
+    }
+    let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
+    let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
+    run_generator_fusion(&mut module, &graph, &target);
+}
+
+#[test]
+fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
+    use crate::tir::op_kinds_generated::ExceptionEdgeKind;
+    use crate::tir::passes::async_work_poll::check_fused_coverage;
+    let ir = counter_poll_ir(true);
     for target in [
         TargetInfo::native_release_fast(),
         TargetInfo::llvm_release_fast(),
@@ -967,35 +1006,75 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         crate::tir::verify::verify_function(caller).unwrap();
 
         // A branch into the join can execute the backedge without testing
-        // pending work. The valid predicate and service still exist elsewhere.
-        let mut bypass = caller.clone();
-        let (gate, join) = bypass
-            .blocks
-            .iter()
-            .find_map(|(&id, block)| {
-                let Terminator::CondBranch { else_block, .. } = block.terminator else {
-                    return None;
-                };
-                block
-                    .ops
-                    .last()
-                    .is_some_and(|op| op.opcode == OpCode::AsyncWorkPending)
-                    .then_some((id, else_block))
-            })
-            .expect("fusion must condition the original poll on pending work");
-        let condition = bypass.blocks[&bypass.entry_block].args[0].id;
-        let source = bypass.blocks.values_mut().find(|block|
-            matches!(block.terminator, Terminator::Branch { target, .. } if target == gate)
-        ).unwrap();
-        source.terminator = Terminator::CondBranch {
-            cond: condition,
-            then_block: gate,
-            then_args: vec![],
-            else_block: join,
-            else_args: vec![],
-        };
-        crate::tir::verify::verify_function(&bypass).unwrap();
-        assert!(check_fused_coverage(&bypass).is_err());
+        // pending work, so the authored resume observation is lost.
+        assert!(check_fused_coverage(&bypass_the_pending_test(caller)).is_err());
+    }
+}
+
+/// The fused caller with a branch that reaches the pending-work test's join
+/// around the test. The valid predicate and service still exist elsewhere.
+fn bypass_the_pending_test(caller: &TirFunction) -> TirFunction {
+    let mut bypass = caller.clone();
+    let (gate, join) = bypass
+        .blocks
+        .iter()
+        .find_map(|(&id, block)| {
+            let Terminator::CondBranch { else_block, .. } = block.terminator else {
+                return None;
+            };
+            block
+                .ops
+                .last()
+                .is_some_and(|op| op.opcode == OpCode::AsyncWorkPending)
+                .then_some((id, else_block))
+        })
+        .expect("fusion must condition the original poll on pending work");
+    let condition = bypass.blocks[&bypass.entry_block].args[0].id;
+    let source = bypass
+        .blocks
+        .values_mut()
+        .find(
+            |block| matches!(block.terminator, Terminator::Branch { target, .. } if target == gate),
+        )
+        .unwrap();
+    source.terminator = Terminator::CondBranch {
+        cond: condition,
+        then_block: gate,
+        then_args: vec![],
+        else_block: join,
+        else_args: vec![],
+    };
+    crate::tir::verify::verify_function(&bypass).unwrap();
+    bypass
+}
+
+/// Without a call of its own, the generator's loop services pending work only
+/// at the fused pending test. A branch around that test leaves an executable
+/// cycle that observes nothing, which the cycle contract alone rejects
+/// (HF-1045).
+#[test]
+fn a_branch_around_the_fused_pending_test_is_uncovered() {
+    use crate::tir::passes::async_work_poll::check_coverage;
+    for target in [
+        TargetInfo::native_release_fast(),
+        TargetInfo::llvm_release_fast(),
+    ] {
+        let mut poll = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &counter_poll_ir(false),
+            &target,
+        );
+        super::super::run_pipeline(&mut poll, &target);
+        let (caller, _) = two_counter_consumers();
+        let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
+        let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
+        let stats = run_generator_fusion(&mut module, &graph, &target);
+        assert_eq!(stats.frames_elided, 2, "{stats:?}");
+        let caller = &module.functions[1];
+        assert!(check_coverage(caller).is_ok());
+        assert!(matches!(
+            check_coverage(&bypass_the_pending_test(caller)),
+            Err(crate::tir::passes::async_work_poll::UncoveredPoll::Cycle { .. })
+        ));
     }
 }
 

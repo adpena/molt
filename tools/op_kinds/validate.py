@@ -27,6 +27,7 @@ from .schema import (
     _CANONICALIZE_COMMUTATIVE_DOMAINS,
     _CHECKED_DEMOTION_RULES,
     _METHOD_LOOKUP_RULES,
+    _METHOD_PAIR_USES,
     _CHECKED_INT_LOOP_RULES,
     _CLASSIFIER_SETS,
     _COUNTED_LOOP_COMPARISON_ROLES,
@@ -887,6 +888,13 @@ def load_table(table_path: Path = TABLE) -> dict:
         seen_opcodes,
         _METHOD_LOOKUP_RULES,
         "method lookup rule",
+    )
+    _validate_opcode_rule_rows(
+        data,
+        "method_pair_uses",
+        seen_opcodes,
+        _METHOD_PAIR_USES,
+        "method pair use",
     )
     _validate_exception_region_nesting_roles(data, seen_opcodes)
     _validate_pass_delta_opcode_facts(data)

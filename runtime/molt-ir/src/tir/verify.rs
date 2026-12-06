@@ -4,6 +4,8 @@
 //! [`verify_function`] to get a list of [`VerifyError`]s; an empty list
 //! means the function is valid.
 
+use std::collections::BTreeSet;
+
 use crate::deterministic_hash::{HashMap, HashSet};
 use crate::tir::op_kinds_generated::ProofKind;
 
@@ -13,10 +15,10 @@ use super::blocks::{BlockId, Terminator};
 use super::dominators::{self, ProgramPointDominance};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
-    MethodLookupRule, TirVerifyAttrRule, opcode_accepts_operand_count, opcode_accepts_result_count,
-    opcode_canonical_kind_table, opcode_fixed_result_count_table,
+    MethodLookupRule, MethodPairUse, TirVerifyAttrRule, opcode_accepts_operand_count,
+    opcode_accepts_result_count, opcode_canonical_kind_table, opcode_fixed_result_count_table,
     opcode_is_late_compiled_function_reference_table, opcode_method_lookup_rule_table,
-    opcode_tir_verify_attr_rule_table,
+    opcode_method_pair_use_table, opcode_tir_verify_attr_rule_table,
 };
 use super::ops::{AttrValue, OpCode, TirOp};
 use super::types::TirType;
@@ -816,23 +818,12 @@ fn verify_terminators(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 // Loaded method pairs: `self_or_null` is visible only to its consuming boundary
 // ---------------------------------------------------------------------------
 
-/// Where a word of a method pair comes from: no reachable edge yet, exactly
-/// one load (its block and op index), or a mix of loads and other values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PairOrigin {
-    Unreached,
-    Load(BlockId, usize),
-    Mixed,
-}
-
-impl PairOrigin {
-    fn meet(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Unreached, origin) | (origin, Self::Unreached) => origin,
-            (left, right) if left == right => left,
-            _ => Self::Mixed,
-        }
-    }
+/// A pair's validity, or the pairs it is valid by (one per reachable binding
+/// edge into the block whose argument it expands).
+enum PairRule {
+    Valid,
+    Invalid,
+    Edges(Vec<(ValueId, ValueId)>),
 }
 
 /// A method load's second result is CPython's `self` or NULL. NULL is a
@@ -845,82 +836,88 @@ impl PairOrigin {
 /// delete the call and block cloning (versioning, peeling) can copy it onto
 /// disjoint paths.
 ///
-/// A call's operands 0 and 1 are the callable and `self_or_null` of one
-/// load: each is that load's result, or a block argument whose every
-/// reachable incoming edge carries that load's result. A merge with another
-/// load's word or any other value (a resume edge that lost the word, for
-/// example) would call the wrong function or pass the wrong `self`.
+/// A call's operands 0 and 1 are one pair: on every path they are the
+/// callable and `self_or_null` of one load execution (HF-1043). The pair is
+/// the typed value checked, never each word alone. A pair is valid when it
+/// is one load's two results, or when it expands at the block that binds
+/// one of its words: both words are arguments of that block, or the other
+/// word's definition reaches the block's entry, and every reachable edge into
+/// the block binds a valid pair. This is the greatest fixpoint, so a pair
+/// carried around a loop is valid. SSA repair merges both words of one load
+/// over the same edges, so a versioned loop whose clone's pair joins the
+/// original's keeps a valid pair; a callable and `self` of different loads,
+/// a pair swapped on one edge, or a word merged with another value is not.
+/// `CallargsPushMethodReceiver` takes only the `self_or_null` word: it must be
+/// the second word of some valid pair.
 fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>) {
     use super::ops::OpCode;
 
-    let mut origins: [HashMap<ValueId, PairOrigin>; 2] = [HashMap::default(), HashMap::default()];
+    // Where each value is defined: a block, and the op (None: a block argument).
+    let mut definitions: HashMap<ValueId, (BlockId, Option<usize>)> = HashMap::default();
+    // Each method load's results; the second words may hold the sentinel.
+    let mut loads: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
+    let mut reaching: HashMap<ValueId, BTreeSet<(BlockId, usize)>> = HashMap::default();
     for (bid, block) in &func.blocks {
+        for arg in &block.args {
+            definitions.insert(arg.id, (*bid, None));
+        }
         for (op_idx, op) in block.ops.iter().enumerate() {
+            for result in &op.results {
+                definitions.insert(*result, (*bid, Some(op_idx)));
+            }
             if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None
                 && let [callable, self_or_null] = op.results[..]
             {
-                origins[0].insert(callable, PairOrigin::Load(*bid, op_idx));
-                origins[1].insert(self_or_null, PairOrigin::Load(*bid, op_idx));
+                loads.insert(callable, (*bid, op_idx));
+                loads.insert(self_or_null, (*bid, op_idx));
+                reaching.insert(self_or_null, BTreeSet::from([(*bid, op_idx)]));
             }
         }
     }
-    if origins[1].is_empty() {
+    if reaching.is_empty() {
         return;
     }
-    // Every edge that binds block arguments: terminators and exception
-    // transfers.
+    let dom = ProgramPointDominance::compute_executable(func);
+    // Every reachable edge that binds block arguments: terminators and
+    // exception transfers that leave through their edge. The entry block's
+    // arguments are the function's parameters, bound by the call.
     let exception_targets = dominators::exception_label_to_block(func);
-    let mut edges: Vec<(BlockId, Vec<ValueId>)> = Vec::new();
-    for block in func.blocks.values() {
+    let mut incoming: HashMap<BlockId, Vec<Vec<ValueId>>> = HashMap::default();
+    for (bid, block) in &func.blocks {
+        if !dom.is_reachable(*bid) {
+            continue;
+        }
         for op in &block.ops {
-            if dominators::is_exception_transfer_edge(op.opcode)
-                && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                && let Some(target) = exception_targets.get(label)
+            if dominators::exception_edge_binds_handler_arguments(op.opcode)
+                && let Some(target) = dominators::exception_transfer_target(op, &exception_targets)
             {
-                edges.push((*target, op.exception_payload().to_vec()));
+                incoming
+                    .entry(target)
+                    .or_default()
+                    .push(op.exception_payload().to_vec());
             }
         }
-        block
-            .terminator
-            .for_each_edge(|target, args| edges.push((target, args.to_vec())));
+        block.terminator.for_each_edge(|target, args| {
+            incoming.entry(target).or_default().push(args.to_vec());
+        });
     }
-    // Entry block arguments are the function's parameters, defined by the
-    // call rather than by an edge.
-    let block_args: HashSet<ValueId> = func
-        .blocks
-        .iter()
-        .filter(|(bid, _)| **bid != func.entry_block)
-        .flat_map(|(_, block)| block.args.iter().map(|arg| arg.id))
-        .collect();
-    let origin_of = |origins: &HashMap<ValueId, PairOrigin>, value: ValueId| {
-        origins
-            .get(&value)
-            .copied()
-            .unwrap_or(if block_args.contains(&value) {
-                PairOrigin::Unreached
-            } else {
-                PairOrigin::Mixed
-            })
-    };
 
-    // `loaded`: every value that may hold a `self_or_null` word.
-    let mut loaded: HashSet<ValueId> = origins[1].keys().copied().collect();
+    // `reaching`: the loads whose `self_or_null` word each value may hold.
     loop {
         let mut changed = false;
-        for (target, args) in &edges {
+        for (target, edges) in &incoming {
             let Some(block) = func.blocks.get(target) else {
                 continue;
             };
-            for (arg, value) in block.args.iter().zip(args.iter()) {
-                if loaded.contains(value) {
-                    changed |= loaded.insert(arg.id);
-                }
-                for role in &mut origins {
-                    let merged = origin_of(role, arg.id).meet(origin_of(role, *value));
-                    if merged != origin_of(role, arg.id) {
-                        role.insert(arg.id, merged);
-                        changed = true;
-                    }
+            for args in edges {
+                for (arg, value) in block.args.iter().zip(args) {
+                    let Some(from) = reaching.get(value).cloned() else {
+                        continue;
+                    };
+                    let into = reaching.entry(arg.id).or_default();
+                    let before = into.len();
+                    into.extend(from);
+                    changed |= into.len() != before;
                 }
             }
         }
@@ -929,31 +926,166 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
         }
     }
 
+    let argument_position = |value: ValueId| -> Option<(BlockId, usize)> {
+        let &(block, None) = definitions.get(&value)? else {
+            return None;
+        };
+        if block == func.entry_block {
+            return None;
+        }
+        func.blocks[&block]
+            .args
+            .iter()
+            .position(|arg| arg.id == value)
+            .map(|position| (block, position))
+    };
+    let reaches_entry = |value: ValueId, block: BlockId| {
+        definitions.get(&value).is_some_and(|&(def_block, def_op)| {
+            dom.definition_available(def_block, def_op, block, 0)
+        })
+    };
+    let rule = |(callable, self_or_null): (ValueId, ValueId)| -> PairRule {
+        if let (Some(left), Some(right)) = (loads.get(&callable), loads.get(&self_or_null))
+            && left == right
+            && func.blocks[&left.0].ops[left.1].results[..] == [callable, self_or_null]
+        {
+            return PairRule::Valid;
+        }
+        let expand = |block: BlockId, callable_at: Option<usize>, self_at: Option<usize>| {
+            PairRule::Edges(
+                incoming
+                    .get(&block)
+                    .into_iter()
+                    .flatten()
+                    .map(|args| {
+                        (
+                            callable_at.map_or(callable, |i| args[i]),
+                            self_at.map_or(self_or_null, |i| args[i]),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        match (argument_position(callable), argument_position(self_or_null)) {
+            (Some((left, i)), Some((right, j))) if left == right => expand(left, Some(i), Some(j)),
+            (_, Some((block, j))) if reaches_entry(callable, block) => expand(block, None, Some(j)),
+            (Some((block, i)), _) if reaches_entry(self_or_null, block) => {
+                expand(block, Some(i), None)
+            }
+            _ => PairRule::Invalid,
+        }
+    };
+
+    // The pairs each consumer needs, then every pair they expand into.
+    let mut candidates: Vec<(ValueId, ValueId)> = Vec::new();
+    for block in func.blocks.values() {
+        for op in &block.ops {
+            match (opcode_method_pair_use_table(op.opcode), &op.operands[..]) {
+                (MethodPairUse::Pair, [callable, self_or_null, ..]) => {
+                    candidates.push((*callable, *self_or_null));
+                }
+                (MethodPairUse::SelfWord, [_, self_or_null, ..]) => {
+                    if let Some((block, j)) = argument_position(*self_or_null) {
+                        for (i, arg) in func.blocks[&block].args.iter().enumerate() {
+                            if i != j {
+                                candidates.push((arg.id, *self_or_null));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut rules: HashMap<(ValueId, ValueId), PairRule> = HashMap::default();
+    let mut users: HashMap<(ValueId, ValueId), Vec<(ValueId, ValueId)>> = HashMap::default();
+    while let Some(pair) = candidates.pop() {
+        if rules.contains_key(&pair) {
+            continue;
+        }
+        let pair_rule = rule(pair);
+        if let PairRule::Edges(needed) = &pair_rule {
+            for &need in needed {
+                users.entry(need).or_default().push(pair);
+                candidates.push(need);
+            }
+        }
+        rules.insert(pair, pair_rule);
+    }
+    // Greatest fixpoint: assume every expanded pair valid, then retract each
+    // that needs a retracted or invalid pair.
+    let mut invalid: HashSet<(ValueId, ValueId)> = rules
+        .iter()
+        .filter(|(_, rule)| matches!(rule, PairRule::Invalid))
+        .map(|(pair, _)| *pair)
+        .collect();
+    let mut retracted: Vec<(ValueId, ValueId)> = invalid.iter().copied().collect();
+    while let Some(pair) = retracted.pop() {
+        for user in users.get(&pair).into_iter().flatten() {
+            if invalid.insert(*user) {
+                retracted.push(*user);
+            }
+        }
+    }
+    let valid = |pair: (ValueId, ValueId)| rules.contains_key(&pair) && !invalid.contains(&pair);
+    // The first pair, through the expansion edges, that is not one load's
+    // results: the diagnostic names the edge that broke the pair.
+    let broken_leaf = |pair: (ValueId, ValueId)| {
+        let mut seen = HashSet::default();
+        let mut work = vec![pair];
+        while let Some(pair) = work.pop() {
+            if !seen.insert(pair) {
+                continue;
+            }
+            match rules.get(&pair) {
+                Some(PairRule::Edges(needed)) => {
+                    work.extend(needed.iter().copied().filter(|need| invalid.contains(need)));
+                }
+                _ => return pair,
+            }
+        }
+        pair
+    };
+
     // Ordinary lookup of a proven function returns two owned Python
     // objects. Its second word is the receiver captured at lookup, even if
     // the original home changes during argument evaluation. A generic load
     // or a super lookup may still produce the sentinel.
     let may_be_null = |value: &ValueId| {
-        loaded.contains(value)
-            && !matches!(origins[1].get(value),
-            Some(PairOrigin::Load(block, i)) if {
-                let load = &func.blocks[block].ops[*i];
-                matches!(load.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
-                    && load.proven_target()
+        reaching.get(value).is_some_and(|loads| {
+            loads.iter().any(|&(block, i)| {
+                let load = &func.blocks[&block].ops[i];
+                !(matches!(load.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod)
+                    && load.proven_target())
             })
+        })
     };
+    let loaded = |value: &ValueId| reaching.contains_key(value);
     for (bid, block) in &func.blocks {
         for (op_idx, op) in block.ops.iter().enumerate() {
             if op.opcode == OpCode::DecRef || dominators::is_exception_transfer_edge(op.opcode) {
                 continue;
             }
-            let observed = if op.opcode == OpCode::CallargsPushMethodReceiver {
-                match op.operands.get(1).copied() {
-                    Some(value) if loaded.contains(&value) => {
-                        if matches!(origin_of(&origins[1], value), PairOrigin::Mixed) {
+            let observed = match opcode_method_pair_use_table(op.opcode) {
+                MethodPairUse::SelfWord => {
+                    match op.operands.get(1).copied() {
+                    Some(value) if loaded(&value) => {
+                        let paired = loads.contains_key(&value)
+                            || argument_position(value).is_some_and(|(block, j)| {
+                                func.blocks[&block]
+                                    .args
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(i, arg)| i != j && valid((arg.id, value)))
+                            })
+                            || argument_position(value).is_some_and(|(block, _)| {
+                                incoming.get(&block).is_none_or(Vec::is_empty)
+                            });
+                        if !paired {
                             errors.push(VerifyError::op(
-                                *bid, op_idx,
-                                "CallargsPushMethodReceiver operand 1 merges self_or_null with words of another load or other values",
+                                *bid,
+                                op_idx,
+                                "CallargsPushMethodReceiver operand 1 is not the self_or_null of one method load on every path",
                             ));
                         }
                     }
@@ -963,45 +1095,38 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
                         "CallargsPushMethodReceiver operand 1 must be a method load's self_or_null",
                     )),
                 }
-                op.operands.iter().take(1).copied().collect()
-            } else if op.opcode == OpCode::CallLoadedMethod {
-                let pair = (op.operands.first().copied(), op.operands.get(1).copied());
-                match pair {
-                    (Some(callable), Some(self_or_null)) if loaded.contains(&self_or_null) => {
-                        match (
-                            origin_of(&origins[0], callable),
-                            origin_of(&origins[1], self_or_null),
-                        ) {
-                            (_, PairOrigin::Unreached) => {}
-                            (callable_origin, PairOrigin::Load(..))
-                                if callable_origin == origin_of(&origins[1], self_or_null) => {}
-                            (_, PairOrigin::Mixed) => errors.push(VerifyError::op(
+                    op.operands.iter().take(1).copied().collect()
+                }
+                MethodPairUse::Pair => {
+                    match (op.operands.first().copied(), op.operands.get(1).copied()) {
+                        (Some(callable), Some(self_or_null)) if loaded(&self_or_null) => {
+                            if !valid((callable, self_or_null)) {
+                                let (leaf_callable, leaf_self) =
+                                    broken_leaf((callable, self_or_null));
+                                errors.push(VerifyError::op(
                                 *bid,
                                 op_idx,
-                                "CallLoadedMethod operand 1 merges self_or_null with words of \
-                                 another load or other values",
-                            )),
-                            _ => errors.push(VerifyError::op(
-                                *bid,
-                                op_idx,
-                                "CallLoadedMethod operands 0 and 1 must be the callable and \
-                                 self_or_null of one method load",
-                            )),
+                                format!(
+                                    "CallLoadedMethod operands 0 and 1 must be the callable and \
+                                     self_or_null of one method load on every path; the pair \
+                                     ({leaf_callable}, {leaf_self}) on one path is not"
+                                ),
+                            ));
+                            }
                         }
+                        _ => errors.push(VerifyError::op(
+                            *bid,
+                            op_idx,
+                            "CallLoadedMethod operand 1 must be a method load's self_or_null",
+                        )),
                     }
-                    _ => errors.push(VerifyError::op(
-                        *bid,
-                        op_idx,
-                        "CallLoadedMethod operand 1 must be a method load's self_or_null",
-                    )),
+                    let mut observed = op.operands.clone();
+                    if observed.len() > 1 {
+                        observed.remove(1);
+                    }
+                    observed
                 }
-                let mut observed = op.operands.clone();
-                if observed.len() > 1 {
-                    observed.remove(1);
-                }
-                observed
-            } else {
-                op.operands.clone()
+                MethodPairUse::None => op.operands.clone(),
             };
             for operand in observed {
                 if may_be_null(&operand) {
@@ -1389,6 +1514,9 @@ mod tests {
             Nameless,
             Crossed,
             MergedWithReceiver,
+            TwoLoadsMerged,
+            TwoLoadsMixed,
+            SwappedOnEdge,
             LoopCarried,
         }
         let op = |opcode, operands: Vec<ValueId>, results: Vec<ValueId>, name: Option<&str>| {
@@ -1552,6 +1680,41 @@ mod tests {
                         else_args: vec![callable, receiver],
                     };
                 }
+                Shape::TwoLoadsMerged | Shape::TwoLoadsMixed | Shape::SwappedOnEdge => {
+                    let other_callable = func.fresh_value();
+                    let other_self = func.fresh_value();
+                    entry_ops.push(op(
+                        OpCode::LoadMethod,
+                        vec![receiver],
+                        vec![other_callable, other_self],
+                        Some("other"),
+                    ));
+                    let join = func.fresh_block();
+                    let ([joined_callable, joined_self], args) = pair_args(&mut func);
+                    func.blocks.insert(
+                        join,
+                        TirBlock {
+                            id: join,
+                            args,
+                            ops: vec![call(joined_callable, joined_self)],
+                            terminator: Terminator::Return {
+                                values: vec![result],
+                            },
+                        },
+                    );
+                    let else_args = match shape {
+                        Shape::TwoLoadsMerged => vec![other_callable, other_self],
+                        Shape::TwoLoadsMixed => vec![callable, other_self],
+                        _ => vec![self_or_null, callable],
+                    };
+                    terminator = Terminator::CondBranch {
+                        cond: receiver,
+                        then_block: join,
+                        then_args: vec![callable, self_or_null],
+                        else_block: join,
+                        else_args,
+                    };
+                }
                 Shape::LoopCarried => {
                     let header = func.fresh_block();
                     let body = func.fresh_block();
@@ -1661,7 +1824,16 @@ mod tests {
                 Shape::Crossed,
                 Some("must be the callable and self_or_null of one method load"),
             ),
-            (Shape::MergedWithReceiver, Some("merges self_or_null")),
+            (
+                Shape::MergedWithReceiver,
+                Some("the pair (%1, %0) on one path is not"),
+            ),
+            (Shape::TwoLoadsMerged, None),
+            (
+                Shape::TwoLoadsMixed,
+                Some("the pair (%1, %5) on one path is not"),
+            ),
+            (Shape::SwappedOnEdge, Some("observes self_or_null")),
             (Shape::LoopCarried, None),
         ] {
             let func = build(&shape);

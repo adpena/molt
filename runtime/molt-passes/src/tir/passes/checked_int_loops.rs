@@ -26,6 +26,13 @@
 //! wrapped result is never observed, because on the overflow path the
 //! transfer's exact result is the reaching definition.
 //!
+//! Each transfer is a second entry into the slow loop, so L' has several
+//! entries and no natural header; loop passes after this one see it as
+//! irreducible, and it is cold. Every cycle of L' still passes the original
+//! loop's async-work poll, which is what the coverage contract checks
+//! (HF-1045), and SSA repair merges both words of a method pair on the same
+//! edges, which is what the pair verifier checks (HF-1043).
+//!
 //! Selection is an optimistic fixpoint over the loop: an exact-int `Add` or
 //! `Mul` is selected when both operands are raw-capable (inline-safe by the
 //! representation authority, a constant, a selected result, or a loop phi

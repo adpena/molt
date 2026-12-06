@@ -165,6 +165,8 @@ pub struct PassManager {
     /// single per-(target, profile) instance drives every profitability
     /// decision in the pipeline.
     target_info: TargetInfo,
+    /// The contracts debug builds check after every mutating pass.
+    contracts: &'static [Contract],
 }
 
 impl PassManager {
@@ -172,6 +174,7 @@ impl PassManager {
         Self {
             passes,
             target_info,
+            contracts: &Contract::ALL,
         }
     }
 
@@ -242,8 +245,12 @@ impl PassManager {
         // `None` in release builds; in debug builds, which post-pipeline
         // contracts the IR met before the next pass. A contract the pipeline
         // has not yet established blames no pass.
-        let mut held = cfg!(debug_assertions)
-            .then(|| Contract::ALL.map(|c| c.violation(func, &self.target_info).is_none()));
+        let mut held = cfg!(debug_assertions).then(|| {
+            self.contracts
+                .iter()
+                .map(|c| c.violation(func, &self.target_info).is_none())
+                .collect::<Vec<_>>()
+        });
 
         for p in &self.passes {
             let before_delta = pass_delta_before.take();
@@ -303,7 +310,7 @@ impl PassManager {
             if let Some(held) = held.as_mut()
                 && mutation_class != Mutates::ReadOnly
             {
-                for (contract, held) in Contract::ALL.into_iter().zip(held.iter_mut()) {
+                for (contract, held) in self.contracts.iter().zip(held.iter_mut()) {
                     match contract.violation(func, &self.target_info) {
                         Some((phase, message)) if *held => {
                             if dump_tir {
@@ -315,12 +322,8 @@ impl PassManager {
                     }
                 }
                 if trace_this {
-                    eprintln!(
-                        "[TIR-CONTRACT] {} after {}: structure={}",
-                        func.name,
-                        p.name(),
-                        held[0]
-                    );
+                    let held: Vec<_> = self.contracts.iter().zip(held.iter()).collect();
+                    eprintln!("[TIR-CONTRACT] {} after {}: {held:?}", func.name, p.name());
                 }
             }
 
@@ -899,7 +902,13 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
             }
         }),
     ];
-    PassManager::new(passes, target_info)
+    // `poll_strip_mining` bounds a chunk loop's work instead of polling its
+    // back edge, so async-work coverage holds only before this pipeline.
+    PassManager {
+        passes,
+        target_info,
+        contracts: &[Contract::Structure],
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -966,19 +975,40 @@ fn assert_analyses_fresh(func: &TirFunction, am: &mut AnalysisManager, after_pas
 /// A post-pipeline contract that debug builds check after every pass that
 /// may mutate. Each is tracked on its own, so a contract the pipeline
 /// establishes late blames no earlier pass.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Contract {
     /// `verify_function` and the exception-region verifier.
     Structure,
+    /// Every executable cycle services pending async work and every call
+    /// return the target polls is observed (`async_work_poll::check_coverage`),
+    /// on targets with pending-call polls (HF-1045).
+    AsyncWorkCoverage,
 }
 
 impl Contract {
-    const ALL: [Self; 1] = [Self::Structure];
+    const ALL: [Self; 2] = [Self::Structure, Self::AsyncWorkCoverage];
 
     /// `None` when `func` meets the contract; otherwise the dump phase and
     /// the diagnostic, worded to follow "pass 'NAME' ".
-    fn violation(self, func: &TirFunction, _tti: &TargetInfo) -> Option<(&'static str, String)> {
+    fn violation(self, func: &TirFunction, tti: &TargetInfo) -> Option<(&'static str, String)> {
         match self {
+            Self::AsyncWorkCoverage => {
+                if !tti.supports_pending_call_eval_breaker_poll() {
+                    return None;
+                }
+                super::passes::async_work_poll::check_coverage(func)
+                    .err()
+                    .map(|site| {
+                        (
+                            "async_work_coverage_error",
+                            format!(
+                                "broke async-work coverage of '{}': {}",
+                                func.name,
+                                site.describe(func)
+                            ),
+                        )
+                    })
+            }
             Self::Structure => {
                 if let Err(errors) = super::verify::verify_function(func) {
                     return Some((
@@ -1644,6 +1674,83 @@ mod tests {
             PassStats::default()
         });
         PassManager::new(vec![keeps, breaks], tti).run(&mut func);
+    }
+
+    /// Debug builds check async-work coverage after every mutating pass of an
+    /// optimization pipeline (HF-1045): a pass that removes a loop's only poll
+    /// fails under its own name.
+    #[test]
+    #[should_panic(expected = "pass 'unpolls' broke async-work coverage of 'polled_loop'")]
+    fn per_pass_coverage_names_the_pass_that_unpolls_a_loop() {
+        use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+        let mut func = TirFunction::new(
+            "polled_loop".into(),
+            vec![TirType::Bool],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let entry = func.entry_block;
+        let header = func.fresh_block();
+        let leave = func.fresh_block();
+        let handler = func.fresh_block();
+        func.label_id_map.insert(handler.0, 70);
+        let mut check = TirOp {
+            origin: None,
+            runtime: None,
+            callee: None,
+            dialect: Dialect::Molt,
+            opcode: OpCode::CheckException,
+            operands: vec![],
+            results: vec![],
+            attrs: AttrDict::default(),
+            source_span: None,
+        };
+        check.attrs.insert("value".into(), AttrValue::Int(70));
+        check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
+        check.mark_async_work_poll();
+        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+            target: header,
+            args: vec![],
+        };
+        for (id, ops, terminator) in [
+            (
+                header,
+                vec![check],
+                Terminator::CondBranch {
+                    cond: ValueId(0),
+                    then_block: header,
+                    then_args: vec![],
+                    else_block: leave,
+                    else_args: vec![],
+                },
+            ),
+            (leave, vec![], Terminator::Return { values: vec![] }),
+            (handler, vec![], Terminator::Return { values: vec![] }),
+        ] {
+            func.blocks.insert(
+                id,
+                crate::tir::blocks::TirBlock {
+                    id,
+                    args: vec![],
+                    ops,
+                    terminator,
+                },
+            );
+        }
+        let tti = TargetInfo::native_release_fast();
+        assert!(tti.supports_pending_call_eval_breaker_poll());
+        assert!(
+            Contract::ALL
+                .iter()
+                .all(|c| c.violation(&func, &tti).is_none())
+        );
+        let unpolls = pass("unpolls", Mutates::OpsOnly, |func, _, _| {
+            for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+                op.clear_async_work_poll();
+            }
+            PassStats::default()
+        });
+        PassManager::new(vec![unpolls], tti).run(&mut func);
     }
 
     /// Parameter custody is a lifetime fact whose one consumer is the drop

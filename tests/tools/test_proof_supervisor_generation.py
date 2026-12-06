@@ -821,7 +821,7 @@ def test_source_authority_includes_observed_cargo_input_implementation():
     assert {
         root / "runtime/build_support/windows_file_identity.rs",
         root / "src/molt/cli/cargo_build_reads.py",
-        root / "src/molt/cli/cargo_source_closure.py",
+        root / "src/molt/cargo_workspace.py",
         root / "src/molt/cli/cargo_environment_inputs.py",
         root / "src/molt/cargo_execution_policy.py",
         root / "src/molt/process_environment.py",

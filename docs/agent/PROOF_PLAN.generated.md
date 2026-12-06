@@ -385,7 +385,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `dev-tooling` | 28 | 0 |
 | `checkout-maintenance` | 17 | 0 |
 | `process-forwarding-custody` | 11 | 0 |
-| `cargo-source-closure` | 2 | 0 |
+| `cargo-source-closure` | 3 | 0 |
 | `committed-gate-policy` | 1 | 0 |
 | `managed-git-hooks` | 12 | 0 |
 | `checkout-output-custody` | 14 | 0 |

@@ -1448,6 +1448,14 @@ method_lookup_rules = [
     { opcode = "LoadSuperMethod", rule = "zero_argument_super" },
 ]
 
+# The consumers of a method load's (callable, self_or_null) pair. `pair`:
+# operands 0 and 1 are the pair. `self_word`: operand 1 is its self_or_null
+# word alone. No other op may observe a self_or_null word (HF-1043).
+method_pair_uses = [
+    { opcode = "CallLoadedMethod", rule = "pair" },
+    { opcode = "CallargsPushMethodReceiver", rule = "self_word" },
+]
+
 exception_handling_opcodes = [
     "CheckException",
     "StateBlockEnd",
