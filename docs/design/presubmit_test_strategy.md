@@ -177,7 +177,8 @@ a later presubmit that computes the same key reuses the pass and does not run th
   skip a file that a landing changed itself, or a red main's failing test.
 - **Use.** Presubmit graph cohorts drop files whose current key has a record, and the landing
   prints each reused file with its key, so a reviewer sees what was not executed. Rule-owned
-  commands keep their declared invocations and are not filtered.
+  commands keep their declared invocations and are not filtered. When presubmit runs on the
+  farm, Primary keeps every selected test and omits its local result-key file from the command.
   Postsubmit and release qualification never read the cache: they run everything, so a wrong key
   is found within one post-submit.
 
