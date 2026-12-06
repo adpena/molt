@@ -10911,9 +10911,9 @@ def test_source_recompiled_package_callable_export_reaches_frontend_scope(
     )
     assert config_error is None
     assert config is not None
-    scoped_exports = config.scoped_lowering_inputs.native_callable_exports_by_module[
-        "field_solve"
-    ]
+    scope = config.scoped_lowering_inputs.for_module("field_solve")
+    assert scope is not None
+    scoped_exports = scope.native_callable_exports
     assert set(scoped_exports) == expected_exports
     for export_name, symbol in expected_symbols.items():
         assert scoped_exports[export_name]["symbol"] == symbol
