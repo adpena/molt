@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 25
+version = 26
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -783,40 +783,6 @@ fields = [
 ]
 
 [[struct]]
-name = "ProgramProviderQuery"
-doc = "A name lookup qualified by the importer's immutable syntax and ordered resolver inputs."
-fields = [
-  { name = "importer", type = "str" },
-  { name = "source_key", type = "str" },
-  { name = "resolver_context", type = "str?" },
-  { name = "name", type = "str" },
-]
-
-[[enum]]
-name = "ProgramProviderStatus"
-doc = "A lexical provider answer. Runtime admission and execution are separate obligations."
-variants = ["source", "observed_absent", "runtime_only", "policy_excluded"]
-
-[[struct]]
-name = "ProgramProviderAnswer"
-doc = "An exact provider answer. A source result also authenticates the selected source and its resolver scope."
-fields = [
-  { name = "query", type = "ProgramProviderQuery" },
-  { name = "status", type = "ProgramProviderStatus" },
-  { name = "provider", type = "str?" },
-  { name = "provider_source_key", type = "str?" },
-  { name = "provider_context", type = "str?" },
-]
-
-[[struct]]
-name = "ProgramResolverDelta"
-doc = "Answers to issued provider queries and withdrawn observations, applied with the source revision."
-fields = [
-  { name = "answers", type = "[ProgramProviderAnswer]" },
-  { name = "withdrawn", type = "[ProgramProviderQuery]" },
-]
-
-[[struct]]
 name = "ProgramRevisionRequest"
 doc = "One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."
 fields = [
@@ -827,7 +793,6 @@ fields = [
   { name = "target_sys_platform", type = "str?" },
   { name = "changed", type = "[ProgramSourceInput]" },
   { name = "withdrawn", type = "[str]" },
-  { name = "resolver", type = "ProgramResolverDelta?" },
   { name = "entries", type = "[ProgramEntryRequest]" },
   { name = "projections", type = "ProgramProjections?" },
   { name = "splices", type = "ProgramSpliceInputs?" },

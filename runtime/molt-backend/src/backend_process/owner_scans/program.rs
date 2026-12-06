@@ -1,7 +1,5 @@
-//! One source revision, all requested outputs, and a held native graph for
-//! each consumer. The external resolver provides admitted sources and names.
+//! One admitted source revision and its held program for all requested outputs.
 mod projections;
-mod resolver;
 mod splices;
 use super::*;
 use crate::backend_process::syntax_facts::source_key;
@@ -65,7 +63,6 @@ struct LoweringSelection {
     leaves: Vec<wire::ProgramLoweringProvider>,
     with_closures: bool,
     leaf_slots: BTreeMap<String, ModuleId>,
-    queries: BTreeMap<String, BTreeSet<String>>,
 }
 
 type Rows = BTreeMap<String, Arc<wire::ProgramModuleResult>>;
@@ -127,7 +124,6 @@ pub(super) struct ProgramState {
     projections: projections::SourceProjections,
     answers: BTreeMap<String, Answer>,
     lowering: Option<LoweringSelection>,
-    resolver: resolver::ResolverReads,
 }
 
 impl OwnerSession {
@@ -242,22 +238,15 @@ impl OwnerSession {
             return Err("target changed within a program operation".into());
         }
         let current = self.program.revision;
-        let updating = !request.changed.is_empty()
-            || !request.withdrawn.is_empty()
-            || request.resolver.is_some()
-            || current.is_none();
+        let updating =
+            !request.changed.is_empty() || !request.withdrawn.is_empty() || current.is_none();
         let update = updating
             .then(|| -> Result<_, String> {
                 let mut key = CompilationCacheKey::new(b"resident-program-source-update");
                 key.digest_field(b"delta", |mut writer| {
                     rmp_serde::encode::write(
                         &mut writer,
-                        &(
-                            request.previous,
-                            &request.changed,
-                            &request.withdrawn,
-                            &request.resolver,
-                        ),
+                        &(request.previous, &request.changed, &request.withdrawn),
                     )
                     .map_err(|error| error.to_string())
                 })?;
@@ -367,30 +356,6 @@ impl OwnerSession {
             Some(change) => change.as_deref(),
             None => sources.get(name).map(Arc::as_ref),
         };
-        let resolver = self.program.resolver.advance(
-            find_input,
-            !changes.is_empty(),
-            |query| {
-                let current_scope = sources.get(&query.importer).is_some_and(|source| {
-                    source.key == query.source_key
-                        && source.resolver_context == query.resolver_context
-                });
-                current_scope
-                    && (self
-                        .program
-                        .lowering
-                        .as_ref()
-                        .and_then(|lowering| lowering.queries.get(&query.importer))
-                        .is_some_and(|names| names.contains(&query.name))
-                        || self.program.answers.values().any(|answer| {
-                            Some(answer.revision) == current
-                                && answer.rows.get(&query.importer).is_some_and(|row| {
-                                    row.requires_resolver.binary_search(&query.name).is_ok()
-                                })
-                        }))
-            },
-            request.resolver.as_ref().filter(|_| !same),
-        )?;
         let policies = sources
             .iter()
             .filter_map(|(name, input)| (!changes.contains_key(name.as_str())).then_some(input))
@@ -421,12 +386,7 @@ impl OwnerSession {
             })
             .collect::<Vec<_>>();
         let catalog = ProgramCatalog::with_slots(modules.iter().map(|(id, module)| (*id, module)))
-            .and_then(|catalog| catalog.with_provider_reads(resolver.catalog(find_input)))
             .map_err(|e| format!("invalid source catalog: {e:?}"))?;
-        let staged_resolver = match resolver {
-            std::borrow::Cow::Owned(resolver) => Some(resolver),
-            std::borrow::Cow::Borrowed(_) => None,
-        };
         let input_for = |name: &str| find_input(name).expect("admitted source cannot be withdrawn");
         let mut solved = Vec::with_capacity(request.entries.len());
         for entry in &request.entries {
@@ -503,23 +463,11 @@ impl OwnerSession {
                     .plan_lowering(&catalog, &selected)
                     .map_err(|e| format!("lowering plan failure: {e:?}"))?;
                 let plan = project_lowering(&plan, &catalog, input_for, lowering.with_closures);
-                let queries = plan
-                    .modules
-                    .iter()
-                    .filter(|row| !row.provider_queries.is_empty())
-                    .map(|row| {
-                        (
-                            row.name.clone(),
-                            row.provider_queries.iter().cloned().collect(),
-                        )
-                    })
-                    .collect();
                 staged_lowering = Some(LoweringSelection {
                     modules: lowering.modules.clone(),
                     leaves: lowering.leaves.clone(),
                     with_closures: lowering.with_closures,
                     leaf_slots,
-                    queries,
                 });
                 Some(plan)
             };
@@ -538,9 +486,6 @@ impl OwnerSession {
         let application_entries =
             self.publish_application_entries(request.application_entries.as_ref(), target)?;
         // Publish the revision only after every root and initializer is ready.
-        if let Some(resolver) = staged_resolver {
-            self.program.resolver = resolver;
-        }
         for (name, change) in changes {
             if let Some(input) = change {
                 self.program.sources.insert(name.into(), input);
@@ -818,7 +763,6 @@ mod tests {
                 "def dormant():\n    import provider\n    if False:\n        import ignored\n",
             )],
             withdrawn: Vec::new(),
-            resolver: None,
             entries: vec![wire::ProgramEntryRequest {
                 name: "entry".into(),
                 since: None,
@@ -916,110 +860,6 @@ mod tests {
     }
 
     #[test]
-    fn resolver_answers_are_scoped_to_the_issued_source_and_commit_with_the_revision() {
-        let mut owners = OwnerSession::default();
-        let mut request = wire::ProgramRevisionRequest {
-            operation: 1,
-            revision: 1,
-            previous: None,
-            target_minor: 15,
-            target_sys_platform: None,
-            changed: vec![source(
-                "entry",
-                "import alias\nimport native\nimport optional\n",
-            )],
-            withdrawn: Vec::new(),
-            resolver: None,
-            entries: vec![wire::ProgramEntryRequest {
-                name: "entry".into(),
-                since: None,
-            }],
-            projections: None,
-            splices: None,
-            initializers: None,
-            application_entries: None,
-            lowering: Some(wire::ProgramLoweringRequest {
-                modules: vec!["entry".into()],
-                leaves: Vec::new(),
-                with_closures: false,
-                since: None,
-            }),
-        };
-        let first = owners.settle_program(&request).unwrap();
-        let lowering = first.lowering.unwrap().plan.unwrap();
-        let queries = &lowering.modules[0].provider_queries;
-        assert_eq!(&first.entries[0].changed[0].requires_resolver, queries);
-        let [alias, native, optional] = queries.as_slice() else {
-            panic!("expected three issued lookups");
-        };
-        let query = |name: &str| wire::ProgramProviderQuery {
-            importer: "entry".into(),
-            source_key: lowering.modules[0].source_key.clone(),
-            resolver_context: lowering.modules[0].resolver_context.clone(),
-            name: name.into(),
-        };
-        let provider = source("real_provider", "value = 17\n");
-        let source_answer = wire::ProgramProviderAnswer {
-            query: query(alias),
-            status: wire::ProgramProviderStatus::Source,
-            provider: Some(provider.name.clone()),
-            provider_source_key: Some(provider.source.key.clone()),
-            provider_context: provider.resolver_context.clone(),
-        };
-        let no_source = |name: &str, status| wire::ProgramProviderAnswer {
-            query: query(name),
-            status,
-            provider: None,
-            provider_source_key: None,
-            provider_context: None,
-        };
-        request.previous = Some(1);
-        request.revision = 2;
-        request.changed = vec![provider, source("independent", "value = 42\n")];
-        let mut wrong = source_answer.clone();
-        wrong.query.resolver_context = Some(text_key("different ordered roots"));
-        request.resolver = Some(wire::ProgramResolverDelta {
-            answers: vec![
-                no_source(native, wire::ProgramProviderStatus::RuntimeOnly),
-                no_source(optional, wire::ProgramProviderStatus::ObservedAbsent),
-                wrong,
-            ],
-            withdrawn: Vec::new(),
-        });
-        assert!(owners.settle_program(&request).is_err());
-        assert_eq!(owners.program.revision, Some(1));
-        assert!(!owners.program.sources.contains_key("real_provider"));
-        request.resolver.as_mut().unwrap().answers[2] = source_answer;
-        let accepted = owners.settle_program(&request).unwrap();
-        let lowering = accepted.lowering.unwrap().plan.unwrap();
-        assert_eq!(lowering.modules[0].dependencies, ["real_provider"]);
-        assert!(lowering.modules[0].provider_queries.is_empty());
-        assert_eq!(accepted.entries[0].changed[1].name, "real_provider");
-        assert!(accepted.entries[0].changed[0].requires_resolver.is_empty());
-
-        let mut rebound = source("entry", "import alias\nimport native\nimport optional\n");
-        rebound.resolver_context = Some(text_key("different ordered roots"));
-        request.previous = Some(2);
-        request.revision = 3;
-        request.entries[0].since = request.previous;
-        request.changed = vec![rebound];
-        request.resolver = None;
-        let rebound = owners.settle_program(&request).unwrap();
-        let lowering = rebound.lowering.unwrap().plan.unwrap();
-        assert!(lowering.modules[0].dependencies.is_empty());
-        assert_eq!(rebound.entries[0].withdrawn, ["real_provider"]);
-        assert_eq!(
-            rebound.entries[0].changed[0].requires_resolver,
-            lowering.modules[0].provider_queries
-        );
-        assert_eq!(lowering.modules[0].provider_queries[0], *alias);
-        assert_ne!(
-            lowering.modules[0].resolver_context,
-            query(alias).resolver_context
-        );
-    }
-
-    #[test]
     fn syntax_admission_keeps_native_support_separate_from_the_full_source() {
         let mut owners = OwnerSession::default();
         let full = source(
@@ -1075,7 +915,6 @@ mod tests {
                 source("dropped", "value = 19\n"),
             ],
             withdrawn: Vec::new(),
-            resolver: None,
             entries: Vec::new(),
             projections: None,
             splices: None,
@@ -1131,7 +970,6 @@ mod tests {
             target_sys_platform: None,
             changed: vec![source("entry", "import provider\n")],
             withdrawn: Vec::new(),
-            resolver: None,
             entries: vec![wire::ProgramEntryRequest {
                 name: "entry".into(),
                 since: None,
