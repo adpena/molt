@@ -5,7 +5,6 @@ from __future__ import annotations
 from molt.flag_strings import FlagStringRule
 from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder
 
-from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from dataclasses import dataclass
 import hashlib
@@ -21,7 +20,7 @@ import time
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence, cast
 
 from molt.default_paths import executable_environment_value
-from molt.exact_json import canonical_json_sha256
+from molt.exact_json import canonical_json_sha256, read_exact
 from molt.toolchain_identity import (
     find_executable,
     stable_regular_file_identity,
@@ -48,7 +47,7 @@ from molt.rust_toolchain import (
     rustc_printed_sysroot,
 )
 from tools.command_execution import CommandExecutor
-from tools.proof_queue_pkg import custody_cas
+from tools.proof_queue_pkg import custody_cas, execution_custody
 from tools.proof_queue_pkg.process_image_capture import (
     PROCESS_IMAGE_SCHEMA,
     _image_path_key,
@@ -4809,30 +4808,29 @@ def revalidate_rust_link_process_images(
         ) from exc
 
 
-def _digest(value: object) -> str | None:
-    return value if isinstance(value, str) and len(value) == 64 else None
-
-
-def frozen_files(payload: object) -> list[FrozenFile]:
-    """Project every captured file row into one deduplicated content manifest."""
+def frozen_files(payload: object, *, normalize: bool = True) -> list[FrozenFile]:
+    """Collect frozen rows, leaving their spelling for native verification when requested."""
     files: dict[str, FrozenFile] = {}
+    raw_rows: list[FrozenFile] = []
 
-    def add(raw_path: object, raw_digest: object, raw_size: object = None) -> None:
-        digest = _digest(raw_digest)
-        if not isinstance(raw_path, str) or digest is None:
+    def add(raw_path: object, digest: object, raw_size: object = None) -> None:
+        if not (
+            isinstance(raw_path, str) and isinstance(digest, str) and len(digest) == 64
+        ):
             return
         path = Path(raw_path)
         if not path.is_absolute():
             return
-        normalized = _image_path_key(path)
+        key = _image_path_key(path) if normalize else str(path)
         size = raw_size if isinstance(raw_size, int) and raw_size >= 0 else None
-        # Store the same lexical coordinate used for deduplication. Canonical
-        # JSON can reorder callers with different spellings of that entry.
-        row = FrozenFile(normalized, digest, size)
-        prior = files.get(normalized)
+        row = FrozenFile(key, digest, size)
+        if not normalize:
+            raw_rows.append(row)
+            return
+        prior = files.get(key)
         if prior is not None and prior.sha256 != digest:
             raise ValueError(f"captured file has conflicting identities: {path}")
-        files[normalized] = row if prior is None or prior.size is None else prior
+        files[key] = row if prior is None or prior.size is None else prior
 
     def visit(value: object) -> None:
         if isinstance(value, Mapping):
@@ -4939,7 +4937,7 @@ def frozen_files(payload: object) -> list[FrozenFile]:
                 visit(nested)
 
     visit(payload)
-    return [files[key] for key in sorted(files)]
+    return [files[key] for key in sorted(files)] if normalize else raw_rows
 
 
 def _compact_process_inventory(identity: Mapping[str, object]) -> dict[str, object]:
@@ -5227,16 +5225,20 @@ def _load_sdk_resources(
 
 
 def publish_capture(
-    cas_root: Path, toolchains: Mapping[str, object]
+    cas_root: Path,
+    toolchains: Mapping[str, object],
+    *,
+    files: list[dict[str, object]] | None = None,
 ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
     started = time.perf_counter()
     _validate_captured_toolchains(toolchains)
-    files = frozen_files(toolchains)
+    if files is None:
+        files = [row.as_dict() for row in frozen_files(toolchains)]
     artifact_payload: dict[str, object] = {
         "schema": custody_cas.ARTIFACT_SCHEMA,
         "kind": CAPTURE_SCHEMA,
         "toolchains": _store_sdk_resources(cas_root, toolchains),
-        "files": [row.as_dict() for row in files],
+        "files": files,
     }
     reference = custody_cas.put_json(cas_root, artifact_payload).as_dict()
     summaries = compact_toolchains(toolchains)
@@ -5256,6 +5258,7 @@ def load_capture(
     *,
     cas_root: Path,
     envelope: Mapping[str, object] | None = None,
+    native_verification: bool = False,
 ) -> dict[str, object]:
     payload = custody_cas.read_ref(reference, expected_root=cas_root)
     if payload.get("kind") != CAPTURE_SCHEMA:
@@ -5269,77 +5272,66 @@ def load_capture(
         validate_clippy_selection(
             expanded["rustc"], required=command_requires_clippy(envelope)
         )
-    if files != [row.as_dict() for row in frozen_files(expanded)]:
+    if not native_verification and files != [
+        row.as_dict() for row in frozen_files(expanded)
+    ]:
         raise ValueError("proof toolchain frozen files differ from its full capture")
     payload["toolchains"] = expanded
     return payload
 
 
-def _rehash(
-    row: Mapping[str, object],
-) -> tuple[str, str | None, int | None, str | None]:
-    raw_path = row.get("path")
-    expected = row.get("sha256")
-    if not isinstance(raw_path, str) or not isinstance(expected, str):
-        return str(raw_path), None, None, "malformed-row"
-    path = Path(raw_path)
-    try:
-        stat = path.stat()
-        with path.open("rb") as stream:
-            actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    except OSError as exc:
-        return raw_path, None, None, type(exc).__name__
-    return raw_path, actual, stat.st_size, None
+PROJECTION_SCHEMA = "molt.proof-toolchain-projection.v1"
 
 
-def verify_capture(
-    reference: Mapping[str, object], *, workers: int, cas_root: Path
+def prepare_capture_request(
+    path: Path,
+    capture: Mapping[str, object],
+    nonce: str,
+    *,
+    authority: str | None = None,
+    workers: int = 1,
+    watches: Sequence[execution_custody.WatchSpec] = (),
+) -> None:
+    files = frozen_files(capture["toolchains"], normalize=False)
+    request: dict[str, object] = {"nonce": nonce, "python": list(sys.version_info[:2])}
+    if "files" in capture:
+        request.update(
+            schema="molt.proof-toolchain-verification-request.v1",
+            capture_semantic_sha256=authority,
+            workers=workers,
+            frozen=capture["files"],
+        )
+    else:
+        request.update(schema=PROJECTION_SCHEMA, published_file_count=len(files))
+        files.extend(frozen_files(capture["environment"], normalize=False))
+        names = (Path(row.path) for row in files)
+        request.update(execution_custody.capture_watch_rows(watches, names))
+    request["files"] = [row.as_dict() for row in files]
+    custody_cas.atomic_write_bytes(
+        path, json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
+    )
+
+
+def read_capture_observation(
+    path: Path, authority: str, *, schema: str = VERIFICATION_SCHEMA
 ) -> dict[str, object]:
-    started = time.perf_counter()
-    payload = load_capture(reference, cas_root=cas_root)
-    rows = payload["files"]
-    assert isinstance(rows, list)
-    if workers < 1:
-        raise ValueError("toolchain verification workers must be positive")
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        actual = list(executor.map(_rehash, rows))
-    mismatches: list[dict[str, object]] = []
-    bytes_hashed = 0
-    for row, (path, digest, size, error) in zip(rows, actual, strict=True):
-        assert isinstance(row, Mapping)
-        if isinstance(size, int):
-            bytes_hashed += size
-        expected_size = row.get("size")
-        if (
-            error is not None
-            or digest != row.get("sha256")
-            or (isinstance(expected_size, int) and size != expected_size)
-        ):
-            mismatches.append(
-                {
-                    "path": path,
-                    "expected_sha256": row.get("sha256"),
-                    "actual_sha256": digest,
-                    "expected_size": expected_size,
-                    "actual_size": size,
-                    "error": error,
-                }
-            )
-    material = {
-        "capture_semantic_sha256": reference.get("semantic_sha256"),
-        "verified_file_count": len(rows),
-        "bytes_hashed": bytes_hashed,
-        "mismatches": mismatches,
-    }
-    return {
-        "schema": VERIFICATION_SCHEMA,
-        **material,
-        "stable": not mismatches,
-        "verification_s": time.perf_counter() - started,
-        "identity_sha256": hashlib.sha256(
-            json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest(),
-    }
+    result = path.with_suffix(".result.json")
+    report = read_exact(
+        result,
+        max_bytes=custody_cas.MAX_UNCOMPRESSED_BYTES,
+        label="native toolchain verification",
+    )
+    if isinstance(report, dict) and "error" in report:
+        raise ValueError(f"terminal toolchain capture: {report['error']}")
+    binding = "nonce" if schema == PROJECTION_SCHEMA else "capture_semantic_sha256"
+    if not isinstance(report, dict) or (report.get("schema"), report.get(binding)) != (
+        schema,
+        authority,
+    ):
+        raise ValueError("native toolchain verification used a different capture")
+    path.unlink()
+    result.unlink()
+    return report
 
 
 _SDK_RESOURCE_CAPTURE_KIND = "molt.proof-wasi-sdk-resources.v2"

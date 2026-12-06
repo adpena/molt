@@ -3202,6 +3202,7 @@ dependencies = [
  "md-5",
  "object 0.40.0",
  "sha1",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

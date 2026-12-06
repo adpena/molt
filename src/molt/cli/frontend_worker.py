@@ -502,7 +502,7 @@ def _lower_issued_class_bodies(
         logical_source_path=context.filename,
         module_execution_kind=view.metadata.module_execution_kind,
         module_source_role=view.metadata.module_source_role,
-        namespace_premise=view.metadata.namespace_premise,
+        namespace_premise=None,
         type_hint_policy=execution.type_hint_policy,
         enable_phi=execution.enable_phi,
         stdlib_allowlist=execution.stdlib_allowlist,

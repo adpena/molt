@@ -171,14 +171,15 @@ def _build_inputs(
     expected = toolchain_capture.frozen_files(
         {"tools": tooling, "configured": configured}
     )
-    paths.update(Path(row.path).resolve(strict=True) for row in expected)
+    contents = [Path(row.path).resolve(strict=True) for row in expected]
+    paths.update(contents)
     identities = [
         stable_regular_file_identity(path, label="supervisor build input")
         for path in sorted(paths)
     ]
     by_path = {str(item.path): item for item in identities}
-    for row in expected:
-        actual = by_path[str(Path(row.path).resolve(strict=True))]
+    for row, content in zip(expected, contents, strict=True):
+        actual = by_path[str(content)]
         if actual.sha256 != row.sha256 or (
             row.size is not None and actual.size != row.size
         ):
@@ -196,8 +197,8 @@ def _build_inputs(
         # publishing credentials. This digest is evidence, not a cache key.
         "environment_sha256": execution_environment._canonical_environment_sha256(env),
         "entrypoints": [
-            {"path": row.path, "content_path": str(Path(row.path).resolve(strict=True))}
-            for row in expected
+            {"path": row.path, "content_path": str(content)}
+            for row, content in zip(expected, contents, strict=True)
         ],
         "files": [
             {"path": str(item.path), "size_bytes": item.size, "sha256": item.sha256}
@@ -222,6 +223,7 @@ def _cargo_content_inputs(
     observers, receipt roots and scheduling do not define compiled output.
     """
     from molt import cargo_workspace
+    from tools.proof_queue_pkg import command_identity, supervisor_custody
 
     root = Path(str(inputs["source_root"]))
     source = root / "tools" / "proof_supervisor"
@@ -236,20 +238,8 @@ def _cargo_content_inputs(
         if not isinstance(configured, dict):
             raise ValueError("Cargo environment configuration must be a table")
         configured_names.update(configured)
-    from tools.proof_queue_pkg import command_identity
-
     environment = command_identity.compile_environment_selection(
         env, configured_names=configured_names
-    )
-    # Tool capture includes immutable compiler/linker images. Its process-image
-    # metadata and probe transport are evidence, not Cargo invalidation inputs.
-    from tools.proof_queue_pkg import toolchain_capture
-
-    tool_files = toolchain_capture.frozen_files(
-        {
-            "tools": inputs["toolchains"],
-            "configured": inputs["environment_executables"],
-        }
     )
     common = {
         "schema": "molt.proof-supervisor-cargo-input.v1",
@@ -258,8 +248,8 @@ def _cargo_content_inputs(
         "environment": environment,
         "tools": sorted(
             {
-                (str(Path(row.path).resolve(strict=True)), row.sha256)
-                for row in tool_files
+                (row["content_path"], files[row["content_path"]]["sha256"])
+                for row in inputs["entrypoints"]
             }
         ),
         "configuration": [
@@ -276,14 +266,9 @@ def _cargo_content_inputs(
         key = "MOLT_CARGO_INPUT_" + name.upper().replace("-", "_")
         if key in result:
             raise ValueError("supervisor local packages alias one Cargo input key")
-        paths = {
-            p.resolve(strict=True) for p in (crate / "src").rglob("*") if p.is_file()
-        }
-        build_script = crate / "build.rs"
-        if build_script.is_file():
-            paths.add(build_script.resolve(strict=True))
-        if crate == source.resolve():
-            paths.add((source / "protocol.json").resolve(strict=True))
+        paths = supervisor_custody.crate_source_files(crate, root, manifest)
+        if crate == source:
+            paths.add(source / "protocol.json")
         result[key] = canonical_json_sha256(
             {
                 **common,

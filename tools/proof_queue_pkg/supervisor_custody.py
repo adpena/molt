@@ -9,13 +9,17 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import sys
 import tempfile
-from typing import Literal, Mapping, Sequence, TypedDict, cast
+import tomllib
+from typing import Callable, Literal, Mapping, Sequence, TypedDict, cast
 
 from molt import cargo_workspace
+from molt.cli import cargo_source_closure
 from molt.dx import PROOF_SCRATCH_ROOT_ENV
 from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder
+from molt.source_admission import admitted_source_files
 from molt.exact_json import (
     ExactJsonError,
     capture_exact,
@@ -366,6 +370,16 @@ def publish_supervisor_policy(path: Path, payload: Mapping[str, object]) -> None
     custody_cas.atomic_write_bytes(path, encode_supervisor_policy(payload))
 
 
+def crate_source_files(crate: Path, root: Path, manifest: dict) -> set[Path]:
+    extras = cargo_source_closure.crate_build_inputs(crate, manifest, root)
+    candidates = [
+        crate / "build.rs",
+        *(crate / "src").rglob("*"),
+        *admitted_source_files(extras),
+    ]
+    return {path.resolve(strict=True) for path in candidates if path.is_file()}
+
+
 def source_authority_paths(repo_root: Path) -> tuple[Path, ...]:
     """Bind native supervisor sources and their declared local dependencies.
 
@@ -388,6 +402,7 @@ def source_authority_paths(repo_root: Path) -> tuple[Path, ...]:
         Path(cargo_execution_policy.__file__),
         Path(process_environment.__file__),
         Path(cargo_build_reads.__file__),
+        Path(cargo_source_closure.__file__),
         Path(source_admission.__file__),
         Path(cargo_environment_inputs.__file__),
         Path(__file__),
@@ -399,13 +414,11 @@ def source_authority_paths(repo_root: Path) -> tuple[Path, ...]:
         Path(__file__).with_name("toolchain_capture.py"),
     }
     for crate_root in crate_roots:
-        paths.update((crate_root / "src").rglob("*"))
-        build_script = crate_root / "build.rs"
-        if build_script.is_file():
-            paths.add(build_script)
-    return tuple(
-        sorted({path.resolve(strict=True) for path in paths if not path.is_dir()})
-    )
+        manifest = tomllib.loads(
+            (crate_root / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        paths.update(crate_source_files(crate_root, repo_root, manifest))
+    return tuple(sorted({path.resolve(strict=True) for path in paths}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1035,6 +1048,8 @@ def validate_supervisor_receipt_verification(
     policy_identity: StableRegularFileIdentity,
 ) -> dict[str, object]:
     """Bind native replay to the exact JSON generation retained by its consumer."""
+    if isinstance(response, bytes):
+        response = response.decode("utf-8")
     if not isinstance(response, str):
         raise ValueError(
             "native process supervisor verification response is not UTF-8 text"
@@ -1079,6 +1094,35 @@ def validate_supervisor_receipt_verification(
     return payload
 
 
+def verify_receipt(
+    invoke: Callable[[Sequence[str]], subprocess.CompletedProcess],
+    binary: Path,
+    policy: StableRegularFileIdentity,
+    receipt: StableRegularFileIdentity,
+    *,
+    rootfs: Path | None = None,
+    capture: Path | None = None,
+) -> dict[str, object]:
+    argv = [str(binary), "verify"]
+    if rootfs is not None:
+        argv[1:] = ["verify-rooted", "--rootfs", str(rootfs)]
+    argv.extend(["--policy", str(policy.path), "--receipt", str(receipt.path)])
+    if capture is not None:
+        argv.extend(["--capture", str(capture)])
+    result = invoke(argv)
+    if result.returncode != 0:
+        detail = result.stderr or result.stdout or ""
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="replace")
+        raise ValueError(
+            "native process supervisor receipt failed independent verification: "
+            + detail.strip()
+        )
+    return validate_supervisor_receipt_verification(
+        result.stdout, receipt_identity=receipt, policy_identity=policy
+    )
+
+
 def _validated_supervisor_receipt(
     *,
     binary: Path,
@@ -1088,6 +1132,7 @@ def _validated_supervisor_receipt(
     env: Mapping[str, str],
     rootfs: Path | None = None,
     require_closed: bool = False,
+    capture_request: Path | None = None,
 ) -> dict[str, object]:
     env = ProcessEnvironment(env)
     try:
@@ -1105,31 +1150,15 @@ def _validated_supervisor_receipt(
         max_bytes=SUPERVISOR_BUDGETS["policy_input_bytes"],
         label="native proof supervisor policy",
     )
-    verified = command_identity._run_captured(
-        (
-            str(binary),
-            "verify-rooted" if rootfs is not None else "verify",
-            *(("--rootfs", str(rootfs)) if rootfs is not None else ()),
-            "--policy",
-            str(policy_path),
-            "--receipt",
-            str(receipt_path),
+    verification = verify_receipt(
+        lambda argv: command_identity._run_captured(
+            tuple(argv), cwd=cwd, env=env, text=False
         ),
-        cwd=cwd,
-        env=env,
-        text=False,
-    )
-    if verified.returncode != 0:
-        raise ValueError(
-            "native proof supervisor receipt verification failed: "
-            + (verified.stderr.strip() or verified.stdout.strip()).decode(
-                "utf-8", errors="replace"
-            )
-        )
-    verification = validate_supervisor_receipt_verification(
-        verified.stdout.decode("utf-8"),
-        receipt_identity=receipt_identity,
-        policy_identity=policy_identity,
+        binary,
+        policy_identity,
+        receipt_identity,
+        rootfs=rootfs,
+        capture=capture_request,
     )
     if require_closed and verification.get("custody_closed") is not True:
         raise ValueError("native proof supervisor has not established physical closure")

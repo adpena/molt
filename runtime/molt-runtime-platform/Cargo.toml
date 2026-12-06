@@ -11,10 +11,8 @@ build = "build.rs"
 # Files outside this crate that its build reads, relative to this crate as
 # cargo:rerun-if-changed paths are. Every source closure that reaches the
 # crate keys them, and Cargo's own reads verify the list after each build.
-# build.rs compiles build_support.
-build-inputs = [
-  "../build_support",
-]
+# The build script and Windows file identity query use shared sources.
+build-inputs = ["../build_support"]
 
 [features]
 default = []
@@ -34,6 +32,12 @@ libc = "0.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
 
 # Native WASI errors use preview1 errno; browser/freestanding builds do not.
 [target.'cfg(all(target_arch = "wasm32", target_os = "wasi"))'.dependencies]

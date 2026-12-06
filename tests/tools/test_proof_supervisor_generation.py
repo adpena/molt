@@ -665,6 +665,13 @@ def _content_fixture(tmp_path):
         (crate / "src" / "lib.rs").write_text(
             "pub const VALUE: u8 = 1;\n", encoding="utf-8"
         )
+    external = dependency.parent / "build_support" / "identity.rs"
+    external.parent.mkdir()
+    external.write_text("pub const VALUE: u8 = 1;\n", encoding="utf-8")
+    with (dependency / "Cargo.toml").open("a", encoding="utf-8") as stream:
+        stream.write(
+            '[package.metadata.molt]\nbuild-inputs=["../build_support/identity.rs"]\n'
+        )
     with (source / "Cargo.toml").open("a", encoding="utf-8") as stream:
         stream.write(
             '[workspace]\nmembers=[]\n[dependencies]\nshared={path="../../runtime/shared"}\n'
@@ -680,12 +687,21 @@ def _content_fixture(tmp_path):
             stable_regular_file_identity(p, label="fixture compile input")
             for p in paths
         ]
+        from tools.proof_queue_pkg import toolchain_capture
+
         inputs = {
             "source_root": str(tmp_path),
             "profile": "release",
             "target": None,
             "toolchains": toolchains or {},
             "environment_executables": {},
+            "entrypoints": [
+                {
+                    "path": row.path,
+                    "content_path": str(Path(row.path).resolve(strict=True)),
+                }
+                for row in toolchain_capture.frozen_files(toolchains or {})
+            ],
             "configuration_paths": [str(config)],
             "files": [
                 {"path": str(item.path), "size_bytes": item.size, "sha256": item.sha256}
@@ -697,10 +713,17 @@ def _content_fixture(tmp_path):
     return source, dependency, config, capture
 
 
-def test_content_inputs_detect_restored_mtime_and_rebuild_only_owning_crate(tmp_path):
+@pytest.mark.parametrize("external", [False, True])
+def test_content_inputs_detect_restored_mtime_and_rebuild_only_owning_crate(
+    tmp_path: Path, external: bool
+) -> None:
     source, dependency, config, capture = _content_fixture(tmp_path)
     first = capture({})
-    rust = dependency / "src" / "lib.rs"
+    rust = (
+        dependency.parent / "build_support" / "identity.rs"
+        if external
+        else dependency / "src" / "lib.rs"
+    )
     prior = rust.stat()
     rust.write_text("pub const VALUE: u8 = 2;\n", encoding="utf-8")
     os.utime(rust, ns=(prior.st_atime_ns, prior.st_mtime_ns))
@@ -796,7 +819,9 @@ def test_source_authority_includes_observed_cargo_input_implementation():
     root = Path(__file__).resolve().parents[2]
     paths = set(supervisor_custody.source_authority_paths(root))
     assert {
+        root / "runtime/build_support/windows_file_identity.rs",
         root / "src/molt/cli/cargo_build_reads.py",
+        root / "src/molt/cli/cargo_source_closure.py",
         root / "src/molt/cli/cargo_environment_inputs.py",
         root / "src/molt/cargo_execution_policy.py",
         root / "src/molt/process_environment.py",
