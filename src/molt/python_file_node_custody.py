@@ -842,13 +842,14 @@ def _snapshot_difference(
     return "snapshot identity changed"
 
 
-def _external_alias_chain_snapshot(
-    path: Path, *, label: str
+def external_alias_chain_snapshot(
+    path: Path, *, label: str, allow_missing: bool = False
 ) -> dict[Path, tuple[int, ...]]:
-    """Retain only the finite path objects traversed by one external alias.
+    """Retain the existing path objects traversed by one alias chain.
 
     Link generations catch retarget-and-restore of intermediate indirections.
     Real parent directories bind object/type, not unrelated directory contents.
+    Allowed absence still requires observing subsequent components.
     Path.resolve and the stable file handle remain the terminal authority.
     """
     lexical = path.absolute()
@@ -858,17 +859,23 @@ def _external_alias_chain_snapshot(
     expansions = 0
     components = 0
     while pending:
-        components += 1
-        if components > 4096:
+        if components + len(pending) > 4096:
             raise PythonEnvironmentIdentityError(
                 f"{label} external alias exceeds path component limit: {path}"
             )
+        components += 1
         component = pending.popleft()
         if component == "..":
             current = current.parent
             continue
         candidate = current / component
-        metadata = candidate.lstat()
+        try:
+            metadata = candidate.lstat()
+        except FileNotFoundError:
+            if not allow_missing:
+                raise
+            current = candidate
+            continue
         indirect = stat.S_ISLNK(metadata.st_mode) or _metadata_is_junction(metadata)
         identity = (
             _path_stat_identity(metadata)
@@ -893,10 +900,6 @@ def _external_alias_chain_snapshot(
             else:
                 target_parts = target.parts
             pending.extendleft(reversed(target_parts))
-            if len(pending) + components > 4096:
-                raise PythonEnvironmentIdentityError(
-                    f"{label} external alias exceeds path component limit: {path}"
-                )
         else:
             if pending and not stat.S_ISDIR(metadata.st_mode):
                 raise PythonEnvironmentIdentityError(
@@ -993,7 +996,7 @@ def _stable_tree_inventory(
                 ) from None
             external_targets[path] = (_path_stat_identity(metadata), resolved)
             try:
-                chain_snapshot = _external_alias_chain_snapshot(path, label=label)
+                chain_snapshot = external_alias_chain_snapshot(path, label=label)
                 if path.resolve(strict=True) != resolved:
                     raise PythonEnvironmentIdentityError(
                         f"{label} external alias changed during traversal: {path}"
