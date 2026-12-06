@@ -5766,6 +5766,8 @@ def execute_commands(
     plan: ProofPlan,
     commands: Iterable[ProofCommand],
     receipt_path: Path,
+    *,
+    granted_cpus: int | None = None,
 ) -> int:
     commands = tuple(commands)
     baseline = MappingProxyType(dict(os.environ))
@@ -5808,6 +5810,7 @@ def execute_commands(
         plan,
         commands,
         receipt_path,
+        granted_cpus=granted_cpus,
         granted_memory_bytes=memory_budget,
         _source_tree_changes=_source_tree_changes,
         toolchain_fingerprints=admit,

@@ -6,7 +6,7 @@ import fnmatch
 import hashlib
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -2376,12 +2376,23 @@ def test_local_matrix_family_requires_explicit_cell_when_host_has_two_jobs(
     assert proof_plan.host_matrix_cell(PLAN, "python_unit") == "linux-x86_64-py312-unit"
 
 
+@pytest.mark.parametrize("cpu_grant", [None, 4])
 def test_ambiguous_local_family_refuses_before_execution_and_explicit_cell_runs(
-    tmp_path, monkeypatch, capsys
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    cpu_grant: int | None,
 ) -> None:
     executed: list[str] = []
 
-    def record(_plan, commands, _receipt):
+    def record(
+        _plan: proof_plan.ProofPlan,
+        commands: Iterable[proof_plan.ProofCommand],
+        _receipt: Path,
+        *,
+        granted_cpus: int | None,
+    ) -> int:
+        assert granted_cpus == cpu_grant
         executed.extend(command.id for command in commands)
         return 0
 
@@ -2390,6 +2401,8 @@ def test_ambiguous_local_family_refuses_before_execution_and_explicit_cell_runs(
     monkeypatch.setattr(proof_plan, "_normalized_arch", lambda: "aarch64")
     receipt = tmp_path / "receipt.json"
     args = ["--run-family", "python_unit", "--receipt", str(receipt)]
+    if cpu_grant is not None:
+        args.extend(("--cpu-grant", str(cpu_grant)))
     assert proof_plan.main(args) != 0
     assert not executed
     assert "pass --matrix-cell" in capsys.readouterr().err
@@ -4679,6 +4692,7 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
             "portability.rust.macos.runtime-gate",
         ],
         "windows-x86_64-py312-queue-portability": [
+            "portability.build.native-backend.windows",
             "portability.queue.windows",
             "portability.cargo-link.windows",
             "portability.ir.windows",
@@ -4695,6 +4709,12 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
         )
         assert [command.id for command in commands] == entry["command_ids"]
         assert all(command.data["cell"] == entry["cell"] for command in commands)
+    assert tuple(
+        command.id
+        for command in proof_plan._topological_commands(
+            PLAN, command_id="portability.queue.windows"
+        )
+    ) == ("portability.build.native-backend.windows", "portability.queue.windows")
 
 
 @pytest.mark.parametrize(
@@ -12443,13 +12463,19 @@ def test_repair_is_validated_and_projected_as_always_is(field, value, reason):
     assert any(error.startswith(reason) for error in errors), errors
 
 
-@pytest.mark.parametrize("cpus", [1, 2, 6, 18])
+@pytest.mark.parametrize(
+    ("host_cpus", "grant"), [(1, None), (2, None), (6, None), (18, None), (18, 6)]
+)
 def test_executor_shares_one_cpu_budget_across_simultaneous_pytest_sessions(
-    tmp_path, monkeypatch, cpus
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host_cpus: int,
+    grant: int | None,
 ):
     from molt import host_capacity
 
-    monkeypatch.setattr(host_capacity, "execution_cpu_count", lambda: cpus)
+    monkeypatch.setattr(host_capacity, "execution_cpu_count", lambda: host_cpus)
+    cpus = min(host_cpus, grant) if grant is not None else host_cpus
     commands = tuple(
         replace(command, data={**command.data, "pytest": ["tests/synthetic.py"]})
         for command in (
@@ -12461,10 +12487,16 @@ def test_executor_shares_one_cpu_budget_across_simultaneous_pytest_sessions(
     lock = threading.Lock()
     live = 0
     peak = 0
-    allocations = {}
+    allocations: dict[str, int] = {}
 
-    def run(_plan, command, cancel, allocation):
+    def run(
+        _plan: proof_plan.ProofPlan,
+        command: proof_plan.ProofCommand,
+        _cancel: threading.Event | None,
+        allocation: proof_executor.CommandAllocation,
+    ) -> dict[str, object]:
         nonlocal live, peak
+        assert allocation.pytest_cpus is not None
         with lock:
             assert allocation.pytest_cpus >= 1
             live += allocation.pytest_cpus
@@ -12477,7 +12509,12 @@ def test_executor_shares_one_cpu_budget_across_simultaneous_pytest_sessions(
         return _successful_synthetic_record(command)
 
     receipt_path = tmp_path / "receipt.json"
-    assert _execute_synthetic_policy_commands(plan, commands, receipt_path, run) == 0
+    assert (
+        _execute_synthetic_policy_commands(
+            plan, commands, receipt_path, run, granted_cpus=grant
+        )
+        == 0
+    )
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     assert peak == cpus
     assert receipt["execution"]["pytest_cpu_budget"] == cpus

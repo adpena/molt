@@ -181,12 +181,21 @@ def main(api: ModuleType, argv: list[str] | None = None) -> int:
     parser.add_argument("--run-command")
     parser.add_argument("--matrix-cell")
     parser.add_argument("--receipt", type=Path)
+    parser.add_argument(
+        "--cpu-grant",
+        type=int,
+        help="maximum pytest CPUs available to this proof run",
+    )
     parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", ""))
     parser.add_argument("--base-ref", default=os.environ.get("GITHUB_BASE_REF", ""))
     parser.add_argument("--event-path", default=os.environ.get("GITHUB_EVENT_PATH", ""))
     parser.add_argument("--before", default="")
     parser.add_argument("--after", default=os.environ.get("GITHUB_SHA", ""))
     args = parser.parse_args(argv)
+    if args.cpu_grant is not None and (
+        args.cpu_grant < 1 or (args.run_family is None and args.run_command is None)
+    ):
+        parser.error("--cpu-grant requires a positive count and an executable proof")
     try:
         tier = args.tier or api.active_tier()
     except ValueError as exc:
@@ -290,7 +299,9 @@ def main(api: ModuleType, argv: list[str] | None = None) -> int:
                 matrix_cell=matrix_cell,
                 tier=tier,
             )
-            return api.execute_commands(plan, commands, args.receipt)
+            return api.execute_commands(
+                plan, commands, args.receipt, granted_cpus=args.cpu_grant
+            )
         except (OSError, ValueError, ExceptionGroup) as exc:
             print(f"proof-plan execution: {exc}", file=sys.stderr)
             return 2
