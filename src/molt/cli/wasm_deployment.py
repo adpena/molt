@@ -189,6 +189,7 @@ class WasmDeploymentGeneration:
         self,
         receipt: FinalLinkReceiptRequest | None,
         *,
+        validate_inputs: Callable[[], None] | None = None,
         observe_commit: Callable[[], None] | None = None,
     ) -> None:
         candidates: dict[str, tuple[Path, Path]] = {}
@@ -210,6 +211,7 @@ class WasmDeploymentGeneration:
                 receipt=receipt,
                 removals=self.plan.removals,
                 retire_previous_outputs_under=self.plan.root,
+                validate_inputs=validate_inputs,
                 observe_commit=observe_commit,
             )
         finally:

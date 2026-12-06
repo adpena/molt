@@ -5,7 +5,8 @@ from molt.compilation_target import admit_target
 import inspect
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -28,11 +29,12 @@ _BUILD_RESULTS_NAMES = (
 )
 
 
-@pytest.mark.parametrize("mutation", [None, "rewrite", "delete"])
+@pytest.mark.parametrize("mutation", [None, "rewrite", "delete", "lock", "family_lock"])
 def test_native_finalization_fences_source_after_signing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str | None
 ) -> None:
     from molt.cli import atomic_io
+    from molt import artifact_publication
     from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
     from tests.native_artifact_fixtures import signed_macho_image
 
@@ -55,6 +57,30 @@ def test_native_finalization_fences_source_after_signing(
         elif mutation == "delete":
             source.unlink()
 
+    selection = None
+    if mutation == "family_lock":
+        selection_output = tmp_path / "selection"
+        selection_output.write_bytes(b"previous selection")
+        selection_stage = artifact_publication.staged_output_path(selection_output)
+        selection_stage.write_bytes(b"new selection")
+        selection = (selection_stage, selection_output)
+
+    if mutation in {"lock", "family_lock"}:
+        lock_outputs = artifact_publication._publication_write_scope
+
+        @contextmanager
+        def edit_during_lock_admission(
+            parents: set[Path],
+            select_removals: Callable[[frozenset[Path]], Iterable[Path]] | None,
+        ) -> Iterator[tuple[Path, ...]]:
+            with lock_outputs(parents, select_removals) as removals:
+                source.write_text("value = 2\n", encoding="utf-8")
+                yield removals
+
+        monkeypatch.setattr(
+            artifact_publication, "_publication_write_scope", edit_during_lock_admission
+        )
+
     monkeypatch.setattr(atomic_io, "_codesign_atomic_copy_temp", sign)
     monkeypatch.delenv("MOLT_BUILD_SMOKE_EXEC", raising=False)
     monkeypatch.delenv("MOLT_SKIP_BINARY_VALIDITY_CHECK", raising=False)
@@ -63,6 +89,7 @@ def test_native_finalization_fences_source_after_signing(
         output_binary=output,
         target_triple="aarch64-apple-darwin",
         strip=False,
+        link_selection=selection,
         validate_inputs=catalog.validate,
     )
     if mutation is None:
@@ -71,6 +98,8 @@ def test_native_finalization_fences_source_after_signing(
     else:
         assert error is not None and "source" in error
         assert output.read_bytes() == b"previous program"
+    if selection is not None:
+        assert selection[1].read_bytes() == b"previous selection"
     assert not candidate.exists()
 
 
