@@ -1,8 +1,11 @@
 """Observe left copying versus right update admission in binary dict union."""
 
+import ast
+from hashlib import sha256
 import itertools
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -79,6 +82,36 @@ def observe(side, shape):
     return [trace, list(source.items()), list(plain.items()), outcome, new_rows]
 
 
+def exact_projection(rows, lines):
+    """Compare only the named fixture events and error identity, not fixture payloads."""
+    contracts = (
+        (4, r"True (\[.*\])", ["raise", "AttributeError", "same"]),
+        (5, r"True \[.+\] (\[.*?\]) \[.+\]", ["return", "new-exact-dict"]),
+        (7, r"\[.+\] (\[.*\])", ["return"]),
+        (8, r"True (\[.*\])", ["raise", "RuntimeError", "same"]),
+    )
+    expected, modeled = [], []
+    for row, (line, pattern, outcome) in zip(rows, contracts, strict=True):
+        match = re.fullmatch(pattern, lines[line])
+        if not match:
+            raise RuntimeError("exact union fixture projection framing differs")
+        trace = ast.literal_eval(match[1])
+        if not isinstance(trace, list) or not all(x in ("keys lookup", "pair iterator") for x in trace):
+            raise RuntimeError("unknown union fixture event")
+        projection = []
+        events = iter(row[0])
+        for event in events:
+            if event in ("lookup0", "lookup1"):
+                projection.append("keys lookup")
+            elif event == "pair-x" and next(events, None) == "pair-y":
+                projection.append("pair iterator")
+            else:
+                raise RuntimeError(f"unprojected union event: {event}")
+        expected.append([trace, outcome])
+        modeled.append([projection, row[3][:len(outcome)]])
+    return expected, modeled
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage (CPython): check_python_dict_union.py /path/to/python_spec")
@@ -101,9 +134,25 @@ def main():
         for invalid in ({"minor": 16}, {"source": "lookup-missing"}, {"side": "invalid"}):
             row = dict(inputs[0], **invalid)
             require_equal(exe, operation, row, 2, run([row]).returncode, kind="protocol_error")
-    record_reference_pass(exe, operation, inputs, expected, actual,
-                          [script, script.with_name("conformance_evidence.py"), spec / "Main.lean", spec / "DictUpdate.lean"])
-    print(f"{len(inputs)} dict union admission observations matched CPython {sys.version.split()[0]}; 3 invalid requests rejected")
+        fixture_cases = [
+            dict(minor=sys.version_info.minor, side=side, source=shape)
+            for side, shape in (("left", "iterator-missing"), ("right", "iterator-missing"),
+                                ("right", "subclass-storage"), ("right", "lookup-error"))
+        ]
+        fixture = script.parents[2] / "tests/differential/basic/pep584_dict_union.py"
+        digest = sha256(fixture.read_bytes()).hexdigest()
+        lines = subprocess.check_output([sys.executable, str(fixture)], text=True).splitlines()
+        if digest != sha256(fixture.read_bytes()).hexdigest() or len(lines) != 12:
+            raise RuntimeError("exact dict union fixture changed")
+        fixture_raw = read_reply(exe, operation, run(fixture_cases), len(fixture_cases))
+        observed, modeled = exact_projection(fixture_raw, lines)
+        compare_rows(exe, operation, fixture_cases, observed, modeled)
+    sources = [script, script.with_name("conformance_evidence.py"), spec / "Main.lean", spec / "DictUpdate.lean"]
+    record_reference_pass(exe, operation, inputs, expected, actual, sources)
+    record_reference_pass(exe, operation, fixture_cases, observed, modeled, [*sources, fixture],
+                          executed_fixture=fixture, executed_fixture_sha256=digest,
+                          fixture_observation_id="dict.binary-union-copy-update-admission")
+    print(f"{len(inputs)} dict union admission observations and 4 exact fixture projections matched CPython {sys.version.split()[0]}; 3 invalid requests rejected")
 
 
 if __name__ == "__main__":

@@ -1677,6 +1677,7 @@ sha256 = "39dd1ac3642dbd5b9c532f69414edfdf0747d14d6685fa2e6d22b474554a5a3a"
 
 [[fixtures.observations]]
 id = "dict.binary-union-copy-update-admission"
+reference_projection = true
 description = "On binary union, left copying propagates its missing-keys error while right update may fall back to pairs; a right lookup RuntimeError retains identity. Excludes reflected dispatch, augmented union and standalone dict.copy."
 model = "formal/lean/MoltPython/Spec/DictUpdate.lean"
 checker = "formal/tests/check_python_dict_union.py"
