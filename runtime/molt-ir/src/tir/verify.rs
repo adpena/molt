@@ -94,7 +94,6 @@ pub fn verify_function(func: &TirFunction) -> Result<(), Vec<VerifyError>> {
     verify_terminators(func, &mut errors);
     verify_block_args(func, &mut errors);
     verify_ssa(func, &mut errors);
-    verify_loaded_method_pairs(func, &mut errors);
     if errors.is_empty() {
         Ok(())
     } else {
@@ -849,22 +848,26 @@ enum PairRule {
 /// a pair swapped on one edge, or a word merged with another value is not.
 /// `CallargsPushMethodReceiver` takes only the `self_or_null` word: it must be
 /// the second word of some valid pair.
-fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>) {
-    use super::ops::OpCode;
-
-    // Where each value is defined: a block, and the op (None: a block argument).
-    let mut definitions: HashMap<ValueId, (BlockId, Option<usize>)> = HashMap::default();
+fn verify_loaded_method_pairs(
+    func: &TirFunction,
+    dom: &ProgramPointDominance,
+    definitions: &HashMap<ValueId, (BlockId, Option<usize>)>,
+    errors: &mut Vec<VerifyError>,
+) {
+    // Structural checks visit dead blocks, but their retained instructions
+    // cannot observe a sentinel or add an executable pair binding.
+    let executable = || {
+        func.blocks
+            .iter()
+            .filter(|(bid, _)| dom.is_reachable(**bid))
+    };
     // Each method load's results; the second words may hold the sentinel.
     let mut loads: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
     let mut reaching: HashMap<ValueId, BTreeSet<(BlockId, usize)>> = HashMap::default();
-    for (bid, block) in &func.blocks {
-        for arg in &block.args {
-            definitions.insert(arg.id, (*bid, None));
-        }
+    let mut has_consumer = false;
+    for (bid, block) in executable() {
         for (op_idx, op) in block.ops.iter().enumerate() {
-            for result in &op.results {
-                definitions.insert(*result, (*bid, Some(op_idx)));
-            }
+            has_consumer |= opcode_method_pair_use_table(op.opcode) != MethodPairUse::None;
             if opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None
                 && let [callable, self_or_null] = op.results[..]
             {
@@ -874,19 +877,15 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
             }
         }
     }
-    if reaching.is_empty() {
+    if reaching.is_empty() && !has_consumer {
         return;
     }
-    let dom = ProgramPointDominance::compute_executable(func);
     // Every reachable edge that binds block arguments: terminators and
     // exception transfers that leave through their edge. The entry block's
     // arguments are the function's parameters, bound by the call.
     let exception_targets = dominators::exception_label_to_block(func);
     let mut incoming: HashMap<BlockId, Vec<Vec<ValueId>>> = HashMap::default();
-    for (bid, block) in &func.blocks {
-        if !dom.is_reachable(*bid) {
-            continue;
-        }
+    for (_, block) in executable() {
         for op in &block.ops {
             if dominators::exception_edge_binds_handler_arguments(op.opcode)
                 && let Some(target) = dominators::exception_transfer_target(op, &exception_targets)
@@ -952,19 +951,18 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
             return PairRule::Valid;
         }
         let expand = |block: BlockId, callable_at: Option<usize>, self_at: Option<usize>| {
-            PairRule::Edges(
-                incoming
-                    .get(&block)
-                    .into_iter()
-                    .flatten()
-                    .map(|args| {
-                        (
-                            callable_at.map_or(callable, |i| args[i]),
-                            self_at.map_or(self_or_null, |i| args[i]),
-                        )
-                    })
-                    .collect(),
-            )
+            let pairs: Option<Vec<_>> = incoming
+                .get(&block)
+                .into_iter()
+                .flatten()
+                .map(|args| {
+                    Some((
+                        callable_at.map_or(Some(callable), |i| args.get(i).copied())?,
+                        self_at.map_or(Some(self_or_null), |i| args.get(i).copied())?,
+                    ))
+                })
+                .collect();
+            pairs.map_or(PairRule::Invalid, PairRule::Edges)
         };
         match (argument_position(callable), argument_position(self_or_null)) {
             (Some((left, i)), Some((right, j))) if left == right => expand(left, Some(i), Some(j)),
@@ -978,7 +976,7 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
 
     // The pairs each consumer needs, then every pair they expand into.
     let mut candidates: Vec<(ValueId, ValueId)> = Vec::new();
-    for block in func.blocks.values() {
+    for (_, block) in executable() {
         for op in &block.ops {
             match (opcode_method_pair_use_table(op.opcode), &op.operands[..]) {
                 (MethodPairUse::Pair, [callable, self_or_null, ..]) => {
@@ -1061,7 +1059,7 @@ fn verify_loaded_method_pairs(func: &TirFunction, errors: &mut Vec<VerifyError>)
         })
     };
     let loaded = |value: &ValueId| reaching.contains_key(value);
-    for (bid, block) in &func.blocks {
+    for (bid, block) in executable() {
         for (op_idx, op) in block.ops.iter().enumerate() {
             if op.opcode == OpCode::DecRef || dominators::is_exception_transfer_edge(op.opcode) {
                 continue;
@@ -1455,6 +1453,7 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             Terminator::Unwind | Terminator::Unreachable => {}
         }
     }
+    verify_loaded_method_pairs(func, &dom, &definitions, errors);
 }
 
 // ---------------------------------------------------------------------------
@@ -1506,9 +1505,11 @@ mod tests {
             PrefixOfPlainValue,
             PrefixObservesBuilder,
             Carried,
+            UnreachableCarry,
             Released,
             Observed,
             CallOfPlainValue,
+            CallWithoutLoad,
             Returned,
             Branched,
             Nameless,
@@ -1600,7 +1601,7 @@ mod tests {
                     ));
                     entry_ops.push(op(OpCode::Copy, vec![callable], vec![result], None));
                 }
-                Shape::Carried => {
+                Shape::Carried | Shape::UnreachableCarry => {
                     let target = func.fresh_block();
                     let carried_callable = func.fresh_value();
                     let carried_self = func.fresh_value();
@@ -1628,6 +1629,21 @@ mod tests {
                         target,
                         args: vec![callable, self_or_null],
                     };
+                    if matches!(shape, Shape::UnreachableCarry) {
+                        let dead = func.fresh_block();
+                        func.blocks.insert(
+                            dead,
+                            TirBlock {
+                                id: dead,
+                                args: vec![],
+                                ops: std::mem::take(&mut entry_ops),
+                                terminator,
+                            },
+                        );
+                        terminator = Terminator::Return {
+                            values: vec![receiver],
+                        };
+                    }
                 }
                 Shape::Released => {
                     entry_ops.push(op(OpCode::DecRef, vec![self_or_null], vec![], None));
@@ -1639,6 +1655,10 @@ mod tests {
                     entry_ops.push(op(OpCode::DecRef, vec![callable], vec![], None));
                 }
                 Shape::CallOfPlainValue => entry_ops.push(call(callable, receiver)),
+                Shape::CallWithoutLoad => {
+                    entry_ops.clear();
+                    entry_ops.push(call(receiver, receiver));
+                }
                 Shape::Returned => {
                     entry_ops.push(op(OpCode::DecRef, vec![callable], vec![], None));
                     terminator = Terminator::Return {
@@ -1796,7 +1816,7 @@ mod tests {
             load.opcode = opcode;
             load.set_proven_target(true);
             let mut errors = Vec::new();
-            verify_loaded_method_pairs(&func, &mut errors);
+            verify_ssa(&func, &mut errors);
             assert_eq!(errors.is_empty(), opcode == OpCode::LoadMethod);
         }
         for (shape, expected) in [
@@ -1811,10 +1831,15 @@ mod tests {
                 Some("CallargsPushMethodReceiver observes self_or_null"),
             ),
             (Shape::Carried, None),
+            (Shape::UnreachableCarry, None),
             (Shape::Released, None),
             (Shape::Observed, Some("Copy observes self_or_null")),
             (
                 Shape::CallOfPlainValue,
+                Some("operand 1 must be a method load's self_or_null"),
+            ),
+            (
+                Shape::CallWithoutLoad,
                 Some("operand 1 must be a method load's self_or_null"),
             ),
             (Shape::Returned, Some("return observes self_or_null")),
@@ -1849,6 +1874,20 @@ mod tests {
                 }
             }
         }
+
+        let mut func = build(&Shape::Carried);
+        let Terminator::Branch { args, .. } =
+            &mut func.blocks.get_mut(&func.entry_block).unwrap().terminator
+        else {
+            panic!("the carried pair must use a branch");
+        };
+        args.truncate(1);
+        let errors = verify_function(&func).expect_err("a short edge cannot bind a pair");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("expects 2"))
+        );
     }
 
     /// The verifier must admit the identity that lowering actually transports.
