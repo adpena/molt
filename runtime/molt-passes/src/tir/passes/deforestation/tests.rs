@@ -793,46 +793,47 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
     assert_eq!(
         kinds,
         [
-            molt_ir::OpKind::StringSplitFieldStart,
-            molt_ir::OpKind::StringSplitFieldEnd,
-            molt_ir::OpKind::StringSplitFieldIsAscii,
-            molt_ir::OpKind::StringSplitFieldLenFromBounds,
+            molt_ir::OpKind::StringSplitFieldSpan,
+            molt_ir::OpKind::CopyVar,
             molt_ir::OpKind::StringSplitFieldOrdAtBounds,
-            molt_ir::OpKind::StringSplitFieldEq
+            molt_ir::OpKind::StringSplitFieldEqAtBounds
         ]
     );
-    let properties = &entry.ops[1..4];
-    for property in properties {
-        assert_eq!(property.source_span, Some((31, 44)));
-        assert_eq!(property.source_op_index(), Some(71));
-        assert_eq!(
-            property.attrs.get("_source_file"),
-            Some(&AttrValue::Str("parser.py".into()))
-        );
-        assert_eq!(
-            property.attrs.get("passes_execution_context"),
-            Some(&AttrValue::Bool(true))
-        );
-        assert_eq!(
-            property.attrs.get("runtime_requirement_bits"),
-            Some(&AttrValue::Int(3))
-        );
-        assert!(!property.attrs.contains_key("_simple_out"));
-        assert!(
-            property.results[0].0 > old_next.0,
-            "fresh identities must not reuse eliminated SSA results"
-        );
-    }
-    assert_eq!(entry.ops[4].opcode, OpCode::CheckException);
-    assert_eq!(entry.ops[4].attrs.get("value"), Some(&AttrValue::Int(9)));
-    assert_eq!(entry.ops[5].source_op_index(), Some(72));
+    let span = &entry.ops[1];
+    assert_eq!(span.source_span, Some((31, 44)));
+    assert_eq!(span.source_op_index(), Some(71));
     assert_eq!(
-        entry.ops[5].operands,
-        vec![
+        span.attrs.get("_source_file"),
+        Some(&AttrValue::Str("parser.py".into()))
+    );
+    assert_eq!(
+        span.attrs.get("passes_execution_context"),
+        Some(&AttrValue::Bool(true))
+    );
+    assert_eq!(
+        span.attrs.get("runtime_requirement_bits"),
+        Some(&AttrValue::Int(3))
+    );
+    assert!(!span.attrs.contains_key("_simple_out"));
+    assert!(span.results.iter().all(|value| value.0 > old_next.0));
+    let carriers = crate::representation_facts::analyze_representations(&function);
+    assert!(
+        span.results
+            .iter()
+            .all(|value| carriers[value].is_raw_i64_carrier())
+    );
+    assert_eq!(entry.ops[2].opcode, OpCode::CheckException);
+    assert_eq!(entry.ops[2].attrs.get("value"), Some(&AttrValue::Int(9)));
+    assert_eq!(entry.ops[3].source_op_index(), Some(72));
+    assert_eq!(entry.ops[3].operands, [span.results[2]]);
+    assert_eq!(
+        entry.ops[4].operands,
+        [
             ValueId(0),
-            properties[0].results[0],
-            properties[1].results[0],
-            properties[2].results[0]
+            span.results[0],
+            span.results[1],
+            span.results[2],
+            ValueId(3)
         ]
     );
     for block in function.blocks.values() {

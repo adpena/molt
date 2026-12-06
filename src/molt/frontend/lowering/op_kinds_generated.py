@@ -496,13 +496,11 @@ FrontendOpKind = Literal[
     'STRING_RSTRIP',
     'STRING_SPLIT',
     'STRING_SPLIT_FIELD',
-    'STRING_SPLIT_FIELD_END',
     'STRING_SPLIT_FIELD_EQ',
-    'STRING_SPLIT_FIELD_IS_ASCII',
+    'STRING_SPLIT_FIELD_EQ_AT_BOUNDS',
     'STRING_SPLIT_FIELD_LEN',
-    'STRING_SPLIT_FIELD_LEN_FROM_BOUNDS',
     'STRING_SPLIT_FIELD_ORD_AT_BOUNDS',
-    'STRING_SPLIT_FIELD_START',
+    'STRING_SPLIT_FIELD_SPAN',
     'STRING_SPLIT_FIELD_TO_INT',
     'STRING_SPLIT_MAX',
     'STRING_SPLIT_SEP_DICT_INC',
@@ -1018,13 +1016,11 @@ WireOpKind = Literal[
     'string_rstrip',
     'string_split',
     'string_split_field',
-    'string_split_field_end',
     'string_split_field_eq',
-    'string_split_field_is_ascii',
+    'string_split_field_eq_at_bounds',
     'string_split_field_len',
-    'string_split_field_len_from_bounds',
     'string_split_field_ord_at_bounds',
-    'string_split_field_start',
+    'string_split_field_span',
     'string_split_field_to_int',
     'string_split_max',
     'string_split_sep_dict_inc',
@@ -1541,13 +1537,11 @@ class FrontendKinds:
     STRING_RSTRIP: Final = 'STRING_RSTRIP'
     STRING_SPLIT: Final = 'STRING_SPLIT'
     STRING_SPLIT_FIELD: Final = 'STRING_SPLIT_FIELD'
-    STRING_SPLIT_FIELD_END: Final = 'STRING_SPLIT_FIELD_END'
     STRING_SPLIT_FIELD_EQ: Final = 'STRING_SPLIT_FIELD_EQ'
-    STRING_SPLIT_FIELD_IS_ASCII: Final = 'STRING_SPLIT_FIELD_IS_ASCII'
+    STRING_SPLIT_FIELD_EQ_AT_BOUNDS: Final = 'STRING_SPLIT_FIELD_EQ_AT_BOUNDS'
     STRING_SPLIT_FIELD_LEN: Final = 'STRING_SPLIT_FIELD_LEN'
-    STRING_SPLIT_FIELD_LEN_FROM_BOUNDS: Final = 'STRING_SPLIT_FIELD_LEN_FROM_BOUNDS'
     STRING_SPLIT_FIELD_ORD_AT_BOUNDS: Final = 'STRING_SPLIT_FIELD_ORD_AT_BOUNDS'
-    STRING_SPLIT_FIELD_START: Final = 'STRING_SPLIT_FIELD_START'
+    STRING_SPLIT_FIELD_SPAN: Final = 'STRING_SPLIT_FIELD_SPAN'
     STRING_SPLIT_FIELD_TO_INT: Final = 'STRING_SPLIT_FIELD_TO_INT'
     STRING_SPLIT_MAX: Final = 'STRING_SPLIT_MAX'
     STRING_SPLIT_SEP_DICT_INC: Final = 'STRING_SPLIT_SEP_DICT_INC'
@@ -2063,13 +2057,11 @@ class WireKinds:
     STRING_RSTRIP: Final = 'string_rstrip'
     STRING_SPLIT: Final = 'string_split'
     STRING_SPLIT_FIELD: Final = 'string_split_field'
-    STRING_SPLIT_FIELD_END: Final = 'string_split_field_end'
     STRING_SPLIT_FIELD_EQ: Final = 'string_split_field_eq'
-    STRING_SPLIT_FIELD_IS_ASCII: Final = 'string_split_field_is_ascii'
+    STRING_SPLIT_FIELD_EQ_AT_BOUNDS: Final = 'string_split_field_eq_at_bounds'
     STRING_SPLIT_FIELD_LEN: Final = 'string_split_field_len'
-    STRING_SPLIT_FIELD_LEN_FROM_BOUNDS: Final = 'string_split_field_len_from_bounds'
     STRING_SPLIT_FIELD_ORD_AT_BOUNDS: Final = 'string_split_field_ord_at_bounds'
-    STRING_SPLIT_FIELD_START: Final = 'string_split_field_start'
+    STRING_SPLIT_FIELD_SPAN: Final = 'string_split_field_span'
     STRING_SPLIT_FIELD_TO_INT: Final = 'string_split_field_to_int'
     STRING_SPLIT_MAX: Final = 'string_split_max'
     STRING_SPLIT_SEP_DICT_INC: Final = 'string_split_sep_dict_inc'
@@ -2570,13 +2562,11 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'STRING_RSTRIP': 'string_rstrip',
     'STRING_SPLIT': 'string_split',
     'STRING_SPLIT_FIELD': 'string_split_field',
-    'STRING_SPLIT_FIELD_END': 'string_split_field_end',
     'STRING_SPLIT_FIELD_EQ': 'string_split_field_eq',
-    'STRING_SPLIT_FIELD_IS_ASCII': 'string_split_field_is_ascii',
+    'STRING_SPLIT_FIELD_EQ_AT_BOUNDS': 'string_split_field_eq_at_bounds',
     'STRING_SPLIT_FIELD_LEN': 'string_split_field_len',
-    'STRING_SPLIT_FIELD_LEN_FROM_BOUNDS': 'string_split_field_len_from_bounds',
     'STRING_SPLIT_FIELD_ORD_AT_BOUNDS': 'string_split_field_ord_at_bounds',
-    'STRING_SPLIT_FIELD_START': 'string_split_field_start',
+    'STRING_SPLIT_FIELD_SPAN': 'string_split_field_span',
     'STRING_SPLIT_FIELD_TO_INT': 'string_split_field_to_int',
     'STRING_SPLIT_MAX': 'string_split_max',
     'STRING_SPLIT_SEP_DICT_INC': 'string_split_sep_dict_inc',
@@ -3101,13 +3091,11 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "string_rstrip",
         "string_split",
         "string_split_field",
-        "string_split_field_end",
         "string_split_field_eq",
-        "string_split_field_is_ascii",
+        "string_split_field_eq_at_bounds",
         "string_split_field_len",
-        "string_split_field_len_from_bounds",
         "string_split_field_ord_at_bounds",
-        "string_split_field_start",
+        "string_split_field_span",
         "string_split_field_to_int",
         "string_split_max",
         "string_split_sep_dict_inc",
@@ -3626,13 +3614,11 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "STRING_RSTRIP",
         "STRING_SPLIT",
         "STRING_SPLIT_FIELD",
-        "STRING_SPLIT_FIELD_END",
         "STRING_SPLIT_FIELD_EQ",
-        "STRING_SPLIT_FIELD_IS_ASCII",
+        "STRING_SPLIT_FIELD_EQ_AT_BOUNDS",
         "STRING_SPLIT_FIELD_LEN",
-        "STRING_SPLIT_FIELD_LEN_FROM_BOUNDS",
         "STRING_SPLIT_FIELD_ORD_AT_BOUNDS",
-        "STRING_SPLIT_FIELD_START",
+        "STRING_SPLIT_FIELD_SPAN",
         "STRING_SPLIT_FIELD_TO_INT",
         "STRING_SPLIT_MAX",
         "STRING_SPLIT_SEP_DICT_INC",
@@ -3860,6 +3846,9 @@ CANONICAL_KIND: dict[str, str] = {
     "iter_next": "iter_next",
     "iter_next_unboxed": "iter_next_unboxed",
     "iter_next_unpack2": "iter_next_unpack2",
+    "string_split_field_span": "string_split_field_span",
+    "string_split_field_ord_at_bounds": "string_split_field_ord_at_bounds",
+    "string_split_field_eq_at_bounds": "string_split_field_eq_at_bounds",
     "unpack_sequence": "unpack_sequence",
     "checked_add": "checked_add",
     "checked_mul": "checked_mul",
@@ -3992,6 +3981,9 @@ MAPPER_CANONICAL_KINDS: frozenset[str] = frozenset(
         "iter_next",
         "iter_next_unboxed",
         "iter_next_unpack2",
+        "string_split_field_span",
+        "string_split_field_ord_at_bounds",
+        "string_split_field_eq_at_bounds",
         "unpack_sequence",
         "checked_add",
         "checked_mul",
@@ -4104,11 +4096,13 @@ SIMPLEIR_OUT_METADATA_KINDS: frozenset[WireOpKind] = frozenset(
 SIMPLEIR_FIRST_TRAILING_RESULT_ARG: dict[WireOpKind, int] = {
     "unpack_sequence": 1,
     "iter_next_unpack2": 1,
+    "string_split_field_span": 3,
 }
 
 FRONTEND_FIRST_TRAILING_RESULT_ARG: dict[FrontendOpKind, int] = {
     "UNPACK_SEQUENCE": 1,
     "ITER_NEXT_UNPACK2": 1,
+    "STRING_SPLIT_FIELD_SPAN": 3,
 }
 
 # Frontend `op.kind`s after which emit() does NOT auto-insert a
@@ -4468,6 +4462,9 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "STORE_CLOSURE": True,
     "STORE_INDEX": True,
     "STORE_VAR": True,
+    "STRING_SPLIT_FIELD_EQ_AT_BOUNDS": False,
+    "STRING_SPLIT_FIELD_ORD_AT_BOUNDS": True,
+    "STRING_SPLIT_FIELD_SPAN": False,
     "SUB": True,
     "TASK_WAIT": True,
     "TRY_END": True,
@@ -4970,6 +4967,9 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "string_eq": 256,
     "string_format": 16,
     "string_join": 32,
+    "string_split_field_eq_at_bounds": 0,
+    "string_split_field_ord_at_bounds": 0,
+    "string_split_field_span": 0,
     "sub": 0,
     "subscript": 64,
     "sum": 0,
@@ -5181,6 +5181,8 @@ FRONTEND_EFFECT_PURE_KINDS: frozenset[FrontendOpKind] = frozenset(
         "PHI",
         "STATIC_CELL_BASE",
         "STATIC_CELL_LOAD",
+        "STRING_SPLIT_FIELD_EQ_AT_BOUNDS",
+        "STRING_SPLIT_FIELD_SPAN",
         "UNBOX_TO_RAW_INT",
     }
 )
@@ -5289,6 +5291,8 @@ FRAME_LOCATION_UNOBSERVED_KINDS: frozenset[WireOpKind] = frozenset(
         "state_label",
         "static_cell_base",
         "static_cell_load",
+        "string_split_field_eq_at_bounds",
+        "string_split_field_span",
         "try_end",
         "try_start",
         "unbox_to_raw_int",
@@ -5603,13 +5607,8 @@ BINARY_IMAGE_OWNED_VALUE_ROOT_KINDS: frozenset[WireOpKind] = frozenset(
         "string_rstrip",
         "string_split",
         "string_split_field",
-        "string_split_field_end",
         "string_split_field_eq",
-        "string_split_field_is_ascii",
         "string_split_field_len",
-        "string_split_field_len_from_bounds",
-        "string_split_field_ord_at_bounds",
-        "string_split_field_start",
         "string_split_field_to_int",
         "string_split_max",
         "string_split_sep_dict_inc",

@@ -151,6 +151,31 @@ fn split_field_index_error(_py: &PyToken<'_>) -> u64 {
     raise_exception::<_>(_py, BuiltinExc::IndexError, "list index out of range")
 }
 
+/// Resolve one explicit split field and publish its byte span and logical
+/// length. The compiler lends an aligned array of three words for this call.
+/// The original caller checks the pending exception before it uses the span.
+///
+/// # Safety
+/// `output` must point to writable storage for `[u64; 3]`. The string operands
+/// must remain live for the call.
+pub(crate) unsafe fn molt_string_split_field_span_attached_body(
+    _py: &PyToken<'_>,
+    hay_bits: u64,
+    separator_bits: u64,
+    index_bits: u64,
+    output: *mut [u64; 3],
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let span = unsafe { split_field_bounds_bytes(py, hay_bits, separator_bits, index_bits) };
+        let words = span.map_or([0, 0, 0], |(start, end, hay)| {
+            let length = utf8_codepoint_count_cached(py, &hay[start..end], None);
+            [start as u64, end as u64, length as u64]
+        });
+        unsafe { output.write(words) };
+        0
+    })
+}
+
 pub(crate) fn split_field_bounds_at_index(
     hay: &[u8],
     needle: &[u8],
@@ -314,86 +339,8 @@ pub(crate) fn molt_string_split_field_eq_attached_body(
     })
 }
 
-/// Deforestation support for a non-escaping `s.split(sep)[idx]` field consumed
-/// only by read-only string ops (`len` / `ord(field[i])`).
-///
-/// This is the keystone of the bounds-once design that AVOIDS the O(n²) trap a
-/// per-char `split_field_ord_at(hay,sep,idx,cidx)` intrinsic would create
-/// (re-scanning the split once per loop character). The deforestation pass emits
-/// THREE of these field-property ops ONCE at the field-definition site (which
-/// dominates the `while i < len(field)` char loop): `..._start`, `..._end` and
-/// `..._is_ascii`. Each scans the split once to find the field's byte bounds;
-/// every per-character `ord(field[i])` / `len(field)` consumer then reads from
-/// those three already-computed values in O(1) (ASCII) via
-/// [`molt_string_split_field_ord_at_bounds`] / [`molt_string_split_field_len_from_bounds`].
-/// 3 split scans per field (no per-char rescans, no allocation) beats the
-/// materializing path's 1 scan + 1 `alloc_string` + per-char heap reads.
-///
-/// All three return ORDINARY boxed Python ints (a field's byte offset is a
-/// small, inline-boxable int for any realistically-allocatable `str`; a
-/// pathologically large offset bigint-boxes, still decoded losslessly by the
-/// consumers' `to_i64`), so they thread through the IR as plain int values with
-/// no raw-carrier / representation plumbing. An out-of-range field index raises
-/// `IndexError("list index out of range")` — byte-identical to the materializing
-/// `molt_string_split_field` path's `split_field_index_error`.
-pub(crate) fn molt_string_split_field_start_attached_body(
-    _py: &crate::PyToken<'_>,
-    hay_bits: u64,
-    needle_bits: u64,
-    index_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        unsafe {
-            match split_field_bounds_bytes(_py, hay_bits, needle_bits, index_bits) {
-                Some((start, _end, _hay)) => MoltObject::from_int(start as i64).bits(),
-                None => MoltObject::none().bits(),
-            }
-        }
-    })
-}
-
-/// Field byte END offset — see [`molt_string_split_field_start`].
-pub(crate) fn molt_string_split_field_end_attached_body(
-    _py: &crate::PyToken<'_>,
-    hay_bits: u64,
-    needle_bits: u64,
-    index_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        unsafe {
-            match split_field_bounds_bytes(_py, hay_bits, needle_bits, index_bits) {
-                Some((_start, end, _hay)) => MoltObject::from_int(end as i64).bits(),
-                None => MoltObject::none().bits(),
-            }
-        }
-    })
-}
-
-/// Field ASCII flag (1 iff every byte of the field is < 0x80, so codepoint index
-/// == byte index — the O(1) `ord`/`len` read fast path). See
-/// [`molt_string_split_field_start`].
-pub(crate) fn molt_string_split_field_is_ascii_attached_body(
-    _py: &crate::PyToken<'_>,
-    hay_bits: u64,
-    needle_bits: u64,
-    index_bits: u64,
-) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        unsafe {
-            match split_field_bounds_bytes(_py, hay_bits, needle_bits, index_bits) {
-                Some((start, end, hay)) => {
-                    MoltObject::from_int(hay[start..end].is_ascii() as i64).bits()
-                }
-                None => MoltObject::none().bits(),
-            }
-        }
-    })
-}
-
-/// Shared core for the three field-property ops: validate args, scan the split
-/// once, return `(start, end, hay_bytes)` or raise `IndexError` (returning
-/// `None`). The returned slice borrows the (kept-alive by `string_split_validate`
-/// / the live field haystack) source string.
+/// Validate the split arguments and return the byte bounds and borrowed source
+/// storage. An out-of-range field raises the same `IndexError` as materialization.
 ///
 /// # Safety
 /// Caller is inside a GIL entry; `hay_bits`/`needle_bits` reference live objects.
@@ -405,10 +352,6 @@ unsafe fn split_field_bounds_bytes<'a>(
     index_bits: u64,
 ) -> Option<(usize, usize, &'a [u8])> {
     unsafe {
-        // The deforestation pass emits the three field-property ops back-to-back
-        // (`_start`, `_end`, `_is_ascii`) with a single `check_exception` after
-        // the group. On a bad field index the FIRST op raises; short-circuit the
-        // rest so they neither re-raise nor read past an already-failed scan.
         if exception_pending(_py) {
             return None;
         }
@@ -427,107 +370,94 @@ unsafe fn split_field_bounds_bytes<'a>(
     }
 }
 
-/// `len(field)` for a deforested split field, from the `(start, end, is_ascii)`
-/// values produced by the field-property ops. ASCII fields: the byte span
-/// `end - start` IS the codepoint count (O(1)). Non-ASCII: count codepoints over
-/// `hay[start..end]` (no split re-scan), byte-identical to `len()` on the
-/// materialized field. `start`/`end`/`is_ascii` arrive as boxed Python ints.
-pub(crate) fn molt_string_split_field_len_from_bounds_attached_body(
-    _py: &crate::PyToken<'_>,
+/// Borrow a field of the live receiver using offsets from the span producer.
+///
+/// # Safety
+/// The receiver must remain live for the lifetime of the returned byte slice.
+#[inline]
+unsafe fn split_field_bytes<'a>(
+    _py: &'a PyToken<'_>,
     hay_bits: u64,
-    start_bits: u64,
-    end_bits: u64,
-    is_ascii_bits: u64,
+    start: u64,
+    end: u64,
+) -> Option<&'a [u8]> {
+    let start = usize::try_from(start).ok()?;
+    let end = usize::try_from(end).ok()?;
+    unsafe {
+        let ptr = obj_from_bits(hay_bits).as_ptr()?;
+        if object_type_id(ptr) != TYPE_ID_STRING {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
+        bytes.get(start..end)
+    }
+}
+
+/// Return the raw Python code point at the boxed index. Equal byte and
+/// code-point lengths allow direct byte indexing. Other fields use the shared
+/// WTF-8 iterator with the length from the original span scan.
+pub(crate) fn molt_string_split_field_ord_at_bounds_attached_body(
+    _py: &PyToken<'_>,
+    hay_bits: u64,
+    start: u64,
+    end: u64,
+    length: u64,
+    index_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let start = to_i64(obj_from_bits(start_bits)).unwrap_or(0) as usize;
-        let end = to_i64(obj_from_bits(end_bits)).unwrap_or(0) as usize;
-        let is_ascii = to_i64(obj_from_bits(is_ascii_bits)).unwrap_or(0) != 0;
-        if is_ascii {
-            return MoltObject::from_int((end - start) as i64).bits();
+    crate::with_attached_entry_nopanic!(_py, py, {
+        if exception_pending(py) {
+            return 0;
         }
-        unsafe {
-            let Some(ptr) = obj_from_bits(hay_bits).as_ptr() else {
-                return MoltObject::from_int(0).bits();
-            };
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
-            let field = &hay_bytes[start..end];
-            let count = utf8_codepoint_count_cached(_py, field, None);
-            MoltObject::from_int(count).bits()
+        let Some(mut index) = crate::builtins::numbers::string_index_i64(py, index_bits) else {
+            return 0;
+        };
+        // __index__ may call Python. Borrow the original receiver's storage
+        // only after coercion, with its owner still live at this call site.
+        let Some(field) = (unsafe { split_field_bytes(py, hay_bits, start, end) }) else {
+            return 0;
+        };
+        let Ok(length) = usize::try_from(length) else {
+            return 0;
+        };
+        if length > field.len() {
+            return 0;
         }
+        if index < 0 {
+            index += length as i64;
+        }
+        if (0..length as i64).contains(&index) {
+            let index = index as usize;
+            if length == field.len() {
+                return u64::from(field[index]);
+            }
+            if let Some(code) = molt_obj_model::text_storage::code_points(field).nth(index) {
+                return u64::from(code);
+            }
+        }
+        raise_exception::<()>(py, BuiltinExc::IndexError, "string index out of range");
+        0
     })
 }
 
-/// `ord(field[idx])` for a deforested split field, from the
-/// `(start, end, is_ascii)` values produced by the field-property ops. ASCII
-/// fields: the codepoint at codepoint index `idx` IS the byte `hay[start + idx]`
-/// (O(1), no decode). Non-ASCII: decode the `idx`-th codepoint of
-/// `hay[start..end]` via the shared WTF-8 code-point iterator (O(idx) within the bounded field,
-/// NOT a split re-scan), byte-identical to `ord(field[idx])` on the materialized
-/// field — same negative-index handling and same
-/// `IndexError("string index out of range")`. `start`/`end`/`is_ascii`/`idx`
-/// arrive as boxed Python ints.
-pub(crate) fn molt_string_split_field_ord_at_bounds_attached_body(
-    _py: &crate::PyToken<'_>,
+/// Compare the borrowed field bytes with an exact string, returning raw 0 or 1.
+pub(crate) fn molt_string_split_field_eq_at_bounds_attached_body(
+    _py: &PyToken<'_>,
     hay_bits: u64,
-    start_bits: u64,
-    end_bits: u64,
-    is_ascii_bits: u64,
-    index_bits: u64,
+    start: u64,
+    end: u64,
+    expected_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let start = to_i64(obj_from_bits(start_bits)).unwrap_or(0) as usize;
-        let end = to_i64(obj_from_bits(end_bits)).unwrap_or(0) as usize;
-        let is_ascii = to_i64(obj_from_bits(is_ascii_bits)).unwrap_or(0) != 0;
-        let type_err = format!(
-            "string indices must be integers, not '{}'",
-            type_name(_py, obj_from_bits(index_bits))
-        );
-        let Some(idx) = index_i64_with_overflow(_py, index_bits, &type_err, None) else {
-            return MoltObject::none().bits();
-        };
+    crate::with_attached_entry_nopanic!(_py, py, {
+        // The span producer keeps the original receiver's physical string
+        // semantics. The comparison operand is a compiler-proven literal.
         unsafe {
-            let Some(ptr) = obj_from_bits(hay_bits).as_ptr() else {
-                return MoltObject::none().bits();
+            let Some(field) = split_field_bytes(py, hay_bits, start, end) else {
+                return 0;
             };
-            let hay_bytes = std::slice::from_raw_parts(string_bytes(ptr), string_len(ptr));
-            let field = &hay_bytes[start..end];
-            if is_ascii {
-                let len = (end - start) as i64;
-                let mut i = idx;
-                if i < 0 {
-                    i += len;
-                }
-                if i < 0 || i >= len {
-                    return raise_exception::<_>(
-                        _py,
-                        BuiltinExc::IndexError,
-                        "string index out of range",
-                    );
-                }
-                return MoltObject::from_int(field[i as usize] as i64).bits();
-            }
-            let len = utf8_codepoint_count_cached(_py, field, None);
-            let mut i = idx;
-            if i < 0 {
-                i += len;
-            }
-            if i < 0 || i >= len {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::IndexError,
-                    "string index out of range",
-                );
-            }
-            let Some(code) = molt_obj_model::text_storage::code_points(field).nth(i as usize)
-            else {
-                return raise_exception::<_>(
-                    _py,
-                    BuiltinExc::IndexError,
-                    "string index out of range",
-                );
+            let Some(expected) = crate::object::ops::exact_string_bytes(py, expected_bits) else {
+                return 0;
             };
-            MoltObject::from_int(code as i64).bits()
+            u64::from(field == expected)
         }
     })
 }

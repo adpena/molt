@@ -161,6 +161,12 @@ WASM through LLVM) do:
    pointer in registers and is boxed only where it escapes to a place that must hold any type
    (an unknown callee, a heterogeneous container, the C API). Boxing costs tag tests, conversions
    and often a call on every use; the measure of a lowering is the instructions it leaves.
+   A nonescaping string split field uses the original string and one span.
+   The split scan publishes its byte bounds and code-point count to compiler
+   scratch. Consumers carry those values in registers. Length reads reuse the
+   count and literal equality compares the borrowed bytes. Ordinal reads use
+   the same index coercion as ordinary string access and retain the source
+   string through index callbacks and exception handling.
 2. One codegen walker over final TIR, generic over a builder trait (word ops, loads and stores,
    blocks and branches, block parameters, calls by `RuntimeFn`). `WordBuilder` and `FrameBuilder`
    in molt-codegen-abi are its first parts. Cranelift and LLVM implement the trait and nothing else.

@@ -1080,13 +1080,8 @@ classifier_owned_value = [
     "string_rstrip",
     "string_split",
     "string_split_field",
-    "string_split_field_end",
     "string_split_field_eq",
-    "string_split_field_is_ascii",
     "string_split_field_len",
-    "string_split_field_len_from_bounds",
-    "string_split_field_ord_at_bounds",
-    "string_split_field_start",
     "string_split_field_to_int",
     "string_split_max",
     "string_split_sep_dict_inc",
@@ -1793,6 +1788,7 @@ value_range_transfer_rules = [
     { opcode = "Shr", rule = "shr" },
     { opcode = "Shl", rule = "shl" },
     { opcode = "UnboxInlineInt", rule = "inline_int_payload" },
+    { opcode = "StringSplitFieldOrdAtBounds", rule = "unicode_code_point" },
 ]
 
 value_range_const_fold_rules = [
@@ -1879,6 +1875,7 @@ repr_raw_i64_full_deopt_seed_rules = [
     # exact in i64 and may leave the inline window.
     { opcode = "Add", rule = "exact_sum_of_inline_payloads" },
     { opcode = "Sub", rule = "exact_sum_of_inline_payloads" },
+    { opcode = "StringSplitFieldSpan", rule = "raw_width_results" },
     # `x // c` of a raw (i64) dividend and a constant divisor other than 0 and
     # -1 has |result| <= |x|, so it fits i64; only `i64::MIN // -1` does not.
     { opcode = "FloorDiv", rule = "quotient_by_constant_divisor" },
@@ -2264,6 +2261,10 @@ first_result_arg = 1
 [[simpleir_trailing_arg_result]]
 kind = "iter_next_unpack2"
 first_result_arg = 1
+
+[[simpleir_trailing_arg_result]]
+kind = "string_split_field_span"
+first_result_arg = 3
 
 [[simpleir_control_kind]]
 kind = "label"
@@ -3522,6 +3523,45 @@ side_effecting = false
 purity = "impure"
 result_arity = "one"
 operand_independent_result_types = ["i64"]
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+[[opcode]]
+name = "StringSplitFieldSpan"
+may_call_python = false
+operand_arity = 3
+may_throw = true
+allocation_failure = "none"
+side_effecting = false
+purity = "pure_may_throw"
+result_arity = "three"
+operand_independent_result_types = ["i64", "i64", "i64"]
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+[[opcode]]
+name = "StringSplitFieldOrdAtBounds"
+may_call_python = true
+operand_arity = 5
+may_throw = true
+allocation_failure = "none"
+side_effecting = false
+purity = "impure"
+result_arity = "one"
+operand_independent_result_types = ["i64"]
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
+[[opcode]]
+name = "StringSplitFieldEqAtBounds"
+may_call_python = false
+operand_arity = 4
+may_throw = false
+allocation_failure = "none"
+side_effecting = false
+purity = "pure"
+result_arity = "one"
+operand_independent_result_types = ["bool"]
 operand_ownership = "all_borrowed"
 result_absorbs_operands = false
 
@@ -5186,6 +5226,21 @@ mapper_opcode = "IterNextUnboxed"
 canonical = "iter_next_unpack2"
 aliases = []
 mapper_opcode = "IterNextUnpack2"
+
+[[kind]]
+canonical = "string_split_field_span"
+aliases = []
+mapper_opcode = "StringSplitFieldSpan"
+
+[[kind]]
+canonical = "string_split_field_ord_at_bounds"
+aliases = []
+mapper_opcode = "StringSplitFieldOrdAtBounds"
+
+[[kind]]
+canonical = "string_split_field_eq_at_bounds"
+aliases = []
+mapper_opcode = "StringSplitFieldEqAtBounds"
 
 [[kind]]
 canonical = "unpack_sequence"
