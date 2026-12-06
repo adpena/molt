@@ -67,9 +67,12 @@ and protection walks each tree member's ancestry through the guard. With
 the lineage, custody rows give the host table's verdicts; without it, an
 unowned member's group was judged protected (measured on a live tree).
 Members of a watched group share the root's session, so they are tree rows.
-A kill still reads the host table for its protection decision (defense in
-depth); only the sampling-failure path reuses the last poll's rows, by design.
-That read is observation, so enforcement no longer waits for it; see
+A kill of a reserved root signals its group through
+`owned_root_group_signal` and judges no member: the group holds only the
+root's descendants, including members born after the last sample, which an
+identity check against that sample would refuse (HF-1050). Only a host
+without a reserved group judges protection; that kill reads the host table,
+and the sampling-failure path reuses the last poll's rows. See
 [Enforcement independent of observation](#enforcement-independent-of-observation-hf-417).
 
 ## How leading tools do it
@@ -306,9 +309,10 @@ the observed exit to the enforcer's report.
 
 An owner's cancellation callable may do I/O, so a `StopRequestWatch` polls
 it on a thread of its own and latches the first request for the loop and the
-enforcer; a second watch hands an operator's signal to the enforcer. The
-kill's host-table read now comes before `begin`, so a stall there defers to
-the enforcer instead of signalling from stale rows.
+enforcer; a second watch hands an operator's signal to the enforcer. A
+run-loop kill of a reserved root uses the enforcer's own signal, so it reads
+no table before `begin`. The fallback kill reads the host table after
+`begin`; without a reserved group no enforcer acts.
 
 Under a suite daemon lease, the export before a signal waits for the
 adoption lock without a ceiling (it decides whether a daemon the suite
@@ -321,6 +325,11 @@ decides about, run until the export returns. The
 running summary publishes its startup report on the guard thread and writes
 its host-wide repro block from a daemon thread (`RunningSummaryPublisher`),
 retired before the guard returns so it never replaces the terminal summary.
+
+A member forked while the group SIGKILL lands can survive it on XNU (2 of
+235 cancellations of a forking root). The exit census runs while the root is
+still reserved, so after a guard group SIGKILL it kills the group again, up
+to three rounds, while it sees a member (`_RESERVED_GROUP_KILL_ROUNDS`).
 
 Residual: memory trips still need a tree sample to be detected, an operator
 signal still waits for the guard thread to run Python, and a member that

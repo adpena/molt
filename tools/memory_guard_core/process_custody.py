@@ -696,6 +696,10 @@ class ChildExecutionClock:
         self.exit_census = exit_census
         self.exit_census_samples: Mapping[int, ProcessSample] | None = None
         self.exit_census_error: str | None = None
+        # Set under ``reap_signal_lock`` when the guard SIGKILLs the reserved
+        # group; the exit census then drains survivors before the reap.
+        self.group_killed = False
+        self.reserved_group_kills = 0
         self.done = threading.Event()
         self.usage_consumed = False
         self.posix_waitid = os.name == "posix" and all(
@@ -871,14 +875,42 @@ class ChildExecutionClock:
         raise exc
 
     def _take_exit_census(self) -> None:
-        """Observe the process table while the exited child is still unreaped."""
+        """Observe the process table while the exited child is still unreaped.
+
+        After the guard SIGKILLs the root's group, a member forked while that
+        signal landed can survive it (XNU: 2 of 235 cancellations of a forking
+        root, 2026-12-05). The unreaped root still reserves the group, so every member a
+        census sees is the guard's: SIGKILL the group again, which runs no
+        handler and so starts no member, and observe again. Custody admits
+        the members of the last census only.
+        """
         if self.exit_census is None:
             return
-        try:
-            self.exit_census_samples = self.exit_census()
-        except (KeyboardInterrupt, Exception) as exc:
-            # The census is evidence, never a precondition: the reap goes on.
-            self.exit_census_error = f"{type(exc).__name__}: {exc}"
+        pgid = self.proc.pid
+        for round_ in range(_RESERVED_GROUP_KILL_ROUNDS + 1):
+            try:
+                census = self.exit_census()
+            except (KeyboardInterrupt, Exception) as exc:
+                # The census is evidence, never a precondition: the reap goes on.
+                self.exit_census_error = f"{type(exc).__name__}: {exc}"
+                return
+            self.exit_census_samples = census
+            if (
+                not self.group_killed
+                or round_ == _RESERVED_GROUP_KILL_ROUNDS
+                or not any(
+                    _sample_pgid(sample) == pgid and sample.pid != pgid
+                    for sample in census.values()
+                )
+            ):
+                return
+            with self.reap_signal_lock:
+                # "missing" or "refused" (XNU EPERM: every member is exiting)
+                # leaves nothing to kill; the next census observes that.
+                action = _send_process_group_signal_action(pgid, fallback_kill_signal())
+            if action.result == "sent":
+                self.reserved_group_kills += 1
+            time.sleep(_EXIT_PROBE_INTERVAL_S)
 
     def _internal_poll(self, *_args, **_kwargs):
         # Popen.__del__ and subprocess._cleanup call this during collection
@@ -996,6 +1028,7 @@ def owned_root_group_signal(
         clock.done.wait(grace)
         with clock.reap_signal_lock:
             if clock.error is None and proc.returncode is None:
+                clock.group_killed = True
                 actions.append(
                     _send_process_group_signal_action(pgid, fallback_kill_signal())
                 )
@@ -1422,6 +1455,9 @@ def _terminate_single_pid(pid: int, *, grace: float) -> bool:
 
 
 _EXIT_PROBE_INTERVAL_S = 0.02
+# Each round re-kills the reserved group and observes it again. One round
+# drained the one survivor in 400 forking cancellations; three bound the reap.
+_RESERVED_GROUP_KILL_ROUNDS = 3
 # How long a SIGKILLed target may take to disappear before the guard reports it
 # live. Independent of the caller's TERM grace: a zero grace means "kill now",
 # not "the kernel tears the tree down in 20 ms". The probe stops at ESRCH, so a
