@@ -57,8 +57,9 @@ fallback. The shared source resolver preserves those anchors separately from
 required runtime callbacks, warnings and failures. Eager source analysis does
 not require lazy-import implementation: shared AST admission refuses PEP 810
 before producing eager facts or code. These developer-side dependency and
-admission checks introduce no guest interpreter or guest verification work;
-they do not admit Python 3.15 as a compiled-program target.
+admission checks introduce no guest interpreter or guest verification work.
+The refusal is unfinished 3.15 migration (V1-35), not a design exclusion: spec
+0216 lists no lazy-import restriction.
 
 Import bedrock uses one interpreter-owned ordinary Python dictionary from
 bootstrap onward. `sys.modules` exposes that object; arbitrary values, `None`,
