@@ -97,7 +97,7 @@ fn report_bundle_admission(args: &[OsString]) {
             };
             // SAFETY: release is a valid descriptor for this bounded poll.
             unsafe {
-                libc::poll(&mut release, 1, 30_000);
+                libc::poll(&mut release, 1, 120_000);
                 libc::_exit(0);
             }
         }
@@ -134,15 +134,19 @@ fn report_bundle_admission(args: &[OsString]) {
     let header: [u8; BUNDLE_ADMISSION_LENGTH_BYTES as usize] = length.to_be_bytes();
     if frame.as_deref() == Some("short-header") {
         channel.write_all(&header[..2]).expect("partial header");
-        return;
+    } else {
+        channel.write_all(&header).expect("write admission header");
+        if frame.as_deref() == Some("short-body") {
+            payload.truncate(payload.len() - 1);
+        }
+        channel.write_all(&payload).expect("write admission body");
     }
-    channel.write_all(&header).expect("write admission header");
-    if frame.as_deref() == Some("short-body") {
-        payload.truncate(payload.len() - 1);
+    if let Some(ready) = env::var_os("PROBE_ADMISSION_READY") {
+        std::fs::write(ready, []).expect("publish admission frame readiness");
     }
-    channel.write_all(&payload).expect("write admission body");
-    let refusal = env::var_os("PROBE_ADMISSION_REFUSAL").expect("refusal sentinel");
-    if PathBuf::from(refusal).exists() {
+    if frame.as_deref() != Some("short-header")
+        && PathBuf::from(env::var_os("PROBE_ADMISSION_REFUSAL").expect("refusal sentinel")).exists()
+    {
         std::process::exit(31);
     }
 }
