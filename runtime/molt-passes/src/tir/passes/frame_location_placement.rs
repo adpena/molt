@@ -399,7 +399,6 @@ pub(super) fn held_call_arguments(
 ) -> molt_ir::deterministic_hash::HashSet<(BlockId, usize, ValueId)> {
     use molt_ir::OpKind;
     use molt_ir::deterministic_hash::HashSet;
-    use molt_ir::frame_entry::FrameEntryKind;
 
     let mut held = HashSet::default();
     if sites.is_empty()
@@ -410,21 +409,9 @@ pub(super) fn held_call_arguments(
     {
         return held;
     }
-    let Some(enter) = func.blocks[&func.entry_block].ops.first() else {
+    let Some(shape) = super::frame_home_placement::HomeBindings::entry_shape(func) else {
         return held;
     };
-    let Some(AttrValue::Int(encoded)) = enter.attrs.get("value") else {
-        return held;
-    };
-    let Some(shape) = FrameEntryKind::from_entry_value(*encoded).shape() else {
-        return held;
-    };
-    if enter.opcode != OpCode::Copy
-        || enter.origin != Some(OpKind::TraceEnterSlot)
-        || shape.entry_value() != *encoded
-    {
-        return held;
-    }
 
     let labels = dominators::exception_label_to_block(func);
     let Some(entry_failure) = func.blocks[&func.entry_block]

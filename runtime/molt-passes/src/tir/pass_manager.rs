@@ -441,7 +441,7 @@ pub fn build_default_pipeline(target_info: TargetInfo) -> PassManager {
     build_default_pipeline_for(target_info, PipelineEntry::First)
 }
 
-/// Build the default 29-pass optimization pipeline in the canonical order.
+/// Build the default 30-pass optimization pipeline in the canonical order.
 ///
 /// ## RC drop insertion runs in a SEPARATE final phase — NOT here (round-7)
 ///
@@ -612,6 +612,11 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         }));
     }
     passes.extend([
+        // The first entry has placed its async polls. Give subsequent exact
+        // type flow the recovered SSA input before it visits the callee.
+        pass("frame_home_forwarding", OpsOnly, |f, am, _tti| {
+            passes::frame_home_placement::forward_loads(f, am)
+        }),
         pass("check_exception_elim", Cfg, |f, _am, _tti| {
             passes::check_exception_elim::run(f)
         }),
@@ -1092,7 +1097,7 @@ mod tests {
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
-    /// The default pipeline must preserve the EXACT canonical pass order (29
+    /// The default pipeline must preserve the EXACT canonical pass order (30
     /// `run` invocations — canonicalize runs twice). The RC drop-insertion passes
     /// (design 20) are NOT in this pipeline — they run in the separate terminal
     /// [`build_drop_pipeline`] (round-7), and block-argument pruning runs only
@@ -1167,6 +1172,7 @@ mod tests {
                 "vectorize",
                 "polyhedral",
                 "async_work_poll",
+                "frame_home_forwarding",
                 "check_exception_elim",
                 "checked_int_loops",
                 "copy_prop",
@@ -1466,11 +1472,8 @@ mod tests {
         let pm = build_default_pipeline(TargetInfo::native_release_fast());
         // Force the per-pass analysis self-check on for this run.
         let stats = pm.run_inner(&mut func, true);
-        // All 29 optimization-pipeline pass invocations ran (canonicalize runs
-        // twice). The RC drop-insertion passes are NOT in this pipeline (round-7
-        // moved them to the separate terminal `build_drop_pipeline`), and
-        // block-argument pruning waits for that terminal phase.
-        assert_eq!(stats.len(), 29);
+        let recorded: Vec<_> = stats.iter().map(|stat| stat.name).collect();
+        assert_eq!(recorded, pm.pass_names());
         assert!(
             func.blocks
                 .values()

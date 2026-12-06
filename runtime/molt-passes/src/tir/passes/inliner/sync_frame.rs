@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use molt_ir::deterministic_hash::HashMap;
-use molt_ir::frame_entry::{FrameEntryKind, FrameShape};
+use molt_ir::frame_entry::FrameShape;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{ExecutionContextPolicy, OpKind};
 
@@ -78,25 +78,6 @@ fn bound_homes(bindings: &[HomeBinding]) -> Option<Rc<[(i64, HomeValue)]>> {
         }
     }
     Some(Rc::from(homes))
-}
-
-/// The frame shape `func`'s entry declares: its first operation is the
-/// record's `trace_enter_slot` marker, with no operands or results and a
-/// synchronous entry value. `None` for any other entry.
-pub(super) fn entry_shape(func: &TirFunction) -> Option<FrameShape> {
-    let entry = func.blocks.get(&func.entry_block)?.ops.first()?;
-    if !is_marker(entry, OpKind::TraceEnterSlot)
-        || !entry.operands.is_empty()
-        || !entry.results.is_empty()
-    {
-        return None;
-    }
-    let Some(AttrValue::Int(value)) = entry.attrs.get("value") else {
-        return None;
-    };
-    FrameEntryKind::from_entry_value(*value)
-        .shape()
-        .filter(|shape| shape.entry_value() == *value)
 }
 
 /// When a synchronous activation's record releases each value its homes bind
@@ -193,7 +174,7 @@ impl SyncFrame {
         if func.is_codegen_partition() {
             return Err(R::CodegenPartition);
         }
-        let shape = entry_shape(func).ok_or(R::EntryMarker)?;
+        let shape = HomeBindings::entry_shape(func).ok_or(R::EntryMarker)?;
         for (&id, block) in &func.blocks {
             for (at, op) in block.ops.iter().enumerate() {
                 if is_marker(op, OpKind::TraceEnterSlot) && (id != func.entry_block || at != 0) {
