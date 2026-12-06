@@ -373,8 +373,13 @@ def test_native_build_diagnostics_observe_held_module_initializers(
     from molt.cli import backend_pipeline, entrypoint
 
     source = tmp_path / "app.py"
-    source.write_text("import provider\nprint(provider.VALUE + 1)\n", encoding="utf-8")
-    (tmp_path / "provider.py").write_text("VALUE = 41\n", encoding="utf-8")
+    source.write_text(
+        "import provider\nprint(provider.Value().read())\n", encoding="utf-8"
+    )
+    (tmp_path / "provider.py").write_text(
+        "class Value:\n    def read(self):\n        return getattr(self, 'missing', 42)\n",
+        encoding="utf-8",
+    )
     diagnostics = tmp_path / "diagnostics.json"
     for name in environment_keys("diagnostic"):
         monkeypatch.delenv(name, raising=False)
@@ -437,6 +442,10 @@ def test_native_build_diagnostics_observe_held_module_initializers(
     report = json.loads(diagnostics.read_text(encoding="utf-8"))
     stages = report["frontend_parallel"]
     assert "provider" in stages["rust_module_initializer_owners"]
+    assert (
+        stages["rust_module_initializer_source_lowering"]["provider"]["python_bodies"]
+        == 1
+    )
     assert stages["backend_link_projection"] == "held"
     analysis = report["binary_image_analysis"]["backend_ir"]
     assert analysis["source_sites"]["attributed_op_count"] > 0

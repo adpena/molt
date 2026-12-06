@@ -295,6 +295,13 @@ helper while retaining the arbitrary-precision call. The companion import
 edit changes a live parameter through a callback and restores its original
 behavior when the writer is removed.
 
+When Rust asks the Python lowering worker for a callable body, the worker
+uses the same graph premise that formed the Rust frame contract. The module
+namespace summary accounts for `getattr` that can select `f_locals` and
+lets its result be written or escape. Known other attributes and local reads
+preserve the existing writer premise. Escaped builtin getters remain
+conservative until their calls can be resolved.
+
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary
 register renaming when the receiver guard alone was varied. Ordinary method
