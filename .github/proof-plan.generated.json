@@ -9910,7 +9910,7 @@
       "local.backend-ir-framing.0": "cargo test --locked --profile dev-fast --config profile.dev-fast.package.cranelift-codegen.opt-level=0 -p molt-backend --no-default-features --features molt-backend/native-backend,molt-backend/cbor --bin molt-backend -- daemon backend_process::input::tests backend_process::cli_args::parse::tests --test-threads=1",
       "local.backend-llvm.0": "cargo test --locked --profile release-fast -p molt-backend-native -p molt-backend --features molt-backend/native-backend,molt-backend/llvm --lib --test ir_contract_validation --no-fail-fast",
       "local.backend-native.0": "cargo test --locked --profile release-fast -p molt-backend -p molt-backend-native -p molt-artifact-publish --features molt-backend/native-backend --lib --bins --no-fail-fast",
-      "local.backend-protocol-schema-authority.0": "cargo test --locked -p molt-discovery --lib",
+      "local.backend-protocol-schema-authority.0": "cargo test --locked -p molt-discovery --features filesystem --lib",
       "local.backend-protocol-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/test_gen_backend_protocol.py tests/cli/test_link_preparation.py tests/cli/test_syntax_facts.py",
       "local.browser-loader-deployment.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_driver_layout.py tests/test_browser_asset_closure.py tests/test_driver_cloudflare_verify.py tests/test_driver_cloudflare_worker.py tests/test_falcon_ocr_prompt_contract.py",
       "local.browser-loader-deployment.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -k 'not (test_falcon_browser_driver_init_and_ocr_tokens_roundtrip or test_falcon_browser_driver_reuses_cached_weights_on_second_init or test_falcon_browser_driver_init_from_manifest_roundtrip)' tests/test_falcon_driver_scaffold.py",
@@ -10466,7 +10466,7 @@
         ],
         "description": "One generated CLI-to-backend protocol serves discovery and owns held-link preparation and commit (HF-938, HF-981).",
         "gates": [
-          "cargo test --locked -p molt-discovery --lib"
+          "cargo test --locked -p molt-discovery --features filesystem --lib"
         ],
         "globs": [
           "runtime/backend_protocol.toml",

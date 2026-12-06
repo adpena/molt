@@ -885,7 +885,11 @@ retiring persistent Python graph replay, retain the accepted compiler inputs
 and query state in the resident compiler across connections and qualify them
 against the current workspace, compiler identity, target and search policy.
 Request-local publication state stays with the request. An incomplete change
-set starts a fresh database. A publication fence that detects a missed change
+set or a directory replacement starts a fresh filesystem database. A tree
+replacement can preserve timestamps while changing previously selected and
+absent descendants. Ordinary file edits advance the retained database.
+Parsed sources and semantic answers remain eligible for reuse when their
+identities still match. A publication fence that detects a missed change
 discards the database and retains the last accepted graph for the recovery
 build. Record success against the committed output identities.
 

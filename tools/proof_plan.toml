@@ -4699,7 +4699,7 @@ globs = [
   "tools/record_discovery_vectors.py",
 ]
 gates = [
-  "cargo test --locked -p molt-discovery --lib",
+  "cargo test --locked -p molt-discovery --features filesystem --lib",
 ]
 pytest = [
   "tests/test_gen_backend_protocol.py",
