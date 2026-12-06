@@ -18,7 +18,6 @@ _HELPER_SPEC.loader.exec_module(_HELPERS)
 
 # Build caches belong to the run context's artifact root, as the helper
 # module's own cases place them, never in the checkout.
-ARTIFACT_ROOT = _HELPERS.ARTIFACT_ROOT
 _build_and_run_with_env = _HELPERS._build_and_run_with_env
 
 
@@ -35,7 +34,6 @@ def test_native_from_import_star_all_auto_imports_package_child(tmp_path: Path) 
         ),
         "package_star_all_child",
         session_id="pytest-native-bootstrap-star-all-child",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-star-all-child",
         backend="cranelift",
         source_relpath="main.py",
         extra_files={
@@ -69,11 +67,16 @@ def test_native_from_import_star_all_missing_child_raises_attribute_error(
         ),
         "package_star_all_missing_child",
         session_id="pytest-native-bootstrap-star-all-missing-child",
-        cache_dir=ARTIFACT_ROOT / ".molt_cache-package-star-all-missing-child",
         backend="cranelift",
         source_relpath="main.py",
         extra_files={"pkg/__init__.py": "__all__ = ['missing']\n"},
-        extra_env={"MOLT_MODULE_ROOTS": str(tmp_path)},
+        # A missing child probes the configured runtime import roots.
+        extra_env={
+            "MOLT_MODULE_ROOTS": str(tmp_path),
+            "MOLT_CAPABILITY_TIER": "none",
+            "MOLT_CAPABILITIES": "",
+        },
+        extra_build_args=["--no-trusted", "--capabilities", "fs.read"],
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert run.stdout.strip().splitlines() == [

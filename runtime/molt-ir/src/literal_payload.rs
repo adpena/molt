@@ -320,6 +320,22 @@ mod tests {
     }
 
     #[test]
+    fn simple_ir_rejects_invalid_text_but_admits_the_same_raw_bytes() {
+        let op = crate::OpIR {
+            kind: crate::OpKind::ConstStr,
+            bytes: Some(vec![0xc0, 0x80]),
+            out: Some("s".into()),
+            ..crate::OpIR::new(crate::OpKind::ConstStr)
+        };
+        assert!(crate::literal_payload::validate_simple_literal(&op).is_err());
+        let raw = crate::OpIR {
+            kind: crate::OpKind::ConstBytes,
+            ..op
+        };
+        assert!(crate::literal_payload::validate_simple_literal(&raw).is_ok());
+    }
+
+    #[test]
     fn scalar_payload_admission_and_exact_integer_aliases_share_one_authority() {
         for kind in [
             crate::OpKind::Const,

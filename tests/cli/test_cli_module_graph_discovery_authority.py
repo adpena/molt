@@ -573,7 +573,7 @@ def test_module_getattr_demands_lazy_returned_class(
             {"functools", "collections", "re", "reprlib", "math", "itertools"},
         ),
         ("import types\ntypes.coroutine(lambda: None)\n", {"functools"}, set()),
-        (
+        pytest.param(
             "from dataclasses import dataclass\n"
             "@dataclass\nclass Point:\n    x: int\n    y: int = 2\n"
             "print(Point(1).x)\n",
@@ -593,6 +593,7 @@ def test_module_getattr_demands_lazy_returned_class(
                 "re",
                 "weakref",
             },
+            id="dataclasses-minimal",
         ),
         (
             "from email.message import EmailMessage\nEmailMessage().as_string()\n",

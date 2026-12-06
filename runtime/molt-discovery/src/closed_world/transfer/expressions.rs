@@ -362,7 +362,7 @@ impl<'a> Evaluator<'a> {
                 };
                 let key = match results.get(index.result).value.as_ref() {
                     Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => {
-                        Some(text.clone())
+                        text.as_utf8().map(Box::from)
                     }
                     _ => None,
                 };

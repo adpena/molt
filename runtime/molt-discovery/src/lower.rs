@@ -21,7 +21,7 @@ use ruff_python_codegen::{Generator, Indentation, Mode};
 use ruff_source_file::LineEnding;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
-use crate::TargetMinor;
+use crate::{PythonString, TargetMinor, literal};
 
 use crate::tree::{Constant, Ctx, Node, NodeId, Position, Tree};
 use crate::value::PyInt;
@@ -61,6 +61,7 @@ impl LineIndex {
 pub fn lower_module(module: &ast::ModModule, source: &str, target: TargetMinor) -> Tree {
     let mut lower = Lower {
         source,
+        target,
         lines: LineIndex::new(source),
         tree: Tree {
             nodes: Vec::new(),
@@ -136,13 +137,14 @@ fn verified_annotation_expression(expr: &Expr) -> bool {
 
 struct Lower<'a> {
     source: &'a str,
+    target: TargetMinor,
     lines: LineIndex,
     tree: Tree,
 }
 
 /// A literal piece of an implicitly concatenated string expression.
 struct Piece {
-    value: String,
+    value: PythonString,
     range: TextRange,
 }
 
@@ -801,11 +803,13 @@ impl<'a> Lower<'a> {
     fn expr_at(&mut self, expr: &Expr, parent: NodeId, range: Option<TextRange>) -> NodeId {
         match expr {
             Expr::StringLiteral(string) => {
-                return self.constant(
-                    Constant::Str(string.value.to_str().into()),
-                    string.range,
-                    parent,
-                );
+                let mut parts = (&string.value).into_iter();
+                let mut value =
+                    literal::ordinary(self.source, parts.next().expect("literal token"));
+                for part in parts {
+                    value.push_python_string(&literal::ordinary(self.source, part));
+                }
+                return self.constant(Constant::Str(value), string.range, parent);
             }
             Expr::BytesLiteral(bytes) => {
                 return self.constant(
@@ -982,13 +986,17 @@ impl<'a> Lower<'a> {
                     match part {
                         ast::FStringPartRef::Literal(literal) => {
                             elements.push(Element::Literal(Piece {
-                                value: literal.value.to_string(),
+                                value: literal::ordinary(self.source, literal),
                                 range: literal.range,
                             }))
                         }
-                        ast::FStringPartRef::FString(part) => {
-                            self.interpolated_elements(&part.elements, id, false, &mut elements)
-                        }
+                        ast::FStringPartRef::FString(part) => self.interpolated_elements(
+                            &part.elements,
+                            id,
+                            false,
+                            literal::Escapes::from_flags(part.flags),
+                            &mut elements,
+                        ),
                     }
                 }
                 Node::JoinedStr {
@@ -998,7 +1006,13 @@ impl<'a> Lower<'a> {
             Expr::TString(tstring) => {
                 let mut elements = Vec::new();
                 for part in tstring.value.iter() {
-                    self.interpolated_elements(&part.elements, id, true, &mut elements);
+                    self.interpolated_elements(
+                        &part.elements,
+                        id,
+                        true,
+                        literal::Escapes::from_flags(part.flags),
+                        &mut elements,
+                    );
                 }
                 Node::TemplateStr {
                     values: self.merge(elements, id),
@@ -1063,13 +1077,15 @@ impl<'a> Lower<'a> {
         elements: &ast::InterpolatedStringElements,
         parent: NodeId,
         template: bool,
+        escapes: literal::Escapes,
         out: &mut Vec<Element>,
     ) {
         for element in elements.iter() {
             match element {
                 ast::InterpolatedStringElement::Literal(literal) => {
                     out.push(Element::Literal(Piece {
-                        value: literal.value.to_string(),
+                        value: literal::interpolated(self.source, literal, escapes)
+                            .expect("source admission checked the f-string or t-string literal"),
                         range: literal.range,
                     }))
                 }
@@ -1077,7 +1093,7 @@ impl<'a> Lower<'a> {
                     if let Some(debug) = &interpolation.debug_text {
                         let start = interpolation.range.start() + TextSize::new(1);
                         out.push(Element::Literal(Piece {
-                            value: debug.as_str().to_string(),
+                            value: debug.as_str().into(),
                             range: TextRange::at(start, TextSize::of(debug.as_str())),
                         }));
                     }
@@ -1085,6 +1101,7 @@ impl<'a> Lower<'a> {
                         interpolation,
                         parent,
                         template,
+                        escapes,
                     )));
                 }
             }
@@ -1096,6 +1113,7 @@ impl<'a> Lower<'a> {
         interpolation: &ast::InterpolatedElement,
         parent: NodeId,
         template: bool,
+        escapes: literal::Escapes,
     ) -> NodeId {
         let id = self.reserve(Some(parent));
         self.at(id, interpolation.range);
@@ -1119,7 +1137,13 @@ impl<'a> Lower<'a> {
                 TextRange::new(spec.range.start() - TextSize::new(1), spec.range.end()),
             );
             let mut elements = Vec::new();
-            self.interpolated_elements(&spec.elements, spec_id, false, &mut elements);
+            self.interpolated_elements(
+                &spec.elements,
+                spec_id,
+                false,
+                escapes.format_spec(self.target),
+                &mut elements,
+            );
             let values = self.merge(elements, spec_id);
             self.set(spec_id, Node::JoinedStr { values });
             spec_id
@@ -1177,7 +1201,7 @@ impl<'a> Lower<'a> {
                     pending = Some(match pending.take() {
                         None => piece,
                         Some(mut merged) => {
-                            merged.value.push_str(&piece.value);
+                            merged.value.push_python_string(&piece.value);
                             merged.range = TextRange::new(merged.range.start(), piece.range.end());
                             merged
                         }
@@ -1185,18 +1209,14 @@ impl<'a> Lower<'a> {
                 }
                 Element::Node(node) => {
                     if let Some(piece) = pending.take() {
-                        values.push(self.constant(
-                            Constant::Str(piece.value.into()),
-                            piece.range,
-                            parent,
-                        ));
+                        values.push(self.constant(Constant::Str(piece.value), piece.range, parent));
                     }
                     values.push(node);
                 }
             }
         }
         if let Some(piece) = pending.take() {
-            values.push(self.constant(Constant::Str(piece.value.into()), piece.range, parent));
+            values.push(self.constant(Constant::Str(piece.value), piece.range, parent));
         }
         values
     }

@@ -12,6 +12,8 @@ use std::fmt;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
+use crate::PythonString;
+
 /// A Python `int`: a machine word when it fits, else a big integer.
 /// Normalized: `Big` never holds a value that fits in `i64`.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -167,7 +169,7 @@ pub enum Scalar {
     Int(PyInt),
     Float(f64),
     Complex(f64, f64),
-    Str(Box<str>),
+    Str(PythonString),
     Bytes(Box<[u8]>),
 }
 
@@ -201,7 +203,7 @@ impl Scalar {
     /// `len(value)` for `str` (code points) and `bytes`.
     pub fn sequence_len(&self) -> Option<u64> {
         match self {
-            Self::Str(value) => Some(value.chars().count() as u64),
+            Self::Str(value) => Some(value.len() as u64),
             Self::Bytes(value) => Some(value.len() as u64),
             _ => None,
         }
@@ -247,7 +249,7 @@ impl Scalar {
     /// `None` for any other pair, or when a NaN makes every ordering false.
     pub fn py_cmp(&self, other: &Self) -> Option<Ordering> {
         match (self, other) {
-            (Self::Str(left), Self::Str(right)) => Some(left.as_ref().cmp(right.as_ref())),
+            (Self::Str(left), Self::Str(right)) => Some(left.cmp(right)),
             (Self::Bytes(left), Self::Bytes(right)) => Some(left.as_ref().cmp(right.as_ref())),
             _ => self.real()?.cmp(&other.real()?),
         }

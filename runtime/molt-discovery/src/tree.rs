@@ -14,6 +14,7 @@
 
 use ruff_python_ast::{BoolOp, CmpOp, Operator, UnaryOp};
 
+use crate::PythonString;
 use crate::value::{PyInt, Scalar};
 
 /// A node of one module's tree. Dense, assigned in pre-order.
@@ -46,7 +47,7 @@ pub enum Ctx {
 /// The value of an `ast.Constant`.
 #[derive(Clone, Debug)]
 pub enum Constant {
-    Str(Box<str>),
+    Str(PythonString),
     Bytes(Box<[u8]>),
     Int(PyInt),
     Float(f64),
@@ -90,7 +91,7 @@ impl Constant {
 
     pub fn as_str(&self) -> Option<&str> {
         match self {
-            Self::Str(value) => Some(value),
+            Self::Str(value) => value.as_utf8(),
             _ => None,
         }
     }

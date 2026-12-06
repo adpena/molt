@@ -301,6 +301,27 @@ account for aliases, callbacks, native code and escaping proxies. Preserve
 the computed frame writer witness and the exact cold and retained import
 edges when enabling the proof in the Rust-led build.
 
+In a matched release LLVM probe, the conservative policy at `5123b1a145`
+raised the imported integer loop from 36.92 to 225.99 retired instructions
+per iteration. Both builds returned the same results, including the
+arbitrary-precision control. The conservative artifact retains direct calls
+to the helper and a frame-home load in the helper. The count measures
+the loop on one ARM64 host.
+
+The discovery transfer for reflective member calls already tracks the
+callee identity, receiver origins and selected member. Use those facts to
+scope frame-write effects to reachable activations. Specialization and
+artifact reuse must depend on the same assumptions. In TIR, use the existing
+`HomeBindings` analysis to retain SSA bindings across regions proven free of
+frame writers. Evaluate the used homes at their reads and observers.
+Invalidate at callbacks, asynchronous polls, native calls,
+suspension and finalizer execution when they can replace the binding.
+Forward a load only when its incoming binding is initialized and its
+representation, owned reference and exceptional behavior are preserved.
+Keep homes reconstructible at observers. Verify both the generated hot
+path and the real frame mutation across fresh builds, retained edits and
+withdrawal before extending the proof to another activation.
+
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary
 register renaming when the receiver guard alone was varied. Ordinary method
@@ -465,6 +486,14 @@ tracked Python at any migration revision. The counter reads Git blobs through
 Git's line-counting diff and uses that revision's generator manifest. Each
 file belongs to one row. Lines include comments, docstrings and blanks.
 
+Migration changes must have zero or negative net tracked Python lines across
+the repository. Count generated projections, tests and tooling as well as the
+shipping package. Report shipping and authored counts alongside that total.
+When removing a producer requires adding more Python elsewhere, extend the
+cut to retire its callers, adapters or duplicate data before landing it.
+Use ordinary build and run witnesses that fail if the retired producer is
+called. The process census records which entry points still start CPython.
+
 | Python owner at `e642d6d5c5` | Hand-maintained files | Hand-maintained lines | Generated lines |
 | --- | ---: | ---: | ---: |
 | Frontend visitors | 25 | 15,897 | 0 |
@@ -589,10 +618,12 @@ unrelated earlier name, resolving a previously absent provider, withdrawing
 that provider and refusing an invalid successor without invalidating readers
 of the last successful revision.
 
-Use the warm native stdlib partition as the first product cut. Today
-`read_daemon_job_document` pins resident wire bodies and decodes them before
-`PreparedLinkSession` can compute link requirements. The stdlib partition
-then inspects those bodies even if its archive is already current. Publish
+Use the warm native stdlib partition as the first product cut.
+`read_daemon_job_document` reads the addressed lease and shipped bodies, then
+pins resident bodies. `PreparedLinkSession` obtains link requirements from
+admitted declarations and symbolic dependencies while the resident wire stays
+unopened. Downstream partition and terminal planning may still inspect bodies
+even when the object or archive is current. Publish
 symbolic declarations, reference and intrinsic contributions, and transport
 validation facts from the admitted body. Use the same producer for compiler
 fragments and shipped bodies. Re-resolve those contributions against current
@@ -602,6 +633,33 @@ and exact linkage and release obligations validate, keep its accepted body
 handles unopened. A missing or withdrawn provider must invalidate the
 affected partition. Fresh and retained builds must agree on exported
 symbols, selected runtime requirements, and the linked program.
+
+A mapped release LLVM relink of the two-file integer probe preserved
+every file-backed Mach-O section byte. The runtime Rust object accounted
+for 6.52 MB of its 7.22 MB instruction section. Linker liveness showed
+that traceback caret extraction alone keeps RustPython's parser reachable.
+The builtins initializer and application callable table separately keep
+the public `compile()` parser entry reachable. Five traced tables total
+1.08 MB for the two Unicode-name implementations. The parser's grammar
+table accounts for another 223 KB.
+
+The runtime parser's explicit Unicode 16 name table contains 40,013 names.
+The runtime codec and Ruff carry identical explicit Unicode 17 names and
+aliases. These tables have 457 additional names and four additional aliases.
+The target must still control acceptance. Pinned CPython 3.12–3.15
+distinguishes later names and case rules, and `unicodedata.lookup` can return
+a named sequence that `\N{...}` refuses. Reuse one name payload only with
+versioned acceptance and operation-specific lookup semantics. The name-table
+census and CPython controls do not qualify Molt's guest behavior.
+
+Bound those roots at their producers. Emit traceback anchors from the
+compiler's existing parsed source and bind their reuse to the source
+generation and traceback mode. Account for alternate source returned by
+linecache or an import loader. Preserve the admitted public parsing API
+and its observable diagnostics when deciding which runtime capabilities a
+binary must carry. The link manifest should explain which root retained
+each capability. Verify the smallest image and an independent guest that
+actually uses the capability on native and linked Wasm.
 
 Carry the mechanism into application groups from the same revision. Current
 group keys are produced after terminal work and depend on finalized body
@@ -770,22 +828,145 @@ request and produce the same result. A resident command carries one request
 and a result. Lowering and codegen use the typed values already in that
 operation.
 
+`molt run` submits the same build transaction as `molt build` and consumes its
+verified executable or JIT launch bundle. The build record owns reuse and the
+input stability fence, including negative provider lookups and the retained
+files a JIT launch reads. The command owns guest arguments, launch policy and
+rendering. Cutover removes the wrapper's pre-build discovery, post-build
+discovery and `.molt-run-cache.json` together. Exercise a source edit, a new
+higher-priority provider, and an input changed during compilation through the
+ordinary command. Test that a record hit skips discovery and linking, and that
+a rejected publication leaves the previous executable intact.
+
+Resolve runtime providers against the target's ordered search paths. Use
+Astral's resolver for Python packages and namespace portions after applying
+Molt's source, stdlib and native-provider selection. Keep its Salsa database
+with the compiler operation and synchronize changed filesystem inputs before
+advancing a revision. Admit each resolver context on its first lookup within
+the ordered search policy. Scopes with the same ordered roots share one
+context. Each importer's lookup records the selected outcome,
+including absence. A file read supplies both the raw-byte checksum used for
+publication and the normalized syntax key used to share the parse. Validate
+replay through the build-record reader. Both discovery and subsequent lowering
+consume the retained source and provider identities.
+
+The source capture retains the file's generation from the open descriptor and
+its path. The build-record fence can compare the generation and the captured
+digest without opening that file a second time. It still validates directory,
+listing, and negative lookup rows. Source decoding uses the standard library's
+Rust codec registry and generated CPython charmaps. Thus a byte-only edit can
+invalidate publication while continuing to share the same syntax tree.
+
 A source request starts from the admitted target policy, entry and build
 record. The shared record reader checks the request key, source generations
 and positive and negative lookup observations. Source admission can reuse
-that proof after the prior executable disappears. The product still needs a
-closing fence because an importer may gain a higher-priority provider during
-lowering. Reuse the existing file validation and publication authority at both
-ends of the operation.
+that proof after the prior executable disappears. The settled request carries
+current source captures and positive and negative topology observations into
+the existing input ledger. Fence those observations before publishing the
+product, including for uncached builds. An edited source advances its current
+capture even when the previous record remains available for reusable inputs.
+If a higher-priority provider appears during lowering, reject publication and
+preserve the previous product. A subsequent build resolves the new provider.
+
+The product record, settled source graph and completed lowering plan have
+separate admission checks. A verified product can skip compilation. When the
+executable is missing, eligible file and lookup observations still serve source
+admission. The plan is reusable when its source policies, inventories and
+provider reads still hold. Synchronize invalidated paths and directories in the
+operation's resolver before settling a successor. Refresh with a fresh resolver
+when the recorded observations cannot establish the changed paths. The existing
+input ledger must receive the current source, topology, SDK and native artifact
+observations. Use the existing `validate_inputs` publication callback before
+committing native and linked Wasm outputs. A failed or superseded revision
+keeps the previous admitted result and any published product. The staged owner
+keeps its filesystem database and accepted graph across requests in one
+workspace in a single session. Normal commands open new connections. Before
+retiring persistent Python graph replay, retain the accepted compiler inputs
+and query state in the resident compiler across connections and qualify them
+against the current workspace, compiler identity, target and search policy.
+Request-local publication state stays with the request. An incomplete change
+set starts a fresh database. A publication fence that detects a missed change
+discards the database and retains the last accepted graph for the recovery
+build. Record success against the committed output identities.
 
 The pinned ty resolver exposes `resolve_real_module_confident` for stub-free
 lookup under explicit search roots. Its sibling `resolve_real_module` can
 search ancestor directories after a miss. Use the confident query for the
 filesystem question where independent runtime controls agree. Molt's target
 policy supplies the compiled native providers and dynamic import obligations.
+The same resolver admits file, module and configured entries against the
+request's working directory, safe-path policy and ordered roots. A declared
+alias selects the longest matching logical prefix and resolves the remaining
+components beneath its declared directory. Include alias coordinates in the
+resolver identity even when two directories contain identical source bytes.
 Bind retained answers to the importer, source generation and ordered search
-context. Qualify lookup shadowing, namespace portions, case, package replacement
-and withdrawal before replacing ordinary build discovery. [Pinned ty resolver](https://github.com/astral-sh/ruff/blob/a7ba68b4919e56b6af949a42b2da38fe4eec67a9/crates/ty_module_resolver/src/resolve.rs#L157-L197)
+context. Admit package ancestors in order and activate their source initializers
+even when the requested child is absent. Namespace portions supply the ancestor
+without an initializer. Qualify lookup shadowing, namespace portions, case,
+package replacement and withdrawal before replacing ordinary build discovery. [Pinned ty resolver](https://github.com/astral-sh/ruff/blob/a7ba68b4919e56b6af949a42b2da38fe4eec67a9/crates/ty_module_resolver/src/resolve.rs#L157-L197)
+
+The hosted resolver uses the admitted ordered roots and the target's provider
+policy. Protected package roots apply to the complete package, including absent
+children. A native artifact, runtime-supplied module or target exclusion can
+satisfy the existing catalog without opening a source path. For an installed
+source, use the selected compiler manifest's member inventory and canonical
+compiler source root for the whole revision. Check each selected member
+against the same raw capture that feeds the parser. Reject selected files
+outside the inventory within that root and reject links in the rooted path.
+Admit namespace portions there only for declared member directories. Keep the
+existing installed manifest and topology fence at publication. Stable physical
+generations keep their captures across edits.
+Keep logical module slots stable across byte changes and give a different
+native artifact or namespace-portions result its own generation. Check the
+current observed providers and byte captures before issuing the build record.
+The ordinary pipeline still needs to consume this staged arrangement.
+
+Extend the existing `ProgramRevisionRequest` through `OwnerSession` for the
+first ordinary build. The CLI submits the unresolved file, module or
+configured selector, its origin, the admitted roots, SDK inventory, fixed
+provider catalog and target policy. Rust entry resolution supplies the
+logical module name, package context, image scope and filename. The held
+revision supplies captures, selected providers, reached initializers, body
+selection, runtime registry obligations and the lowering plan.
+`_prepare_frontend_stage_state` consumes it through the existing
+`_ImportPlan` consumer arm. Pass the held lowering projection to
+`_prepare_frontend_analysis` and remove the second
+`SyntaxFactsTable.lowering_plan` request and its caller-built source rows.
+Validate each reached native artifact with the existing manifest, ABI,
+symbol, export and support-source checks.
+
+Python owns entry resolution and graph discovery on the ordinary build
+today. Rust owns its syntax and dependency scheduling. Retire Python graph
+augmentation, persistence and replay when the held result supplies every
+ordinary consumer. The deletion tree must drive cold and edited builds
+through the same owner. Qualify Windows host capture and the production
+feature set separately from the native and Wasm guest targets.
+
+The resolver and its last admitted graph can transfer together to the next
+Rust worker. The worker keeps its mutable evaluation scratch state local.
+The graph transfer carries parsed source revisions and settled scan results.
+Retain the accepted revision across client connections under the existing
+daemon admission policy, keyed by workspace, compiler identity and semantic
+target policy. Keep evaluation scratch and a staged publication lease
+request-local. Apply the held revision's source and provider fence at the
+existing native or Wasm output transaction. Advance the accepted resolver
+only after the output commit succeeds and the compiler acknowledges the
+same revision. Disconnects, refusals and superseded leases discard the
+staged state. A later build-record failure must preserve the earlier
+accepted input evidence and report output publication separately.
+A Salsa database can retain allocation even after a query is evicted, and its
+memory introspection requires exclusive ownership. Measure the retained
+workspace under alternating projects and repeated edits before setting the
+retention policy. An evicted graph can be rediscovered from the same inputs.
+
+The hosted compiler and build record share a physical source capture.
+The compiler consumes that witness without depending on the record format.
+Discovery and IR share a dependency-free Python string carrier, and the
+compiler and runtime share the codec registry. The hosted compiler's feature
+closure excludes the guest runtime, stdlib text intrinsics and deflate. Building
+the entire workspace with all features unifies Astral's archive reader with
+the runtime's deflate feature. The dependency audit records that aggregate
+zlib-rs cone separately from the hosted compiler's selected Cargo closure.
 
 Lowering inventory consumes the admitted graph and the same Rust source view
 used by syntax facts. It includes dormant definitions that can be lowered,
@@ -795,23 +976,63 @@ closure once per component. Consumers share a closure for the modules in a
 cycle. An admitted namespace or native artifact can satisfy a dependency
 without gaining a source-lowering job. Provider queries carry the source and
 resolver generation once per row. They preserve unresolved runtime execution
-and export requirements independently of the source dependency edges.
+and export requirements independently of the source dependency edges. The
+execution fixed point and emission readiness are separate conditions on the
+same revision. Before emission, settle the provider queries needed by the
+selected bodies against that revision. Keep inactive definitions and genuine
+runtime import obligations explicit so an inventory read does not activate a
+module initializer.
+
+The hosted filesystem route resolves those lowering queries without
+scheduling an initializer. The last completed plan keeps the import inventories
+that produced it. An unresolved successor can update the per-module inventory
+cache, but reuse checks the completed plan's own inventories and catalog reads.
+The first schedule consumer builds the components, so intermediate provider
+queries avoid component analysis.
 
 The ordinary build now asks that Rust owner for the dependency schedule and
 closures and passes those closures to lowering and backend IR assembly. It
 removes the separate Python inventory, SCC scheduler and transitive closure
-solver from that path. A refused source keeps the existing target parser
-diagnostic and optional module error stub. Ordinary builds still admit the
+solver from that path. The staged route opens and verifies the source before
+offering a decode or parse rejection to its diagnostic producer. A decode
+failure preserves the raw bytes, while the parser supplies the text it consumed.
+The retained diagnostic binds its class, arguments and attribute overrides to
+the physical generation, logical filename, target and diagnostic authority.
+Text admitted by that authority also binds its reuse to the authority and
+logical filename. A request for a different parsed view uses the captured-source
+path to acquire it.
+An entry refusal is fenced before it can be reported. A dotted module entry
+admits its package ancestors before selecting the child. A codec unavailable
+in Rust is an admission gap. It does not establish a Python syntax error.
+The ordinary driver must supply the exact diagnostic producer, admit valid
+source in an unsupported codec from the held bytes, and use the entry error
+before admitting the emission toolchain. A refused import
+supplies the existing guest error stub and stops lookups of children beneath a
+refused package. I/O failures, replaced captures and SDK digest mismatches
+fail the build input check. Ordinary builds still admit the
 graph through Python discovery or replay and still lower general source bodies
 in Python. Retiring those producers requires the cold and retained Rust graph
 routes to supply the same authoritative inputs to lowering and publication.
 
-The CLI cutover must run the ordinary cold and ready build with tripwires at
-the old Python graph, replay, IR assembly and body transport entrypoints.
+Verify the graph cutover on ordinary cold and edited builds with tripwires at
+Python physical entry selection, graph discovery, augmentation, replay and
+the second lowering-plan request. Assert that the held Rust route executed and
+compare its ordered provider and graph decisions with captured reference
+observations. Keep the eligible product-hit control and force an edit through
+the resident compiler to distinguish graph reuse from skipping the compiler
+entirely. Remaining body lowerers consume the settled result. Verify their
+cutover with tripwires at the replaced
+IR assembly and body transport entrypoints. Treat refused imports as provider
+identities carrying the original diagnostics. They have no source-lowering
+job and raise in the guest when imported. Resolve the entry before admitting
+the emission toolchain so that invalid source keeps its source diagnostic.
 Attribute startup, source refresh, changed semantic queries, codegen, link and
-publication to the owner that performed them. Require native and linked Wasm
-guest equivalence, a retained and fresh comparison, and a held-out application.
-The command can render additional output from the same compiler result.
+publication to the owner that performed them. Track retained state and repeated
+provider work at the publication fence. Compare installed-command builds at
+matching target, profile and cache conditions. Require Cranelift, LLVM and
+linked Wasm guest equivalence with CPython, a retained and fresh comparison,
+and a held-out application. The command can render additional output from the
+same compiler result.
 
 ### Whole-module lowering and code generation
 
@@ -855,6 +1076,14 @@ with unresolved effects. Fixed imported children still initialize before the
 parent is bound, and package `from` imports prepare the whole fromlist before
 reading any members. Preserve the existing refusal diagnostics for unsupported
 source, with the same locations and applicable binding evidence.
+
+Issue the frame-writer premise from the full emission closure, including
+selected dormant bodies and admitted native providers. Pass the same
+premise to each body owner and to artifact reuse. A writer edit or
+withdrawal must invalidate the bodies whose specialized bindings depended
+on the previous answer. The generated-code witness must preserve the
+writable result, recover the stable specialization and reproduce the
+writable result after restoration.
 
 Frontend preparation computes `global_layouts` from declaration and namespace
 facts. The successor's ordinary build uses that layout, the source closure and
@@ -1084,6 +1313,18 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
   over its standard library and Ruff's parser corpus: 1,251 / 1,198 / 1,220 / 1,259 sources for
   3.12 / 3.13 / 3.14 / 3.15, zero mismatches. R1 replaces no Python yet: discovery still parses with
   CPython's `ast` until the R4 switch deletes it.
+- Rust text literals use Ruff's admitted token ranges and Molt's shared Unicode escape decoder.
+  The syntax tree and scalar facts carry `PythonString`, preserving each Python code point across
+  ordinary strings, implicit concatenation, f-strings and t-strings. Ordinary values use Ruff's
+  cooked text. When the source span needs decoding, literals share the `unicode_escape` codec's
+  escape step. The source path handles raw flags, escaped braces
+  and physical newlines. CPython 3.12 decodes escapes in raw f-string format specifiers. Later
+  targets use the tokenizer's raw flag. Spelling-only projections require scalar UTF-8 and retain
+  runtime obligations when an exact name cannot cross that boundary. Literal ops and declaration
+  docstrings use the existing surrogatepass byte representation. [Ruff's representation](https://github.com/astral-sh/ruff/issues/13666)
+  · [RustPython's use of Ruff's ranges](https://github.com/RustPython/RustPython/pull/5629)
+  · [CPython 3.12](https://github.com/python/cpython/blob/v3.12.16/Parser/action_helpers.c#L1193-L1208)
+  · [CPython 3.13](https://github.com/python/cpython/blob/v3.13.18/Parser/action_helpers.c#L1292-L1315)
 - R2a, the crate's first product consumer (HF-938, 2026-11-29): `molt-discovery` lowers Ruff's AST
   into a CPython-shaped arena tree (`src/tree.rs`, `src/lower.rs`) and ports `Python/symtable.c`
   per target minor (`src/symtable.rs`). Discovery, frontend analysis, import-graph replay and

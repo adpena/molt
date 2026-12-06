@@ -1623,7 +1623,7 @@ pub fn globals_keyed_call(tree: &Tree, call: NodeId) -> Option<(&str, &str)> {
     let key = match args.first().map(|&key| tree.node(key)) {
         Some(Node::Constant {
             value: crate::tree::Constant::Str(key),
-        }) => &**key,
+        }) => key.as_utf8()?,
         _ => return None,
     };
     Some((key, &**attr))

@@ -32,7 +32,7 @@ pub use revision::{
     match_module_statements,
 };
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
-pub use settled::{SettledProgram, SettledSource};
+pub use settled::{PendingProvider, SettledProgram, SettledSource};
 
 mod owners;
 pub(crate) use owners::owner_transfer_kind;
@@ -585,6 +585,16 @@ pub struct ModuleDiscovery {
     pub demanded: BTreeMap<DemandOwner, UnitDiscovery>,
 }
 
+impl ModuleDiscovery {
+    /// Bodies with an execution witness in this settled revision.
+    pub fn reached_units(&self) -> impl Iterator<Item = &UnitDiscovery> {
+        std::iter::once(&self.initializer)
+            .chain(self.owners.values())
+            .chain(self.contextual_calls.values().map(|call| &call.unit))
+            .chain(self.demanded.values())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActivationScan {
     Owner(NodeId),
@@ -709,6 +719,17 @@ pub struct ProgramScanCache {
 }
 
 impl ProgramScanCache {
+    /// Return the cached initializer and the bodies it provably activates
+    /// without consulting another module. These scans also feed settlement.
+    pub fn initializer_units(
+        &mut self,
+        module: &ProgramModule<'_, '_>,
+    ) -> impl Iterator<Item = Arc<UnitScan>> + use<> {
+        let scans = self.evaluate(module);
+        std::iter::once(scans.initializer)
+            .chain(scans.activations.into_iter().map(|(_, scan)| scan))
+    }
+
     pub fn discover(
         &mut self,
         modules: &[ProgramModule<'_, '_>],
@@ -754,6 +775,11 @@ impl ProgramScanCache {
     }
 }
 
+/// Ordered source candidates for an already anchored dotted import.
+pub fn import_ancestors(name: &str) -> impl Iterator<Item = &str> {
+    name.match_indices('.').map(|(end, _)| &name[..end])
+}
+
 /// Scan the admitted sources reachable from `roots` through C2's initializer
 /// import candidates and operand-free, exact local calls. A body with
 /// captures is considered under each proved initializer call's bindings.
@@ -777,23 +803,49 @@ fn discover_with<'source>(
 }
 
 pub type ProgramProviderReads = BTreeMap<ModuleId, BTreeMap<Box<str>, SourceAdmission>>;
-type CatalogReads = ProgramProviderReads;
+
+struct CatalogRead {
+    answer: SourceAdmission,
+    reached_by_import: bool,
+}
+
+type CatalogReads = BTreeMap<ModuleId, BTreeMap<Box<str>, CatalogRead>>;
 
 /// Candidate existence is an input, including when a lookup cannot resolve.
 struct CatalogLookup<'catalog, 'source> {
     names: &'catalog HashMap<&'source str, ModuleId>,
     leaf_names: &'catalog HashMap<&'source str, (ModuleId, ProgramLeafKind)>,
     providers: &'catalog ProgramProviderReads,
+    require_provider_read: bool,
     reads: Option<&'catalog mut CatalogReads>,
 }
 
 impl CatalogLookup<'_, '_> {
     fn resolve(&mut self, importer: ModuleId, name: &str) -> SourceAdmission {
-        let answer = provider_answer(self.names, self.leaf_names, self.providers, importer, name);
+        self.read(importer, name, false)
+    }
+
+    fn read(&mut self, importer: ModuleId, name: &str, reached_by_import: bool) -> SourceAdmission {
+        let answer = provider_answer(
+            self.names,
+            self.leaf_names,
+            self.providers,
+            self.require_provider_read,
+            importer,
+            name,
+        );
         if let Some(reads) = &mut self.reads {
             let prior = reads.entry(importer).or_default();
-            if !prior.contains_key(name) {
-                prior.insert(name.into(), answer);
+            if let Some(read) = prior.get_mut(name) {
+                read.reached_by_import |= reached_by_import;
+            } else {
+                prior.insert(
+                    name.into(),
+                    CatalogRead {
+                        answer,
+                        reached_by_import,
+                    },
+                );
             }
         }
         answer
@@ -804,11 +856,15 @@ fn provider_answer(
     names: &HashMap<&str, ModuleId>,
     leaf_names: &HashMap<&str, (ModuleId, ProgramLeafKind)>,
     providers: &ProgramProviderReads,
+    require_provider_read: bool,
     importer: ModuleId,
     name: &str,
 ) -> SourceAdmission {
     if let Some(answer) = providers.get(&importer).and_then(|reads| reads.get(name)) {
         return *answer;
+    }
+    if require_provider_read {
+        return SourceAdmission::RequiresResolver;
     }
     if let Some(&id) = names.get(name) {
         return SourceAdmission::Admitted(id);
@@ -840,6 +896,7 @@ pub struct ProgramCatalog<'modules, 'source, 'policy> {
     modules: CatalogModules<'modules, 'source, 'policy>,
     names: HashMap<&'source str, ModuleId>,
     providers: ProgramProviderReads,
+    require_provider_read: bool,
     leaf_names: HashMap<&'source str, (ModuleId, ProgramLeafKind)>,
     leaves: HashMap<ModuleId, &'source str>,
 }
@@ -893,6 +950,7 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
             modules: slots,
             names,
             providers: BTreeMap::new(),
+            require_provider_read: false,
             leaf_names: HashMap::new(),
             leaves: HashMap::new(),
             revision: Arc::new(()),
@@ -931,14 +989,50 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
             if !self.modules.contains_key(&importer) {
                 return Err(ProgramInputError::InvalidModuleSlot(importer));
             }
-            for provider in reads.values().filter_map(|answer| answer.source()) {
-                if !self.modules.contains_key(&provider) {
-                    return Err(ProgramInputError::InvalidModuleSlot(provider));
+            for answer in reads.values() {
+                match *answer {
+                    SourceAdmission::Admitted(id) if !self.modules.contains_key(&id) => {
+                        return Err(ProgramInputError::InvalidModuleSlot(id));
+                    }
+                    SourceAdmission::Leaf(id, kind)
+                        if self
+                            .leaves
+                            .get(&id)
+                            .and_then(|name| self.leaf_names.get(name))
+                            != Some(&(id, kind)) =>
+                    {
+                        return Err(ProgramInputError::InvalidModuleSlot(id));
+                    }
+                    _ => {}
                 }
             }
         }
         self.providers = providers;
         Ok(self)
+    }
+
+    /// A filesystem resolver must observe each importer's ordered context.
+    /// Another importer's source registration does not answer that lookup.
+    pub fn require_provider_reads(mut self) -> Self {
+        self.require_provider_read = true;
+        self
+    }
+
+    pub fn into_provider_reads(self) -> ProgramProviderReads {
+        self.providers
+    }
+
+    fn lookup<'catalog>(
+        &'catalog self,
+        reads: Option<&'catalog mut CatalogReads>,
+    ) -> CatalogLookup<'catalog, 'source> {
+        CatalogLookup {
+            names: &self.names,
+            leaf_names: &self.leaf_names,
+            providers: &self.providers,
+            require_provider_read: self.require_provider_read,
+            reads,
+        }
     }
 
     pub fn module_id(&self, name: &str) -> Option<ModuleId> {
@@ -954,14 +1048,15 @@ impl<'modules, 'source, 'policy> ProgramCatalog<'modules, 'source, 'policy> {
 
     fn holds_reads(&self, reads: &CatalogReads) -> bool {
         reads.iter().all(|(&importer, names)| {
-            names.iter().all(|(name, &answer)| {
+            names.iter().all(|(name, read)| {
                 provider_answer(
                     &self.names,
                     &self.leaf_names,
                     &self.providers,
+                    self.require_provider_read,
                     importer,
                     name,
-                ) == answer
+                ) == read.answer
             })
         })
     }
@@ -984,12 +1079,7 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         }
 
         Ok(Self {
-            catalog: CatalogLookup {
-                names: &catalog.names,
-                leaf_names: &catalog.leaf_names,
-                providers: &catalog.providers,
-                reads,
-            },
+            catalog: catalog.lookup(reads),
             scheduled,
             queue,
             discovered: BTreeMap::new(),
@@ -997,18 +1087,39 @@ impl<'catalog, 'source> ReachedProgram<'catalog, 'source> {
         })
     }
 
+    fn schedule_import(&mut self, importer: ModuleId, name: &str) -> SourceAdmission {
+        let answer = self.catalog.read(importer, name, true);
+        if let Some(target) = answer.source()
+            && self.scheduled.insert(target)
+        {
+            self.queue.push_back(target);
+        }
+        answer
+    }
+
     fn admit(&mut self, importer: ModuleId, scan: Arc<UnitScan>) -> UnitDiscovery {
         let admissions = scan
             .imports
             .iter()
-            .map(|candidate| {
-                let answer = self.catalog.resolve(importer, candidate);
-                if let Some(target) = answer.source()
-                    && self.scheduled.insert(target)
-                {
-                    self.queue.push_back(target);
+            .map(|name| {
+                // Resident source discovery also owns package initialization.
+                // An unresolved prefix must be observed before its child can
+                // be selected. The supplied-catalog route already admits
+                // ancestors through its provider.
+                if self.catalog.require_provider_read {
+                    for ancestor in import_ancestors(name) {
+                        let parent = self.schedule_import(importer, ancestor);
+                        if parent.dependency().is_none()
+                            || matches!(
+                                parent,
+                                SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
+                            )
+                        {
+                            return parent;
+                        }
+                    }
                 }
-                answer
+                self.schedule_import(importer, name)
             })
             .collect();
         UnitDiscovery { scan, admissions }
@@ -1253,7 +1364,7 @@ mod tests {
         let before = cache.plan_lowering(&catalog(2), &selected).unwrap();
         assert_eq!(cache.lowering.evaluations, 2);
         assert!(before.open_imports.is_empty());
-        assert_eq!(before.schedule.closure(app).unwrap(), [package, app]);
+        assert_eq!(before.schedule().closure(app).unwrap(), [package, app]);
         assert!(before.catalog_reads_hold(&catalog(3)));
         assert!(!before.catalog_reads_hold(&catalog(4)));
         let after_unrelated = cache.plan_lowering(&catalog(3), &selected).unwrap();
@@ -1263,10 +1374,10 @@ mod tests {
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(cache.lowering.evaluations, 2);
         assert_eq!(
-            after.schedule.closure(app).unwrap(),
+            after.schedule().closure(app).unwrap(),
             [package, optional, app]
         );
-        assert!(after.schedule.closure(optional).is_none());
+        assert!(after.schedule().closure(optional).is_none());
         assert!(!after.catalog_reads_hold(&catalog(3)));
 
         let edited_source = Arc::new(
@@ -1293,7 +1404,7 @@ mod tests {
             .unwrap();
         let changed = cache.plan_lowering(&edited, &selected).unwrap();
         assert_eq!(cache.lowering.evaluations, 3);
-        assert_eq!(changed.schedule.closure(app).unwrap(), [unrelated, app]);
+        assert_eq!(changed.schedule().closure(app).unwrap(), [unrelated, app]);
         assert!(!Arc::ptr_eq(&after, &changed));
 
         let same_answer_source = Arc::new(
@@ -1318,6 +1429,66 @@ mod tests {
         let retained = cache.plan_lowering(&same_answer, &selected).unwrap();
         assert!(Arc::ptr_eq(&changed, &retained));
         assert_eq!(cache.lowering.evaluations, 4);
+    }
+
+    #[test]
+    fn pending_provider_revision_cannot_advance_a_completed_lowering_plans_inputs() {
+        let sources = ["", "def dormant():\n    import external\n"]
+            .map(|text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap()));
+        let policy = premise_policy(&CallbackWritable::ALL);
+        let modules = sources.each_ref().map(|source| ProgramModule {
+            name: "app",
+            source,
+            context: ModuleContext {
+                module_name: Some("app"),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let app = ModuleId(0);
+        let external = ModuleId(1);
+        let entered = |index, resolved| {
+            let catalog =
+                ProgramCatalog::with_slots(std::iter::once((app, &modules[index]))).unwrap();
+            if resolved {
+                catalog
+                    .with_leaves(std::iter::once((
+                        external,
+                        "external",
+                        ProgramLeafKind::Namespace,
+                    )))
+                    .unwrap()
+                    .with_provider_reads(BTreeMap::from([(
+                        app,
+                        BTreeMap::from([(
+                            "external".into(),
+                            SourceAdmission::Leaf(external, ProgramLeafKind::Namespace),
+                        )]),
+                    )]))
+                    .unwrap()
+                    .require_provider_reads()
+            } else {
+                catalog.require_provider_reads()
+            }
+        };
+        let selected = BTreeSet::from([app]);
+        let mut cache = ProgramScanCache::default();
+        let original = cache.plan_lowering(&entered(0, false), &selected).unwrap();
+        assert!(original.dependencies[&app].is_empty());
+
+        let pending = cache.plan_lowering(&entered(1, false), &selected).unwrap();
+        assert!(pending.provider_queries[&app].contains("external"));
+        let settled = cache.plan_lowering(&entered(1, true), &selected).unwrap();
+        assert!(settled.provider_queries.is_empty());
+        assert_eq!(settled.dependencies[&app], BTreeSet::from([external]));
+        assert_eq!(settled.schedule().closure(app).unwrap(), [app, external]);
+
+        let previous = cache.plan_lowering(&entered(0, false), &selected).unwrap();
+        let pending = cache.plan_lowering(&entered(1, false), &selected).unwrap();
+        assert!(pending.provider_queries[&app].contains("external"));
+        let retry = cache.plan_lowering(&entered(0, false), &selected).unwrap();
+        assert!(Arc::ptr_eq(&previous, &retry));
     }
 
     fn premise_policy(callback: &CallbackWritable) -> UnitPolicy<'_> {

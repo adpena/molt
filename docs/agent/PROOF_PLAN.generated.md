@@ -17,7 +17,7 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 461 |
-| Local path rules | 35 | 87 |
+| Local path rules | 35 | 88 |
 | Unique local commands | 73 | 85 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
@@ -373,6 +373,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `stdlib-intrinsic-contracts` | 7 | 1 |
 | `host-capability-authority` | 10 | 0 |
 | `backend-protocol-schema-authority` | 13 | 1 |
+| `namespace-discovery-consumers` | 3 | 0 |
 | `runtime-profile-schema-authority` | 6 | 0 |
 | `op-kind-registry` | 18 | 1 |
 | `op-field-table` | 4 | 0 |
@@ -399,7 +400,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
 | `build-early-cutoff` | 17 | 0 |
-| `runtime-wasm-signatures` | 27 | 1 |
+| `runtime-wasm-signatures` | 29 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `cargo-lock-consistency` | 5 | 1 |
 | `rust-toolchain` | 11 | 1 |
@@ -423,7 +424,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `browser-simd` | 14 | 0 |
 | `rust-clippy-changed` | 8 | 1 |
 | `rust-test-changed` | 6 | 1 |
-| `build-record-reader` | 1 | 1 |
+| `build-record-reader` | 2 | 1 |
 | `backend-native` | 10 | 1 |
 | `wasm-facts-host-tool` | 7 | 2 |
 | `backend-daemon-cache` | 12 | 2 |
@@ -443,7 +444,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `wasm-optimizer-policy` | 6 | 1 |
 | `native-callable-abi` | 18 | 1 |
 | `native-launch-abi` | 9 | 1 |
-| `runtime-regex` | 11 | 2 |
+| `runtime-regex` | 13 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
 | `pending-call-source-authority` | 17 | 1 |

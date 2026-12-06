@@ -1,0 +1,15 @@
+[package]
+name = "molt-python-codec"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Python codec facts and source decoding shared by the hosted compiler and runtime"
+
+[dependencies]
+memchr = "2.8"
+molt-text-storage = { path = "../molt-text-storage" }
+
+[lints]
+workspace = true

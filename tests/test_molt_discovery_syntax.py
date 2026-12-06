@@ -40,13 +40,13 @@ for path in sorted(root.rglob("*.py")):
 """
 
 _TREE = r"""
-import ast, re, struct, sys
+import ast, struct, sys
 sys.set_int_max_str_digits(0)
 OPS = (ast.operator, ast.unaryop, ast.boolop, ast.cmpop, ast.expr_context)
 def h(b): return b.hex()
 def const(v):
     if isinstance(v, bool): return f"bool:{v}"
-    if isinstance(v, str): return "str:" + h(re.sub("[\ud800-\udfff]", "�", v).encode("utf-8"))
+    if isinstance(v, str): return "str:" + h(v.encode("utf-8", "surrogatepass"))
     if isinstance(v, bytes): return "bytes:" + h(v)
     if isinstance(v, int): return f"int:{v}"
     if isinstance(v, float): return "float:" + struct.pack(">d", v).hex()
@@ -247,6 +247,50 @@ def _mismatches(target: TargetPythonVersion, script: str, example: str) -> list[
 )
 def test_rust_tree_matches_cpython_ast(target: TargetPythonVersion) -> None:
     assert _mismatches(target, _TREE, "syntax_dump") == []
+
+
+@pytest.mark.parametrize(
+    "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
+)
+def test_rust_string_literals_keep_python_code_points(
+    target: TargetPythonVersion, tmp_path: Path
+) -> None:
+    source = tmp_path / "literal_code_points.py"
+    target_sensitive = tmp_path / "raw_format_escape.py"
+    text = r"""
+lone = "\ud800"
+replacement = "�\ufffd"
+replacement_named = "\N{REPLACEMENT CHARACTER}"
+replacement_escaped = "\ufffd\\ud800"
+replacement_raw = r"�\ud800"
+pair = "\ud83d\ude00"
+scalar = "\U0001f600"
+raw = r"\ud800"
+escaped = "\\ud800"
+mixed = "\ufffd" "\ud800" U"\U0000DFFF" r"\ud800"
+formatted = f"{{\ud800}}{1}\ufffd"
+formatted_replacement = f"�\\ud800{1}"
+raw_formatted = rf"{{\ud800}}{1}"
+combined = "\ud800" f"{1}" "\ude00"
+nested = f"{7:\ud800{2}\ufffd}"
+raw_nested = rf"{7:\ud800{2}\ufffd}"
+named = f"\N{LATIN SMALL LETTER E WITH ACUTE}{'\ud800'}"
+debug = f"{'\ud800'=}"
+"""
+    if target.feature_version >= (3, 14):
+        text += r'template = t"{{\ud800}}{7:\udfff}" rt"\ud800"' + "\n"
+    text += "physical_newline = '''first\r\nsecond\rthird'''\n"
+    text += "formatted_newline = rf'''first\r\n{1}\rthird'''\n"
+    text += 'escaped_newline_control = "\\r"\n'
+    source.write_bytes(text.encode("utf-8"))
+    target_sensitive.write_text(r'value = rf"{7:\uQ}"' + "\n", encoding="utf-8")
+    paths = [str(source), str(target_sensitive)]
+    expected = _by_file(_cpython(target, _TREE, "\n".join(paths) + "\n"))
+    assert expected[str(source)][0].startswith("Module|")
+    assert (expected[str(target_sensitive)] == ["REFUSED"]) == (
+        target.feature_version == (3, 12)
+    )
+    assert _by_file(_rust("syntax_dump", target.feature_version[1], paths)) == expected
 
 
 @pytest.mark.slow

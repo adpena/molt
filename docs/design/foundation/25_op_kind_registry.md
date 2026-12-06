@@ -896,7 +896,7 @@ there is no separate suspension-retain classification lane.
 
 ## Standalone Rust Python values
 
-`molt-ir::python_string::PythonString` owns the dependency-free compact Python
+`molt-python-text` owns the dependency-free compact Python
 text carrier and its surrogatepass decoder. IR literal admission and standalone
 Rust programs use the exact same source; `PYTHON_STRING_SOURCE` embeds it without
 copying an algorithm. The sole storage is canonical UTF-8/surrogatepass bytes:

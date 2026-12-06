@@ -22,11 +22,11 @@ bind_repository_imports(__file__)
 from tools.generator_io import generator_main, rustfmt_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-REGISTRY = ROOT / "runtime/molt-stdlib-text/src/codec_registry.rs"
+REGISTRY = ROOT / "runtime/molt-python-codec/src/codec_registry.rs"
 ENCODINGS = ROOT / "src/molt/stdlib/encodings"
 ALIAS_DATA = ROOT / "config/codec_aliases.toml"
-OUT_RS = ROOT / "runtime/molt-stdlib-text/src/charmap_codecs_generated.rs"
-OUT_ALIASES_RS = ROOT / "runtime/molt-stdlib-text/src/codec_aliases_generated.rs"
+OUT_RS = ROOT / "runtime/molt-python-codec/src/charmap_codecs_generated.rs"
+OUT_ALIASES_RS = ROOT / "runtime/molt-python-codec/src/codec_aliases_generated.rs"
 
 
 @dataclass(frozen=True)
@@ -361,7 +361,7 @@ def _render_charmap_unformatted() -> str:
         "",
         "use crate::codec_errors::DecodeFailure;",
         "use crate::codec_registry::EncodingKind;",
-        "use molt_obj_model::text_storage::{push_backslash_bytes, push_code_point};",
+        "use molt_text_storage::{push_backslash_bytes, push_code_point};",
         "",
         "pub struct SingleByteCharmap {",
         "    decode_table: &'static [u16; 128],",

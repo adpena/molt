@@ -23,7 +23,7 @@ pub struct CompiledDeclaration<'a> {
     pub name: &'a str,
     pub qualname: &'a str,
     pub filename: &'a str,
-    pub doc: Option<&'a str>,
+    pub doc: Option<&'a crate::python_string::PythonString>,
     pub varnames: &'a [&'a str],
     pub code_names: &'a [&'a str],
     pub freevars: &'a [&'a str],
@@ -46,25 +46,28 @@ impl CompiledDeclaration<'_> {
                 | (u8::from(self.method) << 4)
                 | (u8::from(self.has_docstring) << 5),
         );
-        put_text(&mut output, Some(self.name))?;
-        put_text(&mut output, Some(self.qualname))?;
-        put_text(&mut output, Some(self.filename))?;
-        put_text(&mut output, self.doc)?;
+        put_text(&mut output, Some(self.name.as_bytes()))?;
+        put_text(&mut output, Some(self.qualname.as_bytes()))?;
+        put_text(&mut output, Some(self.filename.as_bytes()))?;
+        put_text(
+            &mut output,
+            self.doc.map(|text| text.as_surrogatepass_bytes()),
+        )?;
         put_count(&mut output, self.varnames.len())?;
         for &text in self.varnames {
-            put_text(&mut output, Some(text))?;
+            put_text(&mut output, Some(text.as_bytes()))?;
         }
         put_count(&mut output, self.code_names.len())?;
         for &text in self.code_names {
-            put_text(&mut output, Some(text))?;
+            put_text(&mut output, Some(text.as_bytes()))?;
         }
         put_count(&mut output, self.freevars.len())?;
         for &text in self.freevars {
-            put_text(&mut output, Some(text))?;
+            put_text(&mut output, Some(text.as_bytes()))?;
         }
         put_count(&mut output, self.cellvars.len())?;
         for &text in self.cellvars {
-            put_text(&mut output, Some(text))?;
+            put_text(&mut output, Some(text.as_bytes()))?;
         }
         Ok(output)
     }
@@ -78,7 +81,7 @@ fn put_count(output: &mut Vec<u8>, count: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn put_text(output: &mut Vec<u8>, text: Option<&str>) -> Result<(), &'static str> {
+fn put_text(output: &mut Vec<u8>, text: Option<&[u8]>) -> Result<(), &'static str> {
     let Some(text) = text else {
         output.extend(ABSENT_STRING.to_le_bytes());
         return Ok(());
@@ -87,6 +90,6 @@ fn put_text(output: &mut Vec<u8>, text: Option<&str>) -> Result<(), &'static str
         return Err("compiled declaration text is too long");
     }
     put_count(output, text.len())?;
-    output.extend(text.as_bytes());
+    output.extend(text);
     Ok(())
 }

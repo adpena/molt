@@ -29,7 +29,26 @@ struct Input {
     entry_members: Bits<3>,
     members: Bits<3>,
 }
+
+#[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+mod filesystem;
+#[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+pub(super) use filesystem::FilesystemState;
+
 impl Input {
+    fn module<'a>(&'a self, policy: &'a UnitPolicy<'a>) -> ProgramModule<'a, 'a> {
+        ProgramModule {
+            name: &self.name,
+            source: &self.source,
+            context: ModuleContext {
+                module_name: self.context.as_deref(),
+                is_package: self.package,
+            },
+            policy,
+            opaque_activation_sources: self.opaque.as_deref(),
+        }
+    }
+
     fn policy<'a>(&'a self, target: TargetMinor, platform: Option<&'a str>) -> UnitPolicy<'a> {
         UnitPolicy {
             callback: &self.callback,
@@ -126,6 +145,44 @@ pub(super) struct ProgramState {
     lowering: Option<LoweringSelection>,
 }
 
+enum SourceInputError {
+    Unavailable(String),
+    Refused(ProgramSourceRefusal),
+}
+
+struct ProgramBinding<'a> {
+    name: &'a str,
+    context: Option<&'a str>,
+    resolver_context: Option<&'a str>,
+    package: Option<&'a str>,
+    is_package: bool,
+    canonical: bool,
+    namespace_reflected: bool,
+    native_class: bool,
+    premise: &'a wire::OwnerScanPremise,
+}
+
+impl From<String> for SourceInputError {
+    fn from(message: String) -> Self {
+        Self::Unavailable(message)
+    }
+}
+
+impl From<&str> for SourceInputError {
+    fn from(message: &str) -> Self {
+        Self::Unavailable(message.into())
+    }
+}
+
+impl SourceInputError {
+    fn into_message(self, name: &str) -> String {
+        match self {
+            Self::Refused(error) => format!("source admission for {name}: {error:?}"),
+            Self::Unavailable(message) => message,
+        }
+    }
+}
+
 impl OwnerSession {
     fn program_input(
         &mut self,
@@ -150,15 +207,36 @@ impl OwnerSession {
         let (revision, _) = self
             .revisions
             .acquire(target, input)
-            .map_err(|e| format!("source admission for {}: {e:?}", row.name))?
+            .map_err(|error| SourceInputError::Refused(error).into_message(&row.name))?
             .ok_or_else(|| format!("source snapshot unavailable: {}", row.name))?;
+        let binding = ProgramBinding {
+            name: &row.name,
+            context: row.context_name.as_deref(),
+            resolver_context: row.resolver_context.as_deref(),
+            package: input.package.as_deref(),
+            is_package: row.is_package,
+            canonical: row.canonical_imports,
+            namespace_reflected: row.namespace_reflected,
+            native_class: row.native_class_preparation,
+            premise: &row.premise,
+        };
+        Self::bind_program_input(&binding, target, id, revision)
+            .map_err(|error| error.into_message(&row.name))
+    }
+
+    fn bind_program_input(
+        binding: &ProgramBinding<'_>,
+        target: TargetMinor,
+        id: ModuleId,
+        revision: &mut SourceRevision,
+    ) -> Result<Arc<Input>, SourceInputError> {
         let namespace = revision
             .namespaces
-            .entry(input.package.clone())
+            .entry(binding.package.map(str::to_owned))
             .or_insert_with(|| {
                 OwnerNamespace::from(&namespace_summary(
                     revision.source.tree(),
-                    input.package.as_deref(),
+                    binding.package,
                     target,
                 ))
             });
@@ -167,7 +245,7 @@ impl OwnerSession {
                 .map(|s| Box::<str>::from(s.as_str()))
                 .collect::<Vec<_>>()
         };
-        let premise = &row.premise;
+        let premise = binding.premise;
         let members = |xs: &[u64]| {
             xs.try_into()
                 .map(Bits::<3>)
@@ -177,7 +255,7 @@ impl OwnerSession {
             &revision.source.table().names,
             premise.foreign_writes.as_deref().map(names).as_deref(),
             premise.foreign_universe.as_deref().map(names).as_deref(),
-            if row.namespace_reflected {
+            if binding.namespace_reflected {
                 None
             } else {
                 namespace.own_writes.as_deref()
@@ -194,14 +272,14 @@ impl OwnerSession {
             .transpose()?;
         Ok(Arc::new(Input {
             id,
-            name: row.name.clone(),
-            key: input.key.clone(),
+            name: binding.name.to_owned(),
+            key: revision.digest.clone(),
             source: Arc::clone(&revision.source),
-            context: row.context_name.clone(),
-            resolver_context: row.resolver_context.clone(),
-            package: row.is_package,
-            canonical: row.canonical_imports,
-            native_class: row.native_class_preparation,
+            context: binding.context.map(str::to_owned),
+            resolver_context: binding.resolver_context.map(str::to_owned),
+            package: binding.is_package,
+            canonical: binding.canonical,
+            native_class: binding.native_class,
             premise: premise.clone(),
             callback,
             opaque,
@@ -369,21 +447,7 @@ impl OwnerSession {
             .collect::<Vec<_>>();
         let modules = policies
             .iter()
-            .map(|(m, p)| {
-                (
-                    m.id,
-                    ProgramModule {
-                        name: &m.name,
-                        source: &m.source,
-                        context: ModuleContext {
-                            module_name: m.context.as_deref(),
-                            is_package: m.package,
-                        },
-                        policy: p,
-                        opaque_activation_sources: m.opaque.as_deref(),
-                    },
-                )
-            })
+            .map(|(input, policy)| (input.id, input.module(policy)))
             .collect::<Vec<_>>();
         let catalog = ProgramCatalog::with_slots(modules.iter().map(|(id, module)| (*id, module)))
             .map_err(|e| format!("invalid source catalog: {e:?}"))?;
@@ -396,7 +460,7 @@ impl OwnerSession {
             let answer = self
                 .program
                 .cache
-                .settle(&catalog, &[id])
+                .settle_resident(&catalog, &[id], &mut self.evaluation)
                 .map_err(|e| format!("program demand failure: {e:?}"))?;
             let prior = self.program.answers.get(&entry.name);
             let rows = if let Some(a) = prior
@@ -462,7 +526,16 @@ impl OwnerSession {
                     .cache
                     .plan_lowering(&catalog, &selected)
                     .map_err(|e| format!("lowering plan failure: {e:?}"))?;
-                let plan = project_lowering(&plan, &catalog, input_for, lowering.with_closures);
+                let plan = project_lowering(
+                    &plan,
+                    |id| {
+                        catalog
+                            .module_name(id)
+                            .expect("planned source belongs to its catalog")
+                    },
+                    input_for,
+                    lowering.with_closures,
+                );
                 staged_lowering = Some(LoweringSelection {
                     modules: lowering.modules.clone(),
                     leaves: lowering.leaves.clone(),
@@ -541,21 +614,17 @@ impl OwnerSession {
 
 fn project_lowering<'a>(
     plan: &LoweringPlan,
-    catalog: &ProgramCatalog<'_, '_, '_>,
+    name: impl Fn(ModuleId) -> &'a str,
     input_for: impl Fn(&str) -> &'a Input,
     with_closures: bool,
 ) -> wire::ProgramLoweringPlan {
-    let name = |id| {
-        catalog
-            .module_name(id)
-            .expect("planned source belongs to its catalog")
-    };
     let mut closure_names = Vec::new();
     let mut closures = Vec::new();
     let mut closure_of = BTreeMap::new();
+    let schedule = plan.schedule();
     if with_closures {
         let mut slots = BTreeMap::new();
-        for stage in plan.schedule.stages() {
+        for stage in schedule.stages() {
             let (members, width) = match stage {
                 LoweringStage::Independent(members) => (members, 1),
                 LoweringStage::Cycle(members) => (members, members.len()),
@@ -563,8 +632,7 @@ fn project_lowering<'a>(
             for component in members.chunks(width) {
                 let slot = u32::try_from(closures.len()).expect("wire closure capacity");
                 closure_of.extend(component.iter().map(|&id| (id, slot)));
-                let modules = plan
-                    .schedule
+                let modules = schedule
                     .closure(component[0])
                     .expect("scheduled component")
                     .iter()
@@ -630,8 +698,7 @@ fn project_lowering<'a>(
         })
         .collect();
     modules.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    let stages = plan
-        .schedule
+    let stages = schedule
         .stages()
         .iter()
         .map(|stage| {
@@ -720,7 +787,7 @@ fn project<'a>(program: &SettledProgram, input_for: impl Fn(&str) -> &'a Input) 
 mod tests {
     use super::*;
 
-    fn source(name: &str, text: &str) -> wire::ProgramSourceInput {
+    pub(super) fn source(name: &str, text: &str) -> wire::ProgramSourceInput {
         wire::ProgramSourceInput {
             name: name.into(),
             source: wire::SyntaxFactsSource {

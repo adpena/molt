@@ -296,7 +296,7 @@ def render_rust_producer(schema: DeclarationSchema) -> str:
         "u32": "u32",
         "execution_kind": "CodeExecutionKind",
         "string": "&'a str",
-        "optional_string": "Option<&'a str>",
+        "optional_string": "Option<&'a crate::python_string::PythonString>",
         "names": "&'a [&'a str]",
     }
     members: list[str] = []
@@ -319,14 +319,18 @@ def render_rust_producer(schema: DeclarationSchema) -> str:
             case "execution_kind":
                 writes.append(f"        output.push(self.{name} as u8);\n")
             case "string":
-                writes.append(f"        put_text(&mut output, Some(self.{name}))?;\n")
+                writes.append(
+                    f"        put_text(&mut output, Some(self.{name}.as_bytes()))?;\n"
+                )
             case "optional_string":
-                writes.append(f"        put_text(&mut output, self.{name})?;\n")
+                writes.append(
+                    f"        put_text(&mut output, self.{name}.map(|text| text.as_surrogatepass_bytes()))?;\n"
+                )
             case "names":
                 writes.append(
                     f"        put_count(&mut output, self.{name}.len())?;\n"
                     f"        for &text in self.{name} {{\n"
-                    "            put_text(&mut output, Some(text))?;\n"
+                    "            put_text(&mut output, Some(text.as_bytes()))?;\n"
                     "        }\n"
                 )
     kinds = "".join(
@@ -356,7 +360,7 @@ fn put_count(output: &mut Vec<u8>, count: usize) -> Result<(), &'static str> {{
     Ok(())
 }}
 
-fn put_text(output: &mut Vec<u8>, text: Option<&str>) -> Result<(), &'static str> {{
+fn put_text(output: &mut Vec<u8>, text: Option<&[u8]>) -> Result<(), &'static str> {{
     let Some(text) = text else {{
         output.extend(ABSENT_STRING.to_le_bytes());
         return Ok(());
@@ -365,7 +369,7 @@ fn put_text(output: &mut Vec<u8>, text: Option<&str>) -> Result<(), &'static str
         return Err("compiled declaration text is too long");
     }}
     put_count(output, text.len())?;
-    output.extend(text.as_bytes());
+    output.extend(text);
     Ok(())
 }}
 """

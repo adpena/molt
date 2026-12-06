@@ -1,0 +1,33 @@
+[package]
+name = "molt-source-capture"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Stable source file capture for compiler discovery and build records"
+
+[package.metadata.molt]
+build-inputs = ["../build_support/windows_file_identity.rs"]
+
+[target.'cfg(any(unix, windows))'.dependencies]
+sha2 = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

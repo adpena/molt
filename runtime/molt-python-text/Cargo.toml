@@ -1,0 +1,11 @@
+[package]
+name = "molt-python-text"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Lossless Python text storage shared by source analysis and IR"
+
+[lints]
+workspace = true

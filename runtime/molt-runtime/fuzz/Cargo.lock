@@ -793,6 +793,15 @@ name = "molt-lang-obj-model"
 version = "0.1.0"
 dependencies = [
  "molt-codegen-abi",
+ "molt-text-storage",
+]
+
+[[package]]
+name = "molt-python-codec"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "molt-text-storage",
 ]
 
 [[package]]
@@ -1128,9 +1137,14 @@ version = "0.1.0"
 dependencies = [
  "memchr",
  "molt-lang-obj-model",
+ "molt-python-codec",
  "molt-runtime-core",
  "unicode_names2 4.0.0",
 ]
+
+[[package]]
+name = "molt-text-storage"
+version = "0.1.0"
 
 [[package]]
 name = "nix"
