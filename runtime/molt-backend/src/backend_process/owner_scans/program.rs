@@ -30,9 +30,9 @@ struct Input {
     members: Bits<3>,
 }
 
-#[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
+#[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 mod filesystem;
-#[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
+#[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
 pub(super) use filesystem::FilesystemState;
 
 impl Input {

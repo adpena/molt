@@ -1627,6 +1627,29 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::fs;
 
+    fn link_directory(root: &Path, alias: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join(target), root.join(alias)).unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd.exe")
+                .current_dir(root)
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(alias)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "junction fixture: {output:?}");
+        }
+    }
+
+    fn unlink_directory(path: &Path) {
+        #[cfg(unix)]
+        fs::remove_file(path).unwrap();
+        #[cfg(windows)]
+        fs::remove_dir(path).unwrap();
+    }
+
     fn unsealed(name: &str) -> SourceBinding {
         let input = source(name, "");
         SourceBinding {
@@ -2059,12 +2082,15 @@ mod tests {
     fn assert_entry_diagnostic(change: DiagnosticChange) {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
-        let path = cwd.join("entry.py");
-        let selector = cwd.join("candidate.py");
+        let original = cwd.join("original");
+        let alias = Path::new("candidate");
+        let path = original.join("entry.py");
+        let selector = cwd.join(alias).join("entry.py");
         let logical = PathBuf::from("logical/__init__.py");
         let code = "def f():\r\npass\r\n";
+        fs::create_dir(&original).unwrap();
         fs::write(&path, code).unwrap();
-        std::os::unix::fs::symlink(&path, &selector).unwrap();
+        link_directory(&cwd, alias, Path::new("original"));
         let target = TargetMinor::Py315;
         let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
         let mut session = OwnerSession::default();
@@ -2073,7 +2099,7 @@ mod tests {
             &mut resolver,
             DiscoveryRequest {
                 support: SupportRoots::default(),
-                plan: &SearchPlan::new(vec![cwd]),
+                plan: &SearchPlan::new(vec![original]),
                 entries: vec![DiscoveryEntry::File(selector.clone())],
                 target,
                 platform: None,
@@ -2113,10 +2139,11 @@ mod tests {
                     DiagnosticChange::None => {}
                     DiagnosticChange::Contents => fs::write(&path, "pass\n").unwrap(),
                     DiagnosticChange::Selector => {
-                        let next = path.with_file_name("replacement.py");
-                        fs::write(&next, "pass\n").unwrap();
-                        fs::remove_file(&selector).unwrap();
-                        std::os::unix::fs::symlink(next, &selector).unwrap();
+                        let replacement = Path::new("replacement");
+                        fs::create_dir(cwd.join(replacement)).unwrap();
+                        fs::write(cwd.join(replacement).join("entry.py"), "pass\n").unwrap();
+                        unlink_directory(&cwd.join(alias));
+                        link_directory(&cwd, alias, replacement);
                     }
                 }
                 Some(SourceAssessment::Refused(SyntaxDiagnostic {
@@ -2465,12 +2492,17 @@ mod tests {
     fn selected_file_is_rechecked_under_publication_custody() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
-        let old = cwd.join("original.py");
-        let replacement = cwd.join("replacement.py");
-        let selector = cwd.join("command.py");
+        let original_root = Path::new("original");
+        let replacement_root = Path::new("replacement");
+        let alias = Path::new("candidate");
+        let old = cwd.join(original_root).join("command.py");
+        let replacement = cwd.join(replacement_root).join("command.py");
+        let selector = alias.join("command.py");
+        fs::create_dir(cwd.join(original_root)).unwrap();
+        fs::create_dir(cwd.join(replacement_root)).unwrap();
         fs::write(&old, "value = 1\n").unwrap();
         fs::write(&replacement, "value = 2\n").unwrap();
-        std::os::unix::fs::symlink(&old, &selector).unwrap();
+        link_directory(&cwd, alias, original_root);
 
         let plan = SearchPlan::new(vec![cwd.clone()]);
         let stage = |session: &mut OwnerSession, operation| {
@@ -2482,7 +2514,7 @@ mod tests {
                         refresh: FilesystemRefresh::Fresh,
                         graph: DiscoveryRequest {
                             plan: &plan,
-                            entries: vec![DiscoveryEntry::File(PathBuf::from("command.py"))],
+                            entries: vec![DiscoveryEntry::File(selector.clone())],
                             support: SupportRoots::default(),
                             target: TargetMinor::Py315,
                             platform: None,
@@ -2500,20 +2532,26 @@ mod tests {
         };
         let mut session = OwnerSession::default();
         let staged = stage(&mut session, 1);
-        assert_eq!(staged.sources.sources["original"].capture.path(), old);
-        assert!(staged.sources.sources["original"].capture.is_current());
-        fs::remove_file(&selector).unwrap();
-        std::os::unix::fs::symlink(&replacement, &selector).unwrap();
+        let original = &staged.sources.sources["original.command"].capture;
+        assert_eq!(original.path(), old);
+        assert!(original.is_current());
+        unlink_directory(&cwd.join(alias));
+        link_directory(&cwd, alias, replacement_root);
         let error = session
             .publish_filesystem_revision(staged, |fence| {
                 fence.commit(|| -> Result<(), String> { panic!("stale file cannot publish") })
             })
             .unwrap_err();
-        assert_eq!(error, "entry file changed during build: command.py");
+        assert_eq!(
+            error,
+            format!("entry file changed during build: {}", selector.display())
+        );
 
         let admitted = stage(&mut session, 2);
         assert_eq!(
-            admitted.sources.sources["replacement"].capture.path(),
+            admitted.sources.sources["replacement.command"]
+                .capture
+                .path(),
             replacement
         );
         session
@@ -2955,18 +2993,18 @@ mod tests {
             run(&mut session, &mut resolver, Some(&answer), wrong_digest).err(),
             Some(DiscoveryError::Input(expected_error.clone()))
         );
-        let outside = cwd.join("outside.py");
-        fs::copy(&available, &outside).unwrap();
-        fs::remove_file(&available).unwrap();
-        std::os::unix::fs::symlink(&outside, &available).unwrap();
-        resolver
-            .synchronize(std::slice::from_ref(&available))
-            .unwrap();
+        let sealed = Path::new("sdk").join("sealed");
+        let outside = Path::new("outside");
+        fs::rename(cwd.join(&sealed), cwd.join(outside)).unwrap();
+        link_directory(&cwd, &sealed, outside);
+        resolver.synchronize(&[cwd.join(&sealed)]).unwrap();
         assert!(matches!(
             run(&mut session, &mut resolver, Some(&answer), expected),
             Err(DiscoveryError::Input(message)) if message.starts_with("cannot capture source ")
         ));
-        fs::remove_file(&available).unwrap();
+        unlink_directory(&cwd.join(&sealed));
+        fs::rename(cwd.join(outside), cwd.join(&sealed)).unwrap();
+        resolver.synchronize(&[cwd.join(sealed)]).unwrap();
         fs::write(&available, "value = 18\n").unwrap();
         assert_eq!(
             run(&mut session, &mut resolver, Some(&answer), expected).err(),

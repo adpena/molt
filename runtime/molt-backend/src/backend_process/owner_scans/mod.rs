@@ -245,7 +245,7 @@ pub(super) struct OwnerSession {
     program: program::ProgramState,
     // The database remains warm when a new compiler operation replaces its
     // per-request query state. The publication fence still checks its inputs.
-    #[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
     filesystem: program::FilesystemState,
     evaluation: OwnerEvaluationCache,
     revisions: SourceRevisions,
