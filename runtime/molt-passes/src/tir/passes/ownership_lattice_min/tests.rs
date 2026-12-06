@@ -535,6 +535,8 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
     let deleted = f.fresh_value();
     let boundary = f.fresh_value();
     let boundary_stored = f.fresh_value();
+    let compiler_slot = f.fresh_value();
+    let compiler_slot_stored = f.fresh_value();
     let stack = f.fresh_value();
     let stack_stored = f.fresh_value();
     let statement = f.fresh_value();
@@ -564,10 +566,22 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
         .ops
         .push(op(OpCode::DeleteVar, vec![missing, loaded], vec![deleted]));
     entry.ops.push(del_op(boundary));
-    entry.ops.push(original_kind_copy(
+    let mut boundary_store = original_kind_copy(
         molt_ir::OpKind::StoreVar,
         vec![boundary],
         vec![boundary_stored],
+    );
+    boundary_store
+        .attrs
+        .insert("bound_local".into(), AttrValue::Bool(true));
+    entry.ops.push(boundary_store);
+    // A compiler slot (a phi transport) holding a finalizer-bearing value:
+    // no binding, so its value dies at its last use (HF-1054).
+    entry.ops.push(del_op(compiler_slot));
+    entry.ops.push(original_kind_copy(
+        molt_ir::OpKind::StoreVar,
+        vec![compiler_slot],
+        vec![compiler_slot_stored],
     ));
     entry.ops.push(op(OpCode::StackAlloc, vec![], vec![stack]));
     entry.ops.push(original_kind_copy(
@@ -604,6 +618,7 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
     let bound_root = aliases.root(bound);
     let loaded_root = aliases.root(loaded);
     let boundary_root = aliases.root(boundary);
+    let compiler_slot_root = aliases.root(compiler_slot);
     let stack_root = aliases.root(stack);
     let statement_root = aliases.root(statement);
     let deferred_root = aliases.root(deferred);
@@ -653,10 +668,18 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
         "conditionally-valid results are not total definitions and cannot defer to an unconditional return boundary"
     );
     let lat = OwnershipLattice::compute(&f, &aliases);
-    let boundary_roots = facts.boundary_release_roots(&drop_eligibility, &lat);
+    let boundary_roots = facts.boundary_release_roots(&drop_eligibility);
     assert!(
         boundary_roots.contains(&boundary_root),
-        "droppable local-store roots are Python boundary release roots"
+        "bound_local local-store roots are Python boundary release roots"
+    );
+    assert!(
+        lat.is_finalizer_sensitive_root(compiler_slot_root)
+            && !boundary_roots.contains(&compiler_slot_root)
+            && !facts
+                .binding_custody_roots(&drop_eligibility)
+                .contains(&compiler_slot_root),
+        "a finalizer does not make an unmarked compiler slot a Python binding"
     );
     assert!(
         !boundary_roots.contains(&bound_root),
@@ -1125,7 +1148,6 @@ fn declared_custody_owns_transferred_parameters_and_adopts_operands() {
     let root_facts = OwnershipRootFacts::compute(&f, &aliases);
     let eligibility = DropEligibility::new(&aliases, &root_facts, &HashSet::default());
     let facts = PythonLifetimeFacts::compute(&f, &aliases);
-    let lat = OwnershipLattice::compute(&f, &aliases);
     assert!(
         root_facts.is_borrowed_parameter_root(borrowed) && !eligibility.is_droppable(borrowed),
         "a borrowed parameter stays the caller's"
@@ -1140,7 +1162,7 @@ fn declared_custody_owns_transferred_parameters_and_adopts_operands() {
         "returning a transferred parameter moves its reference"
     );
     assert_eq!(
-        facts.boundary_release_roots(&eligibility, &lat),
+        facts.boundary_release_roots(&eligibility),
         [transferred].into_iter().collect(),
         "a transferred parameter is a Python binding released at its boundary"
     );
@@ -1621,10 +1643,9 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
     let ownership = OwnershipRootFacts::compute(&function, &aliases);
     let raw = HashSet::default();
     let eligibility = DropEligibility::new(&aliases, &ownership, &raw);
-    let lattice = OwnershipLattice::compute(&function, &aliases);
     let mut facts = PythonLifetimeFacts::compute(&function, &aliases);
     assert_eq!(
-        facts.binding_custody_roots(&eligibility, &lattice),
+        facts.binding_custody_roots(&eligibility),
         HashSet::from_iter([parameter, deleted, replaced, named]),
     );
     assert!(facts.has_explicit_release_boundary(temporary));
@@ -1638,11 +1659,7 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
         .retain(|op| op.opcode != OpCode::DelBoundary);
     facts.refresh_explicit_release_roots(&function, &aliases);
     assert!(!facts.has_explicit_release_boundary(deleted));
-    assert!(
-        facts
-            .binding_custody_roots(&eligibility, &lattice)
-            .contains(&deleted)
-    );
+    assert!(facts.binding_custody_roots(&eligibility).contains(&deleted));
 }
 
 /// An init-dominated static cell read (HF-846) is a view of an object its

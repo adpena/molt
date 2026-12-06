@@ -122,8 +122,9 @@ schema = "molt-perf-methodology-v1"
 # v216 moves ordinary Darwin native runs to the launcher and shares host
 # process policy and incident redaction between guard consumers.
 # v218 removes unused resolver traffic from the compiler request schema.
-version = 218
-content_sha256 = "78108322ff0a3a437f775539ee1de88f058a820a315f7eb94bebe3118f26ab69"
+# v219 allows admitted Windows executables with long paths to run.
+version = 219
+content_sha256 = "42cf37ebcd04dd825285e725af51610c2240a0b0c11dddc189c24c8f088e39a3"
 
 [[methodology]]
 path = "tools/safe_run.py"

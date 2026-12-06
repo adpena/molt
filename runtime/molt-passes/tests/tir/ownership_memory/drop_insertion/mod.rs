@@ -201,6 +201,16 @@ pub(super) fn original_copy_with_operands(
     copy
 }
 
+/// A store that binds a Python name, which only `bound_local` establishes. A
+/// bare `StoreVar` is a compiler slot (a phi transport, an accumulator), whose
+/// value dies at its last use even when it may run a finalizer (HF-1054).
+pub(super) fn python_local_store(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
+    let mut copy = original_copy_with_operands(molt_ir::OpKind::StoreVar, operands, results);
+    copy.attrs
+        .insert("bound_local".into(), AttrValue::Bool(true));
+    copy
+}
+
 pub(super) fn original_store_var(var: &str, operand: ValueId, result: ValueId) -> TirOp {
     let mut copy =
         original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![operand], vec![result]);

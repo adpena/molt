@@ -294,8 +294,7 @@ fn run_planned(
         &drop_eligibility,
     );
     let explicit_release_roots = python_lifetime_facts.explicit_release_roots();
-    let boundary_release_roots =
-        python_lifetime_facts.boundary_release_roots(&drop_eligibility, &ownership_lattice);
+    let boundary_release_roots = python_lifetime_facts.boundary_release_roots(&drop_eligibility);
     emit_drop_inner_stage_audit(
         func,
         "after-boundary-root-planning",
@@ -429,8 +428,7 @@ fn run_planned(
     // Both follow the same canonical moves; only positive binding provenance
     // requires a home store to end the old source-name owner. In particular an
     // exception MatchRef stays owned by its region when a handler binds it.
-    let binding_custody_seeds =
-        python_lifetime_facts.binding_custody_roots(&drop_eligibility, &ownership_lattice);
+    let binding_custody_seeds = python_lifetime_facts.binding_custody_roots(&drop_eligibility);
     let binding_roots = points.with_carriers(binding_custody_seeds.iter().copied());
 
     // ── 0b. Python named-owner release deferral ──

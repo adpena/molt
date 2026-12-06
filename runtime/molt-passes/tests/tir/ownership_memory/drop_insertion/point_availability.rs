@@ -188,7 +188,7 @@ fn mixed_exit_releases_local_only_where_its_entry_defines_it() {
         block.ops = vec![
             check(2),
             finalizer_object(local),
-            original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![local], vec![]),
+            python_local_store(vec![local], vec![]),
             check(2),
             op(OpCode::Copy, vec![flag_input], vec![flag]),
         ];
