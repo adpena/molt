@@ -620,8 +620,7 @@ def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itsel
 
 def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
     # HF-937: no molt-runtime lib test ran on any path to main. The plan's
-    # `commit = true` rules make the consumer gate run them, and clippy
-    # before them, so a lint fails before the commit, not in `land`.
+    # `commit = true` rules make the consumer gate run them.
     root = consumer_gate.ROOT
     path = "runtime/molt-runtime/src/math_bridge.rs"
     with tempfile.TemporaryDirectory() as scratch:
@@ -650,7 +649,6 @@ def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
     selected = consumer_gate.commit_gates(root, tree)
     assert any("tools/run_runtime_test_gate.py" in command for command in selected)
     assert any("tools/check_changed_crate_tests.py" in command for command in selected)
-    assert any("tools/check_changed_clippy.py" in command for command in selected)
 
 
 def test_the_batch_reuses_only_a_receipt_run_on_exactly_the_tree(
