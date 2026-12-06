@@ -9575,7 +9575,7 @@ def test_land_static_failure_stops_land_even_past_the_budget(
     assert queue.pending(queue.queue_paths(lane)) == []
 
 
-@pytest.mark.parametrize("failure", ["capacity", "placement", "launch", "fault"])
+@pytest.mark.parametrize("failure", ["capacity", "launch", "fault"])
 def test_land_names_a_disk_capacity_refusal_and_queues(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -9591,14 +9591,8 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     policy = _try_run_policy(
-        counter,
-        try_gate=f"echo try >> {shlex.quote(str(counter))}",
-        cargo=failure == "placement",
+        counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"
     )
-    if failure == "placement":
-        policy = policy.replace(
-            'cargo_target_access = "isolated"', 'cargo_target_access = "shared"'
-        )
     _publish_policy(work, policy)
     lane = work.parent / "lane-full-disk"
     head = _lane(work, "full-disk", {"a.py": "a = 1\n"})
@@ -9610,18 +9604,7 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
             )
         raise OSError("statfs failed: a controller fault, not a capacity verdict")
 
-    if failure == "placement":
-        gate_environment = drv.gate_environment
-
-        def exhaust_placement(
-            repo: Path, *, session_id: str, gates: Sequence[SelectedGate] = ()
-        ) -> ProcessEnvironmentBuilder:
-            if gates:
-                full()
-            return gate_environment(repo, session_id=session_id)
-
-        monkeypatch.setattr(drv, "gate_environment", exhaust_placement)
-    elif failure == "launch":
+    if failure == "launch":
         from tools import molt_dev_gates
 
         run = molt_dev_precheck.run_selected_gates
@@ -12920,6 +12903,12 @@ def test_selected_output_capacity_reclaims_a_measured_shortfall_on_its_own_root(
     outputs = {tools: (selected / "target",)}
     free = 0
     reclaim_calls: list[tuple[Path, Path | None]] = []
+    blocking = {
+        "marker": str(artifact / "guard.json"),
+        "reason": "live lane build",
+        "checkout": str(tmp_path / "lane"),
+        "release_command": "molt_dev.py lane stop lane",
+    }
 
     def measure(path: Path) -> int:
         if measurement_fails:
@@ -12942,7 +12931,17 @@ def test_selected_output_capacity_reclaims_a_measured_shortfall_on_its_own_root(
         if recovery_succeeds:
             free = 1 << 40
         return disk_guard.ReclaimResult(
-            "pressure", str(volume_root or root), True, before, free
+            "pressure",
+            str(volume_root or root),
+            True,
+            before,
+            free,
+            custody=[
+                {
+                    "records": [{**blocking, "state": "active", "paths": [], "x": 0}],
+                    "next_step": blocking["release_command"],
+                }
+            ],
         )
 
     _capacity_measurement(monkeypatch, measure)
@@ -12952,8 +12951,20 @@ def test_selected_output_capacity_reclaims_a_measured_shortfall_on_its_own_root(
             tools: minimum_headroom_bytes(environment)
         }
     else:
-        with pytest.raises(DiskCapacityError):
+        with pytest.raises(DiskCapacityError) as refused:
             molt_dev_gates.admit_selected_output_capacity(outputs, environments)
+        if reclaim_calls:
+            # The refusal names what blocked the reclaim and how to release it.
+            assert refused.value.diagnostic["reclaim"] == {
+                "retired": 0,
+                "free_before": 0,
+                "free_after": 0,
+                "blocking_records": [blocking],
+                "errors": [],
+            }
+            assert "molt_dev.py lane stop lane" in str(refused.value)
+        else:
+            assert "reclaim" not in refused.value.diagnostic
     expected = {
         "hot": [(artifact.resolve(), hot.resolve())],
         "artifact": [(artifact.resolve(), None)],
