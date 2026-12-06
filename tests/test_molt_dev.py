@@ -12973,6 +12973,43 @@ def test_selected_output_capacity_reclaims_a_measured_shortfall_on_its_own_root(
     assert reclaim_calls == ([] if measurement_fails else expected)
 
 
+def test_a_cargo_build_under_a_test_reclaims_its_short_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HF-1047: a tool's own Cargo build (the Rust IR verifier under a test)
+    admits through the gate's reclaiming admission, not the bare floor."""
+    from tools import disk_guard
+
+    artifact = tmp_path / "artifact"
+    target = artifact / "target" / "verifier"
+    target.mkdir(parents=True)
+    environment = ProcessEnvironment(
+        {"MOLT_EXT_ROOT": str(artifact), "CARGO_TARGET_DIR": str(target)}
+    )
+    free = 0
+    reclaimed: list[Path] = []
+
+    def reclaim(
+        minimum: float,
+        *,
+        root: Path,
+        volume_root: Path | None,
+        env: ProcessEnvironment,
+    ) -> disk_guard.ReclaimResult:
+        nonlocal free
+        reclaimed.append(root)
+        before, free = free, 1 << 40
+        return disk_guard.ReclaimResult("pressure", str(root), True, before, free)
+
+    _capacity_measurement(monkeypatch, lambda path: free)
+    monkeypatch.setattr(disk_guard, "ensure_free", reclaim)
+    receipt = disk_guard.admit_cargo_build_capacity(
+        ["cargo", "build", "-p", "molt-ir"], cwd=tmp_path, env=environment
+    )
+    assert reclaimed == [artifact.resolve()]
+    assert all(probe.free_bytes == 1 << 40 for probe in receipt.probes)
+
+
 @pytest.mark.parametrize("gate_rc", [0, 19])
 def test_integrate_capacity_observes_interval_without_campaign_guarantee(
     drv, origin_and_clone, monkeypatch, tmp_path, capsys, gate_rc

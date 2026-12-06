@@ -19,10 +19,7 @@ ROOT = bind_repository_imports(__file__)
 
 from molt import wasm_artifact  # noqa: E402
 from molt.artifact_publication import atomic_write_bytes  # noqa: E402
-from molt.cargo_execution_policy import (  # noqa: E402
-    normalize_cargo_environment,
-    require_cargo_build_capacity,
-)
+from molt.cargo_execution_policy import normalize_cargo_environment  # noqa: E402
 from molt.cli.cargo_build_reads import (  # noqa: E402
     CargoBuildReadsError,
     _local_package_root,
@@ -30,6 +27,7 @@ from molt.cli.cargo_build_reads import (  # noqa: E402
 )
 from molt.dx import RunContext  # noqa: E402
 from molt.toolchain_identity import capture_stable_regular_file  # noqa: E402
+from tools.disk_guard import admit_cargo_build_capacity  # noqa: E402
 from molt.wasm_artifact import WASM_HEADER  # noqa: E402
 from tools.command_execution import CommandExecutor  # noqa: E402
 
@@ -161,7 +159,7 @@ def _build_artifact_bytes(project_root: Path) -> bytes:
         "wasm32-unknown-unknown",
         "--message-format=json-render-diagnostics",
     ]
-    require_cargo_build_capacity(command, cwd=crate, env=environment)
+    admit_cargo_build_capacity(command, cwd=crate, env=environment)
     result = _COMMANDS.run(
         command,
         cwd=crate,

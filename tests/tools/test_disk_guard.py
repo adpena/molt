@@ -1717,6 +1717,10 @@ def test_stale_toolchain_partitions_retire_and_the_newest_stays(tmp_path: Path) 
     _make_dir(old, size_bytes=_GB, age_s=8 * DAY, now=now)
     _make_dir(recent, size_bytes=_GB, age_s=2 * DAY, now=now)
     _make_dir(newest, size_bytes=_GB, age_s=60, now=now)
+    # Written by the previous compiler identity half an hour ago (HF-1047);
+    # only the guard's own rail (DEFAULT_MIN_IDLE_MIN) is younger.
+    previous = partitions / ("e" * 64)
+    _make_dir(previous, size_bytes=_GB, age_s=30 * 60, now=now)
     not_a_partition = partitions / "notes"
     _make_dir(not_a_partition, size_bytes=_GB, age_s=30 * DAY, now=now)
 
@@ -1726,8 +1730,25 @@ def test_stale_toolchain_partitions_retire_and_the_newest_stays(tmp_path: Path) 
     reclaimed = _reclaimed(_gc(ext, env, now))
     assert old.resolve() in {Path(path) for path in reclaimed}
     assert not old.exists()
-    for kept in (recent, newest, not_a_partition):
+    for kept in (recent, previous, newest, not_a_partition):
         assert kept.is_dir()
+    # A live build of the same checkout (its guard names the target) keeps
+    # no old partition; a guard whose own coordinate lies in a partition
+    # keeps that one (HF-1047).
+    markers = ext / "tmp/memory_guard/active"
+    markers.mkdir(parents=True)
+    _guard_marker(
+        markers,
+        8181,
+        "spawn_pending",
+        artifact_scope={"checkout": str(checkout), "paths": [str(target)]},
+    )
+    _guard_marker(
+        markers,
+        8282,
+        "spawn_pending",
+        artifact_scope={"checkout": str(checkout), "paths": [str(recent / "debug")]},
+    )
     pressured = dg.gc(
         root=ext,
         env=env,
@@ -1735,11 +1756,67 @@ def test_stale_toolchain_partitions_retire_and_the_newest_stays(tmp_path: Path) 
         log=False,
         free_space_low=lambda volume: volume == ext.resolve(),
     )
-    assert str(recent.resolve()) in _reclaimed(pressured)
-    assert not recent.exists()
+    # A measured shortfall retires every unlocked partition but the newest,
+    # however recently used.
+    assert str(previous.resolve()) in _reclaimed(pressured)
+    assert not previous.exists()
+    assert recent.is_dir()
     assert newest.is_dir() and not_a_partition.is_dir()
     # The target's own owner and use metadata survive its partition's removal.
     assert dg.checkout_state_kind_of(target, ext) == "cargo-target"
+
+
+def test_a_measured_shortfall_retires_old_partitions_under_a_live_build(
+    tmp_path: Path,
+) -> None:
+    """HF-1047: the shortfall path (ensure_free) saw no toolchain partition,
+    so a refused gate kept 24 GB of partitions idle 11 hours in its target.
+    A live build's guard keeps only the partition its coordinate lies in."""
+    import time
+
+    from molt import checkout_state
+
+    ext, projects, env = _checkout_family(tmp_path)
+    checkout = projects / "alpha"
+    checkout.mkdir()
+    target = _checkout_state(ext, checkout)["cargo-target"]
+    checkout_state.stamp_checkout_state(checkout, env)
+    now = time.time()
+    partitions = target / ".molt-toolchains"
+    previous = partitions / ("a" * 64)
+    in_use = partitions / ("b" * 64)
+    newest = partitions / ("c" * 64)
+    _make_dir(previous, size_bytes=_GB, age_s=11 * HOUR, now=now)
+    _make_dir(in_use, size_bytes=_GB, age_s=11 * HOUR, now=now)
+    _make_dir(newest, size_bytes=_GB, age_s=60, now=now)
+    markers = ext / "tmp/memory_guard/active"
+    markers.mkdir(parents=True)
+    # The gate's own build names the target; another names a partition.
+    _guard_marker(
+        markers,
+        8181,
+        "spawn_pending",
+        artifact_scope={"checkout": str(checkout), "paths": [str(target)]},
+    )
+    _guard_marker(
+        markers,
+        8282,
+        "spawn_pending",
+        artifact_scope={"checkout": str(checkout), "paths": [str(in_use / "debug")]},
+    )
+    result = dg.ensure_free(
+        root=ext,
+        env=env,
+        config=_cfg(),
+        now_fn=lambda: now,
+        free_bytes_fn=lambda: 0,
+        log=False,
+    )
+    reclaimed = {item["path"] for item in result.reclaimed}
+    assert str(previous) in reclaimed or str(previous.resolve()) in reclaimed
+    assert not previous.exists()
+    assert in_use.is_dir() and newest.is_dir()
+    assert target.is_dir()
 
 
 def test_a_lone_old_partition_is_its_targets_newest_and_stays(tmp_path: Path) -> None:

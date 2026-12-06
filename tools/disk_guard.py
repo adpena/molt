@@ -113,7 +113,10 @@ from molt.disk_capacity import (  # noqa: E402
     DISK_GUARD_HIGH_WATER_ENV,
     CapacityShortfall,
     CapacityVolume,
+    DiskCapacityError,
+    DiskCapacityReceipt,
     minimum_headroom_bytes,
+    require_build_capacity,
     volumes_under_pressure,
 )
 from molt.custody_layout import (  # noqa: E402
@@ -201,7 +204,12 @@ CandidateKind = Literal[
 # toolchain or resource change starts a new one, and nothing retired the old
 # ones: slot-07's target held 9 (22.9 GiB of its 32.0 GiB, HF-942). A partition
 # other than its target's newest retires once idle this long; a wrong guess
-# costs one kache restore (8.9-11.6 s for molt-runtime on the hot volume).
+# costs one rebuild of that identity (8.9-11.6 s per crate from kache on the
+# hot volume). Under a measured shortfall every unlocked partition other than
+# the newest retires with no idle bound of its own (HF-1047): successive
+# compiler identities wrote two 9 GB partitions within one hour, and a refused
+# gate costs more than the rebuild. A live Cargo lock and the guard's rail
+# (DEFAULT_MIN_IDLE_MIN, between one Cargo run and the next) still keep one.
 TOOLCHAIN_PARTITION_IDLE_S = 7 * 86400.0
 _TOOLCHAIN_PARTITIONS = ".molt-toolchains"
 _TOOLCHAIN_PARTITION = re.compile(r"[0-9a-f]{64}")
@@ -627,10 +635,8 @@ def stale_toolchain_partitions(
 
 
 def _toolchain_partition_idle_s(root: Path, limits: RetentionLimits) -> float:
-    from molt.disk_capacity import FLOOR_MIN_IDLE_S
-
     if limits.free_space_low is not None and limits.free_space_low(root):
-        return FLOOR_MIN_IDLE_S
+        return 0.0
     return TOOLCHAIN_PARTITION_IDLE_S
 
 
@@ -1107,7 +1113,11 @@ def discover_candidates(
             candidate, now=now, min_idle_s=config.min_idle_s, protected=protected
         )
         if reason is None:
-            candidate.lock_held = _root_lock_held(path, scan_roots)
+            candidate.lock_held = (
+                _lock_held(path)
+                if kind == "toolchain-partition"
+                else _root_lock_held(path, scan_roots)
+            )
         candidates.append(candidate)
 
     for owner_root in scan_roots:
@@ -1123,9 +1133,17 @@ def discover_candidates(
                 and _is_reclaimable(child, owner_root, config.lane_globs) == "lane"
             ):
                 add(child, "lane", owner_root)
+        targets = _cargo_target_roots(owner_root)
         # cargo-incremental quarantine dirs
-        for qdir in _iter_quarantine_dirs(_cargo_target_roots(owner_root)):
+        for qdir in _iter_quarantine_dirs(targets):
             add(qdir, "quarantine", owner_root)
+        # Every toolchain partition but its target's newest: a measured
+        # shortfall retires them with no idle bound of their own (HF-1047).
+        # Before, only the daily collection saw partitions, so a refused
+        # admission kept 24 GB of partitions idle 11 hours in one target.
+        for target in targets:
+            for partition in stale_toolchain_partitions(target, now=now, idle_s=0.0):
+                add(partition, "toolchain-partition", owner_root)
         # flat legacy cargo-target-*
         for child in _iter_dir(owner_root):
             if child.is_dir() and child.name.startswith("cargo-target-"):
@@ -1466,6 +1484,14 @@ def ensure_free(
             ) -> str | None:
                 if _device_of(current.path) != pressure_device:
                     return "pressure-volume-changed"
+                if (
+                    current.kind == "toolchain-partition"
+                    and current.path
+                    not in stale_toolchain_partitions(
+                        current.path.parent.parent, now=current_now, idle_s=0.0
+                    )
+                ):
+                    return "toolchain-partition-became-newest"
                 checked = plan_reclaim(
                     [current],
                     free_bytes=0,
@@ -2780,6 +2806,84 @@ def reclaim_shortfall(
             shortfall.pressure_root if shortfall.volume is CapacityVolume.HOT else None
         ),
         env=env,
+    )
+
+
+def reclaim_for_refusal(
+    error: DiskCapacityError,
+    env: Mapping[str, str],
+    attempted: set[Path],
+) -> ReclaimResult | None:
+    """Reclaim once for a measured shortfall on one Molt-owned root.
+
+    None when nothing Molt owns can restore the capacity: a failed probe, a
+    rejected path outside the shortfall's root or on another device, or a root
+    this caller already tried (``attempted``, which this records).
+    """
+    shortfall = error.shortfall()
+    if shortfall is None or shortfall.pressure_root in attempted:
+        return None
+    root = shortfall.pressure_root
+    try:
+        device = root.stat().st_dev
+        for probe in error.rejected:
+            measured = probe.measured_path
+            if (
+                measured is None
+                or not measured.is_relative_to(root)
+                or measured.stat().st_dev != device
+            ):
+                return None
+    except OSError:
+        return None
+    attempted.add(root)
+    return reclaim_shortfall(shortfall, env=env)
+
+
+def admit_build_capacity(
+    paths: Iterable[Path],
+    *,
+    env: Mapping[str, str],
+    artifact_root: Path | None = None,
+    attempted: set[Path] | None = None,
+    report: Callable[[CapacityShortfall, ReclaimResult], None] | None = None,
+) -> DiskCapacityReceipt:
+    """Admit build capacity, reclaiming a measured shortfall's root once.
+
+    Every admission outside development placement goes through here: gate
+    admission and the Cargo builds tools start under a test (HF-1047). A
+    refusal after the reclaim names what it retired and each guard record
+    that kept a candidate.
+    """
+    outputs = tuple(paths)
+    try:
+        return require_build_capacity(outputs, env=env, artifact_root=artifact_root)
+    except DiskCapacityError as error:
+        shortfall = error.shortfall()
+        reclaimed = reclaim_for_refusal(
+            error, env, set() if attempted is None else attempted
+        )
+        if shortfall is None or reclaimed is None:
+            raise
+        if report is not None:
+            report(shortfall, reclaimed)
+    try:
+        return require_build_capacity(outputs, env=env, artifact_root=artifact_root)
+    except DiskCapacityError as error:
+        raise error.annotated("reclaim", reclaimed.outcome()) from error
+
+
+def admit_cargo_build_capacity(
+    command: Sequence[str], *, cwd: Path, env: Mapping[str, str]
+) -> DiskCapacityReceipt:
+    """`admit_build_capacity` for every output root of one Cargo build."""
+    from molt.cargo_execution_policy import cargo_output_paths
+    from molt.dx import configured_artifact_root
+
+    return admit_build_capacity(
+        cargo_output_paths(command, cwd=cwd, env=env),
+        env=env,
+        artifact_root=configured_artifact_root(env, relative_to=cwd),
     )
 
 

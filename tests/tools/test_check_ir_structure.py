@@ -788,7 +788,7 @@ def test_verifier_rebuilds_after_completed_target_retirement(tmp_path, monkeypat
     monkeypatch.setattr(verifier_module, "_COMMANDS", Commands())
     monkeypatch.setattr(verifier_module, "_BINARY_READY", {})
     monkeypatch.setattr(
-        verifier_module, "require_cargo_build_capacity", lambda *a, **k: None
+        verifier_module, "admit_cargo_build_capacity", lambda *a, **k: None
     )
     environment = {"CARGO_TARGET_DIR": str(target)}
     pinned = verifier_module.verifier_binary(env=environment)
@@ -823,7 +823,7 @@ def test_verifier_runs_a_pin_that_cargo_uplifts_never_remove(tmp_path, monkeypat
     monkeypatch.setattr(verifier_module, "_COMMANDS", Commands())
     monkeypatch.setattr(verifier_module, "_BINARY_READY", {})
     monkeypatch.setattr(
-        verifier_module, "require_cargo_build_capacity", lambda *a, **k: None
+        verifier_module, "admit_cargo_build_capacity", lambda *a, **k: None
     )
     environment = {"CARGO_TARGET_DIR": str(target)}
     first = verifier_module.verifier_binary(env=environment)

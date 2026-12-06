@@ -337,7 +337,11 @@ def test_every_tool_that_spells_a_cargo_compile_admits_build_capacity() -> None:
     # Every module that spells a compiling Cargo argv must admit capacity
     # before Cargo starts, or name why its argv never starts unadmitted.
     root = Path(__file__).resolve().parents[1]
-    admission = ("admit_cargo_build(", "require_cargo_build_capacity(")
+    admission = (
+        "admit_cargo_build(",
+        "require_cargo_build_capacity(",
+        "admit_cargo_build_capacity(",
+    )
     missing: dict[str, list[int]] = {}
     spelled: set[str] = set()
     for base in ("tools", "src/molt"):
