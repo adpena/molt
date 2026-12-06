@@ -19,7 +19,7 @@ use crate::tir::type_refine::{ExactScalarPlan, exact_scalar_map_from_plan};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
-use super::ownership_lattice_min::{CompletionPath, conditionally_valid_regions};
+use super::ownership_lattice_min::conditionally_valid_regions;
 use super::value_identity::forwarded_python_value_source;
 
 /// The iterator constructor survives as GetIter or its preserved frontend carrier.
@@ -346,7 +346,7 @@ pub(super) fn project_successful_items(func: &mut TirFunction, items: &HashSet<V
         return;
     }
     let aliases = super::alias_analysis::build_alias_union_find(func);
-    let regions = conditionally_valid_regions(func, &aliases, CompletionPath::ExclusiveEmptyBlocks);
+    let regions = conditionally_valid_regions(func, &aliases);
     let dominance = ProgramPointDominance::compute_executable(func);
     let mut sites = Vec::new();
     for block in func.blocks.values() {
@@ -410,7 +410,7 @@ pub(super) fn seed_projection_ranges(
     let sources = Sources::new(func, &plan);
     let exact = exact_scalar_map_from_plan(plan);
     let aliases = super::alias_analysis::build_alias_union_find(func);
-    let regions = conditionally_valid_regions(func, &aliases, CompletionPath::ExclusiveEmptyBlocks);
+    let regions = conditionally_valid_regions(func, &aliases);
     for (block, index, item, raw) in projections {
         let (step_block, step_index, iter) = steps[&item];
         if let Some(&success) = regions.get(&aliases.root(item))

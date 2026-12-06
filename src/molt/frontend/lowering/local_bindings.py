@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import (
     TYPE_CHECKING,
+    Any,
     Callable,
     Iterable,
     Generator,
@@ -1656,8 +1657,15 @@ class LocalBindingMixin(GeneratorMixinBase):
         return value
 
     def _store_comprehension_slot(
-        self, binding: ComprehensionBinding, value: MoltValue
+        self, binding: ComprehensionBinding, value: MoltValue, *, replaces_binding: bool
     ) -> None:
+        """Store ``value`` in the scope's transport for ``binding``.
+
+        ``replaces_binding`` says whether a Python binding may be in the slot.
+        Binding an element and the scope's exit replace one. The scope's entry
+        replaces nothing: like CPython's LOAD_FAST_AND_CLEAR, it starts from an
+        empty slot on every path, an exceptional earlier exit included.
+        """
         if binding.async_slot is not None:
             self.emit(
                 MoltOp(
@@ -1667,12 +1675,18 @@ class LocalBindingMixin(GeneratorMixinBase):
                 )
             )
         else:
+            metadata: dict[str, Any] = {"var": binding.variable_slot}
+            if replaces_binding and not self._comprehension_binds_homes():
+                # No frame home owns this binding (module code, a class body):
+                # the slot is the Python local, and the SSA lift gives its store
+                # STORE_FAST's rule, releasing the replaced value (HF-1055).
+                metadata["bound_local"] = True
             self.emit(
                 MoltOp(
                     kind="STORE_VAR",
                     args=[value],
                     result=MoltValue("none"),
-                    metadata={"var": binding.variable_slot},
+                    metadata=metadata,
                 )
             )
 
@@ -1760,7 +1774,9 @@ class LocalBindingMixin(GeneratorMixinBase):
                     # A plain binding in a home starts unbound there, as the
                     # take left it, with no missing transport: a read before
                     # its first store loads the home.
-                    self._store_comprehension_slot(binding, value)
+                    self._store_comprehension_slot(
+                        binding, value, replaces_binding=False
+                    )
                 # Lexical closure selection sees the source name, while every
                 # actual read/write uses the scoped transport above.
                 self.locals[name] = missing
@@ -1774,6 +1790,17 @@ class LocalBindingMixin(GeneratorMixinBase):
                 # the scope's binding took over by itself.
                 frame_scope = self._enter_python_frame_context_scope()
             yield
+            if not homes:
+                # CPython restores each hidden local's saved value on exit,
+                # which releases the last element bound in this scope.
+                for name in sorted(names):
+                    binding = self.comprehension_bindings[name]
+                    if binding.variable_slot is not None:
+                        self._store_comprehension_slot(
+                            binding,
+                            self._emit_missing_value(),
+                            replaces_binding=True,
+                        )
         finally:
             self.comprehension_bindings = old_bindings
             self.comp_shadow_locals = old_shadow
@@ -1808,7 +1835,7 @@ class LocalBindingMixin(GeneratorMixinBase):
                 ):
                     # The scope's binding took over its name's home.
                     value = self._emit_frame_home_store(name, value)
-                self._store_comprehension_slot(binding, value)
+                self._store_comprehension_slot(binding, value, replaces_binding=True)
             self.locals[name] = value
             return
         self._invalidate_loop_guard(name)

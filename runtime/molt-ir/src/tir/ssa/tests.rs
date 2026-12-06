@@ -2757,3 +2757,87 @@ fn builtin_type_hint_does_not_refine_at_lift() {
          and function-owned value facts, not the lift itself"
     );
 }
+
+/// HF-1055: a `bound_local` store replaces a Python binding, as STORE_FAST
+/// does. The previous element stays bound across the next `iter_next`, so the
+/// loop header must carry the slot, and each later store releases the value
+/// it replaces: in the loop, the element the header carries; on exit, the last
+/// element. The scope-entry store replaces no definition.
+#[test]
+fn bound_local_store_releases_the_binding_it_replaces() {
+    let bound_store = |value: &str| OpIR {
+        kind: crate::OpKind::StoreVar,
+        var: Some("element".to_string()),
+        args: Some(vec![value.to_string()]),
+        bound_local: Some(true),
+        ..crate::OpIR::new(crate::OpKind::StoreVar)
+    };
+    let ops = vec![
+        op_args_out(crate::OpKind::ConstNone, &[], "unbound"),
+        bound_store("unbound"),
+        op_val_out(crate::OpKind::Const, 1, "idx1"),
+        op_val_out(crate::OpKind::Const, 0, "idx0"),
+        op(crate::OpKind::LoopStart),
+        op_args_out(crate::OpKind::IterNext, &["iter"], "pair"),
+        op_args_out(crate::OpKind::Index, &["pair", "idx1"], "done"),
+        op_args(crate::OpKind::LoopBreakIfTrue, &["done"]),
+        op_args_out(crate::OpKind::Index, &["pair", "idx0"], "value"),
+        bound_store("value"),
+        op(crate::OpKind::LoopContinue),
+        op(crate::OpKind::LoopEnd),
+        op_args_out(crate::OpKind::ConstNone, &[], "restored"),
+        bound_store("restored"),
+        op(crate::OpKind::RetVoid),
+    ];
+    let cfg = CFG::build(&ops);
+    let output = convert_to_ssa_with_params(&cfg, &ops, &["iter".to_string()]);
+
+    let releases: Vec<(usize, ValueId)> = output
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            block.ops.iter().enumerate().filter_map(move |(index, op)| {
+                (op.opcode == OpCode::DelBoundary).then(|| {
+                    assert!(
+                        index > 0
+                            && matches!(
+                                block.ops[index - 1].origin,
+                                Some(kind) if kind == crate::OpKind::StoreVar
+                            ),
+                        "each release follows the store that replaced its value"
+                    );
+                    (block.id.0 as usize, op.operands[0])
+                })
+            })
+        })
+        .collect();
+    assert_eq!(
+        releases.len(),
+        2,
+        "the two stores after scope entry replace a definition: {releases:?}"
+    );
+    // Both release the one value the loop header carries: the entry
+    // placeholder on the first iteration, the previous element after it.
+    let (_, released) = releases[0];
+    assert!(
+        releases.iter().all(|&(_, value)| value == released),
+        "one carried binding: {releases:?}"
+    );
+    let header = output
+        .blocks
+        .iter()
+        .find(|block| block.args.iter().any(|arg| arg.id == released))
+        .expect("the released binding is a block argument");
+    let back_edges = output
+        .blocks
+        .iter()
+        .filter(|block| {
+            matches!(&block.terminator, Terminator::Branch { target, args }
+                if *target == header.id && !args.is_empty())
+        })
+        .count();
+    assert!(
+        back_edges >= 2,
+        "the header joins the entry binding and the loop's rebinding"
+    );
+}

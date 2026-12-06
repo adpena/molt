@@ -2,7 +2,7 @@ use crate::deterministic_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 
 use super::super::is_structural;
-use super::variables::is_variable;
+use super::variables::{is_variable, store_replaced_binding};
 use super::*;
 use crate::tir::op_kinds_generated::opcode_result_is_conditionally_valid_only_on_edge;
 use crate::tir::op_semantics::op_instance_effects_for_op;
@@ -764,6 +764,11 @@ impl<'a> SsaContext<'a> {
                         uses.insert(name.to_string());
                     }
                 });
+                if let Some(name) = store_replaced_binding(op)
+                    && !defs.contains(name)
+                {
+                    uses.insert(name.to_string());
+                }
                 visit_simple_ir_defined_names(op, |name| {
                     if is_variable(name) {
                         let name = name.to_string();

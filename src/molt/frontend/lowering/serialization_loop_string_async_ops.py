@@ -534,14 +534,15 @@ class SerializationLoopStringAsyncOpsMixin(GeneratorMixinBase):
                 }
             )
         elif op.kind == FrontendKinds.STORE_VAR:
-            var_name = op.metadata["var"] if op.metadata else ""
-            ctx.json_ops.append(
-                {
-                    "kind": "store_var",
-                    "var": var_name,
-                    "args": [op.args[0].name],
-                }
-            )
+            metadata = op.metadata or {}
+            store_entry: SimpleIROp = {
+                "kind": "store_var",
+                "var": metadata.get("var", ""),
+                "args": [op.args[0].name],
+            }
+            if metadata.get("bound_local") is True:
+                store_entry["bound_local"] = True
+            ctx.json_ops.append(store_entry)
         elif op.kind == FrontendKinds.LOAD_VAR:
             var_name = op.metadata["var"] if op.metadata else ""
             ctx.json_ops.append(

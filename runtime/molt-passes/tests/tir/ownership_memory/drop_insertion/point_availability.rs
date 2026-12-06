@@ -438,6 +438,146 @@ fn loop_body_exception_releases_the_initialized_iterator_value() {
     );
 }
 
+/// A comprehension variable in module code (HF-1055). Each bound store
+/// replaces the binding the header carries, and the lift releases that one
+/// with a `DelBoundary`. An exception raised in the body abandons the binding
+/// that the store just made: no later store or exit release reaches it.
+#[test]
+fn loop_body_exception_releases_the_carried_binding() {
+    let mut func = function("carried_binding_exception");
+    let placeholder = func.fresh_value();
+    let carried = func.fresh_value();
+    let iterator = func.fresh_value();
+    let value = func.fresh_value();
+    let done = func.fresh_value();
+    let binding = func.fresh_value();
+    let missing = func.fresh_value();
+    let alias = func.fresh_value();
+    let tag = func.fresh_value();
+    let finalizer = func.fresh_value();
+    for id in [
+        placeholder,
+        carried,
+        iterator,
+        value,
+        binding,
+        missing,
+        alias,
+        tag,
+        finalizer,
+    ] {
+        func.value_types.insert(id, TirType::DynBox);
+    }
+    func.value_types.insert(done, TirType::Bool);
+    let exit = func.fresh_block();
+    func.label_id_map.insert(exit.0, 2);
+    func.blocks.insert(exit, returning_block(exit, vec![]));
+    let header = func.fresh_block();
+    let test = func.fresh_block();
+    let body = func.fresh_block();
+    let finished = func.fresh_block();
+    let entry = func.entry_block;
+    {
+        let block = func.blocks.get_mut(&entry).unwrap();
+        block.ops = vec![
+            finalizer_object(finalizer),
+            named_call("fixture_new_iterator", vec![finalizer], vec![iterator]),
+            original_copy(molt_ir::OpKind::Missing, vec![missing]),
+            python_local_store(vec![missing], vec![placeholder]),
+        ];
+        block.terminator = Terminator::Branch {
+            target: header,
+            args: vec![placeholder],
+        };
+    }
+    func.blocks.insert(
+        header,
+        TirBlock {
+            id: header,
+            args: vec![TirValue {
+                id: carried,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![
+                op(OpCode::IterNextUnboxed, vec![iterator], vec![value, done]),
+                check(2),
+            ],
+            terminator: Terminator::Branch {
+                target: test,
+                args: vec![],
+            },
+        },
+    );
+    // The frontend's loop shape: the completion test follows the step in an
+    // empty block of its own.
+    func.blocks.insert(
+        test,
+        TirBlock {
+            id: test,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::CondBranch {
+                cond: done,
+                then_block: finished,
+                then_args: vec![],
+                else_block: body,
+                else_args: vec![],
+            },
+        },
+    );
+    func.blocks.insert(
+        body,
+        TirBlock {
+            id: body,
+            args: vec![],
+            ops: vec![
+                python_local_store(vec![value], vec![binding]),
+                op(OpCode::DelBoundary, vec![carried], vec![]),
+                original_copy_with_operands(
+                    molt_ir::OpKind::BindingAlias,
+                    vec![binding],
+                    vec![alias],
+                ),
+                named_call("fixture_get_attr", vec![alias], vec![tag]),
+                check(2),
+                named_call("fixture_external_call", vec![tag], vec![]),
+                check(2),
+            ],
+            terminator: Terminator::Branch {
+                target: header,
+                args: vec![binding],
+            },
+        },
+    );
+    func.blocks.insert(
+        finished,
+        returning_block(
+            finished,
+            vec![op(OpCode::DelBoundary, vec![carried], vec![])],
+        ),
+    );
+    func.loop_roles.insert(header, LoopRole::LoopHeader);
+
+    run(&mut func, &mut AnalysisManager::new());
+
+    assert_rc_operands_available(&func);
+    let body_checks = observations(&func, body);
+    assert_eq!(body_checks.len(), 2);
+    for check in &body_checks {
+        let abandoned = exceptional_releases(&func, check);
+        assert_eq!(
+            count(&abandoned, value) + count(&abandoned, binding),
+            1,
+            "each body exception path releases the binding the store made: {abandoned:?}"
+        );
+        assert_eq!(
+            count(&abandoned, carried),
+            0,
+            "the replaced binding was already released by its store: {abandoned:?}"
+        );
+    }
+}
+
 /// The loop value dies on the body's untaken branch. Validity is a point fact,
 /// so the release belongs at that branch, which is still below the not-done
 /// edge.

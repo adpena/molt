@@ -2514,7 +2514,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _store_comprehension_local_value(self, name: str, value: MoltValue) -> None: ...
 
     def _store_comprehension_slot(
-        self, binding: ComprehensionBinding, value: MoltValue
+        self, binding: ComprehensionBinding, value: MoltValue, *, replaces_binding: bool
     ) -> None: ...
 
     def _store_condition_branch(
