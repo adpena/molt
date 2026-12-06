@@ -146,10 +146,11 @@ consumer migrations. A source checkpoint is not a completed finding.
 
 On 2026-12-06 the held-out `bench_etl_orders` release LLVM binary at
 `81184a5d46` retired 1,071,179,926 instructions on macOS ARM64, versus
-1,071,137,844 at `28ff1a2b44` and 927,048,934 on CPython 3.12.16. These
-are medians of five equal-output launches. Both Molt images were 15,902,104
-bytes. The subsequent lexical-release and callable-cell changes did not materially move this
-application. A 15-launch sample of the current image attributed 312 of 1,513
+1,071,137,844 at `28ff1a2b44`, 927,048,934 on CPython 3.12.16, and
+765,960,994 on CPython 3.15.2. These are medians of five equal-output
+launches. Both Molt images were 15,902,104 bytes. The measured Molt change
+was within the launch spread. The image used 39.8% more instructions than
+CPython 3.15.2. A 15-launch sample of the image attributed 312 of 1,513
 samples to class construction beneath the application loop and 300 to string
 split. These inclusive counts localize the emitted work and do not measure
 instruction shares. HF-847 and HF-682 own the proof that can eliminate or
