@@ -34,6 +34,9 @@ type SyntaxFactsStoreRead = Literal["hit", "disabled", "absent", "invalid_record
 # Lexical eligibility for complete initialization before body lowering.
 type InitializerShape = Literal["literal", "ordered", "unsupported"]
 
+# Whether the admitted program can rebind a running function's fast locals through its frame. An unknown program uses may_write.
+type ProgramFrameLocals = Literal["stable", "may_write"]
+
 # The admitted program's statement import dispatch premise.
 type ProgramImportHook = Literal["canonical", "observe_frame"]
 
@@ -718,6 +721,7 @@ class ProgramInitializerContext(
     package_directory: str | None
     global_layout: tuple[str, ...]
     import_hook: ProgramImportHook
+    frame_locals: ProgramFrameLocals
 
 
 class ProgramInitializers(

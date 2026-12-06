@@ -177,6 +177,7 @@ mod tests {
                             package_directory: None,
                             global_layout: Vec::new(),
                             import_hook: wire::ProgramImportHook::ObserveFrame,
+                            frame_locals: wire::ProgramFrameLocals::MayWrite,
                         },
                     }],
                     hold_for_link: true,

@@ -285,6 +285,16 @@ with an observable nonempty from-list still requires one constant pool for
 the compilation unit. CPython shares these tuple objects across sibling code
 objects and preserves their identities across calls.
 
+The same initializer receipt carries the closed graph's frame-local writer
+premise. A possible writer or missing premise keeps frame reads on Python
+3.13 and later. With no writer, an unchanged parameter can reach type flow
+through its existing SSA binding. Adding or removing a writer changes the
+receipt for a dependent initializer even when its source stays identical.
+The public release LLVM control specializes and inlines an imported integer
+helper while retaining the arbitrary-precision call. The companion import
+edit changes a live parameter through a callback and restores its original
+behavior when the writer is removed.
+
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary
 register renaming when the receiver guard alone was varied. Ordinary method
