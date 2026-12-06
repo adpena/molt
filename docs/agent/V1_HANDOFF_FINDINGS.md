@@ -421,23 +421,21 @@ and the [generated-code quality protocol](../spec/areas/perf/0008-benchmarking.m
 SQLGlot is the first application witness. The existing rows retain their gates
 and closure evidence.
 
-The conservative frame-local policy landed at `5123b1a145` after the prior
-policy widened the dataclass graph from 15 to 34 modules and dropped a reached
-SQL dialect. The repair restores the five isolated graph witnesses and
-preserves observable frame writes in native LLVM, Cranelift and linked Wasm.
-Its matched release LLVM loop costs 225.99 retired instructions per iteration
-against 36.92 with the earlier stable-frame premise. Recover the hot-loop
-specialization using typed receiver, reachability and binding facts. An edit
-that withdraws one of those facts must also invalidate the retained artifacts
-that used it. [Frame proof and code generation](../design/rust_compiler_pipeline.md#work-that-can-disappear-across-compiler-stages)
+The conservative frame-local policy at `5123b1a145` repaired the dataclass
+and reached-dialect graph and preserved observable frame writes. Shared TIR
+frame-home forwarding at `49dff8300a` recovered the imported integer loop from
+226.00 to 37.01 retired instructions per iteration on release LLVM, with
+938.08 on pinned CPython 3.15.2. The hot loop no longer calls the helper,
+and the helper no longer reloads the forwarded frame home. Release Cranelift
+and linked Wasm preserved the integer and BigInt results and the computed
+frame-writer sequence across withdrawal and restoration.
+[Synchronous home forwarding](../design/foundation/call_anatomy.md#43-frame-records-and-lazy-frame-objects)
 
-The repaired loop used 226.06 instructions per iteration against pinned
-CPython 3.15.2's 936.18 in a separate interleaved run. A matching-section
-relink traced 6.52 MB of the 7.22 MB instruction section to the main runtime
-object. The parser is live through both traceback caret extraction and public
-`compile()`. Treat hot-path instruction cost and retained image roots as
-separate code-generation outcomes. [Image attribution and link design](../design/rust_compiler_pipeline.md#throughput-milestones)
-
+A matching-section relink of the conservative artifact traced 6.52 MB of the
+7.22 MB instruction section to the main runtime object. The parser is live
+through both traceback caret extraction and public `compile()`. The hot-loop
+result and the retained image roots measure different costs.
+[Image attribution and link design](../design/rust_compiler_pipeline.md#throughput-milestones)
 
 User-code compilation and edit/rebuild latency take priority over compiler
 self-build cost, while preserving correctness, conformance and generated-program

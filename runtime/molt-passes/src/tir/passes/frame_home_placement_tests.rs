@@ -30,6 +30,151 @@ fn home_load(slot: i64, result: ValueId) -> TirOp {
     op
 }
 
+fn optimize_forwarding_entry(ops: Vec<TirOp>) -> TirFunction {
+    let mut func = loop_function(ValueId(0), vec![], ValueId(2));
+    func.attrs
+        .insert("frame_locals_exposed".into(), AttrValue::Bool(true));
+    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    entry.ops.truncate(2);
+    entry.ops[0]
+        .attrs
+        .insert("s_value".into(), AttrValue::Str("f".into()));
+    entry.ops[1].set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
+    entry.ops[0].attrs.insert(
+        "value".into(),
+        AttrValue::Int(
+            molt_ir::frame_entry::FrameShape {
+                homes: 1,
+                descending: true,
+            }
+            .entry_value(),
+        ),
+    );
+    entry.ops.extend(ops);
+    entry.terminator = Terminator::Return { values: vec![] };
+    let pipeline = crate::tir::pass_manager::build_default_pipeline_for(
+        crate::tir::target_info::TargetInfo::native_release_fast(),
+        crate::tir::pass_manager::PipelineEntry::Reoptimize,
+    );
+    pipeline.run(&mut func);
+    func
+}
+
+#[test]
+fn frame_home_forwarding_uses_the_published_view_before_a_writer() {
+    let mut observe = call(ValueId(12));
+    observe.operands.push(ValueId(11));
+    let mut after = call(ValueId(16));
+    after.operands.extend([ValueId(13), ValueId(15)]);
+    let func = optimize_forwarding_entry(vec![
+        store(ValueId(0), Some(ValueId(10)), 0),
+        home_load(0, ValueId(11)),
+        observe,
+        home_load(0, ValueId(13)),
+        store(ValueId(0), Some(ValueId(14)), 0),
+        home_load(0, ValueId(15)),
+        after,
+    ]);
+    let entry = &func.blocks[&func.entry_block];
+    let observe = entry
+        .ops
+        .iter()
+        .find(|op| op.results == [ValueId(12)])
+        .unwrap();
+    assert_eq!(
+        observe.operands,
+        [ValueId(10)],
+        "the first read reuses the borrowed publication"
+    );
+    for result in [ValueId(13), ValueId(15)] {
+        assert!(
+            entry
+                .ops
+                .iter()
+                .any(|op| { op.origin == Some(OpKind::FrameHomeLoad) && op.results == [result] })
+        );
+    }
+}
+
+#[test]
+fn frame_home_forwarding_preserves_reentrant_release_on_overwrite() {
+    for (first, expected) in [(ValueId(1), ValueId(11)), (ValueId(0), ValueId(12))] {
+        let mut observe = call(ValueId(13));
+        observe.operands.push(ValueId(12));
+        let func = optimize_forwarding_entry(vec![
+            const_int(41, ValueId(1)),
+            store(first, Some(ValueId(10)), 0),
+            store(ValueId(0), Some(ValueId(11)), 0),
+            home_load(0, ValueId(12)),
+            observe,
+        ]);
+        let call = func.blocks[&func.entry_block]
+            .ops
+            .iter()
+            .find(|op| op.results == [ValueId(13)])
+            .unwrap();
+        assert_eq!(call.operands, [expected], "initial binding {first}");
+    }
+}
+
+#[test]
+fn frame_home_forwarding_follows_the_frame_entry_success_edge() {
+    let shape = molt_ir::frame_entry::FrameShape {
+        homes: 1,
+        descending: true,
+    };
+    let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
+        "name": "py.helper.inc",
+        "return_abi": "value",
+        "params": ["value"],
+        "param_types": ["i64"],
+        "parameter_custody": ["transferred"],
+        "execution_context": "local",
+        "frame_locals_exposed": true,
+        "ops": [
+            {"kind": "trace_enter_slot", "value": shape.entry_value(), "s_value": "py.helper.inc"},
+            {"kind": "check_exception", "value": 2, "exception_edge": "origin"},
+            {"kind": "frame_home_store", "value": 0, "args": ["value"], "out": "home"},
+            {"kind": "line", "value": 2},
+            {"kind": "frame_set_location", "value": 2},
+            {"kind": "frame_home_load", "value": 0, "out": "reloaded"},
+            {"kind": "check_exception", "value": 1, "exception_edge": "origin"},
+            {"kind": "binding_alias", "args": ["reloaded"], "out": "captured"},
+            {"kind": "const", "value": 1, "out": "one"},
+            {"kind": "add", "args": ["captured", "one"], "out": "result"},
+            {"kind": "check_exception", "value": 1, "exception_edge": "origin"},
+            {"kind": "trace_exit"},
+            {"kind": "ret", "args": ["result"]},
+            {"kind": "label", "value": 1, "exception_source": "unwind"},
+            {"kind": "trace_exit"},
+            {"kind": "ret_void", "unwind": true},
+            {"kind": "label", "value": 2, "exception_source": "unwind"},
+            {"kind": "trace_exit", "exception_source": "unwind"},
+            {"kind": "ret_void", "exception_source": "unwind", "unwind": true}
+        ]
+    }))
+    .expect("well-formed wire input");
+    let target = crate::tir::target_info::TargetInfo::llvm_release_fast();
+    let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
+    let is_reload = |op: &TirOp| op.origin == Some(OpKind::FrameHomeLoad);
+    assert!(
+        func.blocks
+            .iter()
+            .any(|(id, block)| { *id != func.entry_block && block.ops.iter().any(is_reload) })
+    );
+    let stats = crate::tir::pass_manager::build_default_pipeline(target).run(&mut func);
+    assert!(
+        stats
+            .iter()
+            .any(|pass| pass.name == "frame_home_forwarding" && pass.values_changed == 1)
+    );
+    assert!(
+        func.blocks
+            .values()
+            .all(|block| !block.ops.iter().any(is_reload))
+    );
+}
+
 fn const_int(value: i64, result: ValueId) -> TirOp {
     let mut op = op(OpCode::ConstInt, vec![], vec![result]);
     op.attrs.insert("value".into(), AttrValue::Int(value));
