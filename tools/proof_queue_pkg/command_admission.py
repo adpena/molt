@@ -15,6 +15,7 @@ from molt import python_environment_contract as _contract  # noqa: E402
 from molt.compilation_target import target_name
 from molt.compilation_target import admit_target
 from molt.exact_json import canonical_json_bytes
+from molt.python_file_node_custody import external_alias_chain_snapshot
 from molt.rust_toolchain import rust_flag_spans
 from molt.python_interpreter import (
     PYTHON_LAUNCHER_NAMES,
@@ -1098,16 +1099,9 @@ def _uv_option_value_indices(prefix: Sequence[str], name: str) -> list[int]:
 
 
 def _path_inside(root: Path, raw: str, *, base: Path, label: str) -> Path:
-    candidate = Path(raw)
-    resolved = (candidate if candidate.is_absolute() else base / candidate).resolve(
-        strict=True
-    )
-    try:
-        resolved.relative_to(root.resolve())
-    except ValueError as exc:
-        raise ValueError(
-            f"{label} {raw!r} escapes admitted source root {root}"
-        ) from exc
+    resolved = (base / raw).resolve(strict=True)
+    if not resolved.is_relative_to(root.resolve()):
+        raise ValueError(f"{label} {raw!r} escapes admitted source root {root}")
     return resolved
 
 
@@ -1153,14 +1147,17 @@ def _require_external_execution_outputs(
     if not result_path.is_absolute():
         raise ValueError("proof execution result path must be absolute")
     source = effective_source.resolve(strict=True)
-    output_parent = result_path.parent.resolve(strict=require_existing_parent)
-    if output_parent == source or output_parent.is_relative_to(source):
-        raise ValueError("proof execution outputs must be outside effective source")
-    # Resolve existing symlink prefixes even when the destination is not created.
-    # Submission checks must not create output paths in order to reject them.
-    resolved_cas = (output_parent / "custody-cas").resolve(strict=False)
-    if resolved_cas == source or resolved_cas.is_relative_to(source):
-        raise ValueError("proof custody CAS must be outside effective source")
+    missing = getattr(os.path, "ALLOW_MISSING", False)
+    output = result_path.parent
+    for label, suffix in (("execution outputs", ""), ("custody CAS", "custody-cas")):
+        path = output / suffix
+        required = require_existing_parent and not suffix
+        if missing is False and not required:
+            observed = Path(os.path.abspath(path)) if os.name == "nt" else path
+            external_alias_chain_snapshot(observed, label=label, allow_missing=True)
+        output = Path(os.path.realpath(path, strict=True if required else missing))
+        if output.is_relative_to(source):
+            raise ValueError(f"proof {label} must be outside effective source")
 
 
 def _canonical_uv_prefix(

@@ -1957,11 +1957,10 @@ def test_structural_receipt_validates_portable_darwin_build_commands(
     for role in ("c", "cpp"):
         build["commands"][role] += [*sdk, "-mmacosx-version-min=15.4"]
     native = root / "provenance/metadata/target/meson.native"
-    native.write_text(
+    native.write_bytes(
         _meson_native_text(
             commands={role: tuple(argv) for role, argv in build["commands"].items()}
-        ),
-        encoding="utf-8",
+        ).encode("utf-8")
     )
     metadata["digests"]["meson_native_sha256"] = hashlib.sha256(
         native.read_bytes()
@@ -1987,15 +1986,22 @@ def test_structural_receipt_validates_portable_darwin_build_commands(
         _identity_from_root(root)
 
 
-@pytest.mark.parametrize("machine", ["cross", "native"])
+@pytest.mark.parametrize(
+    ("machine", "original", "replacement"),
+    [
+        pytest.param("cross", b"'clang'", b"'rogue-clang'", id="cross"),
+        pytest.param("native", b"'clang'", b"'rogue-clang'", id="native"),
+        pytest.param("native", b"\n", b"\r\n", id="native-crlf"),
+    ],
+)
 def test_structural_receipt_rejects_rehashed_unbound_meson_machine(
-    tmp_path: Path, machine: str
+    tmp_path: Path, machine: str, original: bytes, replacement: bytes
 ) -> None:
     root = tmp_path / f"unbound-{machine}"
     _write_identity_fixture(root, producer_root="/producer/host", artifact="a" * 64)
     machine_file = root / f"provenance/metadata/target/meson.{machine}"
     machine_file.write_bytes(
-        machine_file.read_bytes().replace(b"'clang'", b"'rogue-clang'", 1)
+        machine_file.read_bytes().replace(original, replacement, 1)
     )
     manifest_path = root / "extension_set_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
