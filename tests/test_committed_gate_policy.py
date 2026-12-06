@@ -104,9 +104,14 @@ def _assert_covered(cfg, paths, expected):
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
+        # The consumer gate's test names the selector as a commit gate.
         (
             "tools/check_changed_clippy.py",
-            {POLICY_ORACLE, "tests/tools/test_check_changed_clippy.py"},
+            {
+                POLICY_ORACLE,
+                "tests/tools/test_check_changed_clippy.py",
+                "tests/tools/test_consumer_gate.py",
+            },
         ),
         (
             "tests/tools/test_check_changed_clippy.py",
@@ -1125,9 +1130,10 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
     lane_gates = {clippy, crate_tests, runtime}
     for lane_gate in lane_gates:
         assert lane_gate in pre and "cargo" in shown[lane_gate].toolchains
-    # The lib tests also run before each commit; Clippy does not.
+    # Clippy and the lib tests also run before each commit, so a lint fails
+    # there, not in a landing attempt; the landing reuses that receipt.
+    assert shown[clippy].commit
     assert shown[crate_tests].commit and shown[runtime].commit
-    assert not shown[clippy].commit
     for name, gate in shown.items():
         args = _gate_args(gate.command)
         tests = {arg for arg in args if arg.startswith("tests/")}
