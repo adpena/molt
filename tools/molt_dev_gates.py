@@ -590,24 +590,28 @@ def concurrent_gate_limit() -> int:
     )
 
 
-def reclaim_hot_output(
+def reclaim_capacity_shortfall(
     error: DiskCapacityError,
     environment: Mapping[str, str],
     attempted: set[Path],
 ) -> bool:
-    """Try one bounded cleanup for a measured shortfall in the bound hot root."""
-    root = error.hot_root
-    if root is None or root in attempted or not error.is_hot_capacity_shortfall():
+    """Run the collector once for a measured shortfall on a Molt-owned root.
+
+    The disk guard reclaims regenerable artifacts under custody on the volume
+    the shortfall names: the bound hot mirror or the artifact root itself
+    (HF-1047). False when nothing Molt owns can restore the capacity: a
+    failed probe, a path outside both roots, or a root this run already tried.
+    """
+    shortfall = error.shortfall()
+    if shortfall is None or shortfall.pressure_root in attempted:
         return False
+    root = shortfall.pressure_root
     try:
         device = root.stat().st_dev
         for probe in error.rejected:
             measured = probe.measured_path
             if (
-                probe.error is not None
-                or probe.free_bytes is None
-                or measured is None
-                or not probe.requested_path.is_relative_to(root)
+                measured is None
                 or not measured.is_relative_to(root)
                 or measured.stat().st_dev != device
             ):
@@ -618,12 +622,9 @@ def reclaim_hot_output(
     from tools import disk_guard
 
     attempted.add(root)
-    required = max(probe.required_bytes for probe in error.rejected)
-    result = disk_guard.ensure_free(
-        required / (1 << 30), volume_root=root, env=environment
-    )
+    result = disk_guard.reclaim_shortfall(shortfall, env=environment)
     _say(
-        f"    hot output cleanup: {len(result.reclaimed)} retired, "
+        f"    {shortfall.volume} capacity cleanup: {len(result.reclaimed)} retired, "
         f"{result.free_before} -> {result.free_after} bytes free on {root}"
     )
     return True
@@ -633,7 +634,7 @@ def admit_selected_output_capacity(
     outputs: dict[tuple[str, ...], tuple[Path, ...]],
     environments: dict[tuple[str, ...], GateEnvironment],
 ) -> dict[tuple[str, ...], int]:
-    """Observe output capacity, reclaim once on a hot shortfall, then recheck."""
+    """Observe output capacity, reclaim once per short root, then recheck."""
     from molt.disk_capacity import (
         DiskCapacityError,
         minimum_headroom_bytes,
@@ -653,7 +654,7 @@ def admit_selected_output_capacity(
         try:
             receipt = require_build_capacity(paths, env=environment)
         except DiskCapacityError as error:
-            if not reclaim_hot_output(error, environment, attempted):
+            if not reclaim_capacity_shortfall(error, environment, attempted):
                 raise
             receipt = require_build_capacity(paths, env=environment)
         observed.add(key)
@@ -737,7 +738,7 @@ def _admit_gate_launch_capacity(
     try:
         receipt = require_build_capacity(paths, env=env)
     except DiskCapacityError as first:
-        if not first.is_hot_capacity_shortfall():
+        if first.shortfall() is None:
             raise
         # Only one launch can reclaim. Recheck under the lock so peers reuse
         # recovered capacity or see the same unresolved shortfall.
@@ -745,13 +746,13 @@ def _admit_gate_launch_capacity(
             try:
                 receipt = require_build_capacity(paths, env=env)
             except DiskCapacityError as current:
-                root = current.hot_root
-                if root is None or not reclaim_hot_output(
+                shortfall = current.shortfall()
+                if shortfall is None or not reclaim_capacity_shortfall(
                     current, env, runtime.failed_capacity_roots
                 ):
                     raise
                 receipt = require_build_capacity(paths, env=env)
-                runtime.failed_capacity_roots.discard(root)
+                runtime.failed_capacity_roots.discard(shortfall.pressure_root)
     runtime.observe_capacity(
         paths,
         required_bytes=receipt.required_bytes,

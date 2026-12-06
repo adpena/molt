@@ -70,7 +70,11 @@ from molt.file_publication import (
 )
 from molt.custody_layout import SCRATCH_DIRNAME
 from molt.default_paths import hot_path
-from molt.disk_capacity import DiskCapacityError, require_scratch_capacity
+from molt.disk_capacity import (
+    CapacityVolume,
+    DiskCapacityError,
+    require_scratch_capacity,
+)
 from molt.dx import (
     PROOF_SCRATCH_ROOT_ENV,
     artifact_root,
@@ -571,7 +575,12 @@ def acquire_guard_scratch(
     try:
         require_scratch_capacity([root], env=environ, artifact_root=artifact)
     except DiskCapacityError as error:
-        if alternate is None or not error.is_hot_capacity_shortfall():
+        shortfall = error.shortfall()
+        if (
+            alternate is None
+            or shortfall is None
+            or shortfall.volume is not CapacityVolume.HOT
+        ):
             raise
         assert artifact is not None
         measured_hot = error.rejected[0].measured_path

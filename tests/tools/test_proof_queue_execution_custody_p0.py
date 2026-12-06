@@ -1033,18 +1033,31 @@ def test_windows_python_console_launcher_honors_captured_startup(tmp_path, runti
     node = shutil.which("node") if runtime == "node" else None
     if runtime == "node" and node is None:
         pytest.skip("node is unavailable")
-    prefix = str(environment_bytecode_prefix(tmp_path))
+    environment_root = tmp_path / "image"
+    prefix = str(environment_bytecode_prefix(environment_root))
     payload_args = ["--help", "-I", "-B", "-X", "pycache_prefix=payload"]
     maker = ScriptMaker(None, str(tmp_path / "Scripts"))
     maker.executable = sys.executable
     maker.variants = {""}
-    maker.script_template = "import json,sys\nprint(json.dumps([sys.pycache_prefix,sys.dont_write_bytecode,sys.argv[1:]]))\n"
     launchers = {}
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    source_text = b"VALUE = 42\n"
     for name, options in (
         ("ordinary", []),
         ("isolated", ["-I"]),
+        ("explicit_writes", ["-E", "-X", f"pycache_prefix={prefix}"]),
         ("explicit", ["-I", "-B", "-X", f"pycache_prefix={prefix}"]),
     ):
+        module_name = f"{name}_cache_probe"
+        (source_root / f"{module_name}.py").write_bytes(source_text)
+        maker.script_template = (
+            "import json,sys\n"
+            f"sys.path.insert(0, {str(source_root)!r})\n"
+            f"import {module_name} as probe\n"
+            "print(json.dumps([sys.pycache_prefix,sys.dont_write_bytecode,"
+            "sys.argv[1:],probe.VALUE,probe.__cached__]))\n"
+        )
         files = maker.make(
             f"{name} = unused:main", options={"interpreter_args": options}
         )
@@ -1065,7 +1078,10 @@ def test_windows_python_console_launcher_honors_captured_startup(tmp_path, runti
         check=False,
     )
     assert ordinary.returncode == 0, ordinary.stderr
-    assert json.loads(ordinary.stdout) == [foreign, False, payload_args]
+    *observed, foreign_cache = json.loads(ordinary.stdout)
+    assert observed == [foreign, False, payload_args, 42]
+    assert Path(foreign_cache).is_relative_to(foreign)
+    assert Path(foreign_cache).is_file()
     retained = {
         path: path.read_bytes() for path in Path(foreign).rglob("*") if path.is_file()
     }
@@ -1083,7 +1099,12 @@ def test_windows_python_console_launcher_honors_captured_startup(tmp_path, runti
     )
     policy = execution_custody.child_policy(
         {"process_closure": {"descendants": "declared-toolchains"}},
-        {"python": {"location": {"prefix": str(tmp_path)}, "process_images": images}},
+        {
+            "python": {
+                "location": {"prefix": str(environment_root)},
+                "process_images": images,
+            }
+        },
         environment_executables={},
     )
     policy["allowed"][:0] = [
@@ -1108,7 +1129,13 @@ def test_windows_python_console_launcher_honors_captured_startup(tmp_path, runti
             "name": "writes",
             "argv": [launchers["ordinary"], *payload_args],
             "env": {**safe, "PYTHONDONTWRITEBYTECODE": None},
-            "allow": False,
+            "allow": True,
+        },
+        {
+            "name": "explicit-writes",
+            "argv": [launchers["explicit_writes"], *payload_args],
+            "env": {"PYTHONPYCACHEPREFIX": foreign, "PYTHONDONTWRITEBYTECODE": "1"},
+            "allow": True,
         },
         {
             "name": "ignored",
@@ -1175,9 +1202,30 @@ def test_windows_python_console_launcher_honors_captured_startup(tmp_path, runti
     for row in rows:
         if row[1]:
             assert row[2] == 0, row
-            assert json.loads(row[3]) == [prefix, True, payload_args]
-    assert server.receipt()["broker_complete"] is True
-    assert all(path.read_bytes() == data for path, data in retained.items())
+            *observed, cache = json.loads(row[3])
+            assert observed == [
+                prefix,
+                row[0] not in {"writes", "explicit-writes"},
+                payload_args,
+                42,
+            ]
+            assert Path(cache).is_relative_to(prefix)
+            assert Path(cache).is_file() == (row[0] != "explicit")
+    receipt = server.receipt()
+    assert receipt["broker_complete"] is True
+    assert [
+        row["reason"]
+        for row in receipt["events"]
+        if row.get("event") == "child-process" and not row["admitted"]
+    ] == [
+        "python-bytecode-custody:Python child does not select the environment's bytecode cache"
+    ] * 2
+    assert {
+        path: path.read_bytes() for path in Path(foreign).rglob("*") if path.is_file()
+    } == retained
+    assert {path.name: path.read_bytes() for path in source_root.iterdir()} == {
+        f"{name}_cache_probe.py": source_text for name in launchers
+    }
 
 
 @pytest.mark.skipif(os.name == "nt", reason="CPython POSIX exec-path contract")

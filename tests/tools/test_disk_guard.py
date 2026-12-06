@@ -2040,9 +2040,11 @@ def test_automatic_collection_requires_an_eligible_outer_completion(
     assert not ext.joinpath(*checkout_state.GC_STAMP).exists()
 
 
-def test_completion_wakes_only_due_raw_hot_pressure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("volume", ["hot", "artifact"])
+def test_completion_wakes_only_due_raw_volume_pressure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, volume: str
 ) -> None:
+    """HF-1047: either Molt-owned volume below its floor wakes one reclaim."""
     import time
 
     from molt import checkout_state, default_paths, disk_capacity
@@ -2073,9 +2075,11 @@ def test_completion_wakes_only_due_raw_hot_pressure(
     attempts: list[Path] = []
     pin = "1" * 40
 
+    pressured = hot if volume == "hot" else artifact
+
     def measure(path: Path) -> int:
-        assert path == hot
-        return raw_free
+        assert path in (hot, artifact)
+        return raw_free if path == pressured else 1 << 40
 
     def forbidden(*_args: object, **_kwargs: object) -> None:
         pytest.fail("pressure wakeup attempted build admission or full collection")
@@ -2094,13 +2098,22 @@ def test_completion_wakes_only_due_raw_hot_pressure(
         yield controller_source.Controller(pin, ROOT)
 
     def reclaim(
-        minimum: float, *, root: Path, volume_root: Path, env: Mapping[str, str]
+        minimum: float,
+        *,
+        root: Path,
+        volume_root: Path | None,
+        env: Mapping[str, str],
     ) -> dg.ReclaimResult:
-        assert minimum == default_paths.HOT_STATE_MIN_FREE_BYTES / _GB
-        assert root == artifact and volume_root == hot
+        if volume == "hot":
+            assert minimum == default_paths.HOT_STATE_MIN_FREE_BYTES / _GB
+            assert volume_root == hot
+        else:
+            assert minimum == disk_capacity.DEFAULT_MINIMUM_HEADROOM_BYTES / _GB
+            assert volume_root is None
+        assert root == artifact
         assert env["MOLT_EXT_ROOT"] == str(artifact)
-        attempts.append(volume_root)
-        return dg.ReclaimResult("pressure", str(hot), True, raw_free, raw_free)
+        attempts.append(pressured)
+        return dg.ReclaimResult("pressure", str(pressured), True, raw_free, raw_free)
 
     def launch(
         state: Path,
@@ -2119,6 +2132,9 @@ def test_completion_wakes_only_due_raw_hot_pressure(
         return checkout_maintenance.main(list(command[-5:]))
 
     monkeypatch.setenv("MOLT_EXT_ROOT", str(artifact))
+    # The maintenance child reads the process environment; an operator's
+    # floor override must not decide this test.
+    monkeypatch.delenv(disk_capacity.DISK_GUARD_HIGH_WATER_ENV, raising=False)
     monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", measure)
     monkeypatch.setattr(disk_capacity, "require_build_capacity", forbidden)
     monkeypatch.setattr(dg, "collect", forbidden)
@@ -2138,11 +2154,11 @@ def test_completion_wakes_only_due_raw_hot_pressure(
     supported = True
     protected_env = {**env, "MOLT_DIFF_CARGO_TARGET_DIR": "protected-target"}
     dx.collect_checkout_state_after_result(protected_env, cwd=artifact)
-    assert len(launches) == 1 and attempts == [hot]
+    assert len(launches) == 1 and attempts == [pressured]
     assert daily.stat().st_mtime_ns == daily_identity
 
     dx.collect_checkout_state_after_result(protected_env, cwd=artifact)
-    assert len(launches) == 1 and attempts == [hot]
+    assert len(launches) == 1 and attempts == [pressured]
 
 
 def test_installed_completion_does_not_claim_source_collection(tmp_path, monkeypatch):

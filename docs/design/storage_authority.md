@@ -572,16 +572,20 @@ had `max_bytes: null`, so nothing reacted to bytes or free space.
    of raw free space. Cargo resolves the artifact binding from its working
    directory, including direct builds without an exported artifact root.
    Guard scratch carries its selected artifact root from placement into
-   admission, using one binding lookup. Before a managed gate starts, a
-   measured shortfall on the selected hot output volume invokes one pressure
-   pass through `disk_guard.ensure_free`. The admission boundary measures the
+   admission, using one binding lookup. A rejection carries its typed
+   `CapacityRoots`; `DiskCapacityError.shortfall()` names the one Molt-owned
+   root (hot mirror or artifact root) under which every rejection measured
+   low, as a `CapacityShortfall` (HF-1047). Before a managed gate starts, a
+   shortfall on either volume invokes one pressure pass through
+   `disk_guard.reclaim_shortfall`. The admission boundary measures the
    selected outputs again and starts the gates only when they pass. Explicit
-   external destinations are admitted as selected. Detached collection also
-   measures the bound hot mirror against its raw reserve independently of
-   artifact volume headroom. Each pressure pass retires eligible state on its
-   measured device and checks live guard custody across the whole family.
-   After result publication, a measured hot shortfall can wake the existing
-   detached worker for pressure only. Daily maintenance and pressure-only
+   external destinations are admitted as selected. `volumes_under_pressure`
+   measures the bound hot mirror against its raw reserve and the artifact
+   root against the build floor, independently. Each pressure pass retires
+   eligible state on its measured device and checks live guard custody across
+   the whole family. After result publication, either volume below its floor
+   can wake the existing detached worker for pressure only, which reclaims
+   each pressured volume through the same entry. Daily maintenance and pressure-only
    passes share a lock, and pressure attempts have a 15-minute cooldown
    without advancing the daily stamp.
    Already admitted writers can continue allocating. The compile-cache cap

@@ -111,7 +111,10 @@ bind_repository_imports(__file__)
 
 from molt.disk_capacity import (  # noqa: E402
     DISK_GUARD_HIGH_WATER_ENV,
+    CapacityShortfall,
+    CapacityVolume,
     minimum_headroom_bytes,
+    volumes_under_pressure,
 )
 from molt.custody_layout import (  # noqa: E402
     SCRATCH_DIRNAME,
@@ -2741,6 +2744,25 @@ def retire_environments(
     return result
 
 
+def reclaim_shortfall(
+    shortfall: CapacityShortfall, *, env: Mapping[str, str]
+) -> ReclaimResult:
+    """Reclaim on the one Molt-owned volume a measured shortfall names.
+
+    Admission and the pressure wakeup share this entry (HF-1047): the hot
+    mirror is reclaimed as its family's hot volume, the artifact root as its
+    own volume, under the same custody either way.
+    """
+    return ensure_free(
+        shortfall.required_bytes / _GB,
+        root=shortfall.artifact_root,
+        volume_root=(
+            shortfall.pressure_root if shortfall.volume is CapacityVolume.HOT else None
+        ),
+        env=env,
+    )
+
+
 def collect_due(
     *,
     root: str | os.PathLike[str] | None = None,
@@ -2762,18 +2784,9 @@ def collect_due(
         if not admitted:
             return []
         if pressure_only:
-            from molt.default_paths import hot_state
-
-            hot = hot_state(resolved_root)
-            if hot is None or not hot.root.is_dir():
-                return []
             return [
-                ensure_free(
-                    hot.reserve_bytes / _GB,
-                    root=resolved_root,
-                    volume_root=hot.root,
-                    env=environment,
-                )
+                reclaim_shortfall(shortfall, env=environment)
+                for shortfall in volumes_under_pressure(resolved_root, environment)
             ]
         results = collect(root=resolved_root, env=environment)
         if auxiliary is not None:

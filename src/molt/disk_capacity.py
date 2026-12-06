@@ -6,6 +6,7 @@ from molt.typed_cache import typed_cache
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from enum import StrEnum
 import json
 import math
 import os
@@ -109,6 +110,36 @@ class DiskCapacityReceipt:
         }
 
 
+class CapacityVolume(StrEnum):
+    """The Molt-owned volume a capacity shortfall was measured on."""
+
+    HOT = "hot"
+    ARTIFACT = "artifact"
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityRoots:
+    """The artifact root of one admission and its bound hot mirror."""
+
+    artifact: Path | None
+    hot: HotState | None
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityShortfall:
+    """Measured low capacity with every rejection below one Molt-owned root.
+
+    ``artifact_root`` names the custody family the collector governs;
+    ``pressure_root`` is the root whose volume is short (the hot mirror or
+    the artifact root itself).
+    """
+
+    volume: CapacityVolume
+    artifact_root: Path
+    pressure_root: Path
+    required_bytes: int
+
+
 class DiskCapacityError(ValueError):
     """Capacity admission rejection with a machine-readable diagnostic."""
 
@@ -118,11 +149,11 @@ class DiskCapacityError(ValueError):
         diagnostic: Mapping[str, object],
         *,
         rejected: tuple[DiskCapacityProbe, ...] = (),
-        hot_root: Path | None = None,
+        roots: CapacityRoots | None = None,
     ) -> None:
         self.diagnostic = dict(diagnostic)
         self.rejected = rejected
-        self.hot_root = hot_root
+        self.roots = roots
         serialized = json.dumps(
             self.diagnostic,
             sort_keys=True,
@@ -130,20 +161,36 @@ class DiskCapacityError(ValueError):
         )
         super().__init__(f"{message} diagnostic={serialized}")
 
-    def is_hot_capacity_shortfall(self) -> bool:
-        """Whether every rejection is measured low capacity on the bound hot root."""
-        hot_root = self.hot_root
-        return (
-            hot_root is not None
-            and bool(self.rejected)
-            and all(
-                probe.error is None
-                and (available := probe.available_bytes) is not None
-                and available < probe.required_bytes
-                and probe.requested_path.is_relative_to(hot_root)
-                for probe in self.rejected
-            )
-        )
+    def shortfall(self) -> CapacityShortfall | None:
+        """The Molt-owned root whose volume every rejection measured short.
+
+        None when a probe failed, when no artifact root is bound, or when the
+        rejections span roots or fall outside them: nothing Molt owns can
+        restore that capacity.
+        """
+        roots = self.roots
+        rejected = self.rejected
+        if roots is None or roots.artifact is None or not rejected:
+            return None
+        if not all(
+            probe.error is None
+            and (available := probe.available_bytes) is not None
+            and available < probe.required_bytes
+            for probe in rejected
+        ):
+            return None
+        candidates: tuple[tuple[CapacityVolume, Path], ...] = (
+            () if roots.hot is None else ((CapacityVolume.HOT, roots.hot.root),)
+        ) + ((CapacityVolume.ARTIFACT, roots.artifact),)
+        for volume, root in candidates:
+            if all(probe.requested_path.is_relative_to(root) for probe in rejected):
+                return CapacityShortfall(
+                    volume,
+                    roots.artifact,
+                    root,
+                    max(probe.required_bytes for probe in rejected),
+                )
+        return None
 
 
 def _setting_error(
@@ -307,18 +354,37 @@ def _default_measure_free_bytes(path: Path) -> int:
     return shutil.disk_usage(path).free
 
 
-def hot_state_under_pressure(artifact_root: Path, env: Mapping[str, str]) -> bool:
-    """Cheap raw-space trigger for maintenance of an existing hot mirror."""
+def volumes_under_pressure(
+    artifact_root: Path, env: Mapping[str, str]
+) -> tuple[CapacityShortfall, ...]:
+    """Each Molt-owned volume of ``artifact_root`` below its floor (HF-1047).
+
+    The bound hot mirror keeps its reserve; the artifact volume keeps the
+    build floor. Raw free space is the cheap trigger: the collector measures
+    again before and after each removal. A volume that cannot be measured is
+    not reported; admission refuses it with a diagnostic.
+    """
     from molt.default_paths import hot_state
 
     hot = hot_state(artifact_root)
-    if hot is None or not hot.root.is_dir():
-        return False
-    try:
-        free = _default_measure_free_bytes(hot.root)
-    except OSError:
-        return False
-    return free < minimum_headroom_bytes(env, hot=hot)
+    candidates: list[tuple[CapacityVolume, Path, int]] = []
+    if hot is not None and hot.root.is_dir():
+        candidates.append(
+            (CapacityVolume.HOT, hot.root, minimum_headroom_bytes(env, hot=hot))
+        )
+    if artifact_root.is_dir():
+        candidates.append(
+            (CapacityVolume.ARTIFACT, artifact_root, minimum_headroom_bytes(env))
+        )
+    shortfalls = []
+    for volume, root, required in candidates:
+        try:
+            free = _default_measure_free_bytes(root)
+        except OSError:
+            continue
+        if free < required:
+            shortfalls.append(CapacityShortfall(volume, artifact_root, root, required))
+    return tuple(shortfalls)
 
 
 @typed_cache(maxsize=None)
@@ -497,19 +563,22 @@ _SCRATCH_REMEDY = (
 )
 
 
-def _hot_headroom(
+def _capacity_roots(
     env: Mapping[str, str] | None, artifact_root: Path | None
-) -> HotState | None:
-    """The bound hot root, resolved, with the reserve its volume keeps."""
+) -> CapacityRoots:
+    """The resolved artifact root and its bound hot mirror, if configured."""
     from molt.default_paths import configured_artifact_root_text, hot_state
 
     if artifact_root is None:
         configured = configured_artifact_root_text(env)
         if configured is None:
-            return None
-        artifact_root = Path(configured).expanduser().resolve()
-    hot = hot_state(artifact_root)
-    return None if hot is None else replace(hot, root=hot.root.resolve())
+            return CapacityRoots(None, None)
+        artifact_root = Path(configured)
+    artifact = artifact_root.expanduser().resolve()
+    hot = hot_state(artifact)
+    return CapacityRoots(
+        artifact, None if hot is None else replace(hot, root=hot.root.resolve())
+    )
 
 
 def require_build_capacity(
@@ -527,7 +596,7 @@ def require_build_capacity(
         purpose="build",
         remedy=_BUILD_REMEDY,
         measure_free_bytes=measure_free_bytes,
-        hot=_hot_headroom(env, artifact_root),
+        roots=_capacity_roots(env, artifact_root),
     )
 
 
@@ -551,7 +620,7 @@ def require_scratch_capacity(
         purpose="scratch",
         remedy=_SCRATCH_REMEDY,
         measure_free_bytes=measure_free_bytes,
-        hot=_hot_headroom(env, artifact_root),
+        roots=_capacity_roots(env, artifact_root),
     )
 
 
@@ -699,7 +768,7 @@ def _require_capacity(
     purpose: str,
     remedy: str,
     measure_free_bytes: FreeSpaceMeasurement | None,
-    hot: HotState | None = None,
+    roots: CapacityRoots | None = None,
 ) -> DiskCapacityReceipt:
     """Require ``required_bytes`` free on the filesystem of every path.
 
@@ -736,6 +805,7 @@ def _require_capacity(
         resolution_failures,
         key=lambda probe: _path_sort_key(probe.requested_path),
     )
+    hot = None if roots is None else roots.hot
     for resolved in sorted(resolved_paths.values(), key=_path_sort_key):
         on_hot_root = hot is not None and resolved.is_relative_to(hot.root)
         probes.append(
@@ -762,7 +832,7 @@ def _require_capacity(
             _rejection_message(purpose, remedy, rejected),
             diagnostic,
             rejected=rejected,
-            hot_root=None if hot is None else hot.root,
+            roots=roots,
         )
 
     return DiskCapacityReceipt(required_bytes=required_bytes, probes=tuple(probes))

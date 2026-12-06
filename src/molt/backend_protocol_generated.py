@@ -50,11 +50,6 @@ type ProgramLoweringProviderKind = Literal[
     "native_artifact", "namespace", "refused_source"
 ]
 
-# A lexical provider answer. Runtime admission and execution are separate obligations.
-type ProgramProviderStatus = Literal[
-    "source", "observed_absent", "runtime_only", "policy_excluded"
-]
-
 # The remaining evidence or runtime protocol required at a lowering site.
 type ProgramLoweringImportRequirement = Literal[
     "resolve_at_runtime", "execute_runtime_protocol", "read_star_exports"
@@ -858,38 +853,6 @@ class ProgramLoweringRequest(
     since: int | None
 
 
-class ProgramProviderQuery(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """A name lookup qualified by the importer's immutable syntax and ordered resolver inputs."""
-
-    importer: str
-    source_key: str
-    resolver_context: str | None
-    name: str
-
-
-class ProgramProviderAnswer(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """An exact provider answer. A source result also authenticates the selected source and its resolver scope."""
-
-    query: ProgramProviderQuery
-    status: ProgramProviderStatus
-    provider: str | None
-    provider_source_key: str | None
-    provider_context: str | None
-
-
-class ProgramResolverDelta(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Answers to issued provider queries and withdrawn observations, applied with the source revision."""
-
-    answers: tuple[ProgramProviderAnswer, ...]
-    withdrawn: tuple[ProgramProviderQuery, ...]
-
-
 class ProgramRevisionRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -902,7 +865,6 @@ class ProgramRevisionRequest(
     target_sys_platform: str | None
     changed: tuple[ProgramSourceInput, ...]
     withdrawn: tuple[str, ...]
-    resolver: ProgramResolverDelta | None
     entries: tuple[ProgramEntryRequest, ...]
     projections: ProgramProjections | None
     splices: ProgramSpliceInputs | None

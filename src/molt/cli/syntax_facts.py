@@ -1018,7 +1018,6 @@ class SyntaxFactsTable:
                 target_sys_platform=platform,
                 changed=sources,
                 withdrawn=(),
-                resolver=None,
                 entries=(),
                 projections=projections,
                 splices=splices,
