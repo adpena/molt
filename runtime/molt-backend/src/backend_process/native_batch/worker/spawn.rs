@@ -23,6 +23,10 @@ pub(super) fn run_native_batch_worker(
             "failed to resolve current backend executable for batch worker: {err}"
         ))
     })?;
+    // A backend whose admitted generation exceeds MAX_PATH can launch itself
+    // on Windows when the application path uses the verbatim namespace.
+    #[cfg(windows)]
+    let exe = exe.canonicalize()?;
     let mut command = std::process::Command::new(&exe);
     command
         .arg("--native-batch-job-file")

@@ -19,7 +19,11 @@ from .process_environment import ProcessEnvironment, ProcessEnvironmentBuilder
 from .source_root import compiler_source_root
 from .guard_scope import require_guard_stem
 from .guard_stems_generated import GUARD_FAMILY_SUFFIXES, GuardStem
-from .process_spawn import ProcessStateUse, native_popen_command
+from .process_spawn import (
+    ProcessStateUse,
+    native_popen_application,
+    native_popen_command,
+)
 
 
 CLI_MEMORY_GUARD_PREFIX: GuardStem = "MOLT_CLI"
@@ -309,6 +313,7 @@ def run_completed_command(
         ) as state_owner:
             process = subprocess.Popen(
                 native_popen_command(command),
+                executable=native_popen_application(command[0]),
                 env=env.child_block() if env is not None else None,
                 cwd=cwd,
                 stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
