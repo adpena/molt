@@ -1128,7 +1128,7 @@ def prepare_checkouts(
         ]
     # These are local object reads/imports, not network Git transfers. SSH/SCP
     # use cross_run's guarded transport; no unattended Git credentials are used.
-    for argv in (
+    commands = (
         *imports,
         ["git", "-C", host.checkout, "worktree", "add", "--detach", checkout, subject],
         [
@@ -1141,8 +1141,13 @@ def prepare_checkouts(
             control,
             controller,
         ],
-    ):
-        transport.shell_command(remote_argv(host, argv), timeout=180)
+    )
+    script = "\n".join(remote_argv(host, argv) for argv in commands)
+    # PowerShell's argv wrapper already exits on the first command failure.
+    transport.shell_command(
+        script if host.is_windows else "set -e\n" + script,
+        timeout=180 * len(commands),
+    )
 
 
 def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:

@@ -1016,16 +1016,20 @@ def test_prepare_checkouts_uploads_only_a_selected_bundle(tmp_path: Path) -> Non
     trunk_loop.prepare_checkouts(host, without, None, second, second, "/w/s", "/w/c")
     assert without.pushed == []
     assert not any("bundle" in command for command in without.commands)
-    assert len(without.commands) == 2  # the subject and controller worktrees
+    assert len(without.commands) == 1
+    assert without.commands[0].count("worktree add --detach") == 2
     bundle = tmp_path / "source.bundle"
     shipped = Transport()
     trunk_loop.prepare_checkouts(host, shipped, bundle, second, second, "/w/s", "/w/c")
     assert shipped.pushed == [bundle]
-    assert [c for c in shipped.commands if "bundle" in c] == [
-        c for c in shipped.commands[:2]
-    ]
-    assert "bundle verify" in shipped.commands[0]
-    assert "bundle unbundle" in shipped.commands[1]
+    assert len(shipped.commands) == 1
+    script = shipped.commands[0]
+    assert script.count("worktree add --detach") == 2
+    assert (
+        script.index("bundle verify")
+        < script.index("bundle unbundle")
+        < script.index("worktree add --detach")
+    )
 
 
 def test_farm_hosts_run_no_command_that_needs_a_runner_image_toolchain():

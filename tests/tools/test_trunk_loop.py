@@ -285,6 +285,97 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     assert sorted(retired) == ["done", "old", "orphan"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
+@pytest.mark.parametrize("valid_bundle", [True, False])
+def test_prepare_checkouts_batches_git_and_stops_on_failure(
+    tmp_path: Path, valid_bundle: bool
+) -> None:
+    cross = trunk_loop.authorities()
+    source, mirror = tmp_path / "local source", tmp_path / "remote objects"
+    subject, controller = tmp_path / "worker source", tmp_path / "controller source"
+    bundle = tmp_path / "source bundle"
+
+    def git(*argv: str) -> str:
+        return str(check_output_guarded_test_process(["git", *argv], text=True)).strip()
+
+    git("init", str(source))
+    git(
+        "-C",
+        str(source),
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "source snapshot",
+    )
+    commit = git("-C", str(source), "rev-parse", "HEAD")
+    git("init", "--bare", str(mirror))
+    if valid_bundle:
+        git("-C", str(source), "bundle", "create", str(bundle), "HEAD")
+    else:
+        bundle.write_bytes(b"invalid git bundle")
+
+    commands: list[str] = []
+    transfers: list[Path] = []
+
+    def shell_command(script: str, *, timeout: int) -> str:
+        commands.append(script)
+        return str(
+            check_output_guarded_test_process(
+                ["/bin/sh", "-c", script], text=True, timeout=timeout
+            )
+        )
+
+    host = cross.Host(
+        "fixture",
+        "x86_64-unknown-linux-gnu",
+        "ssh",
+        custody_root=str(tmp_path),
+        checkout=str(mirror),
+    )
+    transport = SimpleNamespace(
+        shell_command=shell_command,
+        remote_path=lambda name: str(tmp_path / name),
+        push=transfers.extend,
+    )
+    if valid_bundle:
+        trunk_loop.prepare_checkouts(
+            host, transport, bundle, commit, commit, str(subject), str(controller)
+        )
+        assert git("-C", str(subject), "rev-parse", "HEAD") == commit
+        assert git("-C", str(controller), "rev-parse", "HEAD") == commit
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            trunk_loop.prepare_checkouts(
+                host, transport, bundle, commit, commit, str(subject), str(controller)
+            )
+        assert not subject.exists()
+        assert not controller.exists()
+    assert transfers == [bundle]
+    assert len(commands) == 1
+    if valid_bundle:
+        later_subject, later_controller = (
+            tmp_path / "other source",
+            tmp_path / "other controller",
+        )
+        trunk_loop.prepare_checkouts(
+            host,
+            transport,
+            None,
+            commit,
+            commit,
+            str(later_subject),
+            str(later_controller),
+        )
+        assert git("-C", str(later_subject), "rev-parse", "HEAD") == commit
+        assert git("-C", str(later_controller), "rev-parse", "HEAD") == commit
+        assert transfers == [bundle]
+        assert len(commands) == 2
+
+
 def _local_host() -> SimpleNamespace:
     cross = trunk_loop.authorities()
     os_name = cross.HostOS.MACOS if sys.platform == "darwin" else cross.HostOS.LINUX
