@@ -7069,7 +7069,6 @@ def test_scoped_native_callable_exports_include_provider_module() -> None:
 
     scoped = cli_module_cache._scoped_native_callable_exports(
         "nativepkg.ndimage._filters",
-        module_deps={"nativepkg.ndimage._filters": set()},
         module_dep_closures={
             "nativepkg.ndimage._filters": frozenset({"nativepkg.ndimage._filters"})
         },
@@ -16778,7 +16777,7 @@ def test_module_lowering_reuses_inline_source_across_output_paths(tmp_path):
             known_modules={"pkg"},
             stdlib_allowlist=(),
             module_functions={},
-            module_deps={"pkg": set()},
+            module_dep_closures={"pkg": frozenset({"pkg"})},
             module_chunking=False,
             module_chunk_max_ops=0,
             module_source_role="user",
@@ -17185,7 +17184,6 @@ def test_prepare_frontend_parallel_batch_reuses_precomputed_context_digest(
             known_modules={"alpha"},
             stdlib_allowlist=set(),
             module_functions={},
-            module_deps={"alpha": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha",),
             stdlib_allowlist_sorted=(),
@@ -17282,7 +17280,6 @@ def test_prepare_frontend_parallel_batch_reuses_content_and_context_matched_cach
             known_modules={"alpha"},
             stdlib_allowlist=set(),
             module_functions={},
-            module_deps={"alpha": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha",),
             stdlib_allowlist_sorted=(),
@@ -17406,7 +17403,7 @@ def test_load_cached_module_lowering_result_needs_no_module_stat(
         known_modules={"alpha"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"alpha": set()},
+        module_dep_closures={"alpha": frozenset({"alpha"})},
         module_chunking=False,
         module_chunk_max_ops=0,
         known_modules_sorted=("alpha",),
@@ -17438,19 +17435,6 @@ def test_reverse_module_dependencies_maps_dependents_once() -> None:
     assert reverse["alpha"] == {"main"}
     assert reverse["beta"] == {"main"}
     assert reverse["main"] == set()
-
-
-def test_module_dependency_closure_tracks_forward_dependencies() -> None:
-    module_deps = {
-        "main": {"alpha", "beta"},
-        "alpha": {"leaf"},
-        "beta": set(),
-        "leaf": set(),
-    }
-
-    closure = cli_module_dependencies._module_dependency_closure("main", module_deps)
-
-    assert closure == {"main", "alpha", "beta", "leaf"}
 
 
 def test_module_dependencies_from_imports_resolves_direct_graph_edges() -> None:
@@ -17549,7 +17533,11 @@ def test_module_lowering_context_payload_ignores_unrelated_declarations(
                 )
             },
         },
-        module_deps={"main": {"alpha"}, "alpha": set(), "beta": set()},
+        module_dep_closures={
+            "main": frozenset({"alpha", "main"}),
+            "alpha": frozenset({"alpha"}),
+            "beta": frozenset({"beta"}),
+        },
         module_chunking=False,
         module_chunk_max_ops=0,
         known_modules_sorted=("alpha", "beta", "main"),
@@ -17582,7 +17570,7 @@ def test_module_lowering_context_payload_tracks_frontend_tooling_fingerprint(
         known_modules={"main"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": set()},
+        module_dep_closures={"main": frozenset({"main"})},
         module_chunking=False,
         module_chunk_max_ops=0,
     )
@@ -17634,7 +17622,6 @@ def test_module_lowering_context_payload_scopes_known_modules_and_hot_functions(
         known_modules={"main", "alpha", "beta", "unrelated"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": {"alpha", "beta"}, "alpha": set(), "beta": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         known_modules_sorted=("alpha", "beta", "main", "unrelated"),
@@ -17669,7 +17656,6 @@ def test_module_lowering_context_payload_scopes_known_classes(tmp_path: Path) ->
         known_modules={"main", "alpha", "unrelated"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         known_modules_sorted=("alpha", "main", "unrelated"),
@@ -17720,7 +17706,6 @@ def test_module_worker_payload_scopes_parallel_lowering_inputs() -> None:
                 "unused": module_function("unused", unambiguous_symbol=False)
             },
         },
-        module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main", "alpha"})},
@@ -17757,7 +17742,6 @@ def test_module_worker_payload_reuses_prebuilt_stdlib_allowlist() -> None:
         stdlib_allowlist_sorted=("json",),
         stdlib_allowlist_payload=stdlib_allowlist_payload,
         module_functions={},
-        module_deps={"main": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main"})},
@@ -17771,7 +17755,6 @@ def test_module_worker_payload_reuses_prebuilt_stdlib_allowlist() -> None:
 def test_build_scoped_known_classes_snapshot_precomputes_parallel_views() -> None:
     scoped = cli_module_cache._build_scoped_known_classes_snapshot(
         {"main", "alpha"},
-        module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_dep_closures={
             "main": frozenset({"main", "alpha"}),
             "alpha": frozenset({"alpha"}),
@@ -17801,7 +17784,6 @@ def test_scoped_known_classes_view_reuses_precomputed_snapshot() -> None:
 
     resolved = cli_module_cache._scoped_known_classes_view(
         "main",
-        module_deps={"main": {"alpha"}, "alpha": set()},
         known_classes_snapshot={
             ClassId("main", "MainClass"): {"fields": {}},
             ClassId("alpha", "DepClass"): {"fields": {}},
@@ -17814,7 +17796,7 @@ def test_scoped_known_classes_view_reuses_precomputed_snapshot() -> None:
 
 
 @pytest.mark.usefixtures("isolated_frontend_state")
-def test_prepare_frontend_parallel_batch_precomputes_scoped_known_classes_once(
+def test_prepare_frontend_parallel_batch_projects_classes_from_the_rust_closure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module_graph = {
@@ -17830,19 +17812,6 @@ def test_prepare_frontend_parallel_batch_precomputes_scoped_known_classes_once(
     ):
         path.write_text(source, encoding="utf-8")
 
-    original = cli_module_cache._scoped_known_classes
-    calls = 0
-
-    def wrapped_scoped_known_classes(
-        *args: object, **kwargs: object
-    ) -> dict[str, object]:
-        nonlocal calls
-        calls += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(
-        cli_module_cache, "_scoped_known_classes", wrapped_scoped_known_classes
-    )
     monkeypatch.setattr(
         cli_frontend_worker,
         "_load_cached_module_lowering_result",
@@ -17878,7 +17847,6 @@ def test_prepare_frontend_parallel_batch_precomputes_scoped_known_classes_once(
             known_modules={"main", "alpha"},
             stdlib_allowlist=set(),
             module_functions={},
-            module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha", "main"),
             stdlib_allowlist_sorted=(),
@@ -17896,7 +17864,12 @@ def test_prepare_frontend_parallel_batch_precomputes_scoped_known_classes_once(
     assert cached_results == {}
     assert len(worker_payloads) == 2
     assert set(context_digest_by_module) == {"main", "alpha"}
-    assert calls == 2
+    assert {
+        module: set(payload["known_classes"]) for module, payload in worker_payloads
+    } == {
+        "main": {ClassId("main", "MainClass"), ClassId("alpha", "DepClass")},
+        "alpha": {ClassId("alpha", "DepClass")},
+    }
 
 
 def test_prepare_frontend_parallel_batch_uses_path_backed_source_leases(
@@ -17935,7 +17908,6 @@ def test_prepare_frontend_parallel_batch_uses_path_backed_source_leases(
             known_modules={"main", "alpha"},
             stdlib_allowlist=set(),
             module_functions={},
-            module_deps={"main": {"alpha"}, "alpha": set()},
             module_chunk_max_ops=0,
             known_modules_sorted=("alpha", "main"),
             stdlib_allowlist_sorted=(),
@@ -17981,7 +17953,6 @@ def test_worker_source_lease_rejects_path_drift(tmp_path: Path) -> None:
             known_classes_snapshot={},
             stdlib_allowlist_sorted=(),
             module_functions={},
-            module_deps={"main": set()},
             module_chunking=False,
             module_chunk_max_ops=0,
             module_dep_closures={"main": frozenset({"main"})},
@@ -18030,7 +18001,6 @@ def test_module_lowering_context_payload_scopes_type_facts(tmp_path: Path) -> No
         known_modules={"main", "alpha", "unrelated"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         known_modules_sorted=("alpha", "main", "unrelated"),
@@ -18072,7 +18042,6 @@ def test_module_worker_payload_scopes_type_facts() -> None:
         known_classes_snapshot={},
         stdlib_allowlist_sorted=("json",),
         module_functions={},
-        module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main", "alpha"})},
@@ -18098,7 +18067,6 @@ def test_build_scoped_lowering_inputs_precomputes_scoped_views() -> None:
 
     scoped_lowering_inputs = cli_module_cache._build_scoped_lowering_inputs(
         {"main", "alpha", "unrelated"},
-        module_deps={"main": {"alpha"}, "alpha": set(), "unrelated": set()},
         module_dep_closures={
             "main": frozenset({"main", "alpha"}),
             "alpha": frozenset({"alpha"}),
@@ -18134,7 +18102,6 @@ def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
     )
     scoped_lowering_inputs = cli_module_cache._build_scoped_lowering_inputs(
         {"main", "alpha"},
-        module_deps={"main": {"alpha"}, "alpha": set()},
         module_dep_closures={
             "main": frozenset({"main", "alpha"}),
             "alpha": frozenset({"alpha"}),
@@ -18145,7 +18112,6 @@ def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
 
     scoped_view = cli_module_cache._scoped_lowering_input_view(
         "main",
-        module_deps={"main": {"alpha"}, "alpha": set()},
         known_modules={"main", "alpha"},
         module_functions={
             "main": {"run": module_function("run", unambiguous_symbol=False)},
@@ -18188,7 +18154,6 @@ def test_scoped_lowering_input_view_keeps_native_artifact_modules_without_bundle
 ):
     scoped_view = cli_module_cache._scoped_lowering_input_view(
         "main",
-        module_deps={"main": {"alpha"}, "alpha": set()},
         known_modules={"main", "alpha", "nativepkg._native"},
         module_functions={},
         type_facts=None,
@@ -18226,7 +18191,6 @@ def test_scoped_lowering_input_view_carries_native_callable_exports() -> None:
 
     scoped_view = cli_module_cache._scoped_lowering_input_view(
         "main",
-        module_deps={"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         known_modules={"main", "nativepkg.ndimage"},
         direct_call_modules={"main"},
         module_functions={},
@@ -18259,7 +18223,6 @@ def test_scoped_lowering_input_view_carries_native_callable_exports() -> None:
 def test_scoped_lowering_input_view_carries_native_python_exports() -> None:
     scoped_view = cli_module_cache._scoped_lowering_input_view(
         "main",
-        module_deps={"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         known_modules={"main", "nativepkg.ndimage"},
         direct_call_modules={"main"},
         module_functions={},
@@ -18324,7 +18287,6 @@ def test_module_lowering_context_payload_reuses_precomputed_scoped_inputs(
         known_modules={"main", "alpha"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": {"alpha"}, "alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main", "alpha"})},
@@ -18374,7 +18336,6 @@ def test_module_worker_payload_reuses_precomputed_scoped_inputs(
         known_classes_snapshot={},
         stdlib_allowlist_sorted=("json",),
         module_functions={},
-        module_deps={"main": {"alpha"}, "alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main", "alpha"})},
@@ -18437,7 +18398,7 @@ def test_load_cached_module_lowering_result_reuses_precomputed_views(
         known_modules={"alpha"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"alpha": set()},
+        module_dep_closures={"alpha": frozenset({"alpha"})},
         module_chunking=False,
         module_chunk_max_ops=0,
         context_digest=context_digest,
@@ -18475,7 +18436,6 @@ def test_module_lowering_context_digest_for_module_reuses_precomputed_views(
         known_modules={"main", "alpha"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": {"alpha"}, "alpha": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main", "alpha"})},
@@ -18512,7 +18472,6 @@ def test_module_lowering_context_digest_includes_native_callable_exports(
         "direct_call_modules": {"main"},
         "stdlib_allowlist": set(),
         "module_functions": {},
-        "module_deps": {"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
         "module_dep_closures": {
@@ -18597,7 +18556,6 @@ def test_module_lowering_context_digest_includes_native_python_exports(
         "direct_call_modules": {"main"},
         "stdlib_allowlist": set(),
         "module_functions": {},
-        "module_deps": {"main": {"nativepkg.ndimage"}, "nativepkg.ndimage": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
         "module_dep_closures": {
@@ -18647,7 +18605,6 @@ def test_module_lowering_context_digest_includes_target_sys_platform(
         "direct_call_modules": {"main"},
         "stdlib_allowlist": set(),
         "module_functions": {},
-        "module_deps": {"main": {"sys"}, "sys": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
         "module_dep_closures": {
@@ -18697,7 +18654,6 @@ def test_module_lowering_context_digest_includes_scoped_execution_kind(
         "enable_phi": True,
         "known_modules": {"main", "helpers"},
         "stdlib_allowlist": set(),
-        "module_deps": {"main": {"helpers"}, "helpers": set()},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
         "module_dep_closures": {"main": frozenset({"main", "helpers"})},
@@ -18777,7 +18733,6 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
         known_modules={"main"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main"})},
@@ -18804,7 +18759,6 @@ def test_module_lowering_context_digest_ignores_type_facts_metadata_noise(
         known_modules={"main"},
         stdlib_allowlist=set(),
         module_functions={},
-        module_deps={"main": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"main": frozenset({"main"})},
@@ -20506,7 +20460,6 @@ def test_module_lowering_execution_view_bundles_metadata_and_scoped_state(
     execution_view = cli_module_cache._module_lowering_execution_view(
         "main",
         module_graph_metadata=metadata,
-        module_deps={"main": {"alpha"}, "alpha": set()},
         known_modules={"main", "alpha"},
         module_functions={
             "main": {"run": module_function("run", unambiguous_symbol=False)}

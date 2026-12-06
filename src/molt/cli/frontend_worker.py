@@ -402,7 +402,6 @@ def _frontend_lowering_view(
     return _module_lowering_execution_view(
         module_name,
         module_graph_metadata=execution.module_graph_metadata,
-        module_deps=execution.module_deps,
         known_modules=execution.known_modules,
         direct_call_modules=execution.direct_call_modules,
         module_functions=execution.module_functions,
@@ -739,7 +738,6 @@ def _lower_module_serial_with_context(
             module_functions=lowering_context.module_functions,
             native_callable_exports=lowering_context.native_callable_exports,
             native_python_exports=lowering_context.native_python_exports,
-            module_deps=lowering_context.module_deps,
             module_chunking=lowering_context.module_chunking,
             module_chunk_max_ops=lowering_context.module_chunk_max_ops,
             known_modules_sorted=lowering_context.known_modules_sorted,
@@ -954,7 +952,6 @@ def _prepare_frontend_parallel_batch(
     module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] = (),
-    module_deps: dict[str, set[str]],
     module_chunk_max_ops: int,
     known_modules_sorted: tuple[str, ...],
     stdlib_allowlist_sorted: tuple[str, ...],
@@ -979,7 +976,6 @@ def _prepare_frontend_parallel_batch(
     if scoped_known_classes_by_module is None:
         scoped_known_classes_by_module = _build_scoped_known_classes_snapshot(
             batch,
-            module_deps=module_deps,
             module_dep_closures=module_dep_closures,
             known_classes_snapshot=known_classes_snapshot,
         )
@@ -997,7 +993,6 @@ def _prepare_frontend_parallel_batch(
         execution_view = _module_lowering_execution_view(
             module_name,
             module_graph_metadata=module_graph_metadata,
-            module_deps=module_deps,
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
             module_functions=module_functions,
@@ -1042,7 +1037,6 @@ def _prepare_frontend_parallel_batch(
                 module_functions=module_functions,
                 native_callable_exports=native_callable_exports,
                 native_python_exports=native_python_exports,
-                module_deps=module_deps,
                 module_chunking=module_chunking,
                 module_chunk_max_ops=module_chunk_max_ops,
                 known_modules_sorted=known_modules_sorted,
@@ -1082,7 +1076,6 @@ def _prepare_frontend_parallel_batch(
             module_functions=module_functions,
             native_callable_exports=native_callable_exports,
             native_python_exports=native_python_exports,
-            module_deps=module_deps,
             module_chunking=module_chunking,
             module_chunk_max_ops=module_chunk_max_ops,
             known_modules_sorted=known_modules_sorted,
@@ -1128,7 +1121,6 @@ def _prepare_frontend_parallel_batch(
                     module_functions=module_functions,
                     native_callable_exports=native_callable_exports,
                     native_python_exports=native_python_exports,
-                    module_deps=module_deps,
                     module_chunking=module_chunking,
                     module_chunk_max_ops=module_chunk_max_ops,
                     module_dep_closures=module_dep_closures,

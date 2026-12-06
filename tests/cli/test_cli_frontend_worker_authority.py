@@ -248,7 +248,6 @@ def _worker_payload(path: Path, lease: _ModuleSourceLease) -> dict[str, object]:
         known_classes_snapshot={},
         stdlib_allowlist_sorted=(),
         module_functions={},
-        module_deps={"app": set()},
         module_chunking=False,
         module_chunk_max_ops=0,
         module_dep_closures={"app": frozenset({"app"})},
@@ -277,11 +276,9 @@ def test_serial_producer_selection_survives_actual_cold_and_warm_lowering(
         encoding="utf-8",
     )
     lease = _ModuleSourceLease.path_backed(path)
-    deps = {"app": set()}
     closures = {"app": frozenset({"app"})}
     scoped = module_cache._build_scoped_lowering_inputs(
         ("app",),
-        module_deps=deps,
         module_dep_closures=closures,
         known_modules={"app"},
         type_facts=None,
@@ -300,7 +297,6 @@ def test_serial_producer_selection_survives_actual_cold_and_warm_lowering(
         module_functions={},
         native_callable_exports={},
         native_python_exports=(),
-        module_deps=deps,
         source_modules={"app"},
         module_chunking=False,
         module_chunk_max_ops=0,
