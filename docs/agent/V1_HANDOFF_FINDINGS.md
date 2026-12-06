@@ -421,6 +421,13 @@ and the [generated-code quality protocol](../spec/areas/perf/0008-benchmarking.m
 SQLGlot is the first application witness. The existing rows retain their gates
 and closure evidence.
 
+Shared TIR frame-home forwarding recovered the imported integer loop from
+226.00 to 37.01 retired instructions per iteration on release LLVM, with
+938.08 on pinned CPython 3.15.2. The hot loop no longer calls the helper,
+and the helper no longer reloads the forwarded frame home. Release Cranelift
+and linked Wasm also preserved the integer and BigInt results and the
+computed frame-writer sequence across withdrawal and restoration.
+[Synchronous home forwarding](../design/foundation/call_anatomy.md#43-frame-records-and-lazy-frame-objects)
 
 User-code compilation and edit/rebuild latency take priority over compiler
 self-build cost, while preserving correctness, conformance and generated-program
