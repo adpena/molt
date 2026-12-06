@@ -156,18 +156,6 @@ loud recorder.
 """
 
 [[site]]
-file = "src/molt/cli/module_dependencies.py"
-symbol = "_module_dependency_closure"
-signature = "def _module_dependency_closure(...); queue = deque([module_name]); BFS over module deps"
-classification = "sound_keep"
-justification = """
-Transitive dependency-closure BFS. This is a graph traversal that computes the
-FULL reachable closure (it does not bail to an approximation); the visited-set
-guard is standard BFS termination on cycles, not a degrade-to-slow. Correct by
-construction; no perf fast path is being skipped.
-"""
-
-[[site]]
 file = "runtime/molt-backend-native/src/native_backend/simple_backend/deferred_codegen.rs"
 symbol = "should_flush_deferred_codegen"
 signature = "pub(crate) fn should_flush_deferred_codegen(deferred_count: usize, deferred_ops: usize) -> bool  (FLUSH_FUNCTION_LIMIT=16, FLUSH_OP_BUDGET=4_000)"

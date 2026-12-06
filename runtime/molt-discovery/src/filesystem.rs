@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use ruff_db::files::{File, FileError, Files, system_path_to_file};
-use ruff_db::system::{OsSystem, System, SystemPathBuf};
+use ruff_db::files::{File, FileError, Files, system_path_to_directory, system_path_to_file};
+use ruff_db::system::{OsSystem, System, SystemPath, SystemPathBuf};
 use ruff_db::vendored::VendoredFileSystem;
 use ruff_python_ast::PythonVersion;
 pub use ty_module_resolver::ModuleName;
@@ -305,16 +305,44 @@ impl FilesystemResolver {
         })
     }
 
-    /// Advance only the inputs whose observed filesystem state changed.
+    /// Advance the resolver before a successor uses its provider answers.
     pub fn synchronize(&mut self, changed: &[PathBuf]) -> Result<(), LookupError> {
         let changed = changed
             .iter()
-            .map(|path| system_path(path))
+            .map(|path| {
+                system_path(path)
+                    .map(|path| SystemPath::absolute(&path, self.db.system.current_directory()))
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        for path in &changed {
-            File::sync_path(&mut self.db, path);
+        if changed.iter().any(|path| self.may_replace_tree(path)) {
+            // A tree replacement need not enumerate cached descendants or
+            // change their directory mtimes. Only reset the filesystem database.
+            *self = Self::new(self.cwd(), self.target())?;
+        } else {
+            for path in &changed {
+                File::sync_path(&mut self.db, path);
+            }
         }
         Ok(())
+    }
+
+    fn may_replace_tree(&self, path: &SystemPath) -> bool {
+        match std::fs::symlink_metadata(path.as_std_path()) {
+            Ok(metadata) if !metadata.is_file() => return true,
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return true,
+            _ => {}
+        }
+        // A removed root may have been admitted without creating an Astral
+        // file input for the root itself.
+        (self.db.files.try_system(&self.db, path).is_some()
+            && system_path_to_directory(&self.db, path).is_ok())
+            || self.contexts.borrow().keys().flatten().any(|root| {
+                if root.is_absolute() {
+                    root.starts_with(path.as_std_path())
+                } else {
+                    self.cwd().join(root).starts_with(path.as_std_path())
+                }
+            })
     }
 
     pub fn cwd(&self) -> &Path {
@@ -614,6 +642,45 @@ mod tests {
         assert_eq!(
             resolver.search(&roots).resolve("sample").unwrap(),
             FilesystemProvider::Absent
+        );
+    }
+
+    #[test]
+    fn replacing_a_package_tree_refreshes_previously_resolved_descendants() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let old = cwd.join("package");
+        let next = cwd.join("replacement");
+        for package in [&old, &next] {
+            fs::create_dir_all(package.join("nested")).unwrap();
+            fs::write(package.join("__init__.py"), "").unwrap();
+            fs::write(package.join("nested/__init__.py"), "").unwrap();
+        }
+        fs::write(old.join("nested/removed.py"), "").unwrap();
+        fs::write(next.join("nested/added.py"), "").unwrap();
+
+        let plan = SearchPlan::new(vec![cwd.clone()]);
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        let queries = |resolver: &mut FilesystemResolver| {
+            let search = resolver.search_plan(&plan);
+            ["package.nested.removed", "package.nested.added"]
+                .map(|name| search.resolve(name).unwrap())
+        };
+        let source = |name: &str| FilesystemProvider::Source {
+            file: old.join("nested").join(name),
+            is_package: false,
+        };
+        assert_eq!(
+            queries(&mut resolver),
+            [source("removed.py"), FilesystemProvider::Absent],
+        );
+
+        fs::rename(&old, cwd.join("retired")).unwrap();
+        fs::rename(&next, &old).unwrap();
+        resolver.synchronize(std::slice::from_ref(&old)).unwrap();
+        assert_eq!(
+            queries(&mut resolver),
+            [FilesystemProvider::Absent, source("added.py")],
         );
     }
 
