@@ -905,17 +905,20 @@ pub(super) struct StagedFilesystemRevision {
 /// The output owner consumes this after obtaining publication custody.
 pub(super) struct FilesystemOutputFence<'a>(&'a DiscoveredSources);
 
-/// Only a successful output commit after validation can advance the graph.
-/// The borrow prevents a receipt from escaping and admitting another revision.
-pub(super) struct PublishedFilesystemOutput<'a, T>(T, PhantomData<&'a DiscoveredSources>);
+/// The result of an output attempt after its source generation was validated.
+/// The borrow prevents it from escaping and admitting another revision.
+pub(super) struct ValidatedFilesystemOutput<'a, T>(
+    Result<T, String>,
+    PhantomData<&'a DiscoveredSources>,
+);
 
 impl<'a> FilesystemOutputFence<'a> {
     pub(super) fn commit<T>(
         self,
         write: impl FnOnce() -> Result<T, String>,
-    ) -> Result<PublishedFilesystemOutput<'a, T>, String> {
+    ) -> Result<ValidatedFilesystemOutput<'a, T>, String> {
         self.0.validate()?;
-        write().map(|product| PublishedFilesystemOutput(product, PhantomData))
+        Ok(ValidatedFilesystemOutput(write(), PhantomData))
     }
 }
 
@@ -1012,7 +1015,7 @@ impl OwnerSession {
         staged: StagedFilesystemRevision,
         publish: impl for<'a> FnOnce(
             FilesystemOutputFence<'a>,
-        ) -> Result<PublishedFilesystemOutput<'a, T>, String>,
+        ) -> Result<ValidatedFilesystemOutput<'a, T>, String>,
     ) -> Result<T, String> {
         let same_base = match (&staged.base, &self.filesystem.admitted) {
             (Some(base), Some(admitted)) => Arc::ptr_eq(base, admitted),
@@ -1022,8 +1025,13 @@ impl OwnerSession {
         if self.operation != Some(staged.operation) || !same_base {
             return Err("filesystem graph has been superseded".into());
         }
-        let PublishedFilesystemOutput(product, _) =
+        let ValidatedFilesystemOutput(product, _) =
             publish(FilesystemOutputFence(&staged.sources))?;
+        // The resolver indexes the observed filesystem, independently of the
+        // accepted product. Reuse a validated database after a write failure,
+        // but discard one whose source fence may have caught a missed edit.
+        self.filesystem.resolver = Some(staged.resolver);
+        let product = product?;
         // Several module names can share a parsed file. Keep the accepted
         // physical paths and parsed generations instead of counting names.
         let sources = staged
@@ -1037,7 +1045,6 @@ impl OwnerSession {
                 && matches!(&view.slot, super::SourceSlot::Path(path)
                     if sources.contains(&(Path::new(path), Arc::as_ptr(&revision.source))))
         });
-        self.filesystem.resolver = Some(staged.resolver);
         self.filesystem.admitted = Some(staged.sources);
         Ok(product)
     }
@@ -2286,7 +2293,7 @@ mod tests {
                             .unwrap_err(),
                         "output commit failed"
                     );
-                    assert!(session.filesystem.resolver.is_none());
+                    assert!(session.filesystem.resolver.is_some());
                     assert!(Arc::ptr_eq(
                         session.filesystem.admitted.as_ref().unwrap(),
                         &old_graph
