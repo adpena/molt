@@ -7,10 +7,11 @@ recursive fallback. Malformed or missing input is an error, not an empty suite.
 
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
 
@@ -20,6 +21,39 @@ def _read_manifest(path: Path) -> dict[str, Any]:
             return tomllib.load(stream)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
         raise ValueError(f"Cargo manifest {path}: {exc}") from exc
+
+
+def crate_build_inputs(
+    crate_root: Path, data: Mapping[str, object], project_root: Path
+) -> tuple[Path, ...]:
+    """Read crate-relative build inputs from ``[package.metadata.molt]``.
+
+    Build-read checks verify the declaration against Cargo's observations.
+    """
+    package = data.get("package", {})
+    metadata = package.get("metadata", {}) if isinstance(package, dict) else {}
+    molt = metadata.get("molt", {}) if isinstance(metadata, dict) else {}
+    declared = molt.get("build-inputs", []) if isinstance(molt, dict) else []
+    if not isinstance(declared, list) or not all(
+        isinstance(item, str) and item for item in declared
+    ):
+        raise ValueError(
+            f"{crate_root / 'Cargo.toml'}: package.metadata.molt.build-inputs "
+            "must be a list of paths"
+        )
+    inputs: list[Path] = []
+    for item in declared:
+        path = Path(os.path.normpath(crate_root / item))
+        if not Path(os.path.realpath(path)).is_relative_to(project_root):
+            raise ValueError(
+                f"{crate_root / 'Cargo.toml'}: build input escapes the source root: {item}"
+            )
+        if not path.exists():
+            raise ValueError(
+                f"{crate_root / 'Cargo.toml'}: declared build input does not exist: {item}"
+            )
+        inputs.append(path)
+    return tuple(inputs)
 
 
 def _patterns(value: object, *, field: str, manifest: Path) -> tuple[str, ...]:

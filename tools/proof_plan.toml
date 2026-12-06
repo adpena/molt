@@ -5143,6 +5143,7 @@ name = "cargo-source-closure"
 toolchains = ["python", "uv"]
 description = "Canonical Cargo source-identity projection and its independent closure oracles."
 globs = [
+  "src/molt/cargo_workspace.py",
   "src/molt/cli/cargo_source_closure.py",
   "tests/cli/test_runtime_source_closure.py",
 ]
