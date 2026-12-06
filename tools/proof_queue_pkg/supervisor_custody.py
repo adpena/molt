@@ -16,7 +16,6 @@ import tomllib
 from typing import Callable, Literal, Mapping, Sequence, TypedDict, cast
 
 from molt import cargo_workspace
-from molt.cli import cargo_source_closure
 from molt.dx import PROOF_SCRATCH_ROOT_ENV
 from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder
 from molt.source_admission import admitted_source_files
@@ -371,7 +370,7 @@ def publish_supervisor_policy(path: Path, payload: Mapping[str, object]) -> None
 
 
 def crate_source_files(crate: Path, root: Path, manifest: dict) -> set[Path]:
-    extras = cargo_source_closure.crate_build_inputs(crate, manifest, root)
+    extras = cargo_workspace.crate_build_inputs(crate, manifest, root)
     candidates = [
         crate / "build.rs",
         *(crate / "src").rglob("*"),
@@ -402,7 +401,6 @@ def source_authority_paths(repo_root: Path) -> tuple[Path, ...]:
         Path(cargo_execution_policy.__file__),
         Path(process_environment.__file__),
         Path(cargo_build_reads.__file__),
-        Path(cargo_source_closure.__file__),
         Path(source_admission.__file__),
         Path(cargo_environment_inputs.__file__),
         Path(__file__),

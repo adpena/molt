@@ -16,8 +16,9 @@ publishes a static asset without a compiler/runtime generation receipt. Its
 ordinary Cargo Fresh behavior cannot establish consumed-byte attestation either;
 include it when applying the complete file-input policy to source-built assets.
 To decide whether a stored compiler/runtime build is current,
-Molt selects crate roots from Cargo manifests
-(`cargo_source_closure._crate_source_paths`), plus crate-declared build inputs.
+Molt selects crate roots from Cargo manifests and reads crate-declared
+build inputs through `molt.cargo_workspace.crate_build_inputs`. The proof
+supervisor and compiler closures share that reader.
 `molt.source_admission` alone determines their file membership: Git-admitted
 files below directory roots and explicitly declared file inputs. The older
 recursive walks were wrong in both directions:
