@@ -901,6 +901,22 @@ pub(super) struct StagedFilesystemRevision {
     resolver: FilesystemResolver,
 }
 
+/// The output owner consumes this after obtaining publication custody.
+pub(super) struct FilesystemOutputFence<'a>(&'a DiscoveredSources);
+
+/// Only a successful output commit after validation can advance the graph.
+pub(super) struct PublishedFilesystemOutput<T>(T);
+
+impl FilesystemOutputFence<'_> {
+    pub(super) fn commit<T>(
+        self,
+        write: impl FnOnce() -> Result<T, String>,
+    ) -> Result<PublishedFilesystemOutput<T>, String> {
+        self.0.validate()?;
+        write().map(PublishedFilesystemOutput)
+    }
+}
+
 impl OwnerSession {
     pub(super) fn into_retained_filesystem(self) -> Option<RetainedFilesystemWorkspace> {
         self.filesystem.admitted.as_ref()?;
@@ -986,12 +1002,13 @@ impl OwnerSession {
         })
     }
 
-    /// Call with the output commit after lowering, linking and staging.
-    /// Failed publication leaves the previous admitted graph in place.
+    /// After lowering and linking, let the output owner hold its destination
+    /// locks before consuming the source fence. Rejection leaves the last
+    /// admitted graph in place.
     pub(super) fn publish_filesystem_revision<T>(
         &mut self,
         staged: StagedFilesystemRevision,
-        publish: impl FnOnce() -> Result<T, String>,
+        publish: impl FnOnce(FilesystemOutputFence<'_>) -> Result<PublishedFilesystemOutput<T>, String>,
     ) -> Result<T, String> {
         let same_base = match (&staged.base, &self.filesystem.admitted) {
             (Some(base), Some(admitted)) => Arc::ptr_eq(base, admitted),
@@ -1001,8 +1018,7 @@ impl OwnerSession {
         if self.operation != Some(staged.operation) || !same_base {
             return Err("filesystem graph has been superseded".into());
         }
-        staged.sources.validate()?;
-        let product = publish()?;
+        let PublishedFilesystemOutput(product) = publish(FilesystemOutputFence(&staged.sources))?;
         // Several module names can share a parsed file. Keep the accepted
         // physical paths and parsed generations instead of counting names.
         let sources = staged
@@ -2217,7 +2233,7 @@ mod tests {
         let original = stage(&mut session, 1, FilesystemRefresh::Fresh);
         let old_graph = Arc::clone(&original.sources);
         session
-            .publish_filesystem_revision(original, || Ok(()))
+            .publish_filesystem_revision(original, |fence| fence.commit(|| Ok(())))
             .unwrap();
         let workspace = session.into_retained_filesystem().unwrap();
         std::thread::scope(|scope| {
@@ -2234,12 +2250,15 @@ mod tests {
                         &old_graph.sources["provider"].capture,
                         &stale.sources.sources["provider"].capture
                     ));
-                    // A missed observation must fail before an output can publish.
-                    fs::write(&new, "value = 2\n").unwrap();
+                    // A shadow can appear while the publisher obtains custody.
+                    // Validation must still reject it before the first write.
                     assert_eq!(
                         session
-                            .publish_filesystem_revision(stale, || -> Result<(), String> {
-                                panic!("a rejected graph cannot publish output")
+                            .publish_filesystem_revision(stale, |fence| {
+                                fs::write(&new, "value = 2\n").unwrap();
+                                fence.commit(|| -> Result<(), String> {
+                                    panic!("a rejected graph cannot publish output")
+                                })
                             })
                             .unwrap_err(),
                         "filesystem provider changed during build: provider"
@@ -2256,9 +2275,9 @@ mod tests {
                     let failed = stage(&mut session, 2, FilesystemRefresh::Changed(&[]));
                     assert_eq!(
                         session
-                            .publish_filesystem_revision(failed, || Err::<(), _>(
-                                "output commit failed".into()
-                            ))
+                            .publish_filesystem_revision(failed, |fence| {
+                                fence.commit(|| Err::<(), _>("output commit failed".into()))
+                            })
                             .unwrap_err(),
                         "output commit failed"
                     );
@@ -2269,12 +2288,12 @@ mod tests {
                     ));
 
                     session
-                        .publish_filesystem_revision(recovered, || Ok(()))
+                        .publish_filesystem_revision(recovered, |fence| fence.commit(|| Ok(())))
                         .unwrap();
                     assert!(session.filesystem.resolver.is_some());
                     assert_eq!(
                         session
-                            .publish_filesystem_revision(superseded, || -> Result<(), String> {
+                            .publish_filesystem_revision::<()>(superseded, |_| {
                                 panic!("a superseded graph cannot publish output")
                             })
                             .unwrap_err(),
