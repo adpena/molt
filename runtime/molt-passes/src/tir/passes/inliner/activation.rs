@@ -373,7 +373,7 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
     // the target's slot order, which differs across versions. The splice
     // turns its home stores into plain copies, so the teardown ends each
     // home's binding there itself, in that order.
-    let record = match sync_frame::entry_shape(callee) {
+    let record = match HomeBindings::entry_shape(callee) {
         Some(shape) => {
             let mut ranks: HashMap<ValueId, usize> = HashMap::default();
             for (value, rank) in sync_frame::record_clear_ranks(callee, shape)? {

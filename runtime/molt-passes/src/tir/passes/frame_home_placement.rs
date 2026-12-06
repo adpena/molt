@@ -81,7 +81,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::{ExecutionContextPolicy, OpKind};
 
 use crate::repr::Repr;
-use crate::tir::analysis::{AnalysisManager, ImmediateDoms, LoopForest, LoopForestResult};
+use crate::tir::analysis::{AnalysisManager, ImmediateDoms, LoopForest, LoopForestResult, PredMap};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::dominators;
 use crate::tir::function::TirFunction;
@@ -143,6 +143,37 @@ pub(crate) fn boxes_heap_int(op: &TirOp, repr: &Representation) -> bool {
             .results
             .first()
             .is_some_and(|&result| !repr_of(repr, result).is_raw_i64_carrier())
+}
+
+/// Forward a frame-home read to the published SSA view if the home still
+/// holds that view. Run after poll insertion and before drop insertion.
+pub fn forward_loads(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
+    let mut stats = PassStats {
+        name: "frame_home_forwarding",
+        ..Default::default()
+    };
+    if !eligible(func) || !func.frame_locals_exposed() {
+        return stats;
+    }
+    let Some((block, reads)) = HomeBindings::forwardable_entry_loads(func, am) else {
+        return stats;
+    };
+    let entry = func.blocks.get_mut(&block).expect("analyzed block");
+    for (index, view) in reads {
+        let load = &mut entry.ops[index];
+        let mut forward = TirOp::new(OpCode::Copy, vec![view], load.results.clone());
+        forward.inherit_source_from(load);
+        *load = forward;
+        stats.values_changed += 1;
+    }
+    stats
+}
+
+fn is_home_load(op: &TirOp) -> bool {
+    op.opcode == OpCode::Copy
+        && op.origin == Some(OpKind::FrameHomeLoad)
+        && op.operands.is_empty()
+        && op.results.len() == 1
 }
 
 /// Place `func`'s frame-record writes (its homes and its location word).
@@ -254,6 +285,11 @@ pub(crate) struct HomeJoin {
     pub(crate) edges: Vec<JoinEdge>,
 }
 
+struct PublishedHome {
+    view: ValueId,
+    releases_quietly: bool,
+}
+
 /// A frame consumer may only observe existing SSA values, or it can add
 /// block parameters to its own copy of the CFG.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,6 +299,153 @@ pub(crate) enum JoinPolicy {
 }
 
 impl HomeBindings {
+    /// Query the fresh synchronous record's published views up to its first
+    /// possible writer. An absent slot is still unbound. Once a writer can
+    /// run, any old binding can finalize at the next store and call Python.
+    fn forwardable_entry_loads(
+        func: &TirFunction,
+        am: &mut AnalysisManager,
+    ) -> Option<(BlockId, Vec<(usize, ValueId)>)> {
+        use super::release_observability::{release_runs_no_code, release_unobservable_instances};
+
+        let shape = Self::entry_shape(func)?;
+        let (entry, start) = if func.blocks[&func.entry_block].ops.iter().any(is_home_load) {
+            (func.entry_block, 1)
+        } else {
+            (Self::entry_successor(func, am)?, 0)
+        };
+        let ops = &func.blocks[&entry].ops;
+        let last_load = ops.iter().rposition(is_home_load)?;
+        let mut exact = crate::tir::type_refine::extract_exact_scalar_map(func);
+        crate::tir::type_refine::with_builtin_scalar_joins(func, &mut exact);
+        let quiet = release_unobservable_instances(func);
+        let releases_quietly = |value| release_runs_no_code(&exact, &quiet, value);
+        let mut homes: HashMap<usize, PublishedHome> = HashMap::default();
+        let mut reads = Vec::new();
+        for (index, op) in ops.iter().enumerate().take(last_load + 1).skip(start) {
+            if op.runtime.is_some() || op.callee.is_some() {
+                break;
+            }
+            if op.opcode == OpCode::Copy
+                && let Some(kind) = op.origin.filter(|&kind| is_home_kind(kind))
+            {
+                let Some(slot) = home_slot(op).filter(|&slot| slot < shape.homes as usize) else {
+                    break;
+                };
+                let previous = homes.get(&slot);
+                let quiet = previous.is_none_or(|home| home.releases_quietly);
+                match (kind, op.operands.as_slice(), op.results.as_slice()) {
+                    (OpKind::FrameHomeLoad, [], [_]) => {
+                        if let Some(home) = previous {
+                            reads.push((index, home.view));
+                        }
+                    }
+                    (OpKind::FrameHomeStore, [value], [view]) if quiet => {
+                        homes.insert(
+                            slot,
+                            PublishedHome {
+                                view: *view,
+                                releases_quietly: releases_quietly(*value),
+                            },
+                        );
+                    }
+                    (OpKind::FrameHomeClear, [], []) if quiet => {
+                        homes.remove(&slot);
+                    }
+                    // A finalizer can replace even the home the store just
+                    // published. A cell or take is outside the view proof.
+                    _ => break,
+                }
+                continue;
+            }
+            if op.opcode == OpCode::FrameSetLocation {
+                continue;
+            }
+            if (op.origin != Some(OpKind::Line) && op_observer(op, &exact).is_some())
+                || op
+                    .operands
+                    .iter()
+                    .chain(&op.results)
+                    .any(|&value| !releases_quietly(value))
+            {
+                // A callback-free operation can still be the last use of a
+                // value whose own release runs Python after that operation.
+                break;
+            }
+        }
+        Some((entry, reads))
+    }
+
+    /// An origin check after the frame reservation can split its success
+    /// block during TIR lowering. A plain edge into that block keeps the
+    /// freshly initialized homes if no owner can be dropped on the edge.
+    fn entry_successor(func: &TirFunction, am: &mut AnalysisManager) -> Option<BlockId> {
+        use crate::tir::op_kinds_generated::ExceptionEdgeKind;
+        use molt_ir::ParameterCustody;
+
+        let entry = &func.blocks[&func.entry_block];
+        let [_, check] = entry.ops.as_slice() else {
+            return None;
+        };
+        let Terminator::Branch { target, args } = &entry.terminator else {
+            return None;
+        };
+        if *target == entry.id
+            || !args.is_empty()
+            || check.opcode != OpCode::CheckException
+            || check.exception_edge_kind() != Some(ExceptionEdgeKind::Origin)
+            || check.is_async_work_poll()
+            || !check.operands.is_empty()
+            || !check.results.is_empty()
+        {
+            return None;
+        }
+        let successor = func.blocks.get(target)?;
+        if !successor.args.is_empty() || !successor.ops.iter().any(is_home_load) {
+            return None;
+        }
+        let labels = dominators::exception_label_to_block(func);
+        let handler = dominators::exception_transfer_target(check, &labels)?;
+        if handler == *target || am.get::<PredMap>(func).get(target)?.as_slice() != [entry.id] {
+            return None;
+        }
+        // Apart from parameters the entry defined no owned values. Every
+        // transferred parameter is still live at its publication in the
+        // successor, so drop insertion has no edge release to perform.
+        let published: HashSet<_> = successor
+            .ops
+            .iter()
+            .take_while(|op| is_home_store(op))
+            .filter_map(|op| op.operands.first().copied())
+            .collect();
+        (entry.args.len() == func.param_types.len()
+            && entry.args.iter().enumerate().all(|(position, arg)| {
+                func.parameter_custody(position) == ParameterCustody::Borrowed
+                    || published.contains(&arg.id)
+            }))
+        .then_some(*target)
+    }
+
+    /// The initial, synchronous frame record, including the slots initialized
+    /// as unbound. A runtime-linked frame or task has different custody.
+    pub(crate) fn entry_shape(func: &TirFunction) -> Option<molt_ir::frame_entry::FrameShape> {
+        use molt_ir::frame_entry::FrameEntryKind;
+        let entry = func.blocks.get(&func.entry_block)?.ops.first()?;
+        if entry.opcode != OpCode::Copy
+            || entry.origin != Some(OpKind::TraceEnterSlot)
+            || !entry.operands.is_empty()
+            || !entry.results.is_empty()
+        {
+            return None;
+        }
+        let Some(AttrValue::Int(value)) = entry.attrs.get("value") else {
+            return None;
+        };
+        FrameEntryKind::from_entry_value(*value)
+            .shape()
+            .filter(|shape| shape.entry_value() == *value)
+    }
+
     /// The bindings of `func`'s homes, or `None` when the analysis does not
     /// settle.
     ///
