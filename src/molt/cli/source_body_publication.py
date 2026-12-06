@@ -440,9 +440,8 @@ def publish_module_initializers(
                 ),
                 global_layout=row.globals,
                 import_hook=import_hook,
-                frame_locals="may_write"
-                if premise is None or premise.frame_locals_writer is not None
-                else "stable",
+                # Proving a stable frame requires resolving computed getters.
+                frame_locals="may_write",
             ),
         )
     published = table.publish_initializers(

@@ -1455,9 +1455,6 @@ impl<'t> Collector<'t> {
             {
                 self.namespace_builtin_use(node, site, id);
             }
-            if id == "getattr" && !direct_call && self.resolves_to_builtin(node) {
-                self.record_frame_locals_writer(site);
-            }
             let Some(spelling) = self.references.get(id).cloned() else {
                 continue;
             };
@@ -1474,9 +1471,6 @@ impl<'t> Collector<'t> {
                 );
             }
             let (module_name, member) = spelling.rsplit_once('.').unwrap_or(("", &spelling));
-            if spelling.as_ref() == "builtins.getattr" && (id != "getattr" || !direct_call) {
-                self.frame_locals_getter_use(site);
-            }
             if module_name == "builtins" && NAMESPACE_BUILTINS.contains(&member) {
                 if !(direct_call && CANDIDATE_CALLS.contains(&id)) {
                     self.namespace_builtin_use(node, site, member);
@@ -2458,8 +2452,6 @@ impl<'t> Collector<'t> {
             self.code_use(site);
         } else if attr == "f_locals" {
             self.frame_locals_use(site);
-        } else if attr == "getattr" && self.reference(value).as_deref() == Some("builtins") {
-            self.frame_locals_getter_use(site);
         } else if attr == "__setattr__" || attr == "__delattr__" {
             if let Some(call) = parent_call {
                 let (is_module, module) = self.module_receiver(value);
@@ -2510,19 +2502,15 @@ impl<'t> Collector<'t> {
             return;
         };
         match func {
-            "getattr" => {
-                self.frame_locals_getter_call(site, args);
-                let [receiver, name, ..] = args else {
-                    return;
-                };
-                let attribute = literal_string(tree, Some(*name));
+            "getattr" if args.len() >= 2 => {
+                let attribute = literal_string(tree, Some(args[1]));
                 match attribute {
                     Some(attribute) if GLOBALS_ATTRIBUTES.contains(&attribute) => {
                         self.reflection_use(site, None)
                     }
                     Some(attribute) if CODE_ATTRIBUTES.contains(&attribute) => self.code_use(site),
                     Some("__dict__") => {
-                        let (is_module, module) = self.module_receiver(*receiver);
+                        let (is_module, module) = self.module_receiver(args[0]);
                         if is_module {
                             self.namespace_use(site, module);
                         }
@@ -2531,7 +2519,7 @@ impl<'t> Collector<'t> {
                     _ if attribute
                         .is_none_or(|attribute| NAMESPACE_BUILTINS.contains(&attribute)) =>
                     {
-                        let (is_module, module) = self.module_receiver(*receiver);
+                        let (is_module, module) = self.module_receiver(args[0]);
                         if is_module && module.as_deref() == Some("builtins") {
                             self.record(
                                 None,
@@ -2788,62 +2776,14 @@ impl<'t> Collector<'t> {
             return;
         }
         if writes {
-            self.record_frame_locals_writer(site);
-        }
-    }
-
-    fn frame_locals_getter_use(&mut self, site: Site) {
-        let tree = self.tree;
-        if let Some(call) = site.parent
-            && let Some((func, args, _)) = call_parts(tree, call)
-            && func == site.node
-        {
-            self.frame_locals_getter_call(
-                Site {
-                    node: call,
-                    parent: site.grandparent,
-                    grandparent: site.grandparent.and_then(|parent| tree.parent(parent)),
-                    ..site
-                },
-                args,
+            self.record(
+                None,
+                None,
+                WriteConstruct::FrameLocals,
+                site,
+                RecordExtra::default(),
             );
-        } else {
-            self.record_frame_locals_writer(site);
         }
-    }
-
-    fn frame_locals_getter_call(&mut self, site: Site, args: &[NodeId]) {
-        let spelling =
-            if args.len() >= 2 && !args[..2].iter().any(|&arg| is_starred(self.tree, arg)) {
-                if let Some(name) = literal_string(self.tree, Some(args[1])) {
-                    if name == "f_locals" {
-                        self.frame_locals_use(site);
-                    }
-                    return;
-                }
-                string_spelling(self.tree, NameArg::Expr(args[1]))
-            } else if args.iter().any(|&arg| is_starred(self.tree, arg)) {
-                Spelling::Unknown
-            } else {
-                return;
-            };
-        if match spelling {
-            Spelling::Exact(name) => name.as_ref() == "f_locals",
-            Spelling::Bound(bound) => bound.admits("f_locals"),
-            Spelling::Unknown => true,
-        } {
-            self.frame_locals_use(site);
-        }
-    }
-
-    fn record_frame_locals_writer(&mut self, site: Site) {
-        self.record(
-            None,
-            None,
-            WriteConstruct::FrameLocals,
-            site,
-            RecordExtra::default(),
-        );
     }
 
     /// `_own_namespace_use`.
