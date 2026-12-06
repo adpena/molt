@@ -569,7 +569,6 @@ pub(crate) unsafe fn construct_regular_class(
             );
         }
         let new_name = crate::NameId::DunderNew.bits(py);
-        let init_name = crate::NameId::DunderInit.bits(py);
         let new = match class_attr_lookup_raw_mro(py, class, new_name) {
             Ok(value) => value,
             Err(()) => return MoltObject::none().bits(),
@@ -588,6 +587,7 @@ pub(crate) unsafe fn construct_regular_class(
                 }
             }
             _ => {
+                let init_name = crate::NameId::DunderInit.bits(py);
                 let init = match class_attr_lookup_raw_mro(py, class, init_name) {
                     Ok(value) => value,
                     Err(()) => return MoltObject::none().bits(),
@@ -607,6 +607,23 @@ pub(crate) unsafe fn construct_regular_class(
                 alloc_instance_for_default_object_new(py, class)
             }
         };
+        initialize_constructed_regular_instance(py, class, instance, arguments, initializer_code)
+    }
+}
+
+/// Finish the instance already returned by `__new__`. Cache invalidation
+/// during allocation must reselect its initializer without allocating again.
+pub(crate) unsafe fn initialize_constructed_regular_instance(
+    py: &PyToken<'_>,
+    class: *mut u8,
+    instance: u64,
+    arguments: &crate::call::bind::CallArguments<'_, '_>,
+    initializer_code: Option<u64>,
+) -> u64 {
+    unsafe {
+        let class_bits = MoltObject::from_ptr(class).bits();
+        let new_name = crate::NameId::DunderNew.bits(py);
+        let init_name = crate::NameId::DunderInit.bits(py);
         if exception_pending(py) {
             crate::call::discard_owned_call_result(py, instance);
             return MoltObject::none().bits();
