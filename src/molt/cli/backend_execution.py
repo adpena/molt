@@ -54,6 +54,7 @@ from molt.dx import (
 )
 from molt.exact_json import canonical_json_sha256
 from molt.file_publication import is_link_like, resolve_owned_path
+from molt.process_spawn import native_popen_application
 from molt.backend_binary_identity import identify_backend_binary
 from molt.toolchain_identity import StableRegularFileObservation
 from molt.cli.backend_cache import (
@@ -1677,6 +1678,7 @@ def _start_backend_daemon(
                                 else []
                             ),
                         ],
+                        executable=native_popen_application(str(backend_bin)),
                         cwd=project_root,
                         stdout=log_file,
                         stderr=subprocess.STDOUT,

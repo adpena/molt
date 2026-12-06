@@ -36,6 +36,7 @@ import msgspec
 
 from molt.backend_environment import environment_keys, request_environment_inputs
 from molt.cli.owner_scans import ResidentOwnerScans
+from molt.process_spawn import native_popen_application
 from molt.backend_protocol import BACKEND_DAEMON_PROTOCOL_VERSION
 from molt.backend_protocol_generated import (
     DeferredOwnerQuery,
@@ -156,6 +157,7 @@ class _CompilerHost:
         try:
             self._process = subprocess.Popen(
                 [str(producer.binary), "--stdio"],
+                executable=native_popen_application(str(producer.binary)),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=self._stderr,
