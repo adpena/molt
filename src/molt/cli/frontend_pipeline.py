@@ -647,7 +647,6 @@ def _prepare_frontend_lowering_config(
     known_classes: dict[ClassId, ClassModel] = {}
     scoped_lowering_inputs = _build_scoped_lowering_inputs(
         module_graph,
-        module_deps=analysis.module_deps,
         module_dep_closures=analysis.module_dep_closures,
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,

@@ -451,10 +451,12 @@ _LOWERING_CTX = dict(
     known_modules=("m",),
     stdlib_allowlist=(),
     module_functions={},
-    module_deps={"m": set()},
     module_chunking=False,
     module_chunk_max_ops=0,
-    module_dep_closures={"m": frozenset({"m"})},
+    module_dep_closures={
+        "m": frozenset({"m"}),
+        "collections": frozenset({"collections"}),
+    },
 )
 
 

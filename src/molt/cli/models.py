@@ -798,7 +798,6 @@ class _SerialFrontendLoweringContext:
     module_functions: ModuleFunctionIndex
     native_callable_exports: Mapping[str, Mapping[str, Any]]
     native_python_exports: Collection[str]
-    module_deps: dict[str, set[str]]
     source_modules: Collection[str]
     module_chunking: bool
     module_chunk_max_ops: int
