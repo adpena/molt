@@ -17,7 +17,11 @@ import tempfile
 import pytest
 
 from molt import default_paths
-from molt.disk_capacity import DISK_GUARD_HIGH_WATER_ENV, minimum_headroom_bytes
+from molt.disk_capacity import (
+    DISK_GUARD_HIGH_WATER_ENV,
+    DISK_GUARD_TARGET_ENV,
+    reclaim_target_bytes,
+)
 from molt.cargo_execution_policy import (
     KACHE_ENV_NAMES,
     RUST_COMPILER_CACHE_ENV,
@@ -64,7 +68,7 @@ def test_selection_names_the_attested_pin_and_the_store_beside_targets(
     assert env["KACHE_CONFIG"] == os.devnull
     assert env["KACHE_HOST_CONFIG"] == ""
     assert env["KACHE_LOCAL_ONLY"] == "1"
-    assert int(env["KACHE_AUTO_RECOVER_MIN_FREE_BYTES"]) == minimum_headroom_bytes(env)
+    assert int(env["KACHE_AUTO_RECOVER_MIN_FREE_BYTES"]) == reclaim_target_bytes(env)
     assert int(env["KACHE_MAX_SIZE"]) > 0
     for name in (
         "KACHE_AUTO_CLEAN_ORPHANED_TARGETS",
@@ -79,16 +83,26 @@ def test_selection_names_the_attested_pin_and_the_store_beside_targets(
     assert dict(again) == dict(env)
 
 
-@pytest.mark.parametrize("reserve_gib, expected_gib", [(10, 25), (40, 40)])
+# kache recovers to the reclaim target (40 GiB by default), never below the
+# build floor (high water 25 GiB or the hot reserve); a set target wins.
+@pytest.mark.parametrize(
+    "reserve_gib, target_gib, expected_gib",
+    [(10, None, 40), (50, None, 50), (10, "60", 60), (50, "30", 50)],
+)
 def test_store_follows_the_hot_state_root(
     artifact: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     reserve_gib: int,
+    target_gib: str | None,
     expected_gib: int,
 ) -> None:
     tools, _executable = provision_fixture_kache(monkeypatch, tmp_path)
     monkeypatch.setenv(DISK_GUARD_HIGH_WATER_ENV, "25")
+    if target_gib is None:
+        monkeypatch.delenv(DISK_GUARD_TARGET_ENV, raising=False)
+    else:
+        monkeypatch.setenv(DISK_GUARD_TARGET_ENV, target_gib)
     hot = artifact / "hot"
     (artifact / default_paths.HOT_STATE_RECORD).write_text(
         '{"schema": "%s", "root": "%s", "budget_bytes": 1073741824, "reserve_bytes": %d}'

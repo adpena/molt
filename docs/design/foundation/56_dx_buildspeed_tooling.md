@@ -2544,6 +2544,13 @@ landing executors and the farm. The store is `<artifact root>/.kache`, placed
 through `default_paths.hot_path` beside the reusable checkout targets so a
 restore clones. kache never cleans or rewrites a target (`checkout_state` and
 `disk_guard` keep retention) and reads no user, host or remote configuration.
+kache evicts its own lowest-value entries while free space on its volume is
+below `disk_capacity.reclaim_target_bytes` (40 GiB by default,
+`MOLT_DISK_GUARD_TARGET_GB`). The same target wakes the after-result pressure
+collector and bounds what it restores. The build floor (25 GiB) refuses
+admission; the target sits above it, so reclaim runs ahead of refusals and
+each episode frees a large band (low and high watermarks, as in Linux
+`kswapd`).
 An unprovisioned pin or a foreign compiler wrapper refuses before Cargo starts;
 there is no retry without the wrapper. `MOLT_RUST_COMPILER_CACHE=off` runs rustc
 directly: CI, release payloads and pytest sessions select it. kache replaced

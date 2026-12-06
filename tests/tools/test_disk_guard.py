@@ -2185,7 +2185,8 @@ def test_completion_wakes_only_due_raw_volume_pressure(
             assert minimum == default_paths.HOT_STATE_MIN_FREE_BYTES / _GB
             assert volume_root == hot
         else:
-            assert minimum == disk_capacity.DEFAULT_MINIMUM_HEADROOM_BYTES / _GB
+            # Pressure reclaims toward the target, above the build floor.
+            assert minimum == disk_capacity.DEFAULT_RECLAIM_TARGET_BYTES / _GB
             assert volume_root is None
         assert root == artifact
         assert env["MOLT_EXT_ROOT"] == str(artifact)
@@ -2738,7 +2739,7 @@ def test_the_daily_collection_also_relieves_disk_pressure(tmp_path, monkeypatch)
     import time
 
     from molt import checkout_state
-    from molt.disk_capacity import DISK_GUARD_HIGH_WATER_ENV
+    from molt.disk_capacity import DISK_GUARD_HIGH_WATER_ENV, DISK_GUARD_TARGET_ENV
 
     ext, projects, env = _checkout_family(tmp_path)
     idle, fresh = projects / "idle", projects / "fresh"
@@ -2762,7 +2763,7 @@ def test_the_daily_collection_also_relieves_disk_pressure(tmp_path, monkeypatch)
     pressed = {
         **env,
         DISK_GUARD_HIGH_WATER_ENV: "1000000000",
-        dg.ENV_TARGET: "1000000001",
+        DISK_GUARD_TARGET_ENV: "1000000001",
     }
     gc_result, environments, pressure = dg.collect(root=ext, env=pressed)
     assert environments.reclaimed == []
@@ -2904,9 +2905,13 @@ def _session(ext: Path, checkout: Path, session_id: str) -> tuple[Path, Path]:
 
 def _pressed(env: dict[str, str]) -> dict[str, str]:
     """``env`` with a high-water mark above any real volume."""
-    from molt.disk_capacity import DISK_GUARD_HIGH_WATER_ENV
+    from molt.disk_capacity import DISK_GUARD_HIGH_WATER_ENV, DISK_GUARD_TARGET_ENV
 
-    return {**env, DISK_GUARD_HIGH_WATER_ENV: "1000000000", dg.ENV_TARGET: "1000000001"}
+    return {
+        **env,
+        DISK_GUARD_HIGH_WATER_ENV: "1000000000",
+        DISK_GUARD_TARGET_ENV: "1000000001",
+    }
 
 
 def test_producers_place_session_targets_where_the_guard_looks(tmp_path):

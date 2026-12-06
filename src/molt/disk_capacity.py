@@ -36,6 +36,12 @@ _POSITIVE_DECIMAL = re.compile(
 
 DEFAULT_MINIMUM_HEADROOM_BYTES = 25 * _GIB
 DISK_GUARD_HIGH_WATER_ENV = "MOLT_DISK_GUARD_HIGH_WATER_GB"
+# Reclaim runs to this free space once it starts: the gap above the build
+# floor is the hysteresis that keeps a reclaim from freeing just enough to
+# clear the floor and starting again at the next build (kswapd low/high
+# watermarks). The disk guard and kache's own recovery both use it.
+DEFAULT_RECLAIM_TARGET_BYTES = 40 * _GIB
+DISK_GUARD_TARGET_ENV = "MOLT_DISK_GUARD_TARGET_GB"
 # A guarded run starts only when its scratch volume has this much free space.
 DEFAULT_SCRATCH_BUDGET_BYTES = 4 * _GIB
 SCRATCH_BUDGET_ENV = "MOLT_SCRATCH_BUDGET_GB"
@@ -245,6 +251,16 @@ def minimum_headroom_bytes(
     return floor if hot is None else max(floor, hot.reserve_bytes)
 
 
+def reclaim_target_bytes(
+    env: Mapping[str, str] | None = None, *, hot: HotState | None = None
+) -> int:
+    """Return the free space a reclaim restores, never below the build floor."""
+    target = _gib_setting_bytes(
+        env, DISK_GUARD_TARGET_ENV, DEFAULT_RECLAIM_TARGET_BYTES
+    )
+    return max(target, minimum_headroom_bytes(env, hot=hot))
+
+
 def scratch_budget_bytes(env: Mapping[str, str] | None = None) -> int:
     """Return the free space a guarded run's scratch volume needs, in bytes."""
 
@@ -367,12 +383,14 @@ def _default_measure_free_bytes(path: Path) -> int:
 def volumes_under_pressure(
     artifact_root: Path, env: Mapping[str, str]
 ) -> tuple[CapacityShortfall, ...]:
-    """Each Molt-owned volume of ``artifact_root`` below its floor (HF-1047).
+    """Each Molt-owned volume of ``artifact_root`` below its reclaim target.
 
-    The bound hot mirror keeps its reserve; the artifact volume keeps the
-    build floor. Raw free space is the cheap trigger: the collector measures
-    again before and after each removal. A volume that cannot be measured is
-    not reported; admission refuses it with a diagnostic.
+    The collector wakes at the reclaim target, above the build floor, so
+    reclaim runs ahead of admission refusals (HF-1047; low and high
+    watermarks). The bound hot mirror's target covers its reserve. Raw free
+    space is the cheap trigger: the collector measures again before and after
+    each removal. A volume that cannot be measured is not reported; admission
+    refuses it with a diagnostic.
     """
     from molt.default_paths import hot_state
 
@@ -380,11 +398,11 @@ def volumes_under_pressure(
     candidates: list[tuple[CapacityVolume, Path, int]] = []
     if hot is not None and hot.root.is_dir():
         candidates.append(
-            (CapacityVolume.HOT, hot.root, minimum_headroom_bytes(env, hot=hot))
+            (CapacityVolume.HOT, hot.root, reclaim_target_bytes(env, hot=hot))
         )
     if artifact_root.is_dir():
         candidates.append(
-            (CapacityVolume.ARTIFACT, artifact_root, minimum_headroom_bytes(env))
+            (CapacityVolume.ARTIFACT, artifact_root, reclaim_target_bytes(env))
         )
     shortfalls = []
     for volume, root, required in candidates:

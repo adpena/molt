@@ -116,6 +116,7 @@ from molt.disk_capacity import (  # noqa: E402
     DiskCapacityError,
     DiskCapacityReceipt,
     minimum_headroom_bytes,
+    reclaim_target_bytes,
     require_build_capacity,
     volumes_under_pressure,
 )
@@ -177,13 +178,11 @@ from tools.memory_guard_core.active_custody import (  # noqa: E402
 _GB = 1024**3
 
 # --- thresholds (env-overridable; deterministic defaults) -------------------
-DEFAULT_TARGET_GB = 40.0  # reclaim until free reaches this
 DEFAULT_MIN_IDLE_MIN = 15.0  # never touch a dir modified within this
 DEFAULT_ENSURE_BUDGET_S = 20.0  # wall-clock ceiling on one ensure_free reclaim
 DEFAULT_LANE_GLOBS = ("codex-*", "lane-*", "sess-*")
 
 # Env keys. Reclamation policy is independent of process custody.
-ENV_TARGET = "MOLT_DISK_GUARD_TARGET_GB"
 ENV_MIN_IDLE = "MOLT_DISK_GUARD_MIN_IDLE_MIN"
 ENV_LANE_GLOBS = "MOLT_DISK_GUARD_LANE_GLOBS"
 
@@ -286,13 +285,12 @@ class GuardConfig:
             if high_water_gb is None
             else {DISK_GUARD_HIGH_WATER_ENV: str(high_water_gb)}
         )
-        tgt = (
-            target_gb
-            if target_gb is not None
-            else _env_float(env, ENV_TARGET, DEFAULT_TARGET_GB)
+        # The target is never below high water, or the loop could never
+        # satisfy itself; molt.disk_capacity owns the setting.
+        target = (
+            reclaim_target_bytes(env) if target_gb is None else int(target_gb * _GB)
         )
-        # Target must be >= high-water or the loop can never satisfy itself.
-        target_bytes = max(int(tgt * _GB), high_water_bytes)
+        target_bytes = max(target, high_water_bytes)
         min_idle = _env_float(env, ENV_MIN_IDLE, DEFAULT_MIN_IDLE_MIN) * 60.0
         raw_globs = str(env.get(ENV_LANE_GLOBS, "")).strip()
         globs = (

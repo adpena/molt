@@ -2074,8 +2074,8 @@ name = "MOLT_DISK_GUARD_TARGET_GB"
 audience = "developer"
 kind = "float"
 default = "40"
-owner = "tools/disk_guard.py"
-summary = "Free-space target in GB the disk guard reclaims toward, raised to the high-water threshold when lower; non-numeric or non-positive values use 40."
+owner = "src/molt/disk_capacity.py"
+summary = "Free space in GiB that reclaim keeps, never below the build floor: the pressure collector wakes below it and reclaims toward it, and kache evicts its own entries while free space is below it. An invalid value refuses admission."
 
 [[variable]]
 name = "MOLT_DROP_STAGE_AUDIT_FUNC"

@@ -21,10 +21,10 @@ import tomllib
 
 from . import host_capacity
 from .disk_capacity import (
-    DEFAULT_MINIMUM_HEADROOM_BYTES,
+    DEFAULT_RECLAIM_TARGET_BYTES,
     DiskCapacityReceipt,
     FreeSpaceMeasurement,
-    minimum_headroom_bytes,
+    reclaim_target_bytes,
     require_build_capacity,
 )
 from .source_root import compiler_source_root
@@ -304,7 +304,8 @@ class RustCompilerCacheRefusal(ValueError):
 class KacheSelection:
     """The pinned kache and the one store every Molt Cargo build of a root shares.
 
-    Invariants (design ``kache.design.md`` section 5): I1 only
+    Invariants (``docs/design/foundation/56_dx_buildspeed_tooling.md``, "Rust
+    compiler cache (kache)"): I1 only
     ``select_rust_compiler_cache`` writes these names; I3 the store sits below
     ``default_paths.hot_path`` beside the reusable checkout Cargo targets, so a
     restore clones; I4 kache never cleans or rewrites a Cargo target; I5 no
@@ -314,7 +315,9 @@ class KacheSelection:
     executable: Path
     store: Path
     max_bytes: int
-    recovery_floor_bytes: int = DEFAULT_MINIMUM_HEADROOM_BYTES
+    # kache evicts its own entries while free space is below this: the
+    # reclaim target, so the hot volume settles above the build floor.
+    recovery_target_bytes: int = DEFAULT_RECLAIM_TARGET_BYTES
 
     def environment(self) -> dict[str, str]:
         return {
@@ -326,7 +329,7 @@ class KacheSelection:
             "KACHE_LOCAL_ONLY": "1",
             "KACHE_AUTO_CLEAN_ORPHANED_TARGETS": "0",
             "KACHE_AUTO_CLEAN_UNUSED_UNITS_DAYS": "0",
-            "KACHE_AUTO_RECOVER_MIN_FREE_BYTES": str(self.recovery_floor_bytes),
+            "KACHE_AUTO_RECOVER_MIN_FREE_BYTES": str(self.recovery_target_bytes),
             "KACHE_AUTO_RECOVER_TARGETS": "0",
             "KACHE_AUTO_SHARE_TARGET_FILES": "0",
             "KACHE_SEED_NEW_TARGETS": "0",
@@ -394,7 +397,7 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
         discovery.executable,
         store,
         rule.retention.max_bytes,
-        minimum_headroom_bytes(environ, hot=hot_state(artifact)),
+        reclaim_target_bytes(environ, hot=hot_state(artifact)),
     )
 
 

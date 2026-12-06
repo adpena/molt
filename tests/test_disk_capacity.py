@@ -12,9 +12,12 @@ from molt.disk_capacity import (
     DEFAULT_MINIMUM_HEADROOM_BYTES,
     DEFAULT_SCRATCH_BUDGET_BYTES,
     DISK_GUARD_HIGH_WATER_ENV,
+    DISK_GUARD_TARGET_ENV,
     SCRATCH_BUDGET_ENV,
+    CapacityVolume,
     DiskCapacityError,
     minimum_headroom_bytes,
+    reclaim_target_bytes,
     require_build_capacity,
     require_scratch_capacity,
     scratch_budget_bytes,
@@ -25,6 +28,39 @@ def test_minimum_headroom_default_and_fractional_override_rounds_up() -> None:
     assert minimum_headroom_bytes({}) == 25 * 1024**3
     assert DEFAULT_MINIMUM_HEADROOM_BYTES == 25 * 1024**3
     assert minimum_headroom_bytes({DISK_GUARD_HIGH_WATER_ENV: "0.0000000001"}) == 1
+
+
+def test_reclaim_target_sits_above_the_floor_and_never_below_it() -> None:
+    assert reclaim_target_bytes({}) == 40 * 1024**3
+    assert reclaim_target_bytes({DISK_GUARD_TARGET_ENV: "60"}) == 60 * 1024**3
+    # A target below the floor would let reclaim stop where admission refuses.
+    assert (
+        reclaim_target_bytes(
+            {DISK_GUARD_TARGET_ENV: "10", DISK_GUARD_HIGH_WATER_ENV: "30"}
+        )
+        == 30 * 1024**3
+    )
+
+
+@pytest.mark.parametrize(
+    "free_gib, wakes", [(24, True), (30, True), (39, True), (40, False), (50, False)]
+)
+def test_pressure_wakes_below_the_reclaim_target_not_the_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free_gib: int, wakes: bool
+) -> None:
+    import molt.disk_capacity as disk_capacity
+
+    monkeypatch.setattr(
+        disk_capacity, "_default_measure_free_bytes", lambda _path: free_gib * 1024**3
+    )
+    shortfalls = disk_capacity.volumes_under_pressure(tmp_path, {})
+    if not wakes:
+        assert shortfalls == ()
+        return
+    (shortfall,) = shortfalls
+    assert shortfall.volume is CapacityVolume.ARTIFACT
+    # The collector reclaims toward the target, so one episode frees a band.
+    assert shortfall.required_bytes == 40 * 1024**3
 
 
 def test_minimum_headroom_is_independent_of_decimal_context() -> None:
