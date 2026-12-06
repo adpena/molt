@@ -41,18 +41,6 @@ fn python_text_constructors_reject_malformed_utf8_without_replacement() {
         vec![0xed, b'x', 0x80],
     ] {
         assert_eq!(PythonString::from_utf8_surrogatepass(&bytes), Err(0));
-        let op = crate::OpIR {
-            kind: crate::OpKind::ConstStr,
-            bytes: Some(bytes.clone()),
-            out: Some("s".into()),
-            ..crate::OpIR::new(crate::OpKind::ConstStr)
-        };
-        assert!(crate::literal_payload::validate_simple_literal(&op).is_err());
-        let raw = crate::OpIR {
-            kind: crate::OpKind::ConstBytes,
-            ..op
-        };
-        assert!(crate::literal_payload::validate_simple_literal(&raw).is_ok());
     }
 }
 

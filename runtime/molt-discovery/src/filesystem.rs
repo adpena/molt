@@ -64,6 +64,15 @@ pub struct ModuleEntry {
     pub is_package: bool,
 }
 
+/// A file request has an execution name, even if its filename is not an
+/// importable Python identifier.
+#[derive(Debug, Eq, PartialEq)]
+pub struct FileEntry {
+    pub name: String,
+    pub file: PathBuf,
+    pub is_package: bool,
+}
+
 #[derive(Debug)]
 pub enum LookupError {
     InvalidName,
@@ -71,6 +80,10 @@ pub enum LookupError {
     InvalidPackageAlias(String),
     NonUtf8Path(PathBuf),
     UnavailableRuntimeLocation,
+    EntryFile {
+        path: PathBuf,
+        error: std::io::Error,
+    },
     SearchPaths(SearchPathSettingsError),
 }
 
@@ -84,6 +97,9 @@ impl fmt::Display for LookupError {
             Self::UnavailableRuntimeLocation => {
                 out.write_str("resolved provider has no runtime filesystem location")
             }
+            Self::EntryFile { path, error } => {
+                write!(out, "cannot select entry file {}: {error}", path.display())
+            }
             Self::SearchPaths(error) => error.fmt(out),
         }
     }
@@ -96,7 +112,8 @@ impl fmt::Display for LookupError {
 pub struct SearchPlan {
     default: Vec<PathBuf>,
     packages: BTreeMap<ModuleName, Vec<PathBuf>>,
-    aliases: BTreeMap<ModuleName, PathBuf>,
+    aliases: Vec<(ModuleName, PathBuf)>,
+    entry_excluded_root: Option<PathBuf>,
 }
 
 impl SearchPlan {
@@ -104,7 +121,8 @@ impl SearchPlan {
         Self {
             default,
             packages: BTreeMap::new(),
-            aliases: BTreeMap::new(),
+            aliases: Vec::new(),
+            entry_excluded_root: None,
         }
     }
 
@@ -118,19 +136,119 @@ impl SearchPlan {
             .map(|(name, roots)| (name.as_str(), roots.as_slice()))
     }
 
-    pub fn package_aliases(&self) -> impl Iterator<Item = (&ModuleName, &Path)> {
+    pub fn package_aliases(&self) -> impl DoubleEndedIterator<Item = (&ModuleName, &Path)> {
         self.aliases
             .iter()
             .map(|(name, path)| (name, path.as_path()))
     }
 
-    /// Bind a logical package name to one explicitly selected source location.
-    /// At equal specificity the first alias in the admitted request wins.
+    /// The CPython regression fixture's lookup root participates in imports
+    /// but cannot rename a file entry below another admitted root.
+    pub fn exclude_file_entry_root(&mut self, root: PathBuf) {
+        self.entry_excluded_root = Some(root);
+    }
+
+    /// Resolve the selected file and assign its name from the admitted
+    /// physical roots. Root order breaks ties at equal specificity.
+    pub fn file_entry(
+        &self,
+        cwd: &Path,
+        selector: &Path,
+        stdlib_root: Option<&Path>,
+    ) -> Result<FileEntry, LookupError> {
+        let path = cwd.join(selector);
+        let file = path
+            .canonicalize()
+            .map_err(|error| LookupError::EntryFile {
+                path: path.clone(),
+                error,
+            })?;
+        let filename = utf8_component(&file, file.file_name())?;
+        let parent = utf8_component(&file, file.parent().and_then(Path::file_name))?;
+        let is_package = filename == "__init__.py";
+        let relative_name = |relative: &Path| -> Result<Option<String>, LookupError> {
+            let relative = relative
+                .to_str()
+                .ok_or_else(|| LookupError::NonUtf8Path(file.clone()))?;
+            if relative.is_empty() {
+                return Ok(None);
+            }
+            let mut parts: Vec<_> = relative.split(std::path::MAIN_SEPARATOR).collect();
+            let last = parts.pop().expect("nonempty relative file name");
+            if !is_package {
+                let stem = last.strip_suffix(".py").unwrap_or(last);
+                if !stem.is_empty() {
+                    parts.push(stem);
+                }
+            }
+            Ok(Some(if parts.is_empty() {
+                parent.to_owned()
+            } else {
+                parts.join(".")
+            }))
+        };
+        let name = if let Some(relative) = stdlib_root.and_then(|root| file.strip_prefix(root).ok())
+            && let Some(name) = relative_name(relative)?
+        {
+            name
+        } else if let Some((prefix, relative)) = self
+            .aliases
+            .iter()
+            .rev()
+            .filter_map(|(prefix, root)| {
+                Some((
+                    root.components().count(),
+                    prefix,
+                    file.strip_prefix(root).ok()?,
+                ))
+            })
+            .max_by_key(|&(depth, _, _)| depth)
+            .map(|(_, prefix, relative)| (prefix.as_str(), relative))
+        {
+            if relative == Path::new("__init__.py") {
+                prefix.to_owned()
+            } else if let Some(suffix) = relative_name(relative)? {
+                format!("{prefix}.{suffix}")
+            } else {
+                prefix.to_owned()
+            }
+        } else if let Some(relative) = self
+            .default
+            .iter()
+            .rev()
+            .filter(|root| self.entry_excluded_root.as_ref() != Some(*root))
+            .filter_map(|root| Some((root.components().count(), file.strip_prefix(root).ok()?)))
+            .max_by_key(|&(depth, _)| depth)
+            .map(|(_, relative)| relative)
+            && let Some(name) = relative_name(relative)?
+        {
+            name
+        } else if is_package && !parent.is_empty() {
+            parent.to_owned()
+        } else {
+            utf8_component(&file, file.file_stem())?.to_owned()
+        };
+        Ok(FileEntry {
+            name,
+            file,
+            is_package,
+        })
+    }
+
+    /// Bind a logical package name to an admitted source location. A forward
+    /// lookup uses the first location for a name. A file entry can be named
+    /// from any admitted alias that contains it.
     pub fn alias_package(&mut self, name: &str, path: PathBuf) -> Result<(), LookupError> {
         let alias = ModuleName::new(name)
             .filter(|_| name.is_ascii())
             .ok_or_else(|| LookupError::InvalidPackageAlias(name.into()))?;
-        self.aliases.entry(alias).or_insert(path);
+        if !self
+            .aliases
+            .iter()
+            .any(|(registered, root)| *registered == alias && *root == path)
+        {
+            self.aliases.push((alias, path));
+        }
         Ok(())
     }
 
@@ -151,6 +269,17 @@ impl SearchPlan {
             }
         }
     }
+}
+
+fn utf8_component<'a>(
+    file: &Path,
+    value: Option<&'a std::ffi::OsStr>,
+) -> Result<&'a str, LookupError> {
+    value.map_or(Ok(""), |value| {
+        value
+            .to_str()
+            .ok_or_else(|| LookupError::NonUtf8Path(file.to_path_buf()))
+    })
 }
 
 pub struct FilesystemResolver {
@@ -231,6 +360,7 @@ impl FilesystemResolver {
                 .collect(),
             aliases: plan
                 .package_aliases()
+                .rev()
                 .map(|(name, root)| {
                     let search = FilesystemSearch {
                         resolver: self,
@@ -392,6 +522,54 @@ fn system_path(path: &Path) -> Result<SystemPathBuf, LookupError> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn file_entry_names_follow_sdk_alias_and_program_root_precedence() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let sdk = cwd.join("stdlib");
+        let package = cwd.join("vendor");
+        let deep = package.join("inner");
+        let other = cwd.join("other");
+        let regression_root = cwd.join("CPython/Lib/test");
+        for root in [&sdk, &deep, &other, &regression_root] {
+            fs::create_dir_all(root).unwrap();
+        }
+        let mut plan = SearchPlan::new(vec![cwd.clone(), regression_root.clone()]);
+        plan.exclude_file_entry_root(regression_root);
+        plan.alias_package("z_first", package.clone()).unwrap();
+        plan.alias_package("z_first", other).unwrap();
+        plan.alias_package("a_second", package).unwrap();
+        plan.alias_package("inner", deep).unwrap();
+        plan.alias_package("sdk_alias", sdk.clone()).unwrap();
+        for (path, name, is_package) in [
+            ("vendor/__init__.py", "z_first", true),
+            ("vendor/sub.py", "z_first.sub", false),
+            ("other/sub.py", "z_first.sub", false),
+            ("vendor/inner/exec-file.py", "inner.exec-file", false),
+            ("stdlib/consumer.py", "consumer", false),
+            ("CPython/Lib/test/case.py", "CPython.Lib.test.case", false),
+        ] {
+            let file = cwd.join(path);
+            fs::write(&file, "pass\n").unwrap();
+            assert_eq!(
+                plan.file_entry(&cwd, Path::new(path), Some(&sdk)).unwrap(),
+                FileEntry {
+                    name: name.into(),
+                    file,
+                    is_package
+                },
+            );
+        }
+        let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
+        assert_eq!(
+            resolver.search_plan(&plan).resolve("z_first.sub").unwrap(),
+            FilesystemProvider::Source {
+                file: cwd.join("vendor/sub.py"),
+                is_package: false
+            },
+        );
+    }
 
     #[test]
     fn a_retained_lookup_observes_shadowing_and_withdrawal() {

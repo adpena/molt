@@ -6321,7 +6321,7 @@ gates = [
 name = "build-record-reader"
 toolchains = ["rustc", "cargo"]
 description = "Build-record admission and its native launcher consumer without codegen dependencies."
-globs = ["runtime/molt-build-record/**"]
+globs = ["runtime/molt-build-record/**", "runtime/molt-source-capture/**"]
 gates = [
   "cargo test --locked --profile dev-fast -p molt-build-record -p molt-launcher --lib --bins --test entrypoint --no-fail-fast",
 ]
@@ -6734,8 +6734,9 @@ description = "Typed regex parser/matcher and shared lossless text codec: one fa
 globs = [
   "runtime/molt-runtime-regex/**/*.rs",
   "runtime/molt-runtime-regex/Cargo.toml",
-  "runtime/molt-obj-model/src/text_storage.rs",
-  "runtime/molt-obj-model/src/text_storage_tests.rs",
+  "runtime/molt-python-text/**",
+  "runtime/molt-python-codec/**",
+  "runtime/molt-text-storage/**",
   "runtime/molt-stdlib-text/Cargo.toml",
   "runtime/molt-runtime/src/regex_bridge.rs",
   "src/molt/stdlib/re/**/*.py",
@@ -6745,7 +6746,7 @@ globs = [
   "tests/differential/stdlib/codecs_error_handlers_basic.py",
 ]
 gates = [
-  "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-lang-obj-model -p molt-stdlib-text --no-default-features --no-fail-fast --lib -- regex:: text_storage::",
+  "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-python-codec -p molt-python-text -p molt-text-storage --no-default-features --no-fail-fast --lib -- regex:: text_storage_tests:: source_encoding:: codec_registry:: python_string_tests::",
   # Select dev-fast for the compiler and guest builds. Backend feature graphs
   # remain distinct. The canonical Python collector expands the regex family; new
   # re_* consumers automatically join this owning native/WASM cohort.

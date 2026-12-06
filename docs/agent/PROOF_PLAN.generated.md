@@ -423,7 +423,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `browser-simd` | 14 | 0 |
 | `rust-clippy-changed` | 8 | 1 |
 | `rust-test-changed` | 6 | 1 |
-| `build-record-reader` | 1 | 1 |
+| `build-record-reader` | 2 | 1 |
 | `backend-native` | 10 | 1 |
 | `wasm-facts-host-tool` | 7 | 2 |
 | `backend-daemon-cache` | 12 | 2 |
@@ -443,7 +443,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `wasm-optimizer-policy` | 6 | 1 |
 | `native-callable-abi` | 18 | 1 |
 | `native-launch-abi` | 9 | 1 |
-| `runtime-regex` | 11 | 2 |
+| `runtime-regex` | 12 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
 | `pending-call-source-authority` | 17 | 1 |

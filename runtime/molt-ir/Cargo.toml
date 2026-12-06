@@ -7,9 +7,8 @@ rust-version.workspace = true
 license = "Apache-2.0"
 
 # Leaf IR vocabulary and SimpleIR transport for the compiler crate graph
-# decomposition. This crate must stay free of workspace dependencies so parser,
-# pass, lowering, backend, and binary-analysis work can share one immutable IR
-# authority without recompiling the whole pipeline.
+# decomposition. Its only workspace dependency owns the lossless Python text
+# primitive shared by the parser and standalone Rust output.
 
 [package.metadata.molt]
 # Files outside this crate that its build reads, relative to this crate as
@@ -23,6 +22,7 @@ build-inputs = [
 ]
 
 [dependencies]
+molt-python-text = { path = "../molt-python-text" }
 libc = "0.2"
 rustc-hash = "2.1"
 serde = { version = "1.0", features = ["derive"] }

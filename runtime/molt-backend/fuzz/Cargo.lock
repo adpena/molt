@@ -889,6 +889,7 @@ dependencies = [
  "molt-host-process",
  "molt-ir",
  "molt-passes",
+ "molt-python-codec",
  "molt-tir",
  "object 0.40.0",
  "rmp-serde",
@@ -940,8 +941,8 @@ name = "molt-discovery"
 version = "0.1.0"
 dependencies = [
  "indexmap",
- "molt-ir",
  "molt-lang-obj-model",
+ "molt-python-text",
  "num-bigint",
  "num-traits",
  "petgraph",
@@ -969,6 +970,7 @@ name = "molt-ir"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "molt-python-text",
  "rmp-serde",
  "rustc-hash",
  "serde",
@@ -981,6 +983,7 @@ name = "molt-lang-obj-model"
 version = "0.1.0"
 dependencies = [
  "molt-codegen-abi",
+ "molt-text-storage",
 ]
 
 [[package]]
@@ -997,6 +1000,22 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
 ]
+
+[[package]]
+name = "molt-python-codec"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "molt-text-storage",
+]
+
+[[package]]
+name = "molt-python-text"
+version = "0.1.0"
+
+[[package]]
+name = "molt-text-storage"
+version = "0.1.0"
 
 [[package]]
 name = "molt-tir"

@@ -14,7 +14,7 @@ serde_bytes = "0.11"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 rmp-serde = "1"
-rustix = { version = "1", features = ["fs"] }
+molt-source-capture = { path = "../molt-source-capture" }
 serde_json = { workspace = true }
 sha2 = "0.11"
 

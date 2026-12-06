@@ -303,9 +303,9 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
     }
 }
 
-/// The source text, normalized as `PythonSourceSnapshot.text` is: UTF-8
-/// without its BOM and with `\n` line ends. `None` when a file's text no
-/// longer has the requested key (it changed, or it is not UTF-8).
+/// Normalize the source with the shared codec and require the requested text
+/// identity. An unsupported codec or a mismatched generation needs the
+/// caller's captured text.
 pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<Cow<'_, str>> {
     if let Some(text) = &source.text {
         return Some(Cow::Borrowed(text));
@@ -331,27 +331,8 @@ impl CapturedSource {
     }
 
     pub(super) fn decode(bytes: &mut Vec<u8>, file_digest: &[u8; 32]) -> io::Result<Self> {
-        #[cfg(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32")))]
-        {
-            let (text, same_file_bytes) = molt_stdlib_text::tokenize::decode_source(bytes)?;
-            Ok(Self::normalized(text, same_file_bytes, file_digest))
-        }
-        #[cfg(not(all(feature = "filesystem-discovery", unix, not(target_arch = "wasm32"))))]
-        {
-            let has_bom = bytes.starts_with(b"\xef\xbb\xbf");
-            let mut decoded = match String::from_utf8(std::mem::take(bytes)) {
-                Ok(text) => text,
-                Err(error) => {
-                    let cause = io::Error::new(io::ErrorKind::InvalidData, error.utf8_error());
-                    *bytes = error.into_bytes();
-                    return Err(cause);
-                }
-            };
-            if has_bom {
-                decoded.drain(..3);
-            }
-            Ok(Self::normalized(decoded, !has_bom, file_digest))
-        }
+        let (text, same_file_bytes) = molt_python_codec::source_encoding::decode_source(bytes)?;
+        Ok(Self::normalized(text, same_file_bytes, file_digest))
     }
 
     pub(super) fn normalized(
@@ -643,4 +624,31 @@ pub(super) fn write_record_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     published
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_syntax_request_reads_declared_codec_and_requires_the_exact_text() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("latin1.py");
+        std::fs::write(&path, b"# coding: latin-1\r\nvalue = 'caf\xe9'\r\n").unwrap();
+        let text = "# coding: latin-1\nvalue = 'café'\n";
+        let source = SyntaxFactsSource {
+            key: text_key(text),
+            path: Some(path.to_str().unwrap().into()),
+            text: None,
+            package: None,
+            support_roots: Vec::new(),
+        };
+        assert_eq!(source_text(&source).as_deref(), Some(text));
+
+        std::fs::write(&path, b"# coding: latin-1\r\nvalue = 'caf\xe8'\r\n").unwrap();
+        assert!(source_text(&source).is_none());
+
+        std::fs::write(&path, b"\xef\xbb\xbfvalue = 'caf\xe9'\n").unwrap();
+        assert!(source_text(&source).is_none());
+    }
 }

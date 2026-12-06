@@ -1,4 +1,4 @@
-// This exact dependency-free source is compiled by IR and embedded in standalone
+// This exact dependency-free source is shared with IR and embedded in standalone
 // programs. Canonical UTF-8/surrogatepass is the only storage: ASCII uses one
 // byte, scalar Unicode one to four, and each surrogate three. Adjacent surrogate
 // halves remain two code points. Rust String is an explicit scalar-text edge.

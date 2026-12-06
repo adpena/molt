@@ -6,14 +6,15 @@
 //! decides the miss, independent of thread timing (I5).
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Cursor, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use molt_source_capture::{SourceCapture, open_regular_source};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -84,160 +85,9 @@ fn metadata_token(metadata: &Metadata) -> Option<StatToken> {
     })
 }
 
-fn open_regular(path: &Path) -> io::Result<File> {
-    // A concurrently substituted FIFO must never block the launcher.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "not a regular file",
-        ));
-    }
-    Ok(file)
-}
-
-fn open_rooted(root: &Path, path: &Path, directory: bool) -> io::Result<File> {
-    use rustix::fs::{Mode, OFlags, open, openat};
-
-    let invalid_path = || io::Error::new(io::ErrorKind::InvalidInput, "source is outside its root");
-    if !root.is_absolute() {
-        return Err(invalid_path());
-    }
-    let mut components = path
-        .strip_prefix(root)
-        .map_err(|_| invalid_path())?
-        .components()
-        .peekable();
-    let access = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let subdirectory = access | OFlags::DIRECTORY;
-    let mut parent = open(root, subdirectory, Mode::empty())?;
-    while let Some(component) = components.next() {
-        let Component::Normal(name) = component else {
-            return Err(invalid_path());
-        };
-        if !directory && components.peek().is_none() {
-            let file = File::from(openat(
-                &parent,
-                name,
-                access | OFlags::NONBLOCK,
-                Mode::empty(),
-            )?);
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "not a regular source file",
-                ));
-            }
-            return Ok(file);
-        }
-        parent = openat(&parent, name, subdirectory, Mode::empty())?;
-    }
-    if !directory {
-        return Err(invalid_path());
-    }
-    Ok(File::from(parent))
-}
-
-/// The physical generation supplying one compiler source. Only a stable read
-/// of the opened descriptor and its pathname can construct this witness.
-#[derive(Debug, PartialEq, Eq)]
-pub struct SourceCapture {
-    path: PathBuf,
-    root: Option<PathBuf>,
-    token: StatToken,
-    device: u64,
-    sha256: [u8; 32],
-}
-
-impl SourceCapture {
-    pub fn read(path: &Path) -> io::Result<(Self, Vec<u8>)> {
-        Self::read_source(path, None)
-    }
-
-    pub fn read_rooted(root: &Path, path: &Path) -> io::Result<(Self, Vec<u8>)> {
-        Self::read_source(path, Some(root))
-    }
-
-    /// Require an installed namespace portion to still be a direct directory.
-    pub fn rooted_directory(root: &Path, path: &Path) -> io::Result<()> {
-        open_rooted(root, path, true).map(drop)
-    }
-
-    fn open_source(path: &Path, root: Option<&Path>) -> io::Result<File> {
-        match root {
-            Some(root) => open_rooted(root, path, false),
-            None => open_regular(path),
-        }
-    }
-
-    fn path_metadata(path: &Path, root: Option<&Path>) -> io::Result<Metadata> {
-        match root {
-            Some(root) => open_rooted(root, path, false)?.metadata(),
-            None => fs::metadata(path),
-        }
-    }
-
-    fn read_source(path: &Path, root: Option<&Path>) -> io::Result<(Self, Vec<u8>)> {
-        let changed = || io::Error::other("source changed during capture");
-        let file = Self::open_source(path, root)?;
-        let initial = file.metadata()?;
-        let token = metadata_token(&initial).ok_or_else(changed)?;
-        let mut bytes = Vec::new();
-        let mut reader = file.take(token.size.saturating_add(1));
-        reader.read_to_end(&mut bytes)?;
-        let device = initial.dev();
-        let same = |metadata: Metadata| {
-            metadata.dev() == device && metadata_token(&metadata).as_ref() == Some(&token)
-        };
-        if bytes.len() as u64 != token.size
-            || !same(reader.get_ref().metadata()?)
-            || !same(Self::path_metadata(path, root)?)
-        {
-            return Err(changed());
-        }
-        let sha256 = Sha256::digest(&bytes).into();
-        Ok((
-            Self {
-                path: path.into(),
-                root: root.map(Path::to_path_buf),
-                token,
-                device,
-                sha256,
-            },
-            bytes,
-        ))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
-    }
-
-    pub fn sha256(&self) -> &[u8; 32] {
-        &self.sha256
-    }
-
-    /// Fence the same physical source generation at build publication.
-    pub fn is_current(&self) -> bool {
-        self.current(&self.path)
-    }
-
-    fn current(&self, path: &Path) -> bool {
-        Self::path_metadata(path, self.root()).is_ok_and(|metadata| {
-            metadata.dev() == self.device && metadata_token(&metadata).as_ref() == Some(&self.token)
-        })
-    }
-}
-
 /// The SHA-256 of a regular file whose open handle and pathname held still.
 fn stable_sha256(path: &Path, current: &StatToken) -> Option<[u8; 32]> {
-    let mut file = open_regular(path).ok()?;
+    let mut file = open_regular_source(path).ok()?;
     let initial = file.metadata().ok()?;
     if metadata_token(&initial).as_ref() != Some(current) {
         return None;
@@ -381,12 +231,12 @@ impl Row<'_> {
         match self {
             Row::File(row) => {
                 if let Some(capture) = captures.get(path.as_path()) {
-                    let holds = capture.token.size == row.token.size
+                    let holds = capture.size() == row.token.size
                         && row
                             .sha256
                             .as_ref()
                             .is_some_and(|digest| &**digest == capture.sha256())
-                        && capture.current(path);
+                        && capture.is_current();
                     return (!holds).then_some(MissKind::FileChanged);
                 }
                 let current = stat_token(path);
@@ -612,7 +462,7 @@ fn open_record(
     capture_publication: bool,
 ) -> Result<(BuildInputCertificate, File, Metadata), Miss> {
     let unreadable = || Miss::at(MissKind::Unreadable, Some(record_path));
-    let record_file = match open_regular(record_path) {
+    let record_file = match open_regular_source(record_path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(Miss::at(MissKind::NoRecord, None));

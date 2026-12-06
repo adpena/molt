@@ -2695,13 +2695,13 @@ dependencies = [
  "memmap2",
  "molt-artifact-publish",
  "molt-backend-native",
- "molt-build-record",
  "molt-codegen-abi",
  "molt-discovery",
  "molt-host-process",
  "molt-ir",
  "molt-passes",
- "molt-stdlib-text",
+ "molt-python-codec",
+ "molt-source-capture",
  "molt-tir",
  "object 0.40.0",
  "rmp-serde",
@@ -2747,8 +2747,8 @@ name = "molt-build-record"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "molt-source-capture",
  "rmp-serde",
- "rustix",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -2796,8 +2796,8 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "indexmap",
- "molt-ir",
  "molt-lang-obj-model",
+ "molt-python-text",
  "num-bigint 0.5.1",
  "num-traits",
  "petgraph",
@@ -2867,6 +2867,7 @@ name = "molt-ir"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "molt-python-text",
  "rmp-serde",
  "rustc-hash 2.1.3",
  "serde",
@@ -2913,6 +2914,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "molt-codegen-abi",
+ "molt-text-storage",
  "proptest",
 ]
 
@@ -2955,6 +2957,18 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
 ]
+
+[[package]]
+name = "molt-python-codec"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "molt-text-storage",
+]
+
+[[package]]
+name = "molt-python-text"
+version = "0.1.0"
 
 [[package]]
 name = "molt-runtime"
@@ -3286,6 +3300,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "molt-source-capture"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "molt-stdlib-graphlib"
 version = "0.1.0"
 dependencies = [
@@ -3299,9 +3322,14 @@ version = "0.1.0"
 dependencies = [
  "memchr",
  "molt-lang-obj-model",
+ "molt-python-codec",
  "molt-runtime-core",
  "unicode_names2 4.0.0",
 ]
+
+[[package]]
+name = "molt-text-storage"
+version = "0.1.0"
 
 [[package]]
 name = "molt-tir"

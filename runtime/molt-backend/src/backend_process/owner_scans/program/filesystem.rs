@@ -5,16 +5,17 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use molt_build_record::reader::SourceCapture;
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
     LoweringPlan, ModuleId, ProgramCatalog, ProgramLeafKind, ProgramProviderReads,
     ProgramScanCache, SettledProgram, SourceAdmission, import_ancestors,
 };
 use molt_discovery::filesystem::{
-    FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch, SearchPlan,
+    FileEntry, FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch,
+    SearchPlan,
 };
 use molt_ir::content_digest::CompilationCacheKey;
+use molt_source_capture::SourceCapture;
 
 use super::{
     CapturedSource, Input, OwnerSession, ProgramSourceRefusal, ProgramState, SourceInputError,
@@ -34,11 +35,13 @@ pub(super) struct DiscoveredSources {
     providers: ProgramProviderReads,
     resolved: BTreeMap<Box<str>, ProviderSelection>,
     sdk_root: Option<PathBuf>,
+    stdlib_source_root: Option<PathBuf>,
     cwd: PathBuf,
     target: TargetMinor,
     diagnostic_authority: [u8; 32],
     search: SearchPlan,
     entry_modules: Vec<(ModuleName, ModuleEntry)>,
+    entry_files: Vec<(PathBuf, FileEntry)>,
     context: String,
     next_slot: usize,
     #[cfg(test)]
@@ -111,6 +114,15 @@ impl DiscoveredSources {
             FilesystemResolver::new(&self.cwd, self.target).map_err(|error| error.to_string())?;
         let search = fresh.search_plan(&self.search);
         validate_module_entries(&search, &self.entry_modules)?;
+        for (selector, admitted) in &self.entry_files {
+            validate_file_entry(
+                &self.search,
+                &self.cwd,
+                self.stdlib_source_root.as_deref(),
+                selector,
+                admitted,
+            )?;
+        }
         for (name, before) in &self.resolved {
             if matches!(
                 before,
@@ -168,6 +180,25 @@ impl DiscoveredSources {
         }
         Ok(())
     }
+}
+
+fn validate_file_entry(
+    search: &SearchPlan,
+    cwd: &Path,
+    stdlib_root: Option<&Path>,
+    selector: &Path,
+    admitted: &FileEntry,
+) -> Result<(), String> {
+    let current = search
+        .file_entry(cwd, selector, stdlib_root)
+        .map_err(|error| error.to_string())?;
+    if current != *admitted {
+        return Err(format!(
+            "entry file changed during build: {}",
+            selector.display()
+        ));
+    }
+    Ok(())
 }
 
 fn validate_module_entries(
@@ -288,7 +319,7 @@ pub(super) struct SourceBinding {
 /// Borrow the SDK's already admitted member digests for the whole revision.
 /// A provider's execution policy cannot admit an unlisted SDK source.
 pub(super) enum SdkSources<'a> {
-    Checkout,
+    Checkout(Option<&'a Path>),
     Installed {
         root: &'a Path,
         members: &'a BTreeMap<PathBuf, [u8; 32]>,
@@ -298,7 +329,14 @@ pub(super) enum SdkSources<'a> {
 impl SdkSources<'_> {
     fn root(&self) -> Option<&Path> {
         match self {
-            Self::Checkout => None,
+            Self::Checkout(_) => None,
+            Self::Installed { root, .. } => Some(root),
+        }
+    }
+
+    fn source_root(&self) -> Option<&Path> {
+        match self {
+            Self::Checkout(root) => *root,
             Self::Installed { root, .. } => Some(root),
         }
     }
@@ -831,7 +869,7 @@ impl DiscoveryStage<'_> {
 /// The compiler sets the program's target, search policy and each source's
 /// execution premises. The lookup engine issues no assumptions about them.
 pub(super) enum DiscoveryEntry {
-    File(PathBuf, SourceBinding),
+    File(PathBuf),
     Module(ModuleName),
 }
 
@@ -1118,6 +1156,11 @@ impl std::fmt::Display for DiscoveryError {
 
 impl std::error::Error for DiscoveryError {}
 
+enum EntrySelection<'a> {
+    File(&'a Path, &'a FileEntry),
+    Module(&'a [(ModuleName, ModuleEntry)]),
+}
+
 impl DiscoveryStage<'_> {
     fn rejected_entry(
         &self,
@@ -1125,12 +1168,11 @@ impl DiscoveryStage<'_> {
         cwd: &Path,
         target: TargetMinor,
         plan: &SearchPlan,
-        module_entry: bool,
-        entries: &[(ModuleName, ModuleEntry)],
+        selection: EntrySelection<'_>,
     ) -> DiscoveryError {
         let rejected = &self.refused[name.as_str()];
         if let Err(error) = (|| -> Result<(), String> {
-            if module_entry {
+            if let EntrySelection::Module(entries) = selection {
                 let mut resolver =
                     FilesystemResolver::new(cwd, target).map_err(|error| error.to_string())?;
                 let search = resolver.search_plan(plan);
@@ -1143,6 +1185,14 @@ impl DiscoveryStage<'_> {
                         "entry source provider changed during diagnosis: {name}"
                     ));
                 }
+            } else if let EntrySelection::File(selector, admitted) = selection {
+                validate_file_entry(
+                    plan,
+                    cwd,
+                    self.sdk_sources.source_root(),
+                    selector,
+                    admitted,
+                )?;
             }
             if !rejected.capture.is_current() {
                 return Err(format!(
@@ -1240,11 +1290,37 @@ pub(super) fn discover(
         Vec::with_capacity(entries.len() + support.core.len() + support.explicit.len());
     let mut support_roots: BTreeMap<SupportRole, BTreeSet<ModuleId>> = BTreeMap::new();
     let mut entry_modules = Vec::new();
+    let mut entry_files = Vec::new();
     for entry in entries {
-        let previous_entries = entry_modules.len();
         let mut parents = Vec::new();
-        let (path, mut entry, module_entry) = match entry {
-            DiscoveryEntry::File(path, binding) => (path, binding, false),
+        let (path, mut entry, selection) = match entry {
+            DiscoveryEntry::File(selector) => {
+                let selected = plan
+                    .file_entry(&cwd, &selector, stage.sdk_sources.source_root())
+                    .map_err(|error| error.to_string())?;
+                let Some(binding) =
+                    source_policy(&selected.name, &selected.file, selected.is_package)?
+                else {
+                    return Err(format!(
+                        "Entry file {} is excluded by the source policy",
+                        selector.display()
+                    )
+                    .into());
+                };
+                if binding.input.name != selected.name
+                    || binding.input.is_package != selected.is_package
+                {
+                    return Err(format!(
+                        "provider policy changed the identity of {}",
+                        selected.name
+                    )
+                    .into());
+                }
+                let path = selected.file.clone();
+                entry_files.push((selector, selected));
+                let (selector, admitted) = entry_files.last().expect("file entry was admitted");
+                (path, binding, EntrySelection::File(selector, admitted))
+            }
             DiscoveryEntry::Module(request) => {
                 for parent in import_ancestors(request.as_str()) {
                     let answer = stage.resolve_provider(
@@ -1261,8 +1337,7 @@ pub(super) fn discover(
                                 &cwd,
                                 target,
                                 plan,
-                                true,
-                                &[],
+                                EntrySelection::Module(&[]),
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
@@ -1295,8 +1370,7 @@ pub(super) fn discover(
                                 &cwd,
                                 target,
                                 plan,
-                                true,
-                                &[(request, admitted)],
+                                EntrySelection::Module(&[(request, admitted)]),
                             ));
                         }
                         SourceAdmission::ObservedAbsent | SourceAdmission::PolicyExcluded => {
@@ -1319,22 +1393,19 @@ pub(super) fn discover(
                 }
                 let path = admitted.file.clone();
                 entry_modules.push((request, admitted));
-                (path, binding, true)
+                let admitted = entry_modules.last().expect("module entry was admitted");
+                (
+                    path,
+                    binding,
+                    EntrySelection::Module(std::slice::from_ref(admitted)),
+                )
             }
         };
         entry.input.resolver_context = Some(stage.context.clone());
         let name = entry.input.name.clone();
-        let current_entry = &entry_modules[previous_entries..];
         let SourceAdmission::Admitted(id) = stage.admit_source(session, target, path, entry)?
         else {
-            return Err(stage.rejected_entry(
-                name,
-                &cwd,
-                target,
-                plan,
-                module_entry,
-                current_entry,
-            ));
+            return Err(stage.rejected_entry(name, &cwd, target, plan, selection));
         };
         for (parent, answer) in parents {
             stage
@@ -1483,11 +1554,13 @@ pub(super) fn discover(
                 providers: stage.providers,
                 resolved: stage.resolved,
                 sdk_root: stage.sdk_sources.root().map(Path::to_path_buf),
+                stdlib_source_root: stage.sdk_sources.source_root().map(Path::to_path_buf),
                 cwd,
                 target,
                 diagnostic_authority,
                 search: plan.clone(),
                 entry_modules,
+                entry_files,
                 context: stage.context,
                 next_slot: stage.next_slot,
                 #[cfg(test)]
@@ -1555,13 +1628,13 @@ mod tests {
                 resolver,
                 DiscoveryRequest {
                     plan: &plan,
-                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
+                    entries: vec![DiscoveryEntry::File(entry.clone())],
                     support: SupportRoots::default(),
                     target,
                     platform: None,
                     prior,
                     fixed: &BTreeMap::new(),
-                    sdk_sources: SdkSources::Checkout,
+                    sdk_sources: SdkSources::Checkout(None),
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
@@ -1635,7 +1708,7 @@ mod tests {
                     resolver,
                     DiscoveryRequest {
                         plan: &plan,
-                        entries: vec![DiscoveryEntry::File(path.clone(), unsealed("app", false))],
+                        entries: vec![DiscoveryEntry::File(path.clone())],
                         support: SupportRoots {
                             explicit: &explicit,
                             core,
@@ -1645,7 +1718,7 @@ mod tests {
                         platform: None,
                         prior,
                         fixed: &BTreeMap::new(),
-                        sdk_sources: SdkSources::Checkout,
+                        sdk_sources: SdkSources::Checkout(None),
                         plan_lowering: true,
                         diagnostic_authority: [0; 32],
                     },
@@ -1775,7 +1848,7 @@ mod tests {
                     root: &package,
                     members,
                 },
-                None => SdkSources::Checkout,
+                None => SdkSources::Checkout(None),
             };
             discover(
                 session,
@@ -1783,7 +1856,7 @@ mod tests {
                 DiscoveryRequest {
                     support: SupportRoots::default(),
                     plan: &SearchPlan::new(vec![cwd.clone()]),
-                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
+                    entries: vec![DiscoveryEntry::File(entry.clone())],
                     target,
                     platform: None,
                     prior,
@@ -1932,42 +2005,63 @@ mod tests {
 
     #[test]
     fn entry_diagnostic_keeps_target_and_logical_filename() {
-        assert_entry_diagnostic(false);
+        assert_entry_diagnostic(DiagnosticChange::None);
     }
 
     #[test]
     fn entry_diagnostic_refuses_a_changed_physical_generation() {
-        assert_entry_diagnostic(true);
+        assert_entry_diagnostic(DiagnosticChange::Contents);
     }
 
-    fn assert_entry_diagnostic(change_during_diagnosis: bool) {
+    #[test]
+    fn entry_diagnostic_refuses_a_changed_file_selector() {
+        assert_entry_diagnostic(DiagnosticChange::Selector);
+    }
+
+    #[derive(Clone, Copy)]
+    enum DiagnosticChange {
+        None,
+        Contents,
+        Selector,
+    }
+
+    fn assert_entry_diagnostic(change: DiagnosticChange) {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
         let path = cwd.join("entry.py");
+        let selector = cwd.join("candidate.py");
         let logical = PathBuf::from("logical/__init__.py");
         let code = "def f():\r\npass\r\n";
         fs::write(&path, code).unwrap();
+        std::os::unix::fs::symlink(&path, &selector).unwrap();
         let target = TargetMinor::Py315;
         let mut resolver = FilesystemResolver::new(&cwd, target).unwrap();
         let mut session = OwnerSession::default();
-        let mut entry = unsealed("app", false);
-        entry.logical_filename = Some(logical.clone());
         let result = discover(
             &mut session,
             &mut resolver,
             DiscoveryRequest {
                 support: SupportRoots::default(),
                 plan: &SearchPlan::new(vec![cwd]),
-                entries: vec![DiscoveryEntry::File(path.clone(), entry)],
+                entries: vec![DiscoveryEntry::File(selector.clone())],
                 target,
                 platform: None,
                 prior: None,
                 fixed: &BTreeMap::new(),
-                sdk_sources: SdkSources::Checkout,
+                sdk_sources: SdkSources::Checkout(None),
                 plan_lowering: true,
                 diagnostic_authority: [0; 32],
             },
-            |_, _, _| panic!("an invalid entry cannot begin import discovery"),
+            |name, selected, is_package| {
+                assert_eq!(
+                    name, "entry",
+                    "an invalid entry cannot discover other imports"
+                );
+                assert_eq!(selected, path);
+                let mut binding = unsealed(name, is_package);
+                binding.logical_filename = Some(logical.clone());
+                Ok(Some(binding))
+            },
             |request| {
                 assert_eq!(request.capture.path(), path);
                 assert_eq!(
@@ -1984,8 +2078,15 @@ mod tests {
                     panic!("expected a grammar rejection");
                 };
                 assert_eq!(text, "def f():\npass\n");
-                if change_during_diagnosis {
-                    fs::write(&path, "pass\n").unwrap();
+                match change {
+                    DiagnosticChange::None => {}
+                    DiagnosticChange::Contents => fs::write(&path, "pass\n").unwrap(),
+                    DiagnosticChange::Selector => {
+                        let next = path.with_file_name("replacement.py");
+                        fs::write(&next, "pass\n").unwrap();
+                        fs::remove_file(&selector).unwrap();
+                        std::os::unix::fs::symlink(next, &selector).unwrap();
+                    }
                 }
                 Some(SourceAssessment::Refused(SyntaxDiagnostic {
                     kind: SyntaxErrorKind::Indentation,
@@ -2004,9 +2105,14 @@ mod tests {
                 }))
             },
         );
-        if change_during_diagnosis {
+        let stale_message = match change {
+            DiagnosticChange::None => None,
+            DiagnosticChange::Contents => Some("source changed during diagnosis"),
+            DiagnosticChange::Selector => Some("entry file changed during build"),
+        };
+        if let Some(stale_message) = stale_message {
             assert!(matches!(result, Err(DiscoveryError::Input(message))
-                if message.contains("source changed during diagnosis")));
+                if message.contains(stale_message)));
             return;
         }
         let Some(error @ DiscoveryError::RejectedEntry { .. }) = result.err() else {
@@ -2014,7 +2120,7 @@ mod tests {
         };
         assert_eq!(
             error.to_string(),
-            "logical/__init__.py: IndentationError: expected an indented block after function definition on line 1 (module app)"
+            "logical/__init__.py: IndentationError: expected an indented block after function definition on line 1 (module entry)"
         );
         let DiscoveryError::RejectedEntry {
             name,
@@ -2024,7 +2130,7 @@ mod tests {
         else {
             unreachable!();
         };
-        assert_eq!(name, "app");
+        assert_eq!(name, "entry");
         assert_eq!(filename, logical);
         assert_eq!(diagnostic.kind, SyntaxErrorKind::Indentation);
         assert!(diagnostic.overrides.is_empty());
@@ -2064,7 +2170,7 @@ mod tests {
                     platform: None,
                     prior: None,
                     fixed: &BTreeMap::new(),
-                    sdk_sources: SdkSources::Checkout,
+                    sdk_sources: SdkSources::Checkout(None),
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
@@ -2119,24 +2225,31 @@ mod tests {
              diagnostic_authority,
              support_roots: Vec<String>,
              diagnose: &mut dyn FnMut(RejectedSource<'_>) -> Option<SourceAssessment>| {
-                let mut entry = unsealed("app", false);
-                entry.input.source.support_roots = support_roots;
                 discover(
                     session,
                     resolver,
                     DiscoveryRequest {
                         support: SupportRoots::default(),
                         plan: &plan,
-                        entries: vec![DiscoveryEntry::File(path.clone(), entry)],
+                        entries: vec![DiscoveryEntry::File(path.clone())],
                         target,
                         platform: None,
                         prior,
                         fixed: &BTreeMap::new(),
-                        sdk_sources: SdkSources::Checkout,
+                        sdk_sources: SdkSources::Checkout(None),
                         plan_lowering: true,
                         diagnostic_authority,
                     },
-                    |_, _, _| panic!("the entry has no imports"),
+                    |name, selected, is_package| {
+                        assert_eq!(selected, path, "the entry has no imports");
+                        let mut binding = unsealed(name, is_package);
+                        binding
+                            .input
+                            .source
+                            .support_roots
+                            .clone_from(&support_roots);
+                        Ok(Some(binding))
+                    },
                     diagnose,
                 )
             };
@@ -2223,15 +2336,12 @@ mod tests {
                         graph: DiscoveryRequest {
                             support: SupportRoots::default(),
                             plan: &plan,
-                            entries: vec![DiscoveryEntry::File(
-                                entry.clone(),
-                                unsealed("app", false),
-                            )],
+                            entries: vec![DiscoveryEntry::File(entry.clone())],
                             target,
                             platform: None,
                             prior: None,
                             fixed: &BTreeMap::new(),
-                            sdk_sources: SdkSources::Checkout,
+                            sdk_sources: SdkSources::Checkout(None),
                             plan_lowering: true,
                             diagnostic_authority: [0; 32],
                         },
@@ -2325,6 +2435,66 @@ mod tests {
     }
 
     #[test]
+    fn selected_file_is_rechecked_under_publication_custody() {
+        let workspace = tempfile::tempdir().unwrap();
+        let cwd = fs::canonicalize(workspace.path()).unwrap();
+        let old = cwd.join("original.py");
+        let replacement = cwd.join("replacement.py");
+        let selector = cwd.join("command.py");
+        fs::write(&old, "value = 1\n").unwrap();
+        fs::write(&replacement, "value = 2\n").unwrap();
+        std::os::unix::fs::symlink(&old, &selector).unwrap();
+
+        let plan = SearchPlan::new(vec![cwd.clone()]);
+        let stage = |session: &mut OwnerSession, operation| {
+            session
+                .stage_filesystem_revision(
+                    FilesystemRevisionRequest {
+                        operation,
+                        cwd: &cwd,
+                        refresh: FilesystemRefresh::Fresh,
+                        graph: DiscoveryRequest {
+                            plan: &plan,
+                            entries: vec![DiscoveryEntry::File(PathBuf::from("command.py"))],
+                            support: SupportRoots::default(),
+                            target: TargetMinor::Py315,
+                            platform: None,
+                            prior: None,
+                            fixed: &BTreeMap::new(),
+                            sdk_sources: SdkSources::Checkout(None),
+                            plan_lowering: true,
+                            diagnostic_authority: [0; 32],
+                        },
+                    },
+                    |name, _, is_package| Ok(Some(unsealed(name, is_package))),
+                    |_| panic!("both sources parse"),
+                )
+                .unwrap()
+        };
+        let mut session = OwnerSession::default();
+        let staged = stage(&mut session, 1);
+        assert_eq!(staged.sources.sources["original"].capture.path(), old);
+        assert!(staged.sources.sources["original"].capture.is_current());
+        fs::remove_file(&selector).unwrap();
+        std::os::unix::fs::symlink(&replacement, &selector).unwrap();
+        let error = session
+            .publish_filesystem_revision(staged, |fence| {
+                fence.commit(|| -> Result<(), String> { panic!("stale file cannot publish") })
+            })
+            .unwrap_err();
+        assert_eq!(error, "entry file changed during build: command.py");
+
+        let admitted = stage(&mut session, 2);
+        assert_eq!(
+            admitted.sources.sources["replacement"].capture.path(),
+            replacement
+        );
+        session
+            .publish_filesystem_revision(admitted, |fence| fence.commit(|| Ok(())))
+            .unwrap();
+    }
+
+    #[test]
     fn module_entry_admission_and_publication_share_the_import_resolver() {
         let workspace = tempfile::tempdir().unwrap();
         let cwd = fs::canonicalize(workspace.path()).unwrap();
@@ -2355,7 +2525,7 @@ mod tests {
                     platform: None,
                     prior,
                     fixed: &fixed,
-                    sdk_sources: SdkSources::Checkout,
+                    sdk_sources: SdkSources::Checkout(None),
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
@@ -2413,12 +2583,12 @@ mod tests {
                 DiscoveryRequest {
                     support: SupportRoots::default(),
                     plan: &SearchPlan::new(vec![cwd.clone()]),
-                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
+                    entries: vec![DiscoveryEntry::File(entry.clone())],
                     target,
                     platform: None,
                     prior,
                     fixed: &BTreeMap::new(),
-                    sdk_sources: SdkSources::Checkout,
+                    sdk_sources: SdkSources::Checkout(None),
                     plan_lowering: true,
                     diagnostic_authority: [0; 32],
                 },
@@ -2568,12 +2738,12 @@ mod tests {
                 DiscoveryRequest {
                     support: SupportRoots::default(),
                     plan: &SearchPlan::new(vec![cwd.clone()]),
-                    entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
+                    entries: vec![DiscoveryEntry::File(entry.clone())],
                     target,
                     platform: None,
                     prior,
                     fixed: &BTreeMap::new(),
-                    sdk_sources: SdkSources::Checkout,
+                    sdk_sources: SdkSources::Checkout(None),
                     plan_lowering: false,
                     diagnostic_authority: [0; 32],
                 },
@@ -2664,7 +2834,7 @@ mod tests {
                     DiscoveryRequest {
                         support: SupportRoots::default(),
                         plan: &plan,
-                        entries: vec![DiscoveryEntry::File(entry.clone(), unsealed("app", false))],
+                        entries: vec![DiscoveryEntry::File(entry.clone())],
                         target,
                         platform: None,
                         prior,

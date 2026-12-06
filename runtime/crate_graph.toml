@@ -17,8 +17,8 @@
 # or couples two SIBLINGS becomes a detectable back-edge.
 #
 # This makes the 21b/21f layering an enforced FACT, not a design aspiration:
-#   * `molt-ir` is the vocabulary fixpoint (layer 0) -- it must NEVER recompile
-#     when a pass or backend changes, so it must have zero workspace deps.
+#   * `molt-ir` is the vocabulary fixpoint (layer 0). Its only workspace
+#     dependency is the lossless Python text primitive shared with discovery.
 #   * `molt-codegen-abi` is the NaN-box/type-id ABI fixpoint (layer 0).
 #   * `molt-passes` (layer 1) depends on vocabulary and host process budgets.
 #   * `molt-tir` (layer 2) is today's lowering+plan crate (the future
@@ -66,7 +66,8 @@ schema_version = 1
 # ---------------------------------------------------------------------------
 # Layer 0 -- vocabulary / ABI / primitive fixpoints (zero workspace deps).
 # These are the roots of the DAG; they never recompile when anything above
-# them changes. Adding ANY workspace dep to a layer-0 crate is a back-edge.
+# them changes. A workspace dependency at this layer requires an explicit
+# primitive edge in the same-layer table.
 # ---------------------------------------------------------------------------
 
 [[crate]]
@@ -82,10 +83,22 @@ layer = 0
 role = "maintained upstream compression primitive; workspace membership supplies upstream counter-wrap tests"
 
 [[crate]]
+name = "molt-source-capture"
+runtime_layer = "outside"
+layer = 0
+role = "host source file generation and rooted capture shared by records and discovery"
+
+[[crate]]
 name = "molt-build-record"
 runtime_layer = "outside"
 layer = 0
-role = "build-record schema and host input admission; no workspace dependencies"
+role = "build-record schema and host input admission over stable source generations"
+
+[[crate]]
+name = "molt-python-text"
+runtime_layer = "outside"
+layer = 0
+role = "dependency-free Python string storage and validation shared by source analysis, IR, and standalone Rust output"
 
 [[crate]]
 name = "molt-ir"
@@ -186,14 +199,29 @@ layer = 1
 role = "object-model vocabulary (deps molt-codegen-abi); root of the runtime stack"
 
 [[crate]]
+name = "molt-text-storage"
+runtime_layer = "outside"
+layer = 0
+role = "dependency-free operations on canonical text storage consumed by the object model and codecs"
+
+[[crate]]
+name = "molt-python-codec"
+runtime_layer = "outside"
+layer = 1
+role = "hosted and stdlib Python codec registry and charmap data"
+
+[[crate]]
 name = "molt-discovery"
 runtime_layer = "outside"
 layer = 2
 # A compiler-side crate (HF-938, docs/design/rust_compiler_pipeline.md). It reads
 # each target minor's Unicode database from molt-lang-obj-model, so the
 # obj-model and codegen-abi cones each gain this one consumer. molt-backend (L4)
-# serves its module syntax facts over the backend protocol (protocol 8), so
-# its own cone is that one driver.
+# serves its module syntax facts over the backend protocol, so its own cone
+# is that one driver. With all workspace features, Astral's archive reader and
+# the runtime archive implementation share Cargo's zip package. This adds
+# discovery and its driver to the zlib-rs cone for that aggregate build.
+# A hosted compiler-only build enables neither deflate nor the guest runtime.
 role = "module discovery and binding analysis for the Rust compiler pipeline; source admission per target minor"
 
 [[crate]]
@@ -471,12 +499,19 @@ role = "native extension discovery harness over CPython ABI and molt-runtime"
 
 # ---------------------------------------------------------------------------
 # Allowed same-layer edges -- the documented exceptions to "siblings must be
-# independent". Each entry is a deliberate, reviewed coupling. The ONLY current
-# exception is the future native -> llvm edge (21b flag #2: native is the one
-# backend that depends on another). It is listed ahead of the llvm extraction so
-# the edge lands green when 21f S4 introduces molt-backend-llvm at layer 3.
+# independent". Each entry declares a deliberate coupling between packages.
 # Format: from = depending crate, to = dependency crate (both at the same layer).
 # ---------------------------------------------------------------------------
+
+[[allowed_same_layer_edges]]
+from = "molt-build-record"
+to = "molt-source-capture"
+reason = "The launcher and compiler validate the same physical source witness without making discovery depend on the build-record format"
+
+[[allowed_same_layer_edges]]
+from = "molt-ir"
+to = "molt-python-text"
+reason = "The shared literal carrier lets discovery use one Rust type without depending on the IR"
 
 [[allowed_same_layer_edges]]
 from = "molt-backend-native"

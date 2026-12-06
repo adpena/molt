@@ -1876,7 +1876,7 @@ def test_native_receipt_contract_selects_existing_integration_batch(path: str) -
 @pytest.mark.parametrize(
     "changed",
     [
-        "runtime/molt-obj-model/src/text_storage.rs",
+        "runtime/molt-text-storage/src/lib.rs",
         "tests/differential/basic/unicode_surrogate_handling.py",
     ],
 )

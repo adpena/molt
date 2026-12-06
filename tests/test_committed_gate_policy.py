@@ -1040,9 +1040,9 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
 @pytest.mark.parametrize(
     "path",
     [
-        "runtime/molt-stdlib-text/src/codec_registry.rs",
-        "runtime/molt-stdlib-text/src/codec_aliases_generated.rs",
-        "runtime/molt-stdlib-text/src/charmap_codecs_generated.rs",
+        "runtime/molt-python-codec/src/codec_registry.rs",
+        "runtime/molt-python-codec/src/codec_aliases_generated.rs",
+        "runtime/molt-python-codec/src/charmap_codecs_generated.rs",
         "runtime/molt-runtime/src/object/ops_encoding.rs",
         "src/molt/stdlib/encodings/cp1252.py",
         "config/codec_aliases.toml",

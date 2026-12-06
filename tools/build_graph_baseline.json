@@ -21,6 +21,8 @@
     "molt-launcher": 0,
     "molt-llvm-link": 3,
     "molt-passes": 4,
+    "molt-python-codec": 4,
+    "molt-python-text": 8,
     "molt-runtime": 1,
     "molt-runtime-asyncio": 2,
     "molt-runtime-audit": 2,
@@ -47,13 +49,15 @@
     "molt-runtime-vfs": 2,
     "molt-runtime-xml": 2,
     "molt-runtime-zoneinfo": 2,
+    "molt-source-capture": 3,
     "molt-stdlib-graphlib": 2,
     "molt-stdlib-text": 2,
+    "molt-text-storage": 29,
     "molt-tir": 3,
     "molt-wasm-facts": 1,
     "molt-wasm-host": 0,
     "molt-worker": 0,
-    "zlib-rs": 3
+    "zlib-rs": 5
   },
   "metrics": {
     "crate_layer_backedges": 0.0,

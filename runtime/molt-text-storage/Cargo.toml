@@ -1,0 +1,11 @@
+[package]
+name = "molt-text-storage"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "Allocation-free Python text byte operations over admitted storage"
+
+[lints]
+workspace = true

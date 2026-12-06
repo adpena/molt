@@ -959,13 +959,14 @@ memory introspection requires exclusive ownership. Measure the retained
 workspace under alternating projects and repeated edits before setting the
 retention policy. An evicted graph can be rediscovered from the same inputs.
 
-The hosted compiler needs the build-record capture, the source codec and
-Astral's runtime resolver. Keep its initialization out of standalone codegen.
-The isolated Cargo feature closure uses the codec without the guest runtime.
-The workspace-wide dependency audit also accounts for optional edges and
-feature unification, including Astral's archive support. Keep the crate graph
-check in force during rollout and quantify the compile cost of the exact
-feature sets before moving shared implementation into new crates.
+The hosted compiler and build record share a physical source capture.
+The compiler consumes that witness without depending on the record format.
+Discovery and IR share a dependency-free Python string carrier, and the
+compiler and runtime share the codec registry. The hosted compiler's feature
+closure excludes the guest runtime, stdlib text intrinsics and deflate. Building
+the entire workspace with all features unifies Astral's archive reader with
+the runtime's deflate feature. The dependency audit records that aggregate
+zlib-rs cone separately from the hosted compiler's selected Cargo closure.
 
 Lowering inventory consumes the admitted graph and the same Rust source view
 used by syntax facts. It includes dormant definitions that can be lowered,

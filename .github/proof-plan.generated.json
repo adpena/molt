@@ -9946,7 +9946,7 @@
       "local.runtime-lib.0": "python tools/run_runtime_test_gate.py --profile dev-fast --build-timeout-seconds 6300 --child-timeout-seconds 120",
       "local.runtime-name-registry.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/test_gen_runtime_names.py",
       "local.runtime-profile-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.75 tests/test_gen_runtime_profile_schema.py tests/test_runtime_profile_schema.py",
-      "local.runtime-regex.0": "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-lang-obj-model -p molt-stdlib-text --no-default-features --no-fail-fast --lib -- regex:: text_storage::",
+      "local.runtime-regex.0": "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-python-codec -p molt-python-text -p molt-text-storage --no-default-features --no-fail-fast --lib -- regex:: text_storage_tests:: source_encoding:: codec_registry:: python_string_tests::",
       "local.runtime-regex.1": "python tests/molt_diff.py --python-version 3.12 --molt-target-python 3.12 --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\"",
       "local.runtime-regex.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_stdlib_re.py",
       "local.runtime-vfs.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked -p molt-runtime-vfs --all-targets --all-features",
@@ -12463,7 +12463,8 @@
           "cargo test --locked --profile dev-fast -p molt-build-record -p molt-launcher --lib --bins --test entrypoint --no-fail-fast"
         ],
         "globs": [
-          "runtime/molt-build-record/**"
+          "runtime/molt-build-record/**",
+          "runtime/molt-source-capture/**"
         ],
         "name": "build-record-reader",
         "toolchains": [
@@ -13002,14 +13003,15 @@
         ],
         "description": "Typed regex parser/matcher and shared lossless text codec: one fast-profile Rust cohort, facade contracts and actual native/WASM CPython comparisons.",
         "gates": [
-          "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-lang-obj-model -p molt-stdlib-text --no-default-features --no-fail-fast --lib -- regex:: text_storage::",
+          "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-python-codec -p molt-python-text -p molt-text-storage --no-default-features --no-fail-fast --lib -- regex:: text_storage_tests:: source_encoding:: codec_registry:: python_string_tests::",
           "python tests/molt_diff.py --python-version 3.12 --molt-target-python 3.12 --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\""
         ],
         "globs": [
           "runtime/molt-runtime-regex/**/*.rs",
           "runtime/molt-runtime-regex/Cargo.toml",
-          "runtime/molt-obj-model/src/text_storage.rs",
-          "runtime/molt-obj-model/src/text_storage_tests.rs",
+          "runtime/molt-python-text/**",
+          "runtime/molt-python-codec/**",
+          "runtime/molt-text-storage/**",
           "runtime/molt-stdlib-text/Cargo.toml",
           "runtime/molt-runtime/src/regex_bridge.rs",
           "src/molt/stdlib/re/**/*.py",
