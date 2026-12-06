@@ -6251,8 +6251,10 @@ pytest = [
 name = "rust-clippy-changed"
 toolchains = ["python", "rustc", "cargo"]
 # Lint answers for the lane alone and replays cached crates, so `land` runs it
-# in the lane before it queues (HF-710).
+# in the lane before it queues (HF-710), and the consumer gate runs it before
+# each commit (`commit = true`), so a lint never costs a landing attempt.
 precheck = true
+commit = true
 description = "Clippy with Cargo-owned warning denial and the proof plan's feature, target and profile cells for every Cargo package a change reaches."
 globs = [
   "runtime/**",
