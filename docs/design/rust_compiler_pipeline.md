@@ -301,6 +301,27 @@ account for aliases, callbacks, native code and escaping proxies. Preserve
 the computed frame writer witness and the exact cold and retained import
 edges when enabling the proof in the Rust-led build.
 
+In a matched release LLVM probe, the conservative policy at `5123b1a145`
+raised the imported integer loop from 36.92 to 225.99 retired instructions
+per iteration. Both builds returned the same results, including the
+arbitrary-precision control. The conservative artifact retains direct calls
+to the helper and a frame-home load in the helper. The count measures
+the loop on one ARM64 host.
+
+The discovery transfer for reflective member calls already tracks the
+callee identity, receiver origins and selected member. Use those facts to
+scope frame-write effects to reachable activations. Specialization and
+artifact reuse must depend on the same assumptions. In TIR, use the existing
+`HomeBindings` analysis to retain SSA bindings across regions proven free of
+frame writers. Evaluate the used homes at their reads and observers.
+Invalidate at callbacks, asynchronous polls, native calls,
+suspension and finalizer execution when they can replace the binding.
+Forward a load only when its incoming binding is initialized and its
+representation, owned reference and exceptional behavior are preserved.
+Keep homes reconstructible at observers. Verify both the generated hot
+path and the real frame mutation across fresh builds, retained edits and
+withdrawal before extending the proof to another activation.
+
 In the 181-module receiver replay, 465 offered bodies lacked an admitted
 receiver plan. Of these, 240 produced identical operations under temporary
 register renaming when the receiver guard alone was varied. Ordinary method
@@ -613,6 +634,33 @@ handles unopened. A missing or withdrawn provider must invalidate the
 affected partition. Fresh and retained builds must agree on exported
 symbols, selected runtime requirements, and the linked program.
 
+A mapped release LLVM relink of the two-file integer probe preserved
+every file-backed Mach-O section byte. The runtime Rust object accounted
+for 6.52 MB of its 7.22 MB instruction section. Linker liveness showed
+that traceback caret extraction alone keeps RustPython's parser reachable.
+The builtins initializer and application callable table separately keep
+the public `compile()` parser entry reachable. Five traced tables total
+1.08 MB for the two Unicode-name implementations. The parser's grammar
+table accounts for another 223 KB.
+
+The runtime parser's explicit Unicode 16 name table contains 40,013 names.
+The runtime codec and Ruff carry identical explicit Unicode 17 names and
+aliases. These tables have 457 additional names and four additional aliases.
+The target must still control acceptance. Pinned CPython 3.12–3.15
+distinguishes later names and case rules, and `unicodedata.lookup` can return
+a named sequence that `\N{...}` refuses. Reuse one name payload only with
+versioned acceptance and operation-specific lookup semantics. The name-table
+census and CPython controls do not qualify Molt's guest behavior.
+
+Bound those roots at their producers. Emit traceback anchors from the
+compiler's existing parsed source and bind their reuse to the source
+generation and traceback mode. Account for alternate source returned by
+linecache or an import loader. Preserve the admitted public parsing API
+and its observable diagnostics when deciding which runtime capabilities a
+binary must carry. The link manifest should explain which root retained
+each capability. Verify the smallest image and an independent guest that
+actually uses the capability on native and linked Wasm.
+
 Carry the mechanism into application groups from the same revision. Current
 group keys are produced after terminal work and depend on finalized body
 digests, checked providers, imported ABI, literal ownership and release
@@ -873,35 +921,40 @@ native artifact or namespace-portions result its own generation. Check the
 current observed providers and byte captures before issuing the build record.
 The ordinary pipeline still needs to consume this staged arrangement.
 
-Use the existing build selector and `OwnerSession` operation boundary for the
-cutover. The CLI submits the unresolved file, module or configured selector
-with its origin and the admitted root, target and profile policy. Rust entry
-resolution supplies the logical module name, package context, image scope and
-filename. The held revision supplies captures, selected providers, reached
-initializers, body selection, runtime registry obligations and the completed
-lowering plan. Reuse the existing lowering projection for body consumers
-during migration. Retire Python physical entry resolution, graph discovery,
-augmentation, replay and the extra lowering-plan request once the ordinary
-route consumes the held result. Validate each reached native artifact with
-the existing manifest, ABI, symbol, export and support-source checks.
+Extend the existing `ProgramRevisionRequest` through `OwnerSession` for the
+first ordinary build. The CLI submits the unresolved file, module or
+configured selector, its origin, the admitted roots, SDK inventory, fixed
+provider catalog and target policy. Rust entry resolution supplies the
+logical module name, package context, image scope and filename. The held
+revision supplies captures, selected providers, reached initializers, body
+selection, runtime registry obligations and the lowering plan.
+`_prepare_frontend_stage_state` consumes it through the existing
+`_ImportPlan` consumer arm. Pass the held lowering projection to
+`_prepare_frontend_analysis` and remove the second
+`SyntaxFactsTable.lowering_plan` request and its caller-built source rows.
+Validate each reached native artifact with the existing manifest, ABI,
+symbol, export and support-source checks.
 
-The current owner combines Python discovery with Rust syntax and scheduling.
-It preserves established behavior and repeats work at the handoff. A staged
-switch can limit exposure by selecting a single owner per request. It requires
-the same invalidation rules for cold and retained builds. A Python-plan adapter
-can test parity during qualification. Ship the direct cutover when the held
-Rust result serves the normal consumers and the measured path retires the
-duplicate work. The staged filesystem feature currently builds on Unix hosts.
-Qualify host admission separately from the native and Wasm output matrix.
+Python owns entry resolution and graph discovery on the ordinary build
+today. Rust owns its syntax and dependency scheduling. Retire Python graph
+augmentation, persistence and replay when the held result supplies every
+ordinary consumer. The deletion tree must drive cold and edited builds
+through the same owner. Qualify Windows host capture and the production
+feature set separately from the native and Wasm guest targets.
 
 The resolver and its last admitted graph can transfer together to the next
 Rust worker. The worker keeps its mutable evaluation scratch state local.
 The graph transfer carries parsed source revisions and settled scan results.
-Publication installs a new resolver generation after source and provider
-validation and successful output publication. The daemon still needs to
-own and bound that transfer across client connections for ordinary builds.
-Use the existing daemon admission and retention policy for this work. A
-Salsa database can retain allocation even after a query is evicted, and its
+Retain the accepted revision across client connections under the existing
+daemon admission policy, keyed by workspace, compiler identity and semantic
+target policy. Keep evaluation scratch and a staged publication lease
+request-local. Apply the held revision's source and provider fence at the
+existing native or Wasm output transaction. Advance the accepted resolver
+only after the output commit succeeds and the compiler acknowledges the
+same revision. Disconnects, refusals and superseded leases discard the
+staged state. A later build-record failure must preserve the earlier
+accepted input evidence and report output publication separately.
+A Salsa database can retain allocation even after a query is evicted, and its
 memory introspection requires exclusive ownership. Measure the retained
 workspace under alternating projects and repeated edits before setting the
 retention policy. An evicted graph can be rediscovered from the same inputs.
@@ -963,10 +1016,11 @@ routes to supply the same authoritative inputs to lowering and publication.
 Verify the graph cutover on ordinary cold and edited builds with tripwires at
 Python physical entry selection, graph discovery, augmentation, replay and
 the second lowering-plan request. Assert that the held Rust route executed and
-compare its ordered provider and graph decisions with the current owner. Keep
-the eligible product-hit control and force an edit through the resident compiler
-to distinguish graph reuse from skipping the compiler entirely. Remaining body
-lowerers consume the settled result. Verify their cutover with tripwires at the replaced
+compare its ordered provider and graph decisions with captured reference
+observations. Keep the eligible product-hit control and force an edit through
+the resident compiler to distinguish graph reuse from skipping the compiler
+entirely. Remaining body lowerers consume the settled result. Verify their
+cutover with tripwires at the replaced
 IR assembly and body transport entrypoints. Treat refused imports as provider
 identities carrying the original diagnostics. They have no source-lowering
 job and raise in the guest when imported. Resolve the entry before admitting
@@ -1021,6 +1075,14 @@ with unresolved effects. Fixed imported children still initialize before the
 parent is bound, and package `from` imports prepare the whole fromlist before
 reading any members. Preserve the existing refusal diagnostics for unsupported
 source, with the same locations and applicable binding evidence.
+
+Issue the frame-writer premise from the full emission closure, including
+selected dormant bodies and admitted native providers. Pass the same
+premise to each body owner and to artifact reuse. A writer edit or
+withdrawal must invalidate the bodies whose specialized bindings depended
+on the previous answer. The generated-code witness must preserve the
+writable result, recover the stable specialization and reproduce the
+writable result after restoration.
 
 Frontend preparation computes `global_layouts` from declaration and namespace
 facts. The successor's ordinary build uses that layout, the source closure and

@@ -4692,6 +4692,22 @@ pytest = [
 ]
 
 [[rule]]
+name = "namespace-discovery-consumers"
+toolchains = ["python", "cargo", "rustc"]
+description = "Namespace effects preserve minimal stdlib graphs and exact reached computed imports."
+cargo_target_access = "shared"
+globs = [
+  "runtime/molt-discovery/src/namespace_summary.rs",
+  "src/molt/compiler_analysis/python_namespace_graph.py",
+  "tests/cli/test_cli_module_graph_discovery_authority.py",
+]
+gates = []
+pytest = [
+  "tests/cli/test_cli_module_graph_discovery_authority.py::test_public_stdlib_deferred_demand_graph[dataclasses-minimal]",
+  "tests/cli/test_cli_module_graph_discovery_authority.py::test_literal_keyword_reaches_computed_import_through_bound_methods",
+]
+
+[[rule]]
 name = "runtime-profile-schema-authority"
 toolchains = ["python", "rustfmt"]
 description = "Runtime process and epoch telemetry share one generated schema across Rust production and Python validation."
