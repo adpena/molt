@@ -4692,6 +4692,7 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
             "portability.rust.macos.runtime-gate",
         ],
         "windows-x86_64-py312-queue-portability": [
+            "portability.build.native-backend.windows",
             "portability.queue.windows",
             "portability.cargo-link.windows",
             "portability.ir.windows",
@@ -4708,6 +4709,12 @@ def test_generated_platform_matrix_is_runner_executable_and_cell_exact() -> None
         )
         assert [command.id for command in commands] == entry["command_ids"]
         assert all(command.data["cell"] == entry["cell"] for command in commands)
+    assert tuple(
+        command.id
+        for command in proof_plan._topological_commands(
+            PLAN, command_id="portability.queue.windows"
+        )
+    ) == ("portability.build.native-backend.windows", "portability.queue.windows")
 
 
 @pytest.mark.parametrize(
