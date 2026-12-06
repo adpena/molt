@@ -28,6 +28,8 @@ listed nodes and refuses one that no longer collects, and
 ``--molt-skip-nodes FILE`` drops the listed nodes; when it drops every
 node, nothing remained and the run passes. FILE holds a JSON list, which
 keeps a cohort of thousands of IDs off the command line.
+Postsubmit cohorts can also omit a pytest selection supplied by another
+gate in the same plan with ``--molt-skip-selection``.
 """
 
 from __future__ import annotations
@@ -75,6 +77,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="FILE",
         help="skip the node IDs in this JSON list (a landing's continuation)",
     )
+    group.addoption(
+        "--molt-skip-selection",
+        action="append",
+        default=[],
+        metavar="NODE",
+        help="omit a named pytest selection covered by another postsubmit gate",
+    )
 
 
 def _node_list(config: pytest.Config, option: str) -> frozenset[str] | None:
@@ -112,7 +121,8 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
 def _select_nodes(config: pytest.Config, items: list[pytest.Item]) -> None:
     run = _node_list(config, "molt_run_nodes")
     skip = _node_list(config, "molt_skip_nodes")
-    if run is None and skip is None:
+    selections = frozenset(config.getoption("molt_skip_selection"))
+    if run is None and skip is None and not selections:
         return
     if run is not None:
         missing = run - {item.nodeid for item in items}
@@ -123,13 +133,27 @@ def _select_nodes(config: pytest.Config, items: list[pytest.Item]) -> None:
     kept: list[pytest.Item] = []
     dropped: list[pytest.Item] = []
     for item in items:
-        keep = (run is None or item.nodeid in run) and (
-            skip is None or item.nodeid not in skip
+        keep = (
+            (run is None or item.nodeid in run)
+            and (skip is None or item.nodeid not in skip)
+            and (not selections or not _covered_by_selection(item, selections))
         )
         (kept if keep else dropped).append(item)
     items[:] = kept
     if dropped:
         config.hook.pytest_deselected(items=dropped)
+
+
+def _covered_by_selection(item: pytest.Item, selections: frozenset[str]) -> bool:
+    parent = item.parent
+    if (
+        isinstance(item, pytest.Function)
+        and item.originalname is not None
+        and parent is not None
+    ):
+        if f"{parent.nodeid}::{item.originalname}" in selections:
+            return True
+    return any(node.nodeid in selections for node in item.iter_parents())
 
 
 def _worker_bytes(config: pytest.Config) -> int:

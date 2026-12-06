@@ -234,17 +234,28 @@ def test_toolchain_capture_frozen_manifest_rehash_detects_mutation(
 
 def test_toolchain_capture_deduplicates_references_and_rejects_conflicts(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owned = tmp_path / "owned.py"
     owned.write_text("owned\n", encoding="utf-8")
     identity = _identity(owned, rows=1_000)
+    normalize = toolchain_capture._image_path_key
+    resolved: list[Path] = []
+
+    def count_resolution(path: Path) -> str:
+        resolved.append(path)
+        return normalize(path)
+
+    monkeypatch.setattr(toolchain_capture, "_image_path_key", count_resolution)
     assert len(toolchain_capture.frozen_files(identity)) == 1
+    assert resolved == [owned]
     conflict = json.loads(json.dumps(identity))
     conflict["python"]["environment"]["distributions"][0]["installed_files"][0][
         "sha256"
     ] = "f" * 64
     with pytest.raises(ValueError, match="conflicting identities"):
         toolchain_capture.frozen_files(conflict)
+    assert resolved == [owned, owned]
 
 
 def test_frozen_file_coordinates_survive_canonical_json_order(tmp_path: Path) -> None:

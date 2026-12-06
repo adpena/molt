@@ -10344,6 +10344,36 @@ def test_runtime_wasm_fixture_change_keeps_its_complete_custody_owner():
     assert "cargo" in PLAN.toolchain_closure(direct.toolchains)
 
 
+def test_import_graph_postsubmit_executes_named_cases_once() -> None:
+    from tools import molt_dev_policy
+    from tools.proof_plan import CargoTargetAccess
+    from tools.test_dependency_graph import LandingMode
+
+    config = molt_dev_policy.GateConfig.load(PLAN.path)
+    path = "tests/cli/test_cli_module_graph_discovery_authority.py"
+    node = f"{path}::test_public_stdlib_deferred_demand_graph[dataclasses-minimal]"
+    postsubmit, _ = config.select([path], mode=LandingMode.POSTSUBMIT)
+    (whole_file,) = [
+        gate
+        for gate in postsubmit
+        if isinstance(gate.command, tuple) and path in gate.command
+    ]
+    assert f"--molt-skip-selection={node}" in whole_file.command
+    assert whole_file.cargo_target_access is CargoTargetAccess.NONE
+    (focused,) = [gate for gate in postsubmit if node in gate.command]
+    assert focused.collection_command is not None and node in focused.collection_command
+    assert focused.cargo_target_access is CargoTargetAccess.SHARED
+
+    presubmit, _ = config.select([path], mode=LandingMode.PRESUBMIT)
+    assert any(
+        path in gate.command and "--skip-slow" in gate.command for gate in presubmit
+    )
+    assert all(
+        f"--molt-skip-selection={node}" not in gate.command for gate in presubmit
+    )
+    assert any(node in gate.command for gate in presubmit)
+
+
 def test_frontend_producer_keeps_runtime_routing_and_assembly_consumers():
     from tools import molt_dev_policy
 
