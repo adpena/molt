@@ -10911,9 +10911,9 @@ def test_source_recompiled_package_callable_export_reaches_frontend_scope(
     )
     assert config_error is None
     assert config is not None
-    scoped_exports = config.scoped_lowering_inputs.native_callable_exports_by_module[
-        "field_solve"
-    ]
+    scope = config.scoped_lowering_inputs.for_module("field_solve")
+    assert scope is not None
+    scoped_exports = scope.native_callable_exports
     assert set(scoped_exports) == expected_exports
     for export_name, symbol in expected_symbols.items():
         assert scoped_exports[export_name]["symbol"] == symbol
@@ -18054,7 +18054,7 @@ def test_module_worker_payload_scopes_type_facts() -> None:
     assert set(scoped.modules) == {"main", "alpha"}
 
 
-def test_build_scoped_lowering_inputs_precomputes_scoped_views() -> None:
+def test_build_scoped_lowering_inputs_projects_only_requested_modules() -> None:
     type_facts = TypeFacts(
         modules={
             "main": ModuleFacts(globals={"VALUE": Fact(type="int", trust="trusted")}),
@@ -18065,35 +18065,28 @@ def test_build_scoped_lowering_inputs_precomputes_scoped_views() -> None:
         }
     )
 
-    scoped_lowering_inputs = cli_module_cache._build_scoped_lowering_inputs(
+    scopes = cli_module_cache._build_scoped_lowering_inputs(
         {"main", "alpha", "unrelated"},
         module_dep_closures={
             "main": frozenset({"main", "alpha"}),
             "alpha": frozenset({"alpha"}),
-            "unrelated": frozenset({"unrelated"}),
         },
         known_modules={"main", "alpha", "unrelated", "nativepkg._native"},
         type_facts=type_facts,
     )
 
-    assert scoped_lowering_inputs.known_modules_by_module["main"] == (
-        "alpha",
-        "main",
-        "nativepkg._native",
-    )
-    assert scoped_lowering_inputs.known_modules_by_module["alpha"] == (
-        "alpha",
-        "nativepkg._native",
-    )
-    scoped_main_facts = scoped_lowering_inputs.type_facts_by_module["main"]
-    assert isinstance(scoped_main_facts, TypeFacts)
-    assert set(scoped_main_facts.modules) == {
-        "main",
-        "alpha",
-    }
+    main = scopes.for_module("main")
+    alpha = scopes.for_module("alpha")
+    assert main is not None and alpha is not None
+    assert main is scopes.for_module("main")
+    assert scopes.for_module("unknown") is None
+    assert main.known_modules == ("alpha", "main", "nativepkg._native")
+    assert alpha.known_modules == ("alpha", "nativepkg._native")
+    assert main.type_facts is not None
+    assert set(main.type_facts.modules) == {"main", "alpha"}
 
 
-def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
+def test_scoped_lowering_input_view_reuses_admitted_scope() -> None:
     type_facts = TypeFacts(
         modules={
             "main": ModuleFacts(globals={"VALUE": Fact(type="int", trust="trusted")}),
@@ -18133,11 +18126,10 @@ def test_scoped_lowering_input_view_reuses_precomputed_bundle() -> None:
         known_modules_sorted=("alpha", "main", "nativepkg._native"),
     )
 
-    assert (
-        scoped_view.known_modules
-        is scoped_lowering_inputs.known_modules_by_module["main"]
-    )
-    assert scoped_view.type_facts is scoped_lowering_inputs.type_facts_by_module["main"]
+    admitted = scoped_lowering_inputs.for_module("main")
+    assert admitted is not None
+    assert scoped_view.known_modules is admitted.known_modules
+    assert scoped_view.type_facts is admitted.type_facts
     assert set(scoped_view.module_functions) == {"main", "alpha"}
     assert scoped_view.known_modules_payload == [
         "alpha",

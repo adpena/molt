@@ -317,6 +317,15 @@ Cargo. An installed product can never authorize source-cache reuse.
 
 This separation follows [rustc's red-green result comparison](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html#improving-accuracy-the-red-green-algorithm).
 The Molt product/envelope schemas apply it.
+
+On Darwin, the hosted compiler's Cargo plan admits its Apple SDK before
+computing the build identity. A native compiler build uses the SDK even when
+the caller has not explicitly requested a C fixture compiler. The existing
+SDK selector honors the selected environment and captures its settings. When
+the same SDK was already projected for a C fixture, both consumers use the
+same compiler product and Cargo intermediates. An SDK change still changes
+the input seal.
+
 Cargo build scripts may read `CARGO_ENCODED_RUSTFLAGS` as data. Equal canonical
 flags do not establish equal script output, so an observation change still
 refuses source reuse even when independently built final bytes happen to match.

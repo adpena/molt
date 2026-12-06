@@ -571,14 +571,19 @@ class RuntimeFeedbackSummary:
     hot_functions: list[str]
 
 
+@dataclass(frozen=True, slots=True)
+class _ScopedModuleLoweringInputs:
+    known_modules: tuple[str, ...]
+    direct_call_modules: tuple[str, ...]
+    native_callable_exports: dict[str, dict[str, object]]
+    native_python_exports: tuple[str, ...]
+    body_selection: ModuleBodySelection
+    type_facts: TypeFacts | None
+
+
 @dataclass(frozen=True)
 class _ScopedLoweringInputs:
-    known_modules_by_module: dict[str, tuple[str, ...]]
-    direct_call_modules_by_module: dict[str, tuple[str, ...]]
-    native_callable_exports_by_module: dict[str, dict[str, dict[str, Any]]]
-    native_python_exports_by_module: dict[str, tuple[str, ...]]
-    native_support_function_roots_by_module: dict[str, tuple[str, ...]]
-    type_facts_by_module: dict[str, TypeFacts | None]
+    for_module: Callable[[str], _ScopedModuleLoweringInputs | None]
     body_selections: dict[str, ModuleBodySelection] = field(default_factory=dict)
 
 

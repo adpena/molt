@@ -11,6 +11,7 @@ from molt.process_environment import ProcessEnvironment
 
 import os
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping, Sequence, cast
@@ -338,13 +339,18 @@ def backend_build_admission(
 
         def compiler_environment(environment: ProcessEnvironment) -> Mapping[str, str]:
             nonlocal llvm_inputs
-            effective = environment
-            if "llvm" not in features:
-                return effective
-            llvm_inputs = admit_llvm_compiler_inputs(
-                root, effective, defer_link_probe=True
-            )
-            return llvm_inputs.environment(effective)
+            if "llvm" in features:
+                llvm_inputs = admit_llvm_compiler_inputs(
+                    root, environment, defer_link_probe=True
+                )
+                return llvm_inputs.environment(environment)
+            if sys.platform == "darwin":
+                from molt.platform_toolchain import select_darwin_sdk
+
+                # Cargo's linker uses the Apple SDK even when its caller never
+                # selected clang. Admit the SDK before deriving the Cargo key.
+                return {**environment, **select_darwin_sdk(environment).environment()}
+            return environment
 
         command = [
             "cargo",

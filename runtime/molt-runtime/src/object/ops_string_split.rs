@@ -210,17 +210,19 @@ pub(crate) fn split_field_bounds_at_index(
 
 fn alloc_split_field_at_index(
     _py: &PyToken<'_>,
+    hay_bits: u64,
     hay: &[u8],
     needle: &[u8],
     target_index: usize,
 ) -> u64 {
     if let Some((start, end)) = split_field_bounds_at_index(hay, needle, target_index) {
-        let ptr = alloc_string(_py, &hay[start..end]);
-        return if ptr.is_null() {
-            MoltObject::none().bits()
-        } else {
-            MoltObject::from_ptr(ptr).bits()
-        };
+        return crate::builtins::strings::split_string_part(
+            _py,
+            hay_bits,
+            hay.len(),
+            &hay[start..end],
+        )
+        .unwrap_or_else(|| MoltObject::none().bits());
     }
     split_field_index_error(_py)
 }
@@ -266,7 +268,7 @@ pub(crate) fn molt_string_split_field_attached_body(
             let hay_bytes = std::slice::from_raw_parts(string_bytes(hay_ptr), string_len(hay_ptr));
             let needle_bytes =
                 std::slice::from_raw_parts(string_bytes(needle_ptr), string_len(needle_ptr));
-            alloc_split_field_at_index(_py, hay_bytes, needle_bytes, target_index)
+            alloc_split_field_at_index(_py, hay_bits, hay_bytes, needle_bytes, target_index)
         }
     })
 }
@@ -493,7 +495,7 @@ fn string_split_impl(
             };
             let needle =
                 std::slice::from_raw_parts(string_bytes(needle_ptr), string_len(needle_ptr));
-            split_string_bytes_to_list_maxsplit(_py, hay, needle, maxsplit, from_right)
+            split_string_bytes_to_list_maxsplit(_py, hay_bits, hay, needle, maxsplit, from_right)
         };
         result.unwrap_or_else(|| MoltObject::none().bits())
     }
@@ -1021,6 +1023,54 @@ mod split_contract_tests {
             molt_bytearray_append_attached_body(py, separator, MoltObject::from_int(33).bits());
             assert!(!exception_pending(py));
             for bits in [item, separator] {
+                dec_ref_bits(py, bits);
+            }
+        });
+    }
+
+    #[test]
+    fn split_contract_explicit_string_parts_preserve_python_identity() {
+        let _transaction = crate::test_support::RuntimeTestTransaction::new();
+        crate::with_gil_entry_nopanic!(py, {
+            let separator = value(py, TYPE_ID_STRING, b"|");
+            let invalid_separator = value(py, TYPE_ID_STRING, b"!");
+            let source = value(py, TYPE_ID_STRING, "long_ident|long_ident|é|é|".as_bytes());
+            let unlimited = MoltObject::from_int(-1).bits();
+            let from_left = molt_string_split_max_attached_body(py, source, separator, unlimited);
+            let from_right = molt_string_rsplit_max_attached_body(py, source, separator, unlimited);
+            for list in [from_left, from_right] {
+                let ptr = obj_from_bits(list).as_ptr().unwrap();
+                let items = unsafe { &*crate::object::layout::seq_vec_ptr(ptr) };
+                assert_eq!(items.len(), 5);
+                assert_ne!(items[0], items[1], "proper fields are fresh strings");
+                assert_eq!(items[2], items[3], "Latin-1 fields use their singleton");
+                assert_parts(
+                    py,
+                    list,
+                    TYPE_ID_STRING,
+                    &[
+                        b"long_ident",
+                        b"long_ident",
+                        "é".as_bytes(),
+                        "é".as_bytes(),
+                        b"",
+                    ],
+                );
+            }
+            let first = MoltObject::from_int(0).bits();
+            let one = molt_string_split_max_attached_body(py, source, invalid_separator, unlimited);
+            let first_field =
+                molt_string_split_field_attached_body(py, source, invalid_separator, first);
+            let one_ptr = obj_from_bits(one).as_ptr().unwrap();
+            let items = unsafe { &*crate::object::layout::seq_vec_ptr(one_ptr) };
+            assert_eq!(items.as_slice(), &[source]);
+            assert_eq!(first_field, source);
+            let many = value(py, TYPE_ID_STRING, b"|||||||||||||||||tail");
+            let many_parts = molt_string_split_max_attached_body(py, many, separator, unlimited);
+            let mut expected: Vec<&[u8]> = vec![b""; 17];
+            expected.push(b"tail");
+            assert_parts(py, many_parts, TYPE_ID_STRING, &expected);
+            for bits in [separator, invalid_separator, source, one, first_field, many] {
                 dec_ref_bits(py, bits);
             }
         });

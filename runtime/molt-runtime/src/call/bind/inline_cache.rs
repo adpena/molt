@@ -498,28 +498,30 @@ pub(super) unsafe fn call_bind_ic_entry_for_call(
                 let type_version = crate::object::global_type_version();
                 let layout_size = crate::object::layout::class_cached_layout_size(call_ptr)?;
                 trace_call_bind_ic_epoch_stage(type_version, "layout_memo_read");
-                // Cache installation must use the same metaclass-call policy as
-                // the slow path. A custom metaclass __call__ owns construction
-                // semantics and must never be bypassed by TYPE_CALL after the
-                // first miss. Inspect the raw MRO descriptor without binding it:
-                // the exact-string cache probe declines callback-bearing namespaces.
+                // Exact type owns the native call slot on both dispatch paths.
+                // Its lazy __call__ descriptor need not have been read by Python.
+                // A custom metaclass still requires a callback-free proof that
+                // its __call__ resolves to the default slot.
                 let metaclass_bits = object_class_bits(call_ptr);
-                let metaclass_ptr = obj_from_bits(metaclass_bits).as_ptr()?;
-                if object_type_id(metaclass_ptr) != TYPE_ID_TYPE {
-                    trace_call_bind_ic_bypass("type_call", "metaclass_not_type");
-                    return None;
-                }
-                let metaclass_call_bits = crate::builtins::attr::class_namespace_lookup_mro_pure(
-                    _py,
-                    metaclass_ptr,
-                    crate::NameId::DunderCall.bits(_py),
-                    None,
-                    crate::builtins::attr::NamespacePreparation::Unresolved,
-                )??;
-                trace_call_bind_ic_epoch_stage(type_version, "metaclass_call_lookup");
-                if !is_default_type_call(_py, metaclass_call_bits) {
-                    trace_call_bind_ic_bypass("type_call", "custom_metaclass_call");
-                    return None;
+                if metaclass_bits != classes.type_obj {
+                    let metaclass_ptr = obj_from_bits(metaclass_bits).as_ptr()?;
+                    if object_type_id(metaclass_ptr) != TYPE_ID_TYPE {
+                        trace_call_bind_ic_bypass("type_call", "metaclass_not_type");
+                        return None;
+                    }
+                    let metaclass_call_bits =
+                        crate::builtins::attr::class_namespace_lookup_mro_pure(
+                            _py,
+                            metaclass_ptr,
+                            crate::NameId::DunderCall.bits(_py),
+                            None,
+                            crate::builtins::attr::NamespacePreparation::Unresolved,
+                        )??;
+                    trace_call_bind_ic_epoch_stage(type_version, "metaclass_call_lookup");
+                    if !is_default_type_call(_py, metaclass_call_bits) {
+                        trace_call_bind_ic_bypass("type_call", "custom_metaclass_call");
+                        return None;
+                    }
                 }
                 // Only cacheable when __new__ is the default object.__new__.
                 let new_bits = crate::builtins::attr::class_namespace_lookup_mro_pure(

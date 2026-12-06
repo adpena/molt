@@ -30,6 +30,7 @@ from molt.frontend.module_publication import (
     reject_embedded_operation_metadata,
 )
 from molt.type_facts import TypeFacts
+from molt.typed_cache import typed_cache
 
 from molt.cli.cache_fingerprints import (
     _frontend_semantic_tooling_fingerprint,
@@ -49,6 +50,7 @@ from molt.cli.models import (
     _ModuleGraphMetadata,
     _ScopedLoweringInputView,
     _ScopedLoweringInputs,
+    _ScopedModuleLoweringInputs,
 )
 from molt.exact_json import decode_frontend_payload, encode_frontend_payload
 from molt.cli.source_record_store import shared_source_records
@@ -102,21 +104,18 @@ def _scoped_module_functions(
 def _scoped_known_modules(
     module_name: str,
     *,
-    known_modules: Collection[str],
+    known_modules: frozenset[str],
     always_known_modules: Collection[str] = (),
     module_dep_closures: dict[str, frozenset[str]],
 ) -> tuple[str, ...]:
     scoped_names = module_dep_closures[module_name]
-    known_modules_set = set(known_modules)
-    always_known_modules_set = set(always_known_modules)
     return tuple(
         sorted(
             {
                 name
                 for name in scoped_names
-                if name == module_name or name in known_modules_set
-            }
-            | always_known_modules_set
+                if name == module_name or name in known_modules
+            }.union(always_known_modules)
         )
     )
 
@@ -124,14 +123,10 @@ def _scoped_known_modules(
 def _scoped_direct_call_modules(
     module_name: str,
     *,
-    direct_call_modules: Collection[str],
+    direct_call_modules: frozenset[str],
     module_dep_closures: dict[str, frozenset[str]],
 ) -> tuple[str, ...]:
-    scoped_names = module_dep_closures[module_name]
-    direct_call_modules_set = set(direct_call_modules)
-    return tuple(
-        sorted(name for name in scoped_names if name in direct_call_modules_set)
-    )
+    return tuple(sorted(module_dep_closures[module_name] & direct_call_modules))
 
 
 def _always_known_modules(
@@ -160,6 +155,7 @@ def _scoped_type_facts(
     *,
     type_facts: TypeFacts | None,
     module_dep_closures: dict[str, frozenset[str]],
+    fact_order: Mapping[str, int] | None,
 ) -> TypeFacts | None:
     if type_facts is None:
         return None
@@ -167,17 +163,20 @@ def _scoped_type_facts(
     modules = getattr(type_facts, "modules", None)
     if not isinstance(modules, dict):
         return type_facts
-    filtered_modules = {
-        name: module for name, module in modules.items() if name in scoped_modules
-    }
-    if len(filtered_modules) == len(modules):
+    names = modules.keys() & scoped_modules
+    if len(names) == len(modules):
         return type_facts
+    ordered = (
+        (name for name in modules if name in names)
+        if fact_order is None
+        else sorted(names, key=fact_order.__getitem__)
+    )
     return TypeFacts(
         schema_version=type_facts.schema_version,
         created_at=type_facts.created_at,
         tool=type_facts.tool,
         strict=type_facts.strict,
-        modules=filtered_modules,
+        modules={name: modules[name] for name in ordered},
     )
 
 
@@ -196,15 +195,6 @@ def _native_callable_export_module(
 
 def _native_python_export_module(qualified_name: str) -> str:
     return qualified_name.rsplit(".", 1)[0]
-
-
-def _native_callable_exports_payload(
-    native_callable_exports: Mapping[str, Mapping[str, Any]],
-) -> dict[str, dict[str, Any]]:
-    return {
-        qualified_name: dict(native_callable_exports[qualified_name])
-        for qualified_name in sorted(native_callable_exports)
-    }
 
 
 def _scoped_native_callable_exports(
@@ -271,65 +261,88 @@ def _build_scoped_lowering_inputs(
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
 ) -> _ScopedLoweringInputs:
-    scoped_known_modules_by_module: dict[str, tuple[str, ...]] = {}
-    scoped_direct_call_modules_by_module: dict[str, tuple[str, ...]] = {}
-    scoped_native_callable_exports_by_module: dict[str, dict[str, dict[str, Any]]] = {}
-    scoped_native_python_exports_by_module: dict[str, tuple[str, ...]] = {}
-    scoped_native_support_function_roots_by_module: dict[str, tuple[str, ...]] = {}
-    scoped_type_facts_by_module: dict[str, TypeFacts | None] = {}
     source_modules = frozenset(module_names)
+    known_modules = frozenset(known_modules)
     always_known_modules = _always_known_modules(known_modules, source_modules)
-    direct_call_scope_source = (
-        source_modules if direct_call_modules is None else direct_call_modules
+    direct_call_modules = (
+        source_modules
+        if direct_call_modules is None
+        else frozenset(direct_call_modules)
     )
-    native_callable_scope_source = native_callable_exports or {}
-    native_python_scope_source = native_python_exports or ()
-    for module_name in sorted(module_names):
-        scoped_known_modules_by_module[module_name] = _scoped_known_modules(
+    fact_order = (
+        None
+        if type_facts is None
+        else {name: slot for slot, name in enumerate(type_facts.modules)}
+    )
+
+    # The admitted graph and providers are fixed for this build. Serial and
+    # parallel lowering share a row when either first needs that module.
+    @typed_cache(maxsize=None)
+    def for_module(name: str) -> _ScopedModuleLoweringInputs | None:
+        if name not in source_modules:
+            return None
+        return _project_module_lowering_scope(
+            name,
+            module_dep_closures=module_dep_closures,
+            known_modules=known_modules,
+            always_known_modules=always_known_modules,
+            direct_call_modules=direct_call_modules,
+            native_callable_exports=native_callable_exports or {},
+            native_python_exports=native_python_exports or (),
+            native_support_function_roots_by_module=native_support_function_roots_by_module,
+            type_facts=type_facts,
+            fact_order=fact_order,
+        )
+
+    return _ScopedLoweringInputs(for_module=for_module)
+
+
+def _project_module_lowering_scope(
+    module_name: str,
+    *,
+    module_dep_closures: dict[str, frozenset[str]],
+    known_modules: frozenset[str],
+    always_known_modules: Collection[str],
+    direct_call_modules: frozenset[str],
+    native_callable_exports: Mapping[str, Mapping[str, object]],
+    native_python_exports: Collection[str],
+    native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None,
+    type_facts: TypeFacts | None,
+    fact_order: Mapping[str, int] | None = None,
+) -> _ScopedModuleLoweringInputs:
+    return _ScopedModuleLoweringInputs(
+        known_modules=_scoped_known_modules(
             module_name,
             known_modules=known_modules,
             always_known_modules=always_known_modules,
             module_dep_closures=module_dep_closures,
-        )
-        scoped_direct_call_modules_by_module[module_name] = _scoped_direct_call_modules(
+        ),
+        direct_call_modules=_scoped_direct_call_modules(
             module_name,
-            direct_call_modules=direct_call_scope_source,
+            direct_call_modules=direct_call_modules,
             module_dep_closures=module_dep_closures,
-        )
-        scoped_native_callable_exports_by_module[module_name] = (
-            _scoped_native_callable_exports(
-                module_name,
-                native_callable_exports=native_callable_scope_source,
-                module_dep_closures=module_dep_closures,
-            )
-        )
-        scoped_native_python_exports_by_module[module_name] = (
-            _scoped_native_python_exports(
-                module_name,
-                native_python_exports=native_python_scope_source,
-                module_dep_closures=module_dep_closures,
-            )
-        )
-        scoped_native_support_function_roots_by_module[module_name] = (
+        ),
+        native_callable_exports=_scoped_native_callable_exports(
+            module_name,
+            native_callable_exports=native_callable_exports,
+            module_dep_closures=module_dep_closures,
+        ),
+        native_python_exports=_scoped_native_python_exports(
+            module_name,
+            native_python_exports=native_python_exports,
+            module_dep_closures=module_dep_closures,
+        ),
+        body_selection=ModuleBodySelection.from_requested_roots(
             _scoped_native_support_function_roots(
-                module_name,
-                native_support_function_roots_by_module,
+                module_name, native_support_function_roots_by_module
             )
-        )
-        scoped_type_facts_by_module[module_name] = _scoped_type_facts(
+        ),
+        type_facts=_scoped_type_facts(
             module_name,
             type_facts=type_facts,
             module_dep_closures=module_dep_closures,
-        )
-    return _ScopedLoweringInputs(
-        known_modules_by_module=scoped_known_modules_by_module,
-        direct_call_modules_by_module=scoped_direct_call_modules_by_module,
-        native_callable_exports_by_module=scoped_native_callable_exports_by_module,
-        native_python_exports_by_module=scoped_native_python_exports_by_module,
-        native_support_function_roots_by_module=(
-            scoped_native_support_function_roots_by_module
+            fact_order=fact_order,
         ),
-        type_facts_by_module=scoped_type_facts_by_module,
     )
 
 
@@ -387,103 +400,35 @@ def _scoped_lowering_input_view(
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
 ) -> _ScopedLoweringInputView:
-    if (
-        scoped_lowering_inputs is not None
-        and module_name in scoped_lowering_inputs.known_modules_by_module
-    ):
-        scoped_known_modules = scoped_lowering_inputs.known_modules_by_module[
-            module_name
-        ]
-    else:
-        known_modules_scope_source: Collection[str]
-        if known_modules_sorted is None:
-            known_modules_scope_source = known_modules
-        else:
-            known_modules_scope_source = known_modules_sorted
-        always_known_modules: Collection[str] = ()
-        if source_modules is not None:
-            always_known_modules = _always_known_modules(
-                known_modules_scope_source,
-                source_modules,
-            )
-        scoped_known_modules = _scoped_known_modules(
-            module_name,
-            known_modules=known_modules_scope_source,
-            always_known_modules=always_known_modules,
-            module_dep_closures=module_dep_closures,
-        )
-    if (
-        scoped_lowering_inputs is not None
-        and module_name in scoped_lowering_inputs.direct_call_modules_by_module
-    ):
-        scoped_direct_call_modules = (
-            scoped_lowering_inputs.direct_call_modules_by_module[module_name]
-        )
-    else:
-        direct_call_scope_source = (
-            (source_modules if source_modules is not None else (module_name,))
-            if direct_call_modules is None
-            else direct_call_modules
-        )
-        scoped_direct_call_modules = _scoped_direct_call_modules(
-            module_name,
-            direct_call_modules=direct_call_scope_source,
-            module_dep_closures=module_dep_closures,
-        )
-    scoped_module_functions = _scoped_module_functions(
-        module_name,
-        module_functions=module_functions,
-        module_dep_closures=module_dep_closures,
+    scoped = (
+        scoped_lowering_inputs.for_module(module_name)
+        if scoped_lowering_inputs is not None
+        else None
     )
-    if (
-        scoped_lowering_inputs is not None
-        and module_name in scoped_lowering_inputs.native_callable_exports_by_module
-    ):
-        scoped_native_callable_exports = (
-            scoped_lowering_inputs.native_callable_exports_by_module[module_name]
+    if scoped is None:
+        known_scope = frozenset(
+            known_modules if known_modules_sorted is None else known_modules_sorted
         )
-    else:
-        scoped_native_callable_exports = _scoped_native_callable_exports(
+        scoped = _project_module_lowering_scope(
             module_name,
+            module_dep_closures=module_dep_closures,
+            known_modules=known_scope,
+            always_known_modules=(
+                ()
+                if source_modules is None
+                else _always_known_modules(known_scope, source_modules)
+            ),
+            direct_call_modules=frozenset(
+                direct_call_modules
+                if direct_call_modules is not None
+                else (module_name,)
+                if source_modules is None
+                else source_modules
+            ),
             native_callable_exports=native_callable_exports or {},
-            module_dep_closures=module_dep_closures,
-        )
-    if (
-        scoped_lowering_inputs is not None
-        and module_name in scoped_lowering_inputs.native_python_exports_by_module
-    ):
-        scoped_native_python_exports = (
-            scoped_lowering_inputs.native_python_exports_by_module[module_name]
-        )
-    else:
-        scoped_native_python_exports = _scoped_native_python_exports(
-            module_name,
             native_python_exports=native_python_exports or (),
-            module_dep_closures=module_dep_closures,
-        )
-    if (
-        scoped_lowering_inputs is not None
-        and module_name
-        in scoped_lowering_inputs.native_support_function_roots_by_module
-    ):
-        scoped_native_support_function_roots = (
-            scoped_lowering_inputs.native_support_function_roots_by_module[module_name]
-        )
-    else:
-        scoped_native_support_function_roots = _scoped_native_support_function_roots(
-            module_name,
-            native_support_function_roots_by_module,
-        )
-    if (
-        scoped_lowering_inputs is not None
-        and module_name in scoped_lowering_inputs.type_facts_by_module
-    ):
-        scoped_type_facts = scoped_lowering_inputs.type_facts_by_module[module_name]
-    else:
-        scoped_type_facts = _scoped_type_facts(
-            module_name,
+            native_support_function_roots_by_module=native_support_function_roots_by_module,
             type_facts=type_facts,
-            module_dep_closures=module_dep_closures,
         )
     body_selection = (
         scoped_lowering_inputs.body_selections.get(module_name)
@@ -491,25 +436,17 @@ def _scoped_lowering_input_view(
         else None
     )
     return _ScopedLoweringInputView(
-        known_modules=scoped_known_modules,
-        direct_call_modules=scoped_direct_call_modules,
-        module_functions=scoped_module_functions,
-        native_callable_exports=scoped_native_callable_exports,
-        native_python_exports=scoped_native_python_exports,
-        body_selection=body_selection
-        or ModuleBodySelection.from_requested_roots(
-            scoped_native_support_function_roots
+        known_modules=scoped.known_modules,
+        direct_call_modules=scoped.direct_call_modules,
+        module_functions=_scoped_module_functions(
+            module_name,
+            module_functions=module_functions,
+            module_dep_closures=module_dep_closures,
         ),
-        type_facts=scoped_type_facts,
-        known_modules_payload=list(scoped_known_modules),
-        known_modules_set=frozenset(scoped_known_modules),
-        direct_call_modules_payload=list(scoped_direct_call_modules),
-        direct_call_modules_set=frozenset(scoped_direct_call_modules),
-        native_callable_exports_payload=_native_callable_exports_payload(
-            scoped_native_callable_exports
-        ),
-        native_python_exports_payload=list(scoped_native_python_exports),
-        native_python_exports_set=frozenset(scoped_native_python_exports),
+        native_callable_exports=scoped.native_callable_exports,
+        native_python_exports=scoped.native_python_exports,
+        body_selection=body_selection or scoped.body_selection,
+        type_facts=scoped.type_facts,
     )
 
 
@@ -1483,30 +1420,22 @@ def _load_cached_module_lowering_result(
         )
         if context_digest is None:
             return None
-    body_selection = (
-        scoped_lowering_inputs.body_selections.get(module_name)
-        if scoped_lowering_inputs is not None
-        else None
-    )
+    body_selection = scoped_inputs.body_selection if scoped_inputs is not None else None
+    if body_selection is None and scoped_lowering_inputs is not None:
+        body_selection = scoped_lowering_inputs.body_selections.get(module_name)
+        if body_selection is None:
+            scope = scoped_lowering_inputs.for_module(module_name)
+            if scope is not None:
+                body_selection = scope.body_selection
     return _read_persisted_module_lowering(
         module_path,
         source_lease=source_lease,
         module_name=module_name,
         context_digest=context_digest,
-        body_selection=(
-            scoped_inputs.body_selection
-            if scoped_inputs is not None
-            else body_selection
-            or ModuleBodySelection.from_requested_roots(
-                scoped_lowering_inputs.native_support_function_roots_by_module[
-                    module_name
-                ]
-                if scoped_lowering_inputs is not None
-                and module_name
-                in scoped_lowering_inputs.native_support_function_roots_by_module
-                else _scoped_native_support_function_roots(
-                    module_name, native_support_function_roots_by_module
-                )
+        body_selection=body_selection
+        or ModuleBodySelection.from_requested_roots(
+            _scoped_native_support_function_roots(
+                module_name, native_support_function_roots_by_module
             )
         ),
         known_modules=known_modules,

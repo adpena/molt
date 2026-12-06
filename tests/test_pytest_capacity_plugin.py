@@ -436,6 +436,29 @@ def test_skip_nodes_drops_exactly_the_listed_ids(
 
 
 @pytest.mark.parametrize("workers", [(), ("-n", "2")])
+def test_skip_selection_matches_function_and_parameter_boundaries(
+    tmp_path: Path, workers: tuple[str, ...]
+) -> None:
+    code, outcomes, output = _select(
+        tmp_path,
+        "explicit",
+        *workers,
+        "--molt-skip-selection=test_sel.py::test_a",
+        "--molt-skip-selection=test_sel.py::test_param[x::y]",
+    )
+    assert code == 0, output
+    assert outcomes is not None
+    assert set(outcomes) == {"test_sel.py::test_ab", "test_sel.py::test_param[z]"}
+
+    code, outcomes, output = _select(
+        tmp_path, "function", *workers, "--molt-skip-selection=test_sel.py::test_param"
+    )
+    assert code == 0, output
+    assert outcomes is not None
+    assert set(outcomes) == {"test_sel.py::test_a", "test_sel.py::test_ab"}
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2")])
 def test_a_continuation_with_nothing_left_passes(
     tmp_path: Path, workers: tuple[str, ...]
 ) -> None:
