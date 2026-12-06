@@ -2820,7 +2820,13 @@ def test_a_build_outside_any_checkout_caches_under_the_compilers_family(
     work.mkdir()
     compiler = tmp_path / "compiler-checkout"
     family = tmp_path / "family-root"
-    env = {"HOME": str(tmp_path / "home")}
+    home = tmp_path / "home"
+    if os.name == "nt":
+        env = {"USERPROFILE": str(home)}
+        user_cache = home / "AppData" / "Local" / "Molt"
+    else:
+        env = {"HOME": str(home)}
+        user_cache = home / ".cache" / "molt"
     bindings: dict[Path, Path] = {}
 
     def configured(_env: object, *, relative_to: Path) -> Path | None:
@@ -2835,12 +2841,12 @@ def test_a_build_outside_any_checkout_caches_under_the_compilers_family(
             "compile-cache", environ=env, cwd=work
         ).path
 
-    assert cache() == tmp_path / "home" / ".cache" / "molt"
+    assert cache() == user_cache
     bindings[compiler] = family
     expected = family.joinpath(*default_paths.storage_rule("compile-cache").relative)
     assert cache() == expected
     monkeypatch.setattr(default_paths, "_compiler_checkout", lambda: ())
-    assert cache() == tmp_path / "home" / ".cache" / "molt"
+    assert cache() == user_cache
 
 
 def test_matching_legacy_binding_upgrades_through_canonical_selection(
