@@ -3203,6 +3203,17 @@ fn scan_uses_runtime_import_protocol_for_reached_canonical_calls() {
             false,
         ),
         ("if False:\n    __import__('decimal')", None, false),
+        ("__import__('\\ud800')", None, true),
+        (
+            "__import__('pkg', fromlist=['\\ud800', 'child'])",
+            None,
+            true,
+        ),
+        (
+            "from importlib import import_module\nimport_module('\\ud800')",
+            None,
+            true,
+        ),
         (
             "from _intrinsics import require_intrinsic\nload = require_intrinsic(\"molt_module_import\")\nload()",
             None,

@@ -1622,7 +1622,7 @@ fn literal_mapping_update_keys(tree: &Tree, call: NodeId, unbound: bool) -> Opti
                 Some(Node::Constant {
                     value: crate::tree::Constant::Str(text),
                 }) => {
-                    names.insert(text.clone());
+                    names.insert(text.as_utf8()?.into());
                 }
                 _ => return None,
             }
@@ -2569,7 +2569,9 @@ impl<'a> ModuleEvaluation<'a> {
             Kind::NoneType => MetadataValue::None,
             Kind::Str => match data.value.as_ref() {
                 Some(LiteralKey(crate::value::Scalar::Str(text))) => {
-                    MetadataValue::Known(text.to_string())
+                    text.as_utf8().map_or(MetadataValue::Unknown, |text| {
+                        MetadataValue::Known(text.into())
+                    })
                 }
                 _ => MetadataValue::Unknown,
             },
@@ -2589,7 +2591,7 @@ impl<'a> ModuleEvaluation<'a> {
             .map(|key| key.0.clone())
     }
 
-    pub(crate) fn string_witnesses(&mut self, node: NodeId) -> Vec<Box<str>> {
+    pub(crate) fn string_witnesses(&mut self, node: NodeId) -> Vec<crate::PythonString> {
         self.fact(node).map_or_else(Vec::new, |fact| {
             self.results.string_witnesses(fact.result).to_vec()
         })
@@ -2597,7 +2599,7 @@ impl<'a> ModuleEvaluation<'a> {
 
     /// The strings of a tuple or list expression whose every item is a
     /// known string (`_resolve_string_sequence`).
-    pub fn strings(&mut self, node: NodeId) -> Option<Vec<Box<str>>> {
+    pub fn strings(&mut self, node: NodeId) -> Option<Vec<crate::PythonString>> {
         use crate::facts::result::{Kind, LiteralKey};
         let fact = self.fact(node)?;
         let data = self.results.get(fact.result);

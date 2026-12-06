@@ -2,7 +2,6 @@ use crate::AttributeLookup;
 use crate::BuiltinExc;
 #[cfg(test)]
 use crate::alloc_string;
-use crate::builtins::frames::FrameInvocationGuard;
 use crate::builtins::functions::BuiltinBindingPolicy;
 use crate::call::function::{
     FunctionBindingField, call_function_obj_moved, function_bits_adopt_arguments,
@@ -13,7 +12,6 @@ use crate::call::type_policy::resolved_new_is_default_object_new;
 use crate::call::{
     StaticmethodCallTarget, lookup_call_attr, require_call_attr, resolve_staticmethod_call_target,
 };
-use crate::state::recursion::RecursionGuard;
 use crate::{
     ALLOC_BYTES_CALLARGS, BIND_KIND_CAPI_METHOD, BIND_KIND_TYPE_NEW_INIT, CALL_BIND_IC_HIT_COUNT,
     CALL_BIND_IC_MISS_COUNT, HEADER_FLAG_FUNC_REQUIRES_BINDER,
@@ -87,7 +85,7 @@ pub(crate) use method_site::{forget_method_site_call_plans, release_method_site_
 
 #[cfg(test)]
 pub(crate) fn call_bind_ic_site_cached_for_test(site_id: u64) -> bool {
-    inline_cache::ic_tls_lookup(site_id).is_some()
+    inline_cache::ic_tls_lookup(inline_cache::CallBindSite::Call(site_id)).is_some()
 }
 #[allow(unused_imports)]
 pub use {
@@ -670,8 +668,14 @@ pub(crate) unsafe fn call_owned_class_candidate(
         };
         let mut arguments = CallArguments::adopted(py, positional);
         arguments.admit_custody(ArgumentCustody::Instruction);
-        call_with_adopted_callable(py, callable, arguments, |_, arguments| {
-            call_type_with_arguments(py, class, arguments, Some(initializer_code))
+        call_with_adopted_callable(py, callable, arguments, |callable, arguments| {
+            inline_cache::call_with_dispatch_cache(
+                py,
+                inline_cache::CallBindSite::ClassStatement(definition_slot),
+                callable,
+                arguments,
+                |arguments| call_type_with_arguments(py, class, arguments, Some(initializer_code)),
+            )
         })
     }
 }

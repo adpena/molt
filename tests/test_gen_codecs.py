@@ -79,7 +79,7 @@ def test_generated_python_aliases_cover_local_encoding_modules() -> None:
 
 
 def test_codec_registry_reexports_generated_aliases() -> None:
-    registry = ROOT / "runtime/molt-stdlib-text/src/codec_registry.rs"
+    registry = ROOT / "runtime/molt-python-codec/src/codec_registry.rs"
     text = registry.read_text(encoding="utf-8")
     assert "pub use crate::codec_aliases_generated::ENCODING_ALIASES;" in text
     assert "pub use crate::codec_aliases_generated::PYTHON_ENCODING_ALIASES;" in text

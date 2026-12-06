@@ -298,7 +298,7 @@ impl Emitter<'_> {
             .first()
             .and_then(|&stmt| tree.statement_docstring(stmt))
             .and_then(|value| match value {
-                Constant::Str(text) => Some(text.as_ref()),
+                Constant::Str(text) => Some(text),
                 _ => None,
             });
         let positional_count = source_declaration.positional.len();

@@ -22,6 +22,21 @@ print(repr(decoded))
 print(s.encode("utf-8", "backslashreplace"))
 
 
+def literal_parts():
+    """\U0001f600\ufffd"""
+    return (
+        "\ud83d\ude00",
+        "\U0001f600",
+        "�" "\udfff",
+        r"\ud800",
+        f"{{\ud800}}{7}\ufffd",
+    )
+
+
+for literal in literal_parts() + (literal_parts.__doc__,):
+    print("literal code points", len(literal), literal.encode("utf-8", "surrogatepass"))
+
+
 def indexed_summary(text):
     # The differential harness compares these observable results with CPython;
     # neither byte offsets nor the compiler's storage helpers define the oracle.

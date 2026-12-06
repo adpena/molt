@@ -228,7 +228,7 @@ fn literal_string(tree: &Tree, node: Option<NodeId>) -> Option<&str> {
     match tree.node(node?) {
         Node::Constant {
             value: Constant::Str(value),
-        } => Some(value),
+        } => value.as_utf8(),
         _ => None,
     }
 }
@@ -298,7 +298,9 @@ pub(crate) fn format_piece(tree: &Tree, part: NodeId) -> FormatPiece<'_> {
     match tree.node(part) {
         Node::Constant {
             value: Constant::Str(text),
-        } => FormatPiece::Literal(text),
+        } => text
+            .as_utf8()
+            .map_or(FormatPiece::Opaque, FormatPiece::Literal),
         Node::FormattedValue {
             value,
             conversion,
@@ -324,7 +326,7 @@ fn string_parts(
         match tree.node(expression) {
             Node::Constant {
                 value: Constant::Str(value),
-            } => parts.push(Some(value.clone())),
+            } => parts.push(Some(value.as_utf8()?.into())),
             Node::BinOp {
                 left,
                 op: Operator::Add,
@@ -378,10 +380,9 @@ pub(crate) fn string_spelling_with_facts(
         NameArg::Expr(node) => node,
     };
     if let Node::Constant { value } = tree.node(node) {
-        return match value {
-            Constant::Str(text) => Spelling::Exact(text.clone()),
-            _ => Spelling::Unknown,
-        };
+        return value
+            .as_str()
+            .map_or(Spelling::Unknown, |text| Spelling::Exact(text.into()));
     }
     let Some(parts) = string_parts(tree, node, &mut exact_value) else {
         return Spelling::Unknown;

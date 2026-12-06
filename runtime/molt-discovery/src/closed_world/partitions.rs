@@ -380,7 +380,7 @@ impl Classifier<'_> {
         let string = |node: NodeId| match tree.node(node) {
             Node::Constant {
                 value: Constant::Str(text),
-            } => Some(text.clone()),
+            } => text.as_utf8().map(Box::from),
             _ => None,
         };
         match operator {

@@ -20,6 +20,7 @@ molt-artifact-publish = { path = "../molt-artifact-publish" }
 molt-codegen-abi = { path = "../molt-codegen-abi" }
 molt-discovery = { path = "../molt-discovery" }
 molt-ir = { path = "../molt-ir" }
+molt-python-codec = { path = "../molt-python-codec" }
 molt-passes = { path = "../molt-passes" }
 molt-host-process = { path = "../molt-host-process" }
 molt-tir = { path = "../molt-tir" }
@@ -37,6 +38,7 @@ ciborium = { version = "0.2", optional = true }
 
 [dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["read", "write", "std"] }
+tempfile = "3"
 # Re-import molt-tir with the test-util feature so molt-backend's own tests can
 # reach the crate-private accessor seams (representation-plan / tir-cache /
 # value-range) that molt-tir exposes only under #[cfg(any(test, feature = "test-util"))].
@@ -47,6 +49,9 @@ wasmparser = "0.262.0"
 [build-dependencies]
 sha2 = "0.11"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+molt-source-capture = { path = "../molt-source-capture", optional = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -56,6 +61,9 @@ windows-sys = { version = "0.61", features = [
 
 [features]
 default = ["native-backend"]
+# Source discovery is a hosted compiler responsibility. The IR library is
+# also used by standalone programs which already supply a closed program.
+filesystem-discovery = ["molt-discovery/filesystem", "dep:molt-source-capture"]
 free-threaded = ["native-backend", "molt-backend-native/free-threaded"]
 # The LLVM lane is driven by the native backend's program pipeline, for the
 # host and for wasm32 alike.

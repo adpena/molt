@@ -1209,7 +1209,7 @@ pub(super) unsafe fn takes_positional_arguments_over(
 }
 
 /// Largest positional arity a direct call passes from a stack vector.
-const DIRECT_ARGV_MAX: usize = 16;
+pub(super) const DIRECT_ARGV_MAX: usize = 16;
 
 /// A resolved bound Python call can pass the receiver and its borrowed
 /// positionals on the stack. The promoted vector would own one reference per

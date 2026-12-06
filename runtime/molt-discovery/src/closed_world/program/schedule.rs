@@ -11,8 +11,8 @@ use petgraph::algo::kosaraju_scc;
 use petgraph::graphmap::DiGraphMap;
 
 use super::{
-    CatalogLookup, CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramModule,
-    ProgramScanCache, SourceAdmission, SourceObservation,
+    CatalogReads, ModuleId, ProgramCatalog, ProgramInputError, ProgramLeafKind, ProgramModule,
+    ProgramScanCache, SourceAdmission, SourceObservation, import_ancestors,
 };
 use crate::closed_world::premise::PolicyReadLog;
 use crate::closed_world::scan::{LoweringImportInventory, LoweringImportObligation};
@@ -157,7 +157,8 @@ impl LoweringSchedule {
 /// The schedule and the source sites that still need admitted runtime
 /// import custody. Catalog reads include both present and missing providers.
 pub struct LoweringPlan {
-    pub schedule: LoweringSchedule,
+    schedule: OnceLock<LoweringSchedule>,
+    ranks: BTreeMap<ModuleId, usize>,
     pub dependencies: BTreeMap<ModuleId, BTreeSet<ModuleId>>,
     pub open_imports: BTreeMap<ModuleId, Box<[LoweringImportObligation]>>,
     /// Provider names still awaiting admission in each importer's context.
@@ -166,6 +167,14 @@ pub struct LoweringPlan {
 }
 
 impl LoweringPlan {
+    /// Build components only when a consumer needs a schedule. Resolving
+    /// pending providers does not visit the component graph.
+    pub fn schedule(&self) -> &LoweringSchedule {
+        self.schedule.get_or_init(|| {
+            LoweringSchedule::from_dependencies(&self.dependencies, |module| self.ranks[&module])
+        })
+    }
+
     /// Validate just the provider reads. Reuse also requires the source
     /// revisions and lowering premises that produced this plan.
     pub fn catalog_reads_hold(&self, catalog: &ProgramCatalog<'_, '_, '_>) -> bool {
@@ -175,18 +184,24 @@ impl LoweringPlan {
 
 struct CachedInventory {
     observation: SourceObservation,
-    answer: LoweringImportInventory,
+    answer: Arc<LoweringImportInventory>,
+}
+
+struct PlannedModule {
+    name: Box<str>,
+    inventory: Arc<LoweringImportInventory>,
 }
 
 struct RetainedPlan {
-    modules: BTreeMap<ModuleId, Box<str>>,
+    modules: BTreeMap<ModuleId, PlannedModule>,
     plan: Arc<LoweringPlan>,
 }
 
 #[derive(Default)]
 pub(super) struct InventoryCache {
     answers: BTreeMap<ModuleId, CachedInventory>,
-    retained: Option<RetainedPlan>,
+    completed: Option<Arc<RetainedPlan>>,
+    pending: Option<Arc<RetainedPlan>>,
     #[cfg(test)]
     pub(super) evaluations: usize,
 }
@@ -196,13 +211,13 @@ impl InventoryCache {
         &mut self,
         id: ModuleId,
         module: &ProgramModule<'_, '_>,
-    ) -> (&LoweringImportInventory, bool) {
+    ) -> &Arc<LoweringImportInventory> {
         let retained = self.answers.entry(id);
         let entry = match retained {
             std::collections::btree_map::Entry::Occupied(prior)
                 if prior.get().observation.holds(module) =>
             {
-                return (&prior.into_mut().answer, true);
+                return &prior.into_mut().answer;
             }
             entry => entry,
         };
@@ -215,13 +230,19 @@ impl InventoryCache {
             module
                 .source
                 .lowering_import_inventory(&module.context, module.policy, &reads);
-        let same = matches!(&entry, std::collections::btree_map::Entry::Occupied(prior)
-            if prior.get().answer == answer);
+        let answer = match &entry {
+            std::collections::btree_map::Entry::Occupied(prior)
+                if prior.get().answer.as_ref() == &answer =>
+            {
+                Arc::clone(&prior.get().answer)
+            }
+            _ => Arc::new(answer),
+        };
         let current = entry.insert_entry(CachedInventory {
             observation: SourceObservation::new(module, reads.finish()),
             answer,
         });
-        (&current.into_mut().answer, same)
+        &current.into_mut().answer
     }
 }
 
@@ -233,28 +254,28 @@ impl ProgramScanCache {
         catalog: &ProgramCatalog<'_, '_, '_>,
         selected: &BTreeSet<ModuleId>,
     ) -> Result<Arc<LoweringPlan>, ProgramInputError> {
-        let retained = if let Some(prior) = &self.lowering.retained
-            && prior.modules.len() == selected.len()
-            && selected.iter().all(|id| {
-                catalog.modules.get(id).is_some_and(|module| {
-                    prior
-                        .modules
-                        .get(id)
-                        .is_some_and(|name| name.as_ref() == module.name)
+        let retained = [
+            self.lowering.pending.clone(),
+            self.lowering.completed.clone(),
+        ];
+        for prior in retained.into_iter().flatten() {
+            if prior.modules.len() == selected.len()
+                && prior.modules.iter().all(|(id, planned)| {
+                    selected.contains(id)
+                        && catalog
+                            .modules
+                            .get(id)
+                            .is_some_and(|module| planned.name.as_ref() == module.name)
                 })
-            })
-            && prior.plan.catalog_reads_hold(catalog)
-        {
-            Some(Arc::clone(&prior.plan))
-        } else {
-            None
-        };
-        if let Some(plan) = retained
-            && selected
-                .iter()
-                .all(|&id| self.lowering.answer(id, catalog.modules[&id]).1)
-        {
-            return Ok(plan);
+                && prior.plan.catalog_reads_hold(catalog)
+                && prior.modules.iter().all(|(&id, planned)| {
+                    let answer = self.lowering.answer(id, catalog.modules[&id]);
+                    Arc::ptr_eq(&planned.inventory, answer)
+                        || planned.inventory.as_ref() == answer.as_ref()
+                })
+            {
+                return Ok(Arc::clone(&prior.plan));
+            }
         }
         let mut ordered = selected
             .iter()
@@ -272,50 +293,50 @@ impl ProgramScanCache {
         let mut open_imports = BTreeMap::new();
         let mut provider_queries = BTreeMap::new();
         let mut catalog_reads = BTreeMap::new();
-        let mut lookup = CatalogLookup {
-            names: &catalog.names,
-            leaf_names: &catalog.leaf_names,
-            providers: &catalog.providers,
-            reads: Some(&mut catalog_reads),
-        };
+        let mut lookup = catalog.lookup(Some(&mut catalog_reads));
         let ranks: BTreeMap<_, _> = ordered
             .iter()
             .enumerate()
             .map(|(rank, (module, _))| (*module, rank))
             .collect();
-        let modules = ordered
-            .iter()
-            .map(|(id, module)| (*id, module.name.into()))
-            .collect();
         self.lowering.answers.retain(|id, _| selected.contains(id));
         for (id, module) in ordered {
-            let (inventory, _) = self.lowering.answer(id, module);
-            let prefixes = inventory.providers.iter().flat_map(|name| {
-                name.match_indices('.')
-                    .map(|(index, _)| &name[..index])
-                    .chain(std::iter::once(name.as_str()))
-            });
+            let inventory = self.lowering.answer(id, module);
             let mut providers = BTreeSet::new();
             let mut unresolved = BTreeSet::new();
-            for name in prefixes {
-                if name == "molt" && module.name.starts_with("molt.") {
-                    continue;
+            for candidate in &inventory.providers {
+                for name in import_ancestors(candidate).chain(std::iter::once(candidate.as_str())) {
+                    if name == "molt" && module.name.starts_with("molt.") {
+                        continue;
+                    }
+                    let direct = lookup.resolve(id, name);
+                    if lookup.require_provider_read
+                        && matches!(
+                            direct,
+                            SourceAdmission::Leaf(_, ProgramLeafKind::RefusedSource)
+                        )
+                    {
+                        providers.extend(direct.dependency());
+                        // The parent's diagnostic is part of this plan. A
+                        // repaired parent invalidates the read and allows its
+                        // children to enter a subsequent plan.
+                        break;
+                    }
+                    let alias = name
+                        .strip_prefix("molt.stdlib.")
+                        .map(|name| lookup.resolve(id, name));
+                    if direct == SourceAdmission::RequiresResolver
+                        && alias.is_none_or(|answer| answer == SourceAdmission::RequiresResolver)
+                    {
+                        unresolved.insert(name.into());
+                    }
+                    providers.extend(
+                        std::iter::once(direct)
+                            .chain(alias)
+                            .filter_map(SourceAdmission::dependency)
+                            .filter(|dep| *dep != id),
+                    );
                 }
-                let direct = lookup.resolve(id, name);
-                let alias = name
-                    .strip_prefix("molt.stdlib.")
-                    .map(|name| lookup.resolve(id, name));
-                if direct == SourceAdmission::RequiresResolver
-                    && alias.is_none_or(|answer| answer == SourceAdmission::RequiresResolver)
-                {
-                    unresolved.insert(name.into());
-                }
-                providers.extend(
-                    std::iter::once(direct)
-                        .chain(alias)
-                        .filter_map(SourceAdmission::dependency)
-                        .filter(|dep| *dep != id),
-                );
             }
             dependencies.insert(id, providers);
             if !unresolved.is_empty() {
@@ -326,16 +347,37 @@ impl ProgramScanCache {
             }
         }
         let plan = Arc::new(LoweringPlan {
-            schedule: LoweringSchedule::from_dependencies(&dependencies, |module| ranks[&module]),
+            schedule: OnceLock::new(),
+            ranks,
             dependencies,
             open_imports,
             provider_queries,
             catalog_reads,
         });
-        self.lowering.retained = Some(RetainedPlan {
+        // A plan owns the answers that produced it. The per-module observations
+        // can advance while a successor resolves its providers.
+        let modules = selected
+            .iter()
+            .map(|&id| {
+                (
+                    id,
+                    PlannedModule {
+                        name: catalog.modules[&id].name.into(),
+                        inventory: Arc::clone(&self.lowering.answers[&id].answer),
+                    },
+                )
+            })
+            .collect();
+        let retained = Some(Arc::new(RetainedPlan {
             modules,
             plan: Arc::clone(&plan),
-        });
+        }));
+        if plan.provider_queries.is_empty() {
+            self.lowering.completed = retained;
+            self.lowering.pending = None;
+        } else {
+            self.lowering.pending = retained;
+        }
         Ok(plan)
     }
 }

@@ -71,11 +71,7 @@ pub const HOST_INIT_SYMBOL: &str =
     runtime_callable_abi_generated::CompiledExecutionEntry::MoltHostInit.logical_symbol();
 
 /// Lossless Python code-point carrier shared with standalone source backends.
-pub mod python_string;
-pub const PYTHON_STRING_SOURCE: &str = include_str!("python_string.rs");
-
-#[cfg(test)]
-mod python_string_tests;
+pub use molt_python_text::{PYTHON_STRING_SOURCE, python_string};
 
 pub use crate::class_identity::ClassId;
 pub use crate::function_table::{FunctionId, FunctionSet, FunctionTable};

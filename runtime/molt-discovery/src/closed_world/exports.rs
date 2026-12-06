@@ -57,7 +57,7 @@ fn literal_names(tree: &Tree, value: NodeId) -> Option<Arc<[Box<str>]>> {
         .map(|&element| match tree.node(element) {
             Node::Constant {
                 value: Constant::Str(name),
-            } => Some(name.clone()),
+            } => name.as_utf8().map(Box::from),
             _ => None,
         })
         .collect()

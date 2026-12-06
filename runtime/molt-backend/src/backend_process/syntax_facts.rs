@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,6 +27,7 @@ use molt_discovery::namespace_summary::{
 };
 use molt_discovery::symtable::SymtableErrorKind;
 use molt_discovery::{ModuleNames, TargetMinor};
+use molt_ir::content_digest::bytes_to_lower_hex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -210,10 +211,7 @@ pub(super) fn text_key(text: &str) -> String {
 }
 
 pub(super) fn content_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    bytes_to_lower_hex(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]
@@ -305,24 +303,56 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
     }
 }
 
-/// The source text, normalized as `PythonSourceSnapshot.text` is: UTF-8
-/// without its BOM and with `\n` line ends. `None` when a file's text no
-/// longer has the requested key (it changed, or it is not UTF-8).
+/// Normalize the source with the shared codec and require the requested text
+/// identity. An unsupported codec or a mismatched generation needs the
+/// caller's captured text.
 pub(super) fn source_text(source: &SyntaxFactsSource) -> Option<Cow<'_, str>> {
     if let Some(text) = &source.text {
         return Some(Cow::Borrowed(text));
     }
-    let mut bytes = fs::read(source.path.as_deref()?).ok()?;
-    if bytes.starts_with(b"\xef\xbb\xbf") {
-        bytes.drain(..3);
+    let file = CapturedSource::read(Path::new(source.path.as_deref()?)).ok()?;
+    (file.syntax_key == source.key).then_some(Cow::Owned(file.text))
+}
+
+/// One regular-file read supplies both the build-record byte identity and the
+/// language's text identity. A BOM or newline edit can reuse the parsed tree
+/// while invalidating the previous build-record input.
+pub(super) struct CapturedSource {
+    pub(super) syntax_key: String,
+    pub(super) text: String,
+}
+
+impl CapturedSource {
+    pub(super) fn read(path: &Path) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        molt_artifact_publish::open_regular_artifact(path)?.read_to_end(&mut bytes)?;
+        let file_digest = Sha256::digest(&bytes).into();
+        Self::decode(&mut bytes, &file_digest)
     }
-    let decoded = String::from_utf8(bytes).ok()?;
-    let text = if decoded.contains('\r') {
-        decoded.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        decoded
-    };
-    (text_key(&text) == source.key).then_some(Cow::Owned(text))
+
+    pub(super) fn decode(bytes: &mut Vec<u8>, file_digest: &[u8; 32]) -> io::Result<Self> {
+        let (text, same_file_bytes) = molt_python_codec::source_encoding::decode_source(bytes)?;
+        Ok(Self::normalized(text, same_file_bytes, file_digest))
+    }
+
+    pub(super) fn normalized(
+        decoded: String,
+        same_file_bytes: bool,
+        file_digest: &[u8; 32],
+    ) -> Self {
+        let has_cr = decoded.as_bytes().contains(&b'\r');
+        let text = if has_cr {
+            decoded.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            decoded
+        };
+        let syntax_key = if !same_file_bytes || has_cr {
+            text_key(&text)
+        } else {
+            bytes_to_lower_hex(file_digest)
+        };
+        Self { syntax_key, text }
+    }
 }
 
 fn compute(
@@ -594,4 +624,31 @@ pub(super) fn write_record_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     published
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_syntax_request_reads_declared_codec_and_requires_the_exact_text() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("latin1.py");
+        std::fs::write(&path, b"# coding: latin-1\r\nvalue = 'caf\xe9'\r\n").unwrap();
+        let text = "# coding: latin-1\nvalue = 'café'\n";
+        let source = SyntaxFactsSource {
+            key: text_key(text),
+            path: Some(path.to_str().unwrap().into()),
+            text: None,
+            package: None,
+            support_roots: Vec::new(),
+        };
+        assert_eq!(source_text(&source).as_deref(), Some(text));
+
+        std::fs::write(&path, b"# coding: latin-1\r\nvalue = 'caf\xe8'\r\n").unwrap();
+        assert!(source_text(&source).is_none());
+
+        std::fs::write(&path, b"\xef\xbb\xbfvalue = 'caf\xe9'\n").unwrap();
+        assert!(source_text(&source).is_none());
+    }
 }

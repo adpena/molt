@@ -102,6 +102,15 @@ actual target execution. [Top-down differential analysis](https://arxiv.org/abs/
 [LLVM machine-code analyzer](https://llvm.org/docs/CommandGuide/llvm-mca.html) ·
 [LLVM whole-program test suite](https://llvm.org/docs/TestSuiteGuide.html)
 
+For an image-size regression, use the shipped link inputs and the normal link
+plan to produce a linker map. Compare file-backed sections before attributing
+the measured image to the diagnostic relink. Record any differences in signing
+or image metadata separately. Trace large retained ranges to their live roots,
+including callable tables, initializers and runtime APIs. Track code and data
+separately from total image bytes. Test the small image and a guest that uses
+each affected capability. A static call site or retained symbol alone gives no
+estimate of its executed cost.
+
 ### Check semantics and measure outcomes
 
 - Bind every observation to workload inputs, target and ABI, compiler and runtime

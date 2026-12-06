@@ -561,7 +561,8 @@ impl<'a> Evaluator<'a> {
                     .find(|(bound, _)| *bound == parameter)
                 {
                     // The scanned activation's proven string argument.
-                    let result = results.scalar(crate::value::Scalar::Str(argument.clone()), false);
+                    let result =
+                        results.scalar(crate::value::Scalar::Str(argument.as_ref().into()), false);
                     let key = self.tree.source_key(parameter);
                     return Fact {
                         effects: NO_EFFECTS,

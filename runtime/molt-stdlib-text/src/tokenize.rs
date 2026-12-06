@@ -1,10 +1,8 @@
-//! Pure tokenize and source-encoding algorithms for runtime stdlib support.
-//!
-//! Molt object allocation stays in `molt-runtime`; this module owns the
-//! deterministic byte/string scanning and PEP-263-style encoding-cookie logic.
+//! Pure token scanning for the runtime tokenize module.
 
 use crate::token_metadata_generated::TokenConstant;
-use memchr::{memchr, memmem};
+use memchr::memchr;
+pub use molt_python_codec::source_encoding::{EncodingDetection, detect_source_encoding};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenRecord {
@@ -19,12 +17,6 @@ pub struct TokenRecord {
 pub struct TokenScan {
     pub lines: Vec<String>,
     pub tokens: Vec<TokenRecord>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EncodingDetection {
-    pub encoding: String,
-    pub bom_found: bool,
 }
 
 #[inline]
@@ -202,87 +194,6 @@ pub fn scan_tokens(source: &str) -> TokenScan {
     TokenScan { lines, tokens }
 }
 
-fn skip_encoding_ws(bytes: &[u8]) -> &[u8] {
-    let mut idx = 0;
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b' ' | b'\t' | b'\x0c' => idx += 1,
-            _ => break,
-        }
-    }
-    &bytes[idx..]
-}
-
-fn find_encoding_cookie(line: &[u8]) -> Option<&str> {
-    let stripped = skip_encoding_ws(line);
-    if !stripped.starts_with(b"#") {
-        return None;
-    }
-    let coding_idx = memmem::find(stripped, b"coding")?;
-    let mut rest = &stripped[coding_idx + "coding".len()..];
-    rest = skip_encoding_ws(rest);
-    let (sep, rest) = rest.split_first()?;
-    if *sep != b':' && *sep != b'=' {
-        return None;
-    }
-    let rest = skip_encoding_ws(rest);
-    if rest.is_empty() {
-        return None;
-    }
-    let end = rest
-        .iter()
-        .position(|&b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.'))
-        .unwrap_or(rest.len());
-    if end == 0 {
-        return None;
-    }
-    std::str::from_utf8(&rest[..end]).ok()
-}
-
-pub fn detect_source_encoding(first_bytes: &[u8], second_bytes: &[u8]) -> EncodingDetection {
-    let bom_utf8: &[u8] = &[0xEF, 0xBB, 0xBF];
-    let mut bom_found = false;
-    let mut effective_first = first_bytes;
-    let mut default_enc = "utf-8";
-
-    if effective_first.starts_with(bom_utf8) {
-        bom_found = true;
-        effective_first = &effective_first[3..];
-        default_enc = "utf-8-sig";
-    }
-
-    if let Some(encoding) = find_encoding_cookie(effective_first) {
-        let encoding = if bom_found && encoding.eq_ignore_ascii_case("utf-8") {
-            "utf-8-sig"
-        } else {
-            encoding
-        };
-        return EncodingDetection {
-            encoding: encoding.to_string(),
-            bom_found,
-        };
-    }
-
-    if !second_bytes.is_empty()
-        && let Some(encoding) = find_encoding_cookie(second_bytes)
-    {
-        let encoding = if bom_found && encoding.eq_ignore_ascii_case("utf-8") {
-            "utf-8-sig"
-        } else {
-            encoding
-        };
-        return EncodingDetection {
-            encoding: encoding.to_string(),
-            bom_found,
-        };
-    }
-
-    EncodingDetection {
-        encoding: default_enc.to_string(),
-        bom_found,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,51 +231,6 @@ mod tests {
                 (65, "\n", (2, 6), (2, 7), "# full\n"),
                 (0, "", (3, 0), (3, 0), ""),
             ]
-        );
-    }
-
-    #[test]
-    fn skip_encoding_ws_trims_python_prefix_whitespace() {
-        assert_eq!(skip_encoding_ws(b" \t\x0ccoding"), b"coding");
-    }
-
-    #[test]
-    fn find_encoding_cookie_handles_standard_cookie() {
-        assert_eq!(find_encoding_cookie(b"# coding: utf-8"), Some("utf-8"));
-        assert_eq!(
-            find_encoding_cookie(b"# -*- coding: latin-1 -*-"),
-            Some("latin-1")
-        );
-    }
-
-    #[test]
-    fn find_encoding_cookie_rejects_non_cookie_lines() {
-        assert_eq!(find_encoding_cookie(b"print('hi')"), None);
-        assert_eq!(find_encoding_cookie(b"# comment only"), None);
-    }
-
-    #[test]
-    fn detect_source_encoding_handles_bom_and_second_line_cookie() {
-        assert_eq!(
-            detect_source_encoding(b"\xEF\xBB\xBF# coding: utf-8", b""),
-            EncodingDetection {
-                encoding: "utf-8-sig".to_string(),
-                bom_found: true,
-            }
-        );
-        assert_eq!(
-            detect_source_encoding(b"#!/usr/bin/python\n", b"# coding=latin-1\n"),
-            EncodingDetection {
-                encoding: "latin-1".to_string(),
-                bom_found: false,
-            }
-        );
-        assert_eq!(
-            detect_source_encoding(b"", b""),
-            EncodingDetection {
-                encoding: "utf-8".to_string(),
-                bom_found: false,
-            }
         );
     }
 }

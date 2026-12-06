@@ -1542,7 +1542,9 @@ def _integrate_exclusive(
 
     # --- step 5: gates (hazard 10) ------------------------------------------
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
+    from tools.trunk_landing import gate_host
 
+    farm_host = gate_host(repo) or ""
     recent_failures = recent_postsubmit_failures(queue_paths(repo))
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
@@ -1551,6 +1553,7 @@ def _integrate_exclusive(
         upstream_before,
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
+        reuse_local_results=not farm_host,
     )
     progress.source_commit = selected_commit
     progress.gate_total = len(gate_cmds)
@@ -1588,9 +1591,6 @@ def _integrate_exclusive(
                 f"    data readers left to postsubmit ({len(left)}): "
                 "presubmit runs importers"
             )
-    from tools.trunk_landing import gate_host
-
-    farm_host = gate_host(repo) or ""
     remote_ran: list[SelectedGate] = []
     remote_seconds: list[tuple[float, str]] = []
     if farm_host and not dry:

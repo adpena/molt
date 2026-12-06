@@ -17,7 +17,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn constant(value: &Constant) -> String {
     match value {
-        Constant::Str(text) => format!("str:{}", hex(text.as_bytes())),
+        Constant::Str(text) => format!("str:{}", hex(text.as_surrogatepass_bytes())),
         Constant::Bytes(bytes) => format!("bytes:{}", hex(bytes)),
         Constant::True => "bool:True".into(),
         Constant::False => "bool:False".into(),

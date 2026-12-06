@@ -10,7 +10,7 @@ use super::demand_flow::{Callable, CallableFlow, Use, Value};
 use super::{
     CatalogModules, CatalogReads, ImportedCallContext, ModuleDiscovery, ModuleId,
     OwnerEvaluationCache, OwnerQuery, OwnerQueryError, ProgramInputError, ProgramModule,
-    ProgramScanCache, ReachedProgram, UnitDiscovery,
+    ProgramScanCache, ReachedProgram,
 };
 use crate::SourceKey;
 use crate::catalog_generated::DemandPhase;
@@ -50,13 +50,6 @@ pub struct DemandDiscovery {
 pub enum DemandError {
     Catalog(ProgramInputError),
     Body(ModuleId, OwnerQueryError),
-}
-
-fn reached_units(module: &ModuleDiscovery) -> impl Iterator<Item = &UnitDiscovery> {
-    std::iter::once(&module.initializer)
-        .chain(module.owners.values())
-        .chain(module.contextual_calls.values().map(|call| &call.unit))
-        .chain(module.demanded.values())
 }
 
 fn parameters(declaration: &Declaration) -> Vec<SourceKey> {
@@ -319,7 +312,7 @@ impl SourceDemands {
         let declarations: HashMap<_, _> = graph
             .iter()
             .flat_map(|(&id, module)| {
-                reached_units(module).flat_map(move |unit| {
+                module.reached_units().flat_map(move |unit| {
                     unit.scan
                         .declarations
                         .iter()
@@ -328,7 +321,7 @@ impl SourceDemands {
             })
             .collect();
         for (&id, module) in graph {
-            for unit in reached_units(module) {
+            for unit in module.reached_units() {
                 self.observe(id, &unit.scan);
             }
             for row in &module.imported_functions {
@@ -437,7 +430,6 @@ struct CachedDemandRows {
 #[derive(Default)]
 pub(super) struct DemandScanCache {
     sources: HashMap<Box<str>, CachedDemandRows>,
-    evaluation: OwnerEvaluationCache,
     #[cfg(test)]
     pub(super) evaluations: usize,
 }
@@ -447,6 +439,7 @@ impl DemandScanCache {
         &mut self,
         module: &ProgramModule<'_, '_>,
         owner: &DemandOwner,
+        evaluation: &mut OwnerEvaluationCache,
     ) -> Result<Arc<UnitScan>, OwnerQueryError> {
         let inputs = UnitPolicyInputs::from(module.policy);
         let valid = self.sources.get(module.name).is_some_and(|entry| {
@@ -482,7 +475,7 @@ impl DemandScanCache {
         };
         let row = Arc::new(
             module
-                .scan_owners_resident(&[query], &mut self.evaluation)?
+                .scan_owners_resident(&[query], evaluation)?
                 .pop()
                 .expect("one scheduled body"),
         );
@@ -512,7 +505,7 @@ impl ProgramScanCache {
         catalog: &super::ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
     ) -> Result<DemandDiscovery, DemandError> {
-        self.solve_catalog_demands(catalog, roots, None)
+        self.solve_catalog_demands(catalog, roots, None, &mut OwnerEvaluationCache::default())
     }
 
     pub(super) fn solve_catalog_demands(
@@ -520,6 +513,7 @@ impl ProgramScanCache {
         catalog: &super::ProgramCatalog<'_, '_, '_>,
         roots: &[ModuleId],
         reads: Option<&mut CatalogReads>,
+        evaluation: &mut OwnerEvaluationCache,
     ) -> Result<DemandDiscovery, DemandError> {
         let modules = &catalog.modules;
         let mut program =
@@ -545,7 +539,7 @@ impl ProgramScanCache {
                 let module = modules[&id];
                 let scan = self
                     .demands
-                    .scan(module, &owner)
+                    .scan(module, &owner, evaluation)
                     .map_err(|err| DemandError::Body(id, err))?;
                 let unit = program.admit(id, scan);
                 program

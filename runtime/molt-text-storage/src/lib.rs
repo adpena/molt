@@ -122,4 +122,4 @@ pub fn push_backslash_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 
 #[cfg(test)]
 #[path = "text_storage_tests.rs"]
-mod tests;
+mod text_storage_tests;

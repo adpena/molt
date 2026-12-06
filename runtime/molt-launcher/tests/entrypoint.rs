@@ -430,6 +430,8 @@ fn bundle_admission_finishes_with_inherited_socket_and_stdio() {
     fs::copy(env!("CARGO_BIN_EXE_molt"), &launcher).expect("launcher");
     let log = root.join("starts.log");
 
+    // Keep the request environment identical in the unchanged-build case.
+    let ready = root.join("frame.ready");
     let run = |frame, code| {
         let mut child = artifacts
             .command(&launcher)
@@ -442,6 +444,7 @@ fn bundle_admission_finishes_with_inherited_socket_and_stdio() {
             )
             .env("PROBE_ADMISSION_REFUSAL", root.join("allow"))
             .env("PROBE_ADMISSION_FRAME", frame)
+            .env("PROBE_ADMISSION_READY", &ready)
             .env("PROBE_LOG", &log)
             .env("PROBE_OUTPUT", root.join("app"))
             .env("MOLT_CACHE", root.join("cache"))
@@ -451,12 +454,22 @@ fn bundle_admission_finishes_with_inherited_socket_and_stdio() {
             .spawn()
             .expect("launch bundle");
         let release = child.stdin.take().expect("test hold channel");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // The probe's startup competes with other build jobs. Measure the
+        // launcher response only after the probe wrote the frame and left its
+        // inherited socket and stdio with the holder.
+        let startup_deadline = Instant::now() + Duration::from_secs(90);
+        let mut response_deadline = None;
         let exited_before_release = loop {
-            if child.try_wait().expect("check launcher status").is_some() {
+            let now = Instant::now();
+            if response_deadline.is_none() && ready.try_exists().expect("frame readiness") {
+                response_deadline = Some(now + Duration::from_secs(10));
+            }
+            if child.try_wait().expect("check launcher status").is_some()
+                && response_deadline.is_some()
+            {
                 break true;
             }
-            if Instant::now() >= deadline {
+            if now >= response_deadline.unwrap_or(startup_deadline) {
                 break false;
             }
             thread::sleep(Duration::from_millis(10));
@@ -465,6 +478,11 @@ fn bundle_admission_finishes_with_inherited_socket_and_stdio() {
         // of whether the launcher correctly returned while its socket was held.
         drop(release);
         let result = child.wait_with_output().expect("collect bundle output");
+        assert!(
+            response_deadline.is_some(),
+            "bootstrap did not publish its admission frame ({frame}): {result:?}"
+        );
+        fs::remove_file(&ready).expect("consume this attempt's readiness");
         assert!(
             exited_before_release,
             "launcher waited for unrelated inherited descriptors ({frame})"

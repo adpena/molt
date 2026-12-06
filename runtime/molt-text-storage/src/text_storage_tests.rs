@@ -1,4 +1,4 @@
-use super::{code_points, push_backslash_bytes, push_code_point};
+use crate::{code_points, push_backslash_bytes, push_code_point};
 
 #[test]
 fn storage_preserves_adjacent_surrogate_codepoints() {

@@ -638,7 +638,7 @@ def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
             .strip()
         )
         for argv in (
-            ["read-tree", "HEAD"],
+            ["read-tree", consumer_gate.commit_tree(root, ["tools/proof_plan.toml"])],
             ["update-index", "--cacheinfo", f"100644,{blob},{path}"],
         ):
             run_guarded_test_process(

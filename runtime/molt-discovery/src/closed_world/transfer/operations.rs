@@ -765,7 +765,7 @@ impl<'a> Evaluator<'a> {
             .iter()
             .map(|fact| match results.get(fact.result).value.as_ref() {
                 Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => {
-                    Some(text.clone())
+                    text.as_utf8().map(Box::from)
                 }
                 _ => None,
             })
@@ -843,7 +843,7 @@ impl<'a> Evaluator<'a> {
         let member = args.get(1).and_then(|&name| match self.tree.node(name) {
             Node::Constant {
                 value: crate::tree::Constant::Str(text),
-            } => Some(text.clone()),
+            } => text.as_utf8().map(Box::from),
             _ => None,
         });
         let exposed = results.keys(data.exposed_source_origins).to_vec();
@@ -936,7 +936,7 @@ impl<'a> Evaluator<'a> {
         };
         let key = match results.get(arguments[name].result).value.as_ref() {
             Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => {
-                Some(text.clone())
+                text.as_utf8().map(Box::from)
             }
             _ => None,
         };
@@ -994,7 +994,7 @@ impl<'a> Evaluator<'a> {
         };
         let key = match results.get(arguments[1].result).value.as_ref() {
             Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(text))) => {
-                Some(text.clone())
+                text.as_utf8().map(Box::from)
             }
             _ => None,
         };
@@ -1133,9 +1133,15 @@ impl<'a> Evaluator<'a> {
         let owners = results
             .keys(results.get(arguments[0].result).source_origins)
             .to_vec();
-        let member = match results.get(arguments[1].result).value.clone() {
-            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(member))) => member,
-            _ => {
+        let member = match results.get(arguments[1].result).value.as_ref() {
+            Some(crate::facts::result::LiteralKey(crate::value::Scalar::Str(member))) => {
+                member.as_utf8().map(Box::<str>::from)
+            }
+            _ => None,
+        };
+        let member = match member {
+            Some(member) => member,
+            None => {
                 if !may_getattr
                     || owners.is_empty()
                     || !self.can_select_builtin_environment(args[1])

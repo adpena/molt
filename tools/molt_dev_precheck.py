@@ -389,7 +389,9 @@ def precheck_landing(
     """
     drv = _driver()
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
+    from tools.trunk_landing import gate_host
 
+    farm_host = None if static_only else gate_host(repo)
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
     recent = recent_postsubmit_failures(queue_paths(repo))
@@ -400,6 +402,7 @@ def precheck_landing(
         base,
         extra=[],
         recent_failures=recent,
+        reuse_local_results=not farm_host,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).
     postsubmit_only = molt_dev_policy.left_to_postsubmit(
@@ -501,9 +504,6 @@ def precheck_landing(
             carried=carried,
             postsubmit_only=postsubmit_only,
         )
-    from tools.trunk_landing import gate_host
-
-    farm_host = gate_host(repo) or ""
     if farm_host:
         # The farm host runs every try-run gate its OS can admit on the exact
         # commit and returns its gate logs in the same layout. A gate bound only

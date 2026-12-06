@@ -5,6 +5,7 @@
 //! mismatch adds a check here, never a skip in the differential.
 
 use molt_obj_model::unicode::UnicodeData;
+use molt_obj_model::unicode_escape::EscapeError;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_stmt, walk_type_param};
 use ruff_python_ast::{
     Expr, FStringPartRef, InterpolatedStringElement, InterpolatedStringElements, ModModule, Stmt,
@@ -12,6 +13,7 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
+use crate::literal;
 use crate::source::TargetMinor;
 
 /// The `__future__` features CPython's parser knows (Lib/__future__.py
@@ -51,6 +53,8 @@ pub enum AdmissionRule {
     /// one 3.12's lookup cannot spell (Tangut ideographs; a non-uppercase
     /// Hangul syllable or CJK unified ideograph name).
     UnknownCharacterName,
+    /// 3.12 decodes escapes in a raw f-string's format specifier.
+    InvalidFormatSpecifierEscape(&'static str),
 }
 
 /// The first parse-time refusal CPython of `target` makes for `module`.
@@ -135,17 +139,34 @@ impl Checks<'_> {
         true
     }
 
-    fn check_interpolated(&mut self, elements: &InterpolatedStringElements, raw: bool) {
+    fn check_interpolated(
+        &mut self,
+        elements: &InterpolatedStringElements,
+        escapes: literal::Escapes,
+    ) {
         for element in elements {
             match element {
-                InterpolatedStringElement::Literal(literal) => {
-                    if !raw {
-                        self.check_escapes(literal.range());
+                InterpolatedStringElement::Literal(part) => {
+                    if escapes == literal::Escapes::FormatSpec312
+                        && let Err(error) = literal::interpolated(self.source, part, escapes)
+                    {
+                        let message = match error {
+                            EscapeError::TrailingBackslash => "\\ at end of string",
+                            EscapeError::Invalid { message, .. } => message,
+                        };
+                        self.refuse(
+                            part.range(),
+                            AdmissionRule::InvalidFormatSpecifierEscape(message),
+                        );
+                        return;
+                    }
+                    if escapes != literal::Escapes::Raw {
+                        self.check_escapes(part.range());
                     }
                 }
                 InterpolatedStringElement::Interpolation(interpolation) => {
                     if let Some(spec) = &interpolation.format_spec {
-                        self.check_interpolated(&spec.elements, raw);
+                        self.check_interpolated(&spec.elements, escapes.format_spec(self.target));
                     }
                 }
             }
@@ -222,7 +243,7 @@ impl<'a> Visitor<'a> for Checks<'_> {
                         FStringPartRef::FString(fstring) => {
                             self.check_interpolated(
                                 &fstring.elements,
-                                fstring.flags.prefix().is_raw(),
+                                literal::Escapes::from_flags(fstring.flags),
                             );
                         }
                     }
@@ -230,7 +251,10 @@ impl<'a> Visitor<'a> for Checks<'_> {
             }
             Expr::TString(node) => {
                 for tstring in node.value.iter() {
-                    self.check_interpolated(&tstring.elements, tstring.flags.prefix().is_raw());
+                    self.check_interpolated(
+                        &tstring.elements,
+                        literal::Escapes::from_flags(tstring.flags),
+                    );
                 }
             }
             _ => {}

@@ -120,14 +120,23 @@ struct SourceView {
 
 impl SourceView {
     fn of(source: &wire::SyntaxFactsSource, target: TargetMinor) -> Self {
-        let slot = match &source.path {
-            Some(path) => SourceSlot::Path(path.clone()),
-            None => SourceSlot::Inline(source.key.clone()),
+        Self::new(
+            source.path.as_deref(),
+            &source.key,
+            target,
+            &source.support_roots,
+        )
+    }
+
+    fn new(path: Option<&str>, digest: &str, target: TargetMinor, roots: &[String]) -> Self {
+        let slot = match path {
+            Some(path) => SourceSlot::Path(path.into()),
+            None => SourceSlot::Inline(digest.into()),
         };
         Self {
             slot,
             target,
-            support_roots: source.support_roots.clone(),
+            support_roots: roots.to_vec(),
         }
     }
 }
@@ -182,38 +191,49 @@ impl SourceRevisions {
         target: TargetMinor,
         input: &wire::SyntaxFactsSource,
     ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
-        let mut slot = SourceView::of(input, target);
-        let installed = |slot: &SourceView| {
-            self.slots
-                .get(slot)
-                .is_some_and(|row| row.digest == input.key)
-        };
-        let mut parsed = false;
-        if !installed(&slot) {
-            let path = std::mem::replace(&mut slot.slot, SourceSlot::Inline(input.key.clone()));
-            if !installed(&slot) {
-                slot.slot = path;
-                let Some(text) = source_text(input) else {
-                    return Ok(None);
-                };
-                let source = if slot.support_roots.is_empty() {
-                    ProgramSource::parse(&text, target)?
-                } else {
-                    let roots = slot
-                        .support_roots
-                        .iter()
-                        .map(|root| root.as_str().into())
-                        .collect::<Vec<_>>();
-                    ProgramSource::parse_selected(&text, target, &roots)?
-                };
-                self.install(target, input, source, None);
-                parsed = true;
-            }
+        self.acquire_with(SourceView::of(input, target), &input.key, || {
+            source_text(input)
+        })
+    }
+
+    fn acquire_with<'text>(
+        &mut self,
+        mut view: SourceView,
+        digest: &str,
+        read: impl FnOnce() -> Option<std::borrow::Cow<'text, str>>,
+    ) -> Result<Option<(&mut SourceRevision, bool)>, ProgramSourceRefusal> {
+        let installed =
+            |view: &SourceView| self.slots.get(view).is_some_and(|row| row.digest == digest);
+        if installed(&view) {
+            return Ok(self.slots.get_mut(&view).map(|revision| (revision, false)));
         }
-        Ok(Some((
-            self.slots.get_mut(&slot).expect("the admitted revision"),
-            parsed,
-        )))
+        if matches!(view.slot, SourceSlot::Path(_)) {
+            let path = std::mem::replace(&mut view.slot, SourceSlot::Inline(digest.into()));
+            if installed(&view) {
+                return Ok(self.slots.get_mut(&view).map(|revision| (revision, false)));
+            }
+            view.slot = path;
+        }
+        let Some(text) = read() else {
+            return Ok(None);
+        };
+        let source = if view.support_roots.is_empty() {
+            ProgramSource::parse(&text, view.target)?
+        } else {
+            let roots = view
+                .support_roots
+                .iter()
+                .map(|root| root.as_str().into())
+                .collect::<Vec<_>>();
+            ProgramSource::parse_selected(&text, view.target, &roots)?
+        };
+        let revision = self.slots.entry(view).insert_entry(SourceRevision {
+            digest: digest.into(),
+            source: Arc::new(source),
+            file_execution: None,
+            namespaces: HashMap::default(),
+        });
+        Ok(Some((revision.into_mut(), true)))
     }
 }
 
@@ -223,6 +243,10 @@ impl SourceRevisions {
 pub(super) struct OwnerSession {
     operation: Option<u64>,
     program: program::ProgramState,
+    // The database remains warm when a new compiler operation replaces its
+    // per-request query state. The publication fence still checks its inputs.
+    #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+    filesystem: program::FilesystemState,
     evaluation: OwnerEvaluationCache,
     revisions: SourceRevisions,
     held_initializers: BTreeMap<String, initializers::HeldInitializer>,

@@ -611,10 +611,12 @@ impl<'a> Evaluator<'a> {
             return unknown;
         };
         match &value.0 {
-            crate::value::Scalar::Str(text) => match intrinsic_callable_identity(text) {
-                Some(identity) => identity.mask(),
-                None => OTHER_IDENTITY,
-            },
+            crate::value::Scalar::Str(text) => {
+                match text.as_utf8().and_then(intrinsic_callable_identity) {
+                    Some(identity) => identity.mask(),
+                    None => OTHER_IDENTITY,
+                }
+            }
             _ => OTHER_IDENTITY,
         }
     }

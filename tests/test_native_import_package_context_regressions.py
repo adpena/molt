@@ -16,7 +16,6 @@ _HELPERS = importlib.util.module_from_spec(_HELPER_SPEC)
 sys.modules[_HELPER_SPEC.name] = _HELPERS
 _HELPER_SPEC.loader.exec_module(_HELPERS)
 
-ROOT = _HELPERS.ROOT
 _build_and_run_with_env = _HELPERS._build_and_run_with_env
 
 
@@ -59,7 +58,6 @@ def test_native_dunder_import_relative_package_context_matches_cpython(
         ),
         "dunder_import_package_context",
         session_id="pytest-native-bootstrap-import-package-context",
-        cache_dir=ROOT / ".molt_cache-import-package-context",
         backend="cranelift",
         source_relpath="main.py",
         extra_files={
