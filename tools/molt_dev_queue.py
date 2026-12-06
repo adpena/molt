@@ -370,6 +370,7 @@ def _culprit_failures(output: Path, tests: Sequence[str]) -> dict[str, PytestFai
 
 def _culprit_environment(repo: Path, evidence: Path) -> GateEnvironment:
     """Pin one local interpreter and disk provider before switching revisions."""
+    from molt.cargo_execution_policy import cargo_output_paths
     from molt.disk_capacity import require_build_capacity
     from molt.dx import scratch_storage
     from molt.temporary_artifacts import scratch_roots
@@ -398,7 +399,10 @@ def _culprit_environment(repo: Path, evidence: Path) -> GateEnvironment:
         not path.is_relative_to(root) for path in scratch_roots(repo, baseline)
     ):
         root /= "culprit"
-    require_build_capacity((root,), env=baseline)
+    # One admission for culprit scratch and the shared target its builds write.
+    require_build_capacity(
+        (root, *cargo_output_paths((), cwd=repo, env=baseline)), env=baseline
+    )
     root.mkdir(parents=True, exist_ok=True)
     baseline.update(
         MOLT_SCRATCH_STORAGE=f"disk:{root}",

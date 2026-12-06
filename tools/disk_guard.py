@@ -1239,6 +1239,26 @@ class ReclaimResult:
     # Per walk family: where its complete walks started and resume.
     walk_rotation: dict[str, dict] = field(default_factory=dict)
 
+    def outcome(self) -> dict[str, object]:
+        """What this reclaim retired and each active guard record that kept a
+        candidate, with the command that releases it."""
+        return {
+            "retired": len(self.reclaimed),
+            "free_before": self.free_before,
+            "free_after": self.free_after,
+            "blocking_records": [
+                {
+                    "marker": record["marker"],
+                    "reason": record["reason"],
+                    "checkout": record["checkout"],
+                    "release_command": record["release_command"],
+                }
+                for item in self.custody
+                for record in item["records"]
+            ],
+            "errors": list(self.errors),
+        }
+
     @property
     def reclaimed_bytes(self) -> int:
         return self.free_after - self.free_before

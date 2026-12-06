@@ -44,8 +44,13 @@ from tools.molt_dev_common import _say, _warn  # noqa: E402
 if TYPE_CHECKING:
     from _thread import LockType
 
-    from molt.disk_capacity import DiskCapacityError, DiskCapacityProbe
+    from molt.disk_capacity import (
+        DiskCapacityError,
+        DiskCapacityProbe,
+        DiskCapacityReceipt,
+    )
     from molt.host_capacity import HostWorkDemand, HostWorkGrant
+    from tools.disk_guard import ReclaimResult
     from tools.proof_plan import ToolchainPolicy
 
 # Local always gates share the repository-policy resource class with their CI
@@ -594,17 +599,17 @@ def reclaim_capacity_shortfall(
     error: DiskCapacityError,
     environment: Mapping[str, str],
     attempted: set[Path],
-) -> bool:
+) -> ReclaimResult | None:
     """Run the collector once for a measured shortfall on a Molt-owned root.
 
     The disk guard reclaims regenerable artifacts under custody on the volume
     the shortfall names: the bound hot mirror or the artifact root itself
-    (HF-1047). False when nothing Molt owns can restore the capacity: a
+    (HF-1047). None when nothing Molt owns can restore the capacity: a
     failed probe, a path outside both roots, or a root this run already tried.
     """
     shortfall = error.shortfall()
     if shortfall is None or shortfall.pressure_root in attempted:
-        return False
+        return None
     root = shortfall.pressure_root
     try:
         device = root.stat().st_dev
@@ -615,9 +620,9 @@ def reclaim_capacity_shortfall(
                 or not measured.is_relative_to(root)
                 or measured.stat().st_dev != device
             ):
-                return False
+                return None
     except OSError:
-        return False
+        return None
 
     from tools import disk_guard
 
@@ -627,7 +632,22 @@ def reclaim_capacity_shortfall(
         f"    {shortfall.volume} capacity cleanup: {len(result.reclaimed)} retired, "
         f"{result.free_before} -> {result.free_after} bytes free on {root}"
     )
-    return True
+    return result
+
+
+def require_after_reclaim(
+    paths: tuple[Path, ...],
+    environment: Mapping[str, str],
+    reclaimed: ReclaimResult,
+) -> DiskCapacityReceipt:
+    """Recheck capacity after a reclaim. A refusal names what the reclaim
+    retired and each guard record that kept a candidate (HF-1047)."""
+    from molt.disk_capacity import DiskCapacityError, require_build_capacity
+
+    try:
+        return require_build_capacity(paths, env=environment)
+    except DiskCapacityError as error:
+        raise error.annotated("reclaim", reclaimed.outcome()) from error
 
 
 def admit_selected_output_capacity(
@@ -654,9 +674,10 @@ def admit_selected_output_capacity(
         try:
             receipt = require_build_capacity(paths, env=environment)
         except DiskCapacityError as error:
-            if not reclaim_capacity_shortfall(error, environment, attempted):
+            reclaimed = reclaim_capacity_shortfall(error, environment, attempted)
+            if reclaimed is None:
                 raise
-            receipt = require_build_capacity(paths, env=environment)
+            receipt = require_after_reclaim(paths, environment, reclaimed)
         observed.add(key)
         _say(
             "    selected output capacity: "
@@ -747,11 +768,16 @@ def _admit_gate_launch_capacity(
                 receipt = require_build_capacity(paths, env=env)
             except DiskCapacityError as current:
                 shortfall = current.shortfall()
-                if shortfall is None or not reclaim_capacity_shortfall(
-                    current, env, runtime.failed_capacity_roots
-                ):
+                reclaimed = (
+                    None
+                    if shortfall is None
+                    else reclaim_capacity_shortfall(
+                        current, env, runtime.failed_capacity_roots
+                    )
+                )
+                if shortfall is None or reclaimed is None:
                     raise
-                receipt = require_build_capacity(paths, env=env)
+                receipt = require_after_reclaim(paths, env, reclaimed)
                 runtime.failed_capacity_roots.discard(shortfall.pressure_root)
     runtime.observe_capacity(
         paths,

@@ -443,13 +443,7 @@ def precheck_landing(
     drv._assert_integration_source(git, head)
     from molt.disk_capacity import DiskCapacityError
 
-    placement_refusal = None
-    try:
-        baseline = drv.gate_environment(repo, session_id=session_id, gates=selected)
-    except DiskCapacityError as exc:
-        # Keep disk exhaustion a try-run refusal and still run the static gates.
-        placement_refusal = exc
-        baseline = drv.gate_environment(repo, session_id=session_id)
+    baseline = drv.gate_environment(repo, session_id=session_id, gates=selected)
     prepared = config.prepare(
         selected,
         baseline=baseline,
@@ -551,8 +545,6 @@ def precheck_landing(
     # Only the capacity verdict is a refusal; any other fault stays a fault.
     cargo_outputs = config.cargo_outputs(prepared.environments, trial)
     try:
-        if placement_refusal is not None and cargo_outputs:
-            raise placement_refusal
         capacity = admit_selected_output_capacity(cargo_outputs, prepared.environments)
     except DiskCapacityError as exc:
         result = PrecheckResult(

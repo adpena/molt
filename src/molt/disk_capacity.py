@@ -151,6 +151,7 @@ class DiskCapacityError(ValueError):
         rejected: tuple[DiskCapacityProbe, ...] = (),
         roots: CapacityRoots | None = None,
     ) -> None:
+        self.message = message
         self.diagnostic = dict(diagnostic)
         self.rejected = rejected
         self.roots = roots
@@ -160,6 +161,15 @@ class DiskCapacityError(ValueError):
             separators=(",", ":"),
         )
         super().__init__(f"{message} diagnostic={serialized}")
+
+    def annotated(self, key: str, value: object) -> DiskCapacityError:
+        """The same rejection with one more diagnostic fact."""
+        return DiskCapacityError(
+            self.message,
+            {**self.diagnostic, key: value},
+            rejected=self.rejected,
+            roots=self.roots,
+        )
 
     def shortfall(self) -> CapacityShortfall | None:
         """The Molt-owned root whose volume every rejection measured short.
