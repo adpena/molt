@@ -395,9 +395,9 @@ impl<'a> FinalizationCache<'a> {
         archive_inputs: Option<BTreeMap<String, LocalTirAnswer>>,
     ) -> Self {
         let mut key_prefix = CompilationCacheKey::new(if archive_inputs.is_some() {
-            b"molt-terminal-tir-archive-v3"
+            b"molt-terminal-tir-archive-v4"
         } else {
-            b"molt-terminal-tir-v3"
+            b"molt-terminal-tir-v4"
         });
         key_prefix.field(b"target-contract", target_contract.as_bytes());
         // One body's finalization reads codegen settings, never the reuse entry
@@ -1494,7 +1494,7 @@ mod tests {
                 let expected_change = finalize_function_drops(&mut expected, &target, None);
                 let uses_bounds = crate::tir::lower_to_simple::lower_to_simple_ir(&expected)
                     .iter()
-                    .any(|operation| operation.kind == OpKind::StringSplitFieldLenFromBounds);
+                    .any(|operation| operation.kind == OpKind::StringSplitFieldSpan);
                 assert_eq!(uses_bounds, !disabled);
                 let mut cache = FinalizationCache::new(&mut store, "split-field-test-target");
                 assert_eq!(

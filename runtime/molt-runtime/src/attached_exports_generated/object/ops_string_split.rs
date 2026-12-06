@@ -57,6 +57,29 @@ pub unsafe extern "C" fn molt_string_split_validate(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_string_split_validate_attached_body(_py, hay_bits, needle_bits)
 }
+#[unsafe(export_name = "molt_string_split_field_span__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_string_split_field_span(
+    __context: u64,
+    hay_bits: u64,
+    separator_bits: u64,
+    index_bits: u64,
+    output: *mut [u64; 3],
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_string_split_field_span,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    unsafe {
+        molt_string_split_field_span_attached_body(
+            _py,
+            hay_bits,
+            separator_bits,
+            index_bits,
+            output,
+        )
+    }
+}
 #[unsafe(export_name = "molt_string_split_field__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_string_split_field(
@@ -103,96 +126,38 @@ pub unsafe extern "C" fn molt_string_split_field_eq(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_string_split_field_eq_attached_body(_py, hay_bits, needle_bits, index_bits, expected_bits)
 }
-#[unsafe(export_name = "molt_string_split_field_start__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_string_split_field_start(
-    __context: u64,
-    hay_bits: u64,
-    needle_bits: u64,
-    index_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_string_split_field_start,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_string_split_field_start_attached_body(_py, hay_bits, needle_bits, index_bits)
-}
-#[unsafe(export_name = "molt_string_split_field_end__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_string_split_field_end(
-    __context: u64,
-    hay_bits: u64,
-    needle_bits: u64,
-    index_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_string_split_field_end,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_string_split_field_end_attached_body(_py, hay_bits, needle_bits, index_bits)
-}
-#[unsafe(export_name = "molt_string_split_field_is_ascii__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_string_split_field_is_ascii(
-    __context: u64,
-    hay_bits: u64,
-    needle_bits: u64,
-    index_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_string_split_field_is_ascii,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_string_split_field_is_ascii_attached_body(_py, hay_bits, needle_bits, index_bits)
-}
-#[unsafe(export_name = "molt_string_split_field_len_from_bounds__molt_context_66fa900595616b00")]
-#[allow(clippy::missing_safety_doc)]
-pub unsafe extern "C" fn molt_string_split_field_len_from_bounds(
-    __context: u64,
-    hay_bits: u64,
-    start_bits: u64,
-    end_bits: u64,
-    is_ascii_bits: u64,
-) -> u64 {
-    molt_runtime_core::call_census::hit(
-        molt_runtime_core::call_census::id::molt_string_split_field_len_from_bounds,
-    );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
-    molt_string_split_field_len_from_bounds_attached_body(
-        _py,
-        hay_bits,
-        start_bits,
-        end_bits,
-        is_ascii_bits,
-    )
-}
 #[unsafe(export_name = "molt_string_split_field_ord_at_bounds__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_string_split_field_ord_at_bounds(
     __context: u64,
     hay_bits: u64,
-    start_bits: u64,
-    end_bits: u64,
-    is_ascii_bits: u64,
+    start: u64,
+    end: u64,
+    length: u64,
     index_bits: u64,
 ) -> u64 {
     molt_runtime_core::call_census::hit(
         molt_runtime_core::call_census::id::molt_string_split_field_ord_at_bounds,
     );
-    let _py: &crate::PyToken<'_> =
-        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_string_split_field_ord_at_bounds_attached_body(
-        _py,
-        hay_bits,
-        start_bits,
-        end_bits,
-        is_ascii_bits,
-        index_bits,
+        _py, hay_bits, start, end, length, index_bits,
     )
+}
+#[unsafe(export_name = "molt_string_split_field_eq_at_bounds__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_string_split_field_eq_at_bounds(
+    __context: u64,
+    hay_bits: u64,
+    start: u64,
+    end: u64,
+    expected_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_string_split_field_eq_at_bounds,
+    );
+    let _py: &PyToken<'_> = unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_string_split_field_eq_at_bounds_attached_body(_py, hay_bits, start, end, expected_bits)
 }
 #[unsafe(export_name = "molt_string_split_max__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]

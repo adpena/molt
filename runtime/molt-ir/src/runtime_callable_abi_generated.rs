@@ -25950,33 +25950,25 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_string_split_field__molt_context_66fa900595616b00",
         },
-        "molt_string_split_field_end" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_string_split_field_end__molt_context_66fa900595616b00",
-        },
         "molt_string_split_field_eq" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_string_split_field_eq__molt_context_66fa900595616b00",
         },
-        "molt_string_split_field_is_ascii" => RuntimeExecutionAbi {
+        "molt_string_split_field_eq_at_bounds" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_string_split_field_is_ascii__molt_context_66fa900595616b00",
+            physical_symbol: "molt_string_split_field_eq_at_bounds__molt_context_66fa900595616b00",
         },
         "molt_string_split_field_len" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_string_split_field_len__molt_context_66fa900595616b00",
         },
-        "molt_string_split_field_len_from_bounds" => RuntimeExecutionAbi {
-            context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_string_split_field_len_from_bounds__molt_context_66fa900595616b00",
-        },
         "molt_string_split_field_ord_at_bounds" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_string_split_field_ord_at_bounds__molt_context_66fa900595616b00",
         },
-        "molt_string_split_field_start" => RuntimeExecutionAbi {
+        "molt_string_split_field_span" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
-            physical_symbol: "molt_string_split_field_start__molt_context_66fa900595616b00",
+            physical_symbol: "molt_string_split_field_span__molt_context_66fa900595616b00",
         },
         "molt_string_split_field_to_int" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,

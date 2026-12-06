@@ -111,6 +111,7 @@ pub(in crate::tir::passes) fn transfer_op_range(
         ValueRangeTransferRule::InlineIntPayload if op.operands.len() == 1 => {
             Some(IntRange::new(INLINE_INT47_LO, INLINE_INT47_HI))
         }
+        ValueRangeTransferRule::UnicodeCodePoint => Some(IntRange::new(0, 0x10ffff)),
         _ => None,
     }
 }

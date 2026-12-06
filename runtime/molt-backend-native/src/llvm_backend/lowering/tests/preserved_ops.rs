@@ -1395,9 +1395,9 @@ fn lower_preserved_resultless_side_effect_routes_to_runtime() {
         (OpKind::SetUpdate, 2, "molt_set_update"),
         (OpKind::Abs, 1, "molt_abs"),
         (
-            OpKind::StringSplitFieldLenFromBounds,
-            4,
-            "molt_string_split_field_len_from_bounds",
+            OpKind::StringSplitFieldLen,
+            3,
+            "molt_string_split_field_len",
         ),
     ];
     for &(_, _, sym) in cases {

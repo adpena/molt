@@ -171,6 +171,10 @@ pub enum OpCode {
     StoreAttr,
     DelAttr,
     Index,
+    /// Byte start, byte end and code-point length of one immutable split field.
+    StringSplitFieldSpan,
+    StringSplitFieldOrdAtBounds,
+    StringSplitFieldEqAtBounds,
     StoreIndex,
     DelIndex,
     /// Delete a Python local slot: store the missing sentinel into the named

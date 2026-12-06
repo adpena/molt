@@ -56,6 +56,80 @@ fn construct<B: CodegenBuilder>(
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
+    /// One validation and separator scan. The output is compiler-owned
+    /// scratch and its three words become raw SSA values immediately.
+    pub(crate) fn split_field_span_op(&mut self, b: &mut B, op: &TirOp) {
+        let output = b.entry_slot_array(3, "split_field_span");
+        let pointer = b.slot_pointer(output);
+        let callee = b.runtime_callee(RuntimeFn::StringSplitFieldSpan);
+        let view = self.operands();
+        let mut custody = view.begin(b, &op.operands, "split_field_span");
+        let args = [
+            view.operand(b, &mut custody, op.operands[0]),
+            view.operand(b, &mut custody, op.operands[1]),
+            view.operand(b, &mut custody, op.operands[2]),
+        ]
+        .map(|word| b.word_value(word));
+        let status = b
+            .call(callee, &[args[0], args[1], args[2], pointer])
+            .expect("span entry returns a raw status word");
+        let status = b.expect_word(status);
+        view.finish(b, custody, status, "split_field_span_status", |b| {
+            let zero = b.constant(0);
+            for index in 0..3 {
+                b.store_slot_at(output, index, zero);
+            }
+        });
+        for (index, &result) in op.results.iter().enumerate() {
+            let word = b.load_slot_at(output, index as u32);
+            let value = b.word_value(word);
+            self.bind(result, value, HeldCarrier::RawI64);
+        }
+    }
+
+    pub(crate) fn split_field_read_op(&mut self, b: &mut B, op: &TirOp) {
+        let is_equality = op.opcode == OpCode::StringSplitFieldEqAtBounds;
+        let entry = if is_equality {
+            RuntimeFn::StringSplitFieldEqAtBounds
+        } else {
+            RuntimeFn::StringSplitFieldOrdAtBounds
+        };
+        let callee = b.runtime_callee(entry);
+        let hay = op.operands[0];
+        let argument = *op.operands.last().expect("a verified span reader");
+        let coordinates = &op.operands[1..op.operands.len() - 1];
+        let view = self.operands();
+        if coordinates
+            .iter()
+            .any(|&id| view.held(id) != HeldCarrier::RawI64)
+        {
+            self.fatal("split field coordinates must have raw integer carriers");
+            return;
+        }
+        let mut custody = view.begin(b, &[hay, argument], entry.symbol());
+        let hay = view.operand(b, &mut custody, hay);
+        let argument = view.operand(b, &mut custody, argument);
+        let mut args = Vec::with_capacity(op.operands.len());
+        args.push(b.word_value(hay));
+        for &value in coordinates {
+            args.push(view.resolve(b, value));
+        }
+        args.push(b.word_value(argument));
+        let result = b.call(callee, &args).expect("span read returns a raw word");
+        let result = view.finish_value(b, custody, result, entry.symbol(), |b| {
+            let zero = b.constant(0);
+            b.word_value(zero)
+        });
+        let word = b.expect_word(result);
+        let (value, carrier) = if is_equality {
+            let predicate = b.low_bit(word);
+            (b.bit_value(predicate), HeldCarrier::RawBool)
+        } else {
+            (b.word_value(word), HeldCarrier::RawI64)
+        };
+        self.bind(op.results[0], value, carrier);
+    }
+
     /// `BuildSet` and the preserved frozenset literal: incremental
     /// construction owns the aggregate from allocation to commit, and the
     /// mutator borrows every operand. All entries share one custody whose

@@ -222,6 +222,7 @@ _VALUE_RANGE_TRANSFER_RULES = {
     "shr": "Shr",
     "shl": "Shl",
     "inline_int_payload": "InlineIntPayload",
+    "unicode_code_point": "UnicodeCodePoint",
 }
 _VALUE_RANGE_CONST_FOLD_RULES = {
     "add": "Add",
@@ -266,6 +267,7 @@ _REPR_RAW_I64_FULL_DEOPT_SEED_RULES = {
     "checked_result0": "CheckedResultZero",
     "const_int_not_inline_safe": "ConstIntNotInlineSafe",
     "exact_sum_of_inline_payloads": "ExactSumOfInlinePayloads",
+    "raw_width_results": "RawWidthResults",
     "quotient_by_constant_divisor": "QuotientByConstantDivisor",
 }
 _COUNTED_LOOP_COMPARISON_ROLES = {

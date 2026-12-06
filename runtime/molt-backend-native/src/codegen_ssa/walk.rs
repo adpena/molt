@@ -293,6 +293,10 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             OpCode::CallBuiltin => self.call_builtin_op(b, op),
             // Fused `ord(container[index])`.
             OpCode::OrdAt => self.ord_at_op(b, op),
+            OpCode::StringSplitFieldSpan => self.split_field_span_op(b, op),
+            OpCode::StringSplitFieldOrdAtBounds | OpCode::StringSplitFieldEqAtBounds => {
+                self.split_field_read_op(b, op);
+            }
             // Raw boxed frame allocation is not implemented: a naked word of
             // stack cannot stand in for a tagged object payload.
             OpCode::StackAlloc => {

@@ -943,20 +943,16 @@ pub enum OpKind {
     StringSplit,
     #[serde(rename = "string_split_field")]
     StringSplitField,
-    #[serde(rename = "string_split_field_end")]
-    StringSplitFieldEnd,
     #[serde(rename = "string_split_field_eq")]
     StringSplitFieldEq,
-    #[serde(rename = "string_split_field_is_ascii")]
-    StringSplitFieldIsAscii,
+    #[serde(rename = "string_split_field_eq_at_bounds")]
+    StringSplitFieldEqAtBounds,
     #[serde(rename = "string_split_field_len")]
     StringSplitFieldLen,
-    #[serde(rename = "string_split_field_len_from_bounds")]
-    StringSplitFieldLenFromBounds,
     #[serde(rename = "string_split_field_ord_at_bounds")]
     StringSplitFieldOrdAtBounds,
-    #[serde(rename = "string_split_field_start")]
-    StringSplitFieldStart,
+    #[serde(rename = "string_split_field_span")]
+    StringSplitFieldSpan,
     #[serde(rename = "string_split_field_to_int")]
     StringSplitFieldToInt,
     #[serde(rename = "string_split_max")]
@@ -1506,13 +1502,11 @@ impl OpKind {
         Self::StringRstrip,
         Self::StringSplit,
         Self::StringSplitField,
-        Self::StringSplitFieldEnd,
         Self::StringSplitFieldEq,
-        Self::StringSplitFieldIsAscii,
+        Self::StringSplitFieldEqAtBounds,
         Self::StringSplitFieldLen,
-        Self::StringSplitFieldLenFromBounds,
         Self::StringSplitFieldOrdAtBounds,
-        Self::StringSplitFieldStart,
+        Self::StringSplitFieldSpan,
         Self::StringSplitFieldToInt,
         Self::StringSplitMax,
         Self::StringSplitSepDictInc,
@@ -2021,13 +2015,11 @@ impl OpKind {
             Self::StringRstrip => "string_rstrip",
             Self::StringSplit => "string_split",
             Self::StringSplitField => "string_split_field",
-            Self::StringSplitFieldEnd => "string_split_field_end",
             Self::StringSplitFieldEq => "string_split_field_eq",
-            Self::StringSplitFieldIsAscii => "string_split_field_is_ascii",
+            Self::StringSplitFieldEqAtBounds => "string_split_field_eq_at_bounds",
             Self::StringSplitFieldLen => "string_split_field_len",
-            Self::StringSplitFieldLenFromBounds => "string_split_field_len_from_bounds",
             Self::StringSplitFieldOrdAtBounds => "string_split_field_ord_at_bounds",
-            Self::StringSplitFieldStart => "string_split_field_start",
+            Self::StringSplitFieldSpan => "string_split_field_span",
             Self::StringSplitFieldToInt => "string_split_field_to_int",
             Self::StringSplitMax => "string_split_max",
             Self::StringSplitSepDictInc => "string_split_sep_dict_inc",
@@ -2547,13 +2539,11 @@ impl std::str::FromStr for OpKind {
             "string_rstrip" => Ok(Self::StringRstrip),
             "string_split" => Ok(Self::StringSplit),
             "string_split_field" => Ok(Self::StringSplitField),
-            "string_split_field_end" => Ok(Self::StringSplitFieldEnd),
             "string_split_field_eq" => Ok(Self::StringSplitFieldEq),
-            "string_split_field_is_ascii" => Ok(Self::StringSplitFieldIsAscii),
+            "string_split_field_eq_at_bounds" => Ok(Self::StringSplitFieldEqAtBounds),
             "string_split_field_len" => Ok(Self::StringSplitFieldLen),
-            "string_split_field_len_from_bounds" => Ok(Self::StringSplitFieldLenFromBounds),
             "string_split_field_ord_at_bounds" => Ok(Self::StringSplitFieldOrdAtBounds),
-            "string_split_field_start" => Ok(Self::StringSplitFieldStart),
+            "string_split_field_span" => Ok(Self::StringSplitFieldSpan),
             "string_split_field_to_int" => Ok(Self::StringSplitFieldToInt),
             "string_split_max" => Ok(Self::StringSplitMax),
             "string_split_sep_dict_inc" => Ok(Self::StringSplitSepDictInc),
@@ -3085,13 +3075,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -3287,6 +3275,8 @@ pub fn kind_omits_frame_location(kind: OpKind) -> bool {
             | OpKind::StateLabel
             | OpKind::StaticCellBase
             | OpKind::StaticCellLoad
+            | OpKind::StringSplitFieldEqAtBounds
+            | OpKind::StringSplitFieldSpan
             | OpKind::TryEnd
             | OpKind::TryStart
             | OpKind::UnboxToRawInt
@@ -3789,13 +3779,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -4325,13 +4313,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -4849,13 +4835,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -5369,13 +5353,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -5882,13 +5864,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -6405,13 +6385,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -6925,13 +6903,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -7448,13 +7424,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -7968,13 +7942,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -8487,13 +8459,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -9003,13 +8973,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -9523,13 +9491,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -10047,13 +10013,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -10558,13 +10522,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -11084,13 +11046,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -11608,13 +11568,11 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -12130,13 +12088,11 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -12628,13 +12584,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -13167,13 +13121,11 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -13685,13 +13637,11 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -14194,13 +14144,11 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -14734,13 +14682,10 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -14782,6 +14727,7 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::YieldFrom
         | OpKind::Zip => None,
         OpKind::IterNextUnpack2 | OpKind::UnpackSequence => Some(1),
+        OpKind::StringSplitFieldSpan => Some(3),
     }
 }
 
@@ -15415,13 +15361,11 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -15937,13 +15881,11 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -16347,6 +16289,9 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::SplicedFrameObserved
         | OpKind::SplicedFrameSlot
         | OpKind::StoreVar
+        | OpKind::StringSplitFieldEqAtBounds
+        | OpKind::StringSplitFieldOrdAtBounds
+        | OpKind::StringSplitFieldSpan
         | OpKind::Sub
         | OpKind::Sum
         | OpKind::TrueDiv
@@ -16447,13 +16392,8 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
-        | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -17320,13 +17260,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -17850,13 +17788,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -18372,13 +18308,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -18895,13 +18829,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -19412,13 +19344,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -19789,13 +19719,8 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
-        | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -19969,6 +19894,9 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         OpKind::StaticCellBase => Some(OpCode::StaticCellBase),
         OpKind::StaticCellLoad => Some(OpCode::StaticCellLoad),
         OpKind::StaticCellSet => Some(OpCode::StaticCellSet),
+        OpKind::StringSplitFieldEqAtBounds => Some(OpCode::StringSplitFieldEqAtBounds),
+        OpKind::StringSplitFieldOrdAtBounds => Some(OpCode::StringSplitFieldOrdAtBounds),
+        OpKind::StringSplitFieldSpan => Some(OpCode::StringSplitFieldSpan),
         OpKind::Sub => Some(OpCode::Sub),
         OpKind::TaskWait => Some(OpCode::TaskWait),
         OpKind::TryEnd => Some(OpCode::TryEnd),
@@ -20048,6 +19976,9 @@ pub const fn opcode_canonical_kind_table(opcode: OpCode) -> Option<OpKind> {
         OpCode::CallargsPushMethodReceiver => Some(OpKind::CallargsPushMethodReceiver),
         OpCode::CallBuiltin => Some(OpKind::CallBuiltin),
         OpCode::OrdAt => Some(OpKind::OrdAt),
+        OpCode::StringSplitFieldSpan => Some(OpKind::StringSplitFieldSpan),
+        OpCode::StringSplitFieldOrdAtBounds => Some(OpKind::StringSplitFieldOrdAtBounds),
+        OpCode::StringSplitFieldEqAtBounds => Some(OpKind::StringSplitFieldEqAtBounds),
         OpCode::BoxVal => Some(OpKind::Box),
         OpCode::UnboxVal => Some(OpKind::Unbox),
         OpCode::TryBuffer2dLoadI64 => None,
@@ -20211,6 +20142,9 @@ pub fn opcode_ssa_s_value_attr_key_table(opcode: OpCode) -> Option<&'static str>
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => Some("name"),
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -20740,13 +20674,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -21106,6 +21038,9 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::StoreVar
         | OpKind::Str
         | OpKind::StringEq
+        | OpKind::StringSplitFieldEqAtBounds
+        | OpKind::StringSplitFieldOrdAtBounds
+        | OpKind::StringSplitFieldSpan
         | OpKind::Sub
         | OpKind::Subscript
         | OpKind::Sum
@@ -21316,13 +21251,8 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
-        | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -21810,13 +21740,11 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -22323,13 +22251,11 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -22836,13 +22762,11 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -23354,13 +23278,11 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -23874,13 +23796,11 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -24392,13 +24312,11 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -24911,13 +24829,11 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -25026,6 +24942,9 @@ pub const ALL_OPCODES: &[OpCode] = &[
     OpCode::CallargsPushMethodReceiver,
     OpCode::CallBuiltin,
     OpCode::OrdAt,
+    OpCode::StringSplitFieldSpan,
+    OpCode::StringSplitFieldOrdAtBounds,
+    OpCode::StringSplitFieldEqAtBounds,
     OpCode::BoxVal,
     OpCode::UnboxVal,
     OpCode::TryBuffer2dLoadI64,
@@ -25199,6 +25118,9 @@ pub fn opcode_allocation_failure_table(opcode: OpCode) -> AllocationFailure {
         OpCode::CallargsPushMethodReceiver => AllocationFailure::Sized,
         OpCode::CallBuiltin => AllocationFailure::Sized,
         OpCode::OrdAt => AllocationFailure::Sized,
+        OpCode::StringSplitFieldSpan => AllocationFailure::None,
+        OpCode::StringSplitFieldOrdAtBounds => AllocationFailure::None,
+        OpCode::StringSplitFieldEqAtBounds => AllocationFailure::None,
         OpCode::BoxVal => AllocationFailure::Fixed,
         OpCode::UnboxVal => AllocationFailure::None,
         OpCode::TryBuffer2dLoadI64 => AllocationFailure::None,
@@ -25363,6 +25285,9 @@ pub fn opcode_raises_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => true,
         OpCode::CallBuiltin => true,
         OpCode::OrdAt => true,
+        OpCode::StringSplitFieldSpan => true,
+        OpCode::StringSplitFieldOrdAtBounds => true,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -25525,6 +25450,9 @@ pub fn opcode_is_side_effecting_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => true,
         OpCode::CallBuiltin => true,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => true,
@@ -25687,6 +25615,9 @@ pub fn opcode_may_call_python_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => true,
         OpCode::CallBuiltin => true,
         OpCode::OrdAt => true,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => true,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -25890,6 +25821,9 @@ pub fn opcode_effects_table(opcode: OpCode) -> OpcodeEffects {
         OpCode::CallargsPushMethodReceiver => OPCODE_EFFECTS_IMPURE,
         OpCode::CallBuiltin => OPCODE_EFFECTS_IMPURE,
         OpCode::OrdAt => OPCODE_EFFECTS_IMPURE,
+        OpCode::StringSplitFieldSpan => OPCODE_EFFECTS_PURE_MAY_THROW,
+        OpCode::StringSplitFieldOrdAtBounds => OPCODE_EFFECTS_IMPURE,
+        OpCode::StringSplitFieldEqAtBounds => OPCODE_EFFECTS_PURE,
         OpCode::BoxVal => OPCODE_EFFECTS_PURE,
         OpCode::UnboxVal => OPCODE_EFFECTS_PURE,
         OpCode::TryBuffer2dLoadI64 => OPCODE_EFFECTS_IMPURE_LOCAL,
@@ -26450,13 +26384,11 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -26976,13 +26908,11 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -27487,13 +27417,11 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -27999,13 +27927,11 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -28528,13 +28454,11 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -29035,13 +28959,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -29564,13 +29486,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -30083,13 +30003,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -30602,13 +30520,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -31121,13 +31037,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -31640,13 +31554,11 @@ impl OpKind {
             | OpKind::StringRstrip
             | OpKind::StringSplit
             | OpKind::StringSplitField
-            | OpKind::StringSplitFieldEnd
             | OpKind::StringSplitFieldEq
-            | OpKind::StringSplitFieldIsAscii
+            | OpKind::StringSplitFieldEqAtBounds
             | OpKind::StringSplitFieldLen
-            | OpKind::StringSplitFieldLenFromBounds
             | OpKind::StringSplitFieldOrdAtBounds
-            | OpKind::StringSplitFieldStart
+            | OpKind::StringSplitFieldSpan
             | OpKind::StringSplitFieldToInt
             | OpKind::StringSplitMax
             | OpKind::StringSplitSepDictInc
@@ -31759,6 +31671,9 @@ pub fn opcode_requires_async_work_poll_after_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => true,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -31923,6 +31838,9 @@ pub fn opcode_fixed_result_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::CallargsPushMethodReceiver => Some(0),
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => Some(1),
+        OpCode::StringSplitFieldSpan => Some(3),
+        OpCode::StringSplitFieldOrdAtBounds => Some(1),
+        OpCode::StringSplitFieldEqAtBounds => Some(1),
         OpCode::BoxVal => Some(1),
         OpCode::UnboxVal => Some(1),
         OpCode::TryBuffer2dLoadI64 => Some(2),
@@ -32197,6 +32115,9 @@ pub fn opcode_fuzz_tir_operand_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => Some(1),
         OpCode::UnboxVal => Some(1),
         OpCode::TryBuffer2dLoadI64 => None,
@@ -32359,6 +32280,9 @@ pub fn opcode_fuzz_tir_attr_payload_rule_table(opcode: OpCode) -> FuzzTirAttrPay
         OpCode::CallargsPushMethodReceiver => FuzzTirAttrPayloadRule::None,
         OpCode::CallBuiltin => FuzzTirAttrPayloadRule::None,
         OpCode::OrdAt => FuzzTirAttrPayloadRule::None,
+        OpCode::StringSplitFieldSpan => FuzzTirAttrPayloadRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => FuzzTirAttrPayloadRule::None,
+        OpCode::StringSplitFieldEqAtBounds => FuzzTirAttrPayloadRule::None,
         OpCode::BoxVal => FuzzTirAttrPayloadRule::None,
         OpCode::UnboxVal => FuzzTirAttrPayloadRule::None,
         OpCode::TryBuffer2dLoadI64 => FuzzTirAttrPayloadRule::None,
@@ -32528,6 +32452,9 @@ pub fn opcode_predicate_semantics(opcode: OpCode) -> Option<PredicateSemantics> 
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -32907,6 +32834,9 @@ pub fn opcode_accepts_operand_count(opcode: OpCode, count: usize) -> bool {
         OpCode::CallargsPushMethodReceiver => count == 2,
         OpCode::CallBuiltin => true,
         OpCode::OrdAt => count == 2,
+        OpCode::StringSplitFieldSpan => count == 3,
+        OpCode::StringSplitFieldOrdAtBounds => count == 5,
+        OpCode::StringSplitFieldEqAtBounds => count == 4,
         OpCode::BoxVal => count == 1,
         OpCode::UnboxVal => count == 1,
         OpCode::TryBuffer2dLoadI64 => count == 3,
@@ -33135,6 +33065,13 @@ pub fn opcode_operand_independent_result_type_table(
         OpCode::CallargsPushMethodReceiver => &[],
         OpCode::CallBuiltin => &[],
         OpCode::OrdAt => &[Some(OperandIndependentResultType::I64)],
+        OpCode::StringSplitFieldSpan => &[
+            Some(OperandIndependentResultType::I64),
+            Some(OperandIndependentResultType::I64),
+            Some(OperandIndependentResultType::I64),
+        ],
+        OpCode::StringSplitFieldOrdAtBounds => &[Some(OperandIndependentResultType::I64)],
+        OpCode::StringSplitFieldEqAtBounds => &[Some(OperandIndependentResultType::Bool)],
         OpCode::BoxVal => &[],
         OpCode::UnboxVal => &[],
         OpCode::TryBuffer2dLoadI64 => &[
@@ -33330,6 +33267,9 @@ pub fn opcode_type_refine_attr_result_type_rule_table(
         OpCode::CallargsPushMethodReceiver => TypeRefineAttrResultTypeRule::None,
         OpCode::CallBuiltin => TypeRefineAttrResultTypeRule::None,
         OpCode::OrdAt => TypeRefineAttrResultTypeRule::None,
+        OpCode::StringSplitFieldSpan => TypeRefineAttrResultTypeRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => TypeRefineAttrResultTypeRule::None,
+        OpCode::StringSplitFieldEqAtBounds => TypeRefineAttrResultTypeRule::None,
         OpCode::BoxVal => TypeRefineAttrResultTypeRule::None,
         OpCode::UnboxVal => TypeRefineAttrResultTypeRule::None,
         OpCode::TryBuffer2dLoadI64 => TypeRefineAttrResultTypeRule::None,
@@ -33517,6 +33457,9 @@ pub fn opcode_type_refine_operand_type_rule_table(opcode: OpCode) -> TypeRefineO
         OpCode::CallargsPushMethodReceiver => TypeRefineOperandTypeRule::None,
         OpCode::CallBuiltin => TypeRefineOperandTypeRule::None,
         OpCode::OrdAt => TypeRefineOperandTypeRule::None,
+        OpCode::StringSplitFieldSpan => TypeRefineOperandTypeRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => TypeRefineOperandTypeRule::None,
+        OpCode::StringSplitFieldEqAtBounds => TypeRefineOperandTypeRule::None,
         OpCode::BoxVal => TypeRefineOperandTypeRule::BoxVal,
         OpCode::UnboxVal => TypeRefineOperandTypeRule::UnboxVal,
         OpCode::TryBuffer2dLoadI64 => TypeRefineOperandTypeRule::None,
@@ -33692,6 +33635,9 @@ pub fn opcode_sccp_constant_seed_rule_table(opcode: OpCode) -> SccpConstantSeedR
         OpCode::CallargsPushMethodReceiver => SccpConstantSeedRule::None,
         OpCode::CallBuiltin => SccpConstantSeedRule::None,
         OpCode::OrdAt => SccpConstantSeedRule::None,
+        OpCode::StringSplitFieldSpan => SccpConstantSeedRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => SccpConstantSeedRule::None,
+        OpCode::StringSplitFieldEqAtBounds => SccpConstantSeedRule::None,
         OpCode::BoxVal => SccpConstantSeedRule::None,
         OpCode::UnboxVal => SccpConstantSeedRule::None,
         OpCode::TryBuffer2dLoadI64 => SccpConstantSeedRule::None,
@@ -33881,6 +33827,9 @@ pub fn opcode_sccp_constant_eval_rule_table(opcode: OpCode) -> SccpConstantEvalR
         OpCode::CallargsPushMethodReceiver => SccpConstantEvalRule::None,
         OpCode::CallBuiltin => SccpConstantEvalRule::None,
         OpCode::OrdAt => SccpConstantEvalRule::None,
+        OpCode::StringSplitFieldSpan => SccpConstantEvalRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => SccpConstantEvalRule::None,
+        OpCode::StringSplitFieldEqAtBounds => SccpConstantEvalRule::None,
         OpCode::BoxVal => SccpConstantEvalRule::None,
         OpCode::UnboxVal => SccpConstantEvalRule::None,
         OpCode::TryBuffer2dLoadI64 => SccpConstantEvalRule::None,
@@ -34044,6 +33993,9 @@ pub fn opcode_negated_predicate_table(opcode: OpCode) -> Option<OpCode> {
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -34161,6 +34113,7 @@ pub enum ValueRangeTransferRule {
     Shl,
     Shr,
     Sub,
+    UnicodeCodePoint,
 }
 
 /// Integer range transfer rule by opcode. EXHAUSTIVE over OpCode so new
@@ -34227,6 +34180,9 @@ pub fn opcode_value_range_transfer_rule_table(opcode: OpCode) -> ValueRangeTrans
         OpCode::CallargsPushMethodReceiver => ValueRangeTransferRule::None,
         OpCode::CallBuiltin => ValueRangeTransferRule::None,
         OpCode::OrdAt => ValueRangeTransferRule::None,
+        OpCode::StringSplitFieldSpan => ValueRangeTransferRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => ValueRangeTransferRule::UnicodeCodePoint,
+        OpCode::StringSplitFieldEqAtBounds => ValueRangeTransferRule::None,
         OpCode::BoxVal => ValueRangeTransferRule::None,
         OpCode::UnboxVal => ValueRangeTransferRule::None,
         OpCode::TryBuffer2dLoadI64 => ValueRangeTransferRule::None,
@@ -34405,6 +34361,9 @@ pub fn opcode_fast_path_expansion_rule_table(opcode: OpCode) -> FastPathExpansio
         OpCode::CallargsPushMethodReceiver => FastPathExpansionRule::None,
         OpCode::CallBuiltin => FastPathExpansionRule::None,
         OpCode::OrdAt => FastPathExpansionRule::None,
+        OpCode::StringSplitFieldSpan => FastPathExpansionRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => FastPathExpansionRule::None,
+        OpCode::StringSplitFieldEqAtBounds => FastPathExpansionRule::None,
         OpCode::BoxVal => FastPathExpansionRule::None,
         OpCode::UnboxVal => FastPathExpansionRule::None,
         OpCode::TryBuffer2dLoadI64 => FastPathExpansionRule::None,
@@ -34583,6 +34542,9 @@ pub fn opcode_value_range_const_fold_rule_table(opcode: OpCode) -> ValueRangeCon
         OpCode::CallargsPushMethodReceiver => ValueRangeConstFoldRule::None,
         OpCode::CallBuiltin => ValueRangeConstFoldRule::None,
         OpCode::OrdAt => ValueRangeConstFoldRule::None,
+        OpCode::StringSplitFieldSpan => ValueRangeConstFoldRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => ValueRangeConstFoldRule::None,
+        OpCode::StringSplitFieldEqAtBounds => ValueRangeConstFoldRule::None,
         OpCode::BoxVal => ValueRangeConstFoldRule::None,
         OpCode::UnboxVal => ValueRangeConstFoldRule::None,
         OpCode::TryBuffer2dLoadI64 => ValueRangeConstFoldRule::None,
@@ -34755,6 +34717,9 @@ pub fn opcode_value_range_cond_narrow_rule_table(opcode: OpCode) -> ValueRangeCo
         OpCode::CallargsPushMethodReceiver => ValueRangeCondNarrowRule::None,
         OpCode::CallBuiltin => ValueRangeCondNarrowRule::None,
         OpCode::OrdAt => ValueRangeCondNarrowRule::None,
+        OpCode::StringSplitFieldSpan => ValueRangeCondNarrowRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => ValueRangeCondNarrowRule::None,
+        OpCode::StringSplitFieldEqAtBounds => ValueRangeCondNarrowRule::None,
         OpCode::BoxVal => ValueRangeCondNarrowRule::None,
         OpCode::UnboxVal => ValueRangeCondNarrowRule::None,
         OpCode::TryBuffer2dLoadI64 => ValueRangeCondNarrowRule::None,
@@ -34931,6 +34896,9 @@ pub fn opcode_value_range_container_length_rule_table(
         OpCode::CallargsPushMethodReceiver => ValueRangeContainerLengthRule::None,
         OpCode::CallBuiltin => ValueRangeContainerLengthRule::None,
         OpCode::OrdAt => ValueRangeContainerLengthRule::None,
+        OpCode::StringSplitFieldSpan => ValueRangeContainerLengthRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => ValueRangeContainerLengthRule::None,
+        OpCode::StringSplitFieldEqAtBounds => ValueRangeContainerLengthRule::None,
         OpCode::BoxVal => ValueRangeContainerLengthRule::None,
         OpCode::UnboxVal => ValueRangeContainerLengthRule::None,
         OpCode::TryBuffer2dLoadI64 => ValueRangeContainerLengthRule::None,
@@ -35104,6 +35072,9 @@ pub fn opcode_range_devirt_role_table(opcode: OpCode) -> RangeDevirtRole {
         OpCode::CallargsPushMethodReceiver => RangeDevirtRole::None,
         OpCode::CallBuiltin => RangeDevirtRole::RangeCallCandidate,
         OpCode::OrdAt => RangeDevirtRole::None,
+        OpCode::StringSplitFieldSpan => RangeDevirtRole::None,
+        OpCode::StringSplitFieldOrdAtBounds => RangeDevirtRole::None,
+        OpCode::StringSplitFieldEqAtBounds => RangeDevirtRole::None,
         OpCode::BoxVal => RangeDevirtRole::None,
         OpCode::UnboxVal => RangeDevirtRole::None,
         OpCode::TryBuffer2dLoadI64 => RangeDevirtRole::None,
@@ -35532,6 +35503,21 @@ pub fn opcode_vectorize_facts_table(opcode: OpCode) -> VectorizeOpcodeFacts {
             annotation_target: false,
         },
         OpCode::OrdAt => VectorizeOpcodeFacts {
+            body_action: VectorizeBodyAction::Reject,
+            reduction_rule: VectorReductionRule::None,
+            annotation_target: false,
+        },
+        OpCode::StringSplitFieldSpan => VectorizeOpcodeFacts {
+            body_action: VectorizeBodyAction::Reject,
+            reduction_rule: VectorReductionRule::None,
+            annotation_target: false,
+        },
+        OpCode::StringSplitFieldOrdAtBounds => VectorizeOpcodeFacts {
+            body_action: VectorizeBodyAction::Reject,
+            reduction_rule: VectorReductionRule::None,
+            annotation_target: false,
+        },
+        OpCode::StringSplitFieldEqAtBounds => VectorizeOpcodeFacts {
             body_action: VectorizeBodyAction::Reject,
             reduction_rule: VectorReductionRule::None,
             annotation_target: false,
@@ -36024,6 +36010,7 @@ pub enum ReprRawI64FullDeoptSeedRule {
     ConstIntNotInlineSafe,
     ExactSumOfInlinePayloads,
     QuotientByConstantDivisor,
+    RawWidthResults,
 }
 
 /// Raw-i64 full-deopt seed role by opcode. EXHAUSTIVE over OpCode so new
@@ -36093,6 +36080,9 @@ pub fn opcode_repr_raw_i64_full_deopt_seed_rule_table(
         OpCode::CallargsPushMethodReceiver => ReprRawI64FullDeoptSeedRule::None,
         OpCode::CallBuiltin => ReprRawI64FullDeoptSeedRule::None,
         OpCode::OrdAt => ReprRawI64FullDeoptSeedRule::None,
+        OpCode::StringSplitFieldSpan => ReprRawI64FullDeoptSeedRule::RawWidthResults,
+        OpCode::StringSplitFieldOrdAtBounds => ReprRawI64FullDeoptSeedRule::None,
+        OpCode::StringSplitFieldEqAtBounds => ReprRawI64FullDeoptSeedRule::None,
         OpCode::BoxVal => ReprRawI64FullDeoptSeedRule::None,
         OpCode::UnboxVal => ReprRawI64FullDeoptSeedRule::None,
         OpCode::TryBuffer2dLoadI64 => ReprRawI64FullDeoptSeedRule::CheckedResultZero,
@@ -36293,6 +36283,9 @@ pub fn opcode_counted_loop_comparison_role_table(opcode: OpCode) -> CountedLoopC
         OpCode::CallargsPushMethodReceiver => CountedLoopComparisonRole::None,
         OpCode::CallBuiltin => CountedLoopComparisonRole::None,
         OpCode::OrdAt => CountedLoopComparisonRole::None,
+        OpCode::StringSplitFieldSpan => CountedLoopComparisonRole::None,
+        OpCode::StringSplitFieldOrdAtBounds => CountedLoopComparisonRole::None,
+        OpCode::StringSplitFieldEqAtBounds => CountedLoopComparisonRole::None,
         OpCode::BoxVal => CountedLoopComparisonRole::None,
         OpCode::UnboxVal => CountedLoopComparisonRole::None,
         OpCode::TryBuffer2dLoadI64 => CountedLoopComparisonRole::None,
@@ -36455,6 +36448,9 @@ pub fn opcode_counted_loop_inverted_comparison_table(opcode: OpCode) -> Option<O
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -36637,6 +36633,9 @@ pub fn opcode_gvn_numbering_role_table(opcode: OpCode) -> GvnNumberingRole {
         OpCode::CallargsPushMethodReceiver => GvnNumberingRole::Never,
         OpCode::CallBuiltin => GvnNumberingRole::Never,
         OpCode::OrdAt => GvnNumberingRole::Never,
+        OpCode::StringSplitFieldSpan => GvnNumberingRole::Never,
+        OpCode::StringSplitFieldOrdAtBounds => GvnNumberingRole::Never,
+        OpCode::StringSplitFieldEqAtBounds => GvnNumberingRole::Never,
         OpCode::BoxVal => GvnNumberingRole::Never,
         OpCode::UnboxVal => GvnNumberingRole::Always,
         OpCode::TryBuffer2dLoadI64 => GvnNumberingRole::Never,
@@ -36830,6 +36829,9 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -37021,6 +37023,9 @@ pub fn opcode_is_proven_result_type_seed_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -37185,6 +37190,9 @@ pub fn opcode_has_local_only_operands_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -37347,6 +37355,9 @@ pub fn opcode_is_alias_rc_barrier_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => true,
         OpCode::CallBuiltin => true,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -37510,6 +37521,9 @@ pub fn opcode_is_escape_alloc_site_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -37673,6 +37687,9 @@ pub fn opcode_is_polyhedral_loop_header_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -37836,6 +37853,9 @@ pub fn opcode_is_polyhedral_affine_body_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -37997,6 +38017,9 @@ pub fn opcode_proves_immediate_on_true(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -38194,6 +38217,9 @@ pub fn opcode_refcount_balance_role_table(opcode: OpCode) -> RefcountBalanceRole
         OpCode::CallargsPushMethodReceiver => RefcountBalanceRole::NotRefcountBalance,
         OpCode::CallBuiltin => RefcountBalanceRole::NotRefcountBalance,
         OpCode::OrdAt => RefcountBalanceRole::NotRefcountBalance,
+        OpCode::StringSplitFieldSpan => RefcountBalanceRole::NotRefcountBalance,
+        OpCode::StringSplitFieldOrdAtBounds => RefcountBalanceRole::NotRefcountBalance,
+        OpCode::StringSplitFieldEqAtBounds => RefcountBalanceRole::NotRefcountBalance,
         OpCode::BoxVal => RefcountBalanceRole::NotRefcountBalance,
         OpCode::UnboxVal => RefcountBalanceRole::NotRefcountBalance,
         OpCode::TryBuffer2dLoadI64 => RefcountBalanceRole::NotRefcountBalance,
@@ -38358,6 +38384,9 @@ pub fn opcode_is_lowered_state_machine_body_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -38521,6 +38550,9 @@ pub fn opcode_is_drop_insertion_return_deferral_barrier_table(opcode: OpCode) ->
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -38706,6 +38738,9 @@ pub fn opcode_generator_fusion_poll_role_table(opcode: OpCode) -> GeneratorFusio
         OpCode::CallargsPushMethodReceiver => GeneratorFusionPollRole::Neutral,
         OpCode::CallBuiltin => GeneratorFusionPollRole::Neutral,
         OpCode::OrdAt => GeneratorFusionPollRole::Neutral,
+        OpCode::StringSplitFieldSpan => GeneratorFusionPollRole::Neutral,
+        OpCode::StringSplitFieldOrdAtBounds => GeneratorFusionPollRole::Neutral,
+        OpCode::StringSplitFieldEqAtBounds => GeneratorFusionPollRole::Neutral,
         OpCode::BoxVal => GeneratorFusionPollRole::Neutral,
         OpCode::UnboxVal => GeneratorFusionPollRole::Neutral,
         OpCode::TryBuffer2dLoadI64 => GeneratorFusionPollRole::Neutral,
@@ -38879,6 +38914,9 @@ pub fn opcode_generator_fusion_iter_use_role_table(opcode: OpCode) -> GeneratorF
         OpCode::CallargsPushMethodReceiver => GeneratorFusionIterUseRole::None,
         OpCode::CallBuiltin => GeneratorFusionIterUseRole::None,
         OpCode::OrdAt => GeneratorFusionIterUseRole::None,
+        OpCode::StringSplitFieldSpan => GeneratorFusionIterUseRole::None,
+        OpCode::StringSplitFieldOrdAtBounds => GeneratorFusionIterUseRole::None,
+        OpCode::StringSplitFieldEqAtBounds => GeneratorFusionIterUseRole::None,
         OpCode::BoxVal => GeneratorFusionIterUseRole::None,
         OpCode::UnboxVal => GeneratorFusionIterUseRole::None,
         OpCode::TryBuffer2dLoadI64 => GeneratorFusionIterUseRole::None,
@@ -39044,6 +39082,9 @@ pub fn opcode_is_state_machine_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -39207,6 +39248,9 @@ pub fn opcode_is_temporary_release_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -39404,6 +39448,9 @@ pub fn opcode_module_concurrency_marker_source_facts_table(
             attrs: MODULE_CONCURRENCY_MARKER_ATTRS_CALL_BUILTIN,
         },
         OpCode::OrdAt => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
+        OpCode::StringSplitFieldSpan => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
+        OpCode::StringSplitFieldOrdAtBounds => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
+        OpCode::StringSplitFieldEqAtBounds => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::BoxVal => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::UnboxVal => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::TryBuffer2dLoadI64 => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
@@ -39583,6 +39630,9 @@ pub fn opcode_module_slot_access_role_table(opcode: OpCode) -> ModuleSlotAccessR
         OpCode::CallargsPushMethodReceiver => ModuleSlotAccessRole::None,
         OpCode::CallBuiltin => ModuleSlotAccessRole::None,
         OpCode::OrdAt => ModuleSlotAccessRole::None,
+        OpCode::StringSplitFieldSpan => ModuleSlotAccessRole::None,
+        OpCode::StringSplitFieldOrdAtBounds => ModuleSlotAccessRole::None,
+        OpCode::StringSplitFieldEqAtBounds => ModuleSlotAccessRole::None,
         OpCode::BoxVal => ModuleSlotAccessRole::None,
         OpCode::UnboxVal => ModuleSlotAccessRole::None,
         OpCode::TryBuffer2dLoadI64 => ModuleSlotAccessRole::None,
@@ -39757,6 +39807,9 @@ pub fn opcode_fresh_container_rule_table(opcode: OpCode) -> FreshContainerRule {
         OpCode::CallargsPushMethodReceiver => FreshContainerRule::None,
         OpCode::CallBuiltin => FreshContainerRule::None,
         OpCode::OrdAt => FreshContainerRule::None,
+        OpCode::StringSplitFieldSpan => FreshContainerRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => FreshContainerRule::None,
+        OpCode::StringSplitFieldEqAtBounds => FreshContainerRule::None,
         OpCode::BoxVal => FreshContainerRule::None,
         OpCode::UnboxVal => FreshContainerRule::None,
         OpCode::TryBuffer2dLoadI64 => FreshContainerRule::None,
@@ -39930,6 +39983,9 @@ pub fn opcode_boxed_allocation_layout_rule_table(opcode: OpCode) -> BoxedAllocat
         OpCode::CallargsPushMethodReceiver => BoxedAllocationLayoutRule::None,
         OpCode::CallBuiltin => BoxedAllocationLayoutRule::None,
         OpCode::OrdAt => BoxedAllocationLayoutRule::None,
+        OpCode::StringSplitFieldSpan => BoxedAllocationLayoutRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => BoxedAllocationLayoutRule::None,
+        OpCode::StringSplitFieldEqAtBounds => BoxedAllocationLayoutRule::None,
         OpCode::BoxVal => BoxedAllocationLayoutRule::None,
         OpCode::UnboxVal => BoxedAllocationLayoutRule::None,
         OpCode::TryBuffer2dLoadI64 => BoxedAllocationLayoutRule::None,
@@ -40105,6 +40161,9 @@ pub fn opcode_tir_verify_attr_rule_table(opcode: OpCode) -> TirVerifyAttrRule {
         OpCode::CallargsPushMethodReceiver => TirVerifyAttrRule::None,
         OpCode::CallBuiltin => TirVerifyAttrRule::CallCallee,
         OpCode::OrdAt => TirVerifyAttrRule::None,
+        OpCode::StringSplitFieldSpan => TirVerifyAttrRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => TirVerifyAttrRule::None,
+        OpCode::StringSplitFieldEqAtBounds => TirVerifyAttrRule::None,
         OpCode::BoxVal => TirVerifyAttrRule::None,
         OpCode::UnboxVal => TirVerifyAttrRule::None,
         OpCode::TryBuffer2dLoadI64 => TirVerifyAttrRule::None,
@@ -40280,6 +40339,9 @@ pub fn opcode_strength_reduction_rule_table(opcode: OpCode) -> StrengthReduction
         OpCode::CallargsPushMethodReceiver => StrengthReductionRule::None,
         OpCode::CallBuiltin => StrengthReductionRule::None,
         OpCode::OrdAt => StrengthReductionRule::None,
+        OpCode::StringSplitFieldSpan => StrengthReductionRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => StrengthReductionRule::None,
+        OpCode::StringSplitFieldEqAtBounds => StrengthReductionRule::None,
         OpCode::BoxVal => StrengthReductionRule::None,
         OpCode::UnboxVal => StrengthReductionRule::None,
         OpCode::TryBuffer2dLoadI64 => StrengthReductionRule::None,
@@ -40454,6 +40516,9 @@ pub fn opcode_scev_expr_rule_table(opcode: OpCode) -> ScevExprRule {
         OpCode::CallargsPushMethodReceiver => ScevExprRule::None,
         OpCode::CallBuiltin => ScevExprRule::None,
         OpCode::OrdAt => ScevExprRule::None,
+        OpCode::StringSplitFieldSpan => ScevExprRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => ScevExprRule::None,
+        OpCode::StringSplitFieldEqAtBounds => ScevExprRule::None,
         OpCode::BoxVal => ScevExprRule::None,
         OpCode::UnboxVal => ScevExprRule::None,
         OpCode::TryBuffer2dLoadI64 => ScevExprRule::None,
@@ -40628,6 +40693,9 @@ pub fn opcode_checked_int_loop_rule_table(opcode: OpCode) -> CheckedIntLoopRule 
         OpCode::CallargsPushMethodReceiver => CheckedIntLoopRule::None,
         OpCode::CallBuiltin => CheckedIntLoopRule::None,
         OpCode::OrdAt => CheckedIntLoopRule::None,
+        OpCode::StringSplitFieldSpan => CheckedIntLoopRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => CheckedIntLoopRule::None,
+        OpCode::StringSplitFieldEqAtBounds => CheckedIntLoopRule::None,
         OpCode::BoxVal => CheckedIntLoopRule::None,
         OpCode::UnboxVal => CheckedIntLoopRule::None,
         OpCode::TryBuffer2dLoadI64 => CheckedIntLoopRule::None,
@@ -40801,6 +40869,9 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
         OpCode::CallargsPushMethodReceiver => CheckedDemotionRule::None,
         OpCode::CallBuiltin => CheckedDemotionRule::None,
         OpCode::OrdAt => CheckedDemotionRule::None,
+        OpCode::StringSplitFieldSpan => CheckedDemotionRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => CheckedDemotionRule::None,
+        OpCode::StringSplitFieldEqAtBounds => CheckedDemotionRule::None,
         OpCode::BoxVal => CheckedDemotionRule::None,
         OpCode::UnboxVal => CheckedDemotionRule::None,
         OpCode::TryBuffer2dLoadI64 => CheckedDemotionRule::None,
@@ -40976,6 +41047,9 @@ pub fn opcode_method_lookup_rule_table(opcode: OpCode) -> MethodLookupRule {
         OpCode::CallargsPushMethodReceiver => MethodLookupRule::None,
         OpCode::CallBuiltin => MethodLookupRule::None,
         OpCode::OrdAt => MethodLookupRule::None,
+        OpCode::StringSplitFieldSpan => MethodLookupRule::None,
+        OpCode::StringSplitFieldOrdAtBounds => MethodLookupRule::None,
+        OpCode::StringSplitFieldEqAtBounds => MethodLookupRule::None,
         OpCode::BoxVal => MethodLookupRule::None,
         OpCode::UnboxVal => MethodLookupRule::None,
         OpCode::TryBuffer2dLoadI64 => MethodLookupRule::None,
@@ -41150,6 +41224,9 @@ pub fn opcode_method_pair_use_table(opcode: OpCode) -> MethodPairUse {
         OpCode::CallargsPushMethodReceiver => MethodPairUse::SelfWord,
         OpCode::CallBuiltin => MethodPairUse::None,
         OpCode::OrdAt => MethodPairUse::None,
+        OpCode::StringSplitFieldSpan => MethodPairUse::None,
+        OpCode::StringSplitFieldOrdAtBounds => MethodPairUse::None,
+        OpCode::StringSplitFieldEqAtBounds => MethodPairUse::None,
         OpCode::BoxVal => MethodPairUse::None,
         OpCode::UnboxVal => MethodPairUse::None,
         OpCode::TryBuffer2dLoadI64 => MethodPairUse::None,
@@ -41311,6 +41388,9 @@ pub fn opcode_is_alias_read_only_access_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => true,
@@ -41472,6 +41552,9 @@ pub fn opcode_is_ownership_held_view_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -41633,6 +41716,9 @@ pub fn opcode_is_late_compiled_function_reference_table(opcode: OpCode) -> bool 
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -41794,6 +41880,9 @@ pub fn opcode_is_immediate_tag_test_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -41960,6 +42049,9 @@ pub fn opcode_is_inliner_numeric_raw_lane_consumer_table(opcode: OpCode) -> bool
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -42124,6 +42216,9 @@ pub fn opcode_sets_exception_handling_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -42287,6 +42382,9 @@ pub fn opcode_is_exception_handler_region_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -42450,6 +42548,9 @@ pub fn opcode_is_structured_scf_marker_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -42616,6 +42717,9 @@ pub fn opcode_requires_i64_zero_divisor_guard_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -42779,6 +42883,9 @@ pub fn opcode_requires_i64_shift_count_guard_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -42942,6 +43049,9 @@ pub fn opcode_has_exception_label_attr_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -43105,6 +43215,9 @@ pub fn opcode_is_exception_transfer_edge_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -43275,6 +43388,9 @@ pub fn opcode_exception_region_nesting_role_table(opcode: OpCode) -> ExceptionRe
         OpCode::CallargsPushMethodReceiver => ExceptionRegionNestingRole::None,
         OpCode::CallBuiltin => ExceptionRegionNestingRole::None,
         OpCode::OrdAt => ExceptionRegionNestingRole::None,
+        OpCode::StringSplitFieldSpan => ExceptionRegionNestingRole::None,
+        OpCode::StringSplitFieldOrdAtBounds => ExceptionRegionNestingRole::None,
+        OpCode::StringSplitFieldEqAtBounds => ExceptionRegionNestingRole::None,
         OpCode::BoxVal => ExceptionRegionNestingRole::None,
         OpCode::UnboxVal => ExceptionRegionNestingRole::None,
         OpCode::TryBuffer2dLoadI64 => ExceptionRegionNestingRole::None,
@@ -43444,6 +43560,9 @@ pub fn opcode_alias_transparent_alias_role_table(opcode: OpCode) -> AliasTranspa
         OpCode::CallargsPushMethodReceiver => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::CallBuiltin => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::OrdAt => AliasTransparentAliasRole::NotTransparentAlias,
+        OpCode::StringSplitFieldSpan => AliasTransparentAliasRole::NotTransparentAlias,
+        OpCode::StringSplitFieldOrdAtBounds => AliasTransparentAliasRole::NotTransparentAlias,
+        OpCode::StringSplitFieldEqAtBounds => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::BoxVal => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::UnboxVal => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::TryBuffer2dLoadI64 => AliasTransparentAliasRole::NotTransparentAlias,
@@ -43619,6 +43738,9 @@ pub fn opcode_alias_memory_region_table(opcode: OpCode) -> AliasMemoryRegionClas
         OpCode::CallargsPushMethodReceiver => AliasMemoryRegionClass::GenericHeap,
         OpCode::CallBuiltin => AliasMemoryRegionClass::GenericHeap,
         OpCode::OrdAt => AliasMemoryRegionClass::GenericHeap,
+        OpCode::StringSplitFieldSpan => AliasMemoryRegionClass::GenericHeap,
+        OpCode::StringSplitFieldOrdAtBounds => AliasMemoryRegionClass::GenericHeap,
+        OpCode::StringSplitFieldEqAtBounds => AliasMemoryRegionClass::GenericHeap,
         OpCode::BoxVal => AliasMemoryRegionClass::ScalarRegister,
         OpCode::UnboxVal => AliasMemoryRegionClass::ScalarRegister,
         OpCode::TryBuffer2dLoadI64 => AliasMemoryRegionClass::ContainerElement,
@@ -43793,6 +43915,9 @@ pub fn opcode_alias_slot_observation_table(opcode: OpCode) -> AliasSlotObservati
         OpCode::CallargsPushMethodReceiver => AliasSlotObservation::DirectObserver,
         OpCode::CallBuiltin => AliasSlotObservation::DirectObserver,
         OpCode::OrdAt => AliasSlotObservation::ConservativeObserver,
+        OpCode::StringSplitFieldSpan => AliasSlotObservation::ConservativeObserver,
+        OpCode::StringSplitFieldOrdAtBounds => AliasSlotObservation::ConservativeObserver,
+        OpCode::StringSplitFieldEqAtBounds => AliasSlotObservation::ConservativeObserver,
         OpCode::BoxVal => AliasSlotObservation::ConservativeObserver,
         OpCode::UnboxVal => AliasSlotObservation::ConservativeObserver,
         OpCode::TryBuffer2dLoadI64 => AliasSlotObservation::ConservativeObserver,
@@ -44017,6 +44142,9 @@ pub fn opcode_pass_delta_facts_table(opcode: OpCode) -> PassDeltaOpcodeFacts {
             ..PASS_DELTA_OPCODE_FACTS_NONE
         },
         OpCode::OrdAt => PASS_DELTA_OPCODE_FACTS_NONE,
+        OpCode::StringSplitFieldSpan => PASS_DELTA_OPCODE_FACTS_NONE,
+        OpCode::StringSplitFieldOrdAtBounds => PASS_DELTA_OPCODE_FACTS_NONE,
+        OpCode::StringSplitFieldEqAtBounds => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::BoxVal => PassDeltaOpcodeFacts {
             box_op: true,
             ..PASS_DELTA_OPCODE_FACTS_NONE
@@ -44235,6 +44363,9 @@ pub fn opcode_literal_payload_kind_table(opcode: OpCode) -> Option<LiteralPayloa
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -44424,6 +44555,9 @@ pub fn opcode_canonicalize_commutative_domain_table(
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -44586,6 +44720,9 @@ pub fn opcode_swapped_comparison_for_canonicalize_table(opcode: OpCode) -> Optio
         OpCode::CallargsPushMethodReceiver => None,
         OpCode::CallBuiltin => None,
         OpCode::OrdAt => None,
+        OpCode::StringSplitFieldSpan => None,
+        OpCode::StringSplitFieldOrdAtBounds => None,
+        OpCode::StringSplitFieldEqAtBounds => None,
         OpCode::BoxVal => None,
         OpCode::UnboxVal => None,
         OpCode::TryBuffer2dLoadI64 => None,
@@ -45040,6 +45177,9 @@ pub fn opcode_canonicalize_binary_rules_table(opcode: OpCode) -> &'static [Canon
         OpCode::CallargsPushMethodReceiver => &[],
         OpCode::CallBuiltin => &[],
         OpCode::OrdAt => &[],
+        OpCode::StringSplitFieldSpan => &[],
+        OpCode::StringSplitFieldOrdAtBounds => &[],
+        OpCode::StringSplitFieldEqAtBounds => &[],
         OpCode::BoxVal => &[],
         OpCode::UnboxVal => &[],
         OpCode::TryBuffer2dLoadI64 => &[],
@@ -45296,6 +45436,9 @@ pub fn opcode_operand_ownership_table(opcode: OpCode, operand_idx: usize) -> Ope
         },
         OpCode::CallBuiltin => OperandOwnership::Borrowed,
         OpCode::OrdAt => OperandOwnership::Borrowed,
+        OpCode::StringSplitFieldSpan => OperandOwnership::Borrowed,
+        OpCode::StringSplitFieldOrdAtBounds => OperandOwnership::Borrowed,
+        OpCode::StringSplitFieldEqAtBounds => OperandOwnership::Borrowed,
         OpCode::BoxVal => OperandOwnership::Borrowed,
         OpCode::UnboxVal => OperandOwnership::Borrowed,
         OpCode::TryBuffer2dLoadI64 => OperandOwnership::Borrowed,
@@ -45872,13 +46015,11 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -46382,13 +46523,11 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -46901,13 +47040,11 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -47423,13 +47560,11 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -47543,6 +47678,9 @@ pub fn opcode_result_absorbs_operand_ownership_table(opcode: OpCode) -> bool {
         OpCode::CallargsPushMethodReceiver => false,
         OpCode::CallBuiltin => false,
         OpCode::OrdAt => false,
+        OpCode::StringSplitFieldSpan => false,
+        OpCode::StringSplitFieldOrdAtBounds => false,
+        OpCode::StringSplitFieldEqAtBounds => false,
         OpCode::BoxVal => false,
         OpCode::UnboxVal => false,
         OpCode::TryBuffer2dLoadI64 => false,
@@ -48116,13 +48254,11 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -48631,13 +48767,11 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -49156,13 +49290,11 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::StringRstrip
         | OpKind::StringSplit
         | OpKind::StringSplitField
-        | OpKind::StringSplitFieldEnd
         | OpKind::StringSplitFieldEq
-        | OpKind::StringSplitFieldIsAscii
+        | OpKind::StringSplitFieldEqAtBounds
         | OpKind::StringSplitFieldLen
-        | OpKind::StringSplitFieldLenFromBounds
         | OpKind::StringSplitFieldOrdAtBounds
-        | OpKind::StringSplitFieldStart
+        | OpKind::StringSplitFieldSpan
         | OpKind::StringSplitFieldToInt
         | OpKind::StringSplitMax
         | OpKind::StringSplitSepDictInc
@@ -49389,6 +49521,9 @@ pub fn opcode_result_validity_table(opcode: OpCode, result_idx: usize) -> Result
         OpCode::CallargsPushMethodReceiver => ResultValidity::AlwaysValid,
         OpCode::CallBuiltin => ResultValidity::AlwaysValid,
         OpCode::OrdAt => ResultValidity::AlwaysValid,
+        OpCode::StringSplitFieldSpan => ResultValidity::AlwaysValid,
+        OpCode::StringSplitFieldOrdAtBounds => ResultValidity::AlwaysValid,
+        OpCode::StringSplitFieldEqAtBounds => ResultValidity::AlwaysValid,
         OpCode::BoxVal => ResultValidity::AlwaysValid,
         OpCode::UnboxVal => ResultValidity::AlwaysValid,
         OpCode::TryBuffer2dLoadI64 => ResultValidity::AlwaysValid,
@@ -49583,6 +49718,9 @@ pub fn opcode_explicit_release_operands_table(
         OpCode::CallargsPushMethodReceiver => ExplicitReleaseOperands::None,
         OpCode::CallBuiltin => ExplicitReleaseOperands::None,
         OpCode::OrdAt => ExplicitReleaseOperands::None,
+        OpCode::StringSplitFieldSpan => ExplicitReleaseOperands::None,
+        OpCode::StringSplitFieldOrdAtBounds => ExplicitReleaseOperands::None,
+        OpCode::StringSplitFieldEqAtBounds => ExplicitReleaseOperands::None,
         OpCode::BoxVal => ExplicitReleaseOperands::None,
         OpCode::UnboxVal => ExplicitReleaseOperands::None,
         OpCode::TryBuffer2dLoadI64 => ExplicitReleaseOperands::None,
