@@ -77,9 +77,15 @@ def reported_launch_products(
 
 
 def _launcher_binary(name: str) -> Path:
-    """Build one launcher target with the checkout's Cargo target."""
+    """Build one launcher target once per test run, in the checkout's target.
+
+    Every Cargo build re-links ``<target>/debug/<name>``, so a worker running
+    it while another worker builds can find it missing. The first worker of a
+    run builds under a lock and records the run; the others reuse its path.
+    """
     if os.name == "nt":
         pytest.skip("the launcher record reader currently requires POSIX (HF-1040)")
+    from molt import file_locks
     from molt.dx import project_cargo_target_dir
 
     target = project_cargo_target_dir(ROOT, os.environ)
@@ -87,6 +93,33 @@ def _launcher_binary(name: str) -> Path:
     previous = _LAUNCHER_BINARIES.get(key)
     if previous is not None and previous.is_file():
         return previous
+    run = os.environ.get("PYTEST_XDIST_TESTRUNUID", str(os.getpid()))
+    target.mkdir(parents=True, exist_ok=True)
+    stamp = target / f".{name}.test-build"
+    wait_s = file_locks.lock_wait_s(os.environ)
+    lock = file_locks._acquire_file_lock(
+        target / f".{name}.test-build.lock",
+        timeout_s=wait_s,
+        timeout_message=file_locks.lock_wait_timeout_message(
+            wait_s or 0.0, f"the {name} test build"
+        ),
+    )
+    try:
+        recorded = (
+            stamp.read_text(encoding="utf-8").split("\n") if stamp.exists() else []
+        )
+        if len(recorded) == 2 and recorded[0] == run and Path(recorded[1]).is_file():
+            binary = Path(recorded[1])
+        else:
+            binary = _cargo_build_launcher(target, name)
+            stamp.write_text(f"{run}\n{binary}", encoding="utf-8")
+    finally:
+        file_locks._release_file_lock(lock)
+    _LAUNCHER_BINARIES[key] = binary
+    return binary
+
+
+def _cargo_build_launcher(target: Path, name: str) -> Path:
     environment = {**os.environ, "CARGO_TARGET_DIR": os.fspath(target)}
     completed = run_guarded_test_process(
         [
@@ -110,9 +143,7 @@ def _launcher_binary(name: str) -> Path:
             and message.get("target", {}).get("name") == name
             and message.get("executable")
         ):
-            binary = Path(message["executable"])
-            _LAUNCHER_BINARIES[key] = binary
-            return binary
+            return Path(message["executable"])
     raise AssertionError(f"cargo built no {name}")
 
 

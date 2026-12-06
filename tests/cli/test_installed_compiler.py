@@ -410,6 +410,7 @@ def test_fresh_stdlib_summary_reuses_its_consumed_admission(
     assert captures == [archive, archive]
 
 
+@pytest.mark.slow
 def test_installed_stdlib_summary_binds_source_package_and_target(
     installation: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
