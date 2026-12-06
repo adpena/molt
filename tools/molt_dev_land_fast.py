@@ -486,6 +486,20 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                     base=base,
                 )
                 carry_prior = partial(split_carried, prior=prior, rerun=rerun)
+
+            def carry_proven(
+                gates: list[SelectedGate],
+            ) -> tuple[list[SelectedGate], list[dict]]:
+                # Use the batch's exact-tree consumer admission for statics.
+                # Fast try-run results still supply the current red-test proof.
+                runnable, consumer_records = drv._consumer_proven_gates(
+                    repo, git, head, gates, static_only=True
+                )
+                if carry_prior is None:
+                    return runnable, consumer_records
+                runnable, prior_records = carry_prior(runnable)
+                return runnable, consumer_records + prior_records
+
             precheck = precheck_landing(
                 git,
                 repo,
@@ -493,7 +507,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 upstream=base,
                 session_id=session_id,
                 budget=FAST_LANDING_BUDGET,
-                carry_prior=carry_prior,
+                carry_prior=carry_proven,
             )
             if not precheck.complete:
                 _fail(

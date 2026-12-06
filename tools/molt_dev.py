@@ -1110,7 +1110,12 @@ def _carry_prior_gates(
 
 
 def _consumer_proven_gates(
-    repo: Path, git: Git, commit: str, gates: list[SelectedGate]
+    repo: Path,
+    git: Git,
+    commit: str,
+    gates: list[SelectedGate],
+    *,
+    static_only: bool = False,
 ) -> tuple[list[SelectedGate], list[dict]]:
     """The gates to run, and records for those the consumer gate already ran.
 
@@ -1128,7 +1133,9 @@ def _consumer_proven_gates(
     proven = proven_gates(repo, tree, exact=True)
     if proven is None:
         return gates, []
-    run = [gate for gate in gates if not proven(gate)]
+    run = [
+        gate for gate in gates if (static_only and not gate.static) or not proven(gate)
+    ]
     records = [
         landing_receipt.gate_record(
             phase="consumer", command=display(gate.command), seconds=None, log=None
