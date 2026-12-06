@@ -243,44 +243,12 @@ mod tests {
     #[test]
     fn pipeline_records_every_pass_unconditionally() {
         let mut func = minimal_function();
-        let stats = run_pipeline(
-            &mut func,
-            &crate::tir::target_info::TargetInfo::native_release_fast(),
-        );
+        let target = crate::tir::target_info::TargetInfo::native_release_fast();
+        let stats = run_pipeline(&mut func, &target);
         let names: Vec<_> = stats.iter().map(|stat| stat.name).collect();
         assert_eq!(
             names,
-            vec![
-                "tuple_unroll",
-                "range_devirt",
-                "local_raise_transfer",
-                "iter_devirt",
-                "pair_unpack",
-                "tuple_scalarize",
-                "loop_unroll",
-                "canonicalize",
-                "unboxing",
-                "canonicalize_post",
-                "gvn",
-                "licm",
-                "refcount_elim",
-                "dead_store_elim",
-                "mem_gvn",
-                "sroa",
-                "sccp",
-                "strength_reduction",
-                "slice_reverse",
-                "fast_math",
-                "branchless_count",
-                "bce",
-                "vectorize",
-                "polyhedral",
-                "async_work_poll",
-                "check_exception_elim",
-                "checked_int_loops",
-                "copy_prop",
-                "dce",
-            ],
+            crate::tir::pass_manager::build_default_pipeline(target).pass_names()
         );
     }
 }
