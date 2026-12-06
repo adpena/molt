@@ -75,8 +75,12 @@ impl<'a> Evaluator<'a> {
             .take(4)
             .map(|value| &ssa.values[value.index()])
             .collect();
+        // Results have bounded height (`MAX_RESULT_HEIGHT`) and every other
+        // fact lives in finite per-program sets, so the fixpoint exists
+        // within the budget: missing it is an analysis defect (a transfer
+        // that is not monotone), never a property of the source.
         panic!(
-            "the unit's values did not reach a fixpoint in 64 rounds: scope at {}:{}, still changing {:?}",
+            "analysis defect: the unit's values did not reach a fixpoint in 64 rounds: scope at {}:{}, still changing {:?}",
             scope.line, scope.col, changing
         );
     }

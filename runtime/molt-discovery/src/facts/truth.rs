@@ -23,7 +23,7 @@ const BINARY_FOLD_MAX_SEQUENCE_LENGTH: u64 = 4096;
 const BINARY_FOLD_MAX_INTEGER_BITS: u64 = 4096;
 
 /// Alternatives and inert facts that name no value symbol.
-fn non_symbol_identities() -> IdentityMask {
+pub(super) fn non_symbol_identities() -> IdentityMask {
     PythonIdentity::OTHER.mask()
         | PythonIdentity::UNBOUND.mask()
         | PythonIdentity::INERT_VALUE.mask()
@@ -96,7 +96,11 @@ impl Results {
         loop {
             let data = self.get(current);
             let symbols = data.identities & !non_symbol_identities();
-            let widened = if symbols.is_empty()
+            // A cut child holds no value facts and must keep answering its
+            // own elements, so it is already its widened form.
+            let widened = if data.cut {
+                current
+            } else if symbols.is_empty()
                 && !data.exposes_module_globals
                 && projected.is_none()
                 && self.keys(data.exposed_source_origins).is_empty()
@@ -197,6 +201,10 @@ impl Results {
         if let Some(element) = data.element {
             return Some(element);
         }
+        // A cut child summarizes nested contents: its elements are itself.
+        if data.cut {
+            return Some(result);
+        }
         let intrinsic = match data.kind {
             Kind::Str => Some(Kind::Str),
             Kind::Bytes | Kind::Bytearray | Kind::Range => Some(Kind::Int),
@@ -240,6 +248,14 @@ impl Results {
             let first = current[0];
             if current.iter().all(|result| *result == first) {
                 completed.insert(current, first);
+                continue;
+            }
+            // A cut absorbs its alternatives: the join is the cut of all of
+            // them, which lies above each (and stops the element descent,
+            // since a cut's element is itself).
+            if current.iter().any(|result| self.get(*result).cut) {
+                let cut = self.cut_of(&current);
+                completed.insert(current, cut);
                 continue;
             }
             let child_results: Option<Vec<ResultId>> = current
@@ -680,6 +696,8 @@ impl Results {
         if owner_data.kind == Kind::Unknown {
             if slice_parts.is_some() {
                 unknown = self.without_value_facts(owner);
+            } else if owner_data.cut {
+                unknown = owner;
             } else if let Some(element) = owner_data.element {
                 unknown = self.with_owner_provenance(element, &owner_data, unknown);
             }
@@ -813,7 +831,7 @@ impl Results {
     ) -> Option<Vec<ResultId>> {
         let data = self.data(owner);
         if data.kind == Kind::Unknown
-            && let Some(element) = data.element
+            && let Some(element) = data.element.or(data.cut.then_some(owner))
         {
             let element = self.without_value_facts(element);
             let starred = {

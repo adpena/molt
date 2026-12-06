@@ -4003,3 +4003,85 @@ fn initializer_call_remains_exact_before_its_result_is_truth_tested() {
     );
     assert!(reached.contains_key(&ModuleId(1)));
 }
+
+/// Scan the first function of `source` with the closed default policy.
+fn scan_first_function(tree: &Tree) -> super::scan::UnitScan {
+    use super::premise::CallbackWritable;
+    use super::scan::{ModuleContext, ScanUnit, scan_unit};
+    use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
+
+    let table = super::table::module_table(tree, TargetMinor::from_minor(12).unwrap());
+    let policy = UnitPolicy {
+        callback: &CallbackWritable::ALL,
+        canonical_imports: true,
+        noncanonical_imports: &[],
+        callback_member_writes: Default::default(),
+        entry_invalid_members: Default::default(),
+        normal_none_intrinsics: Default::default(),
+        foreign_writes_builtins: false,
+        target_minor: 12,
+        target_sys_platform: None,
+        native_class_preparation: false,
+        activation_arguments: &[],
+        code_rebinding: CodeRebinding::Closed,
+    };
+    let context = ModuleContext {
+        module_name: Some("entry"),
+        is_package: false,
+    };
+    let Node::Module { body } = tree.node(Tree::ROOT) else {
+        unreachable!();
+    };
+    let mut evaluation = ModuleEvaluation::new(tree, &table, &policy);
+    scan_unit(
+        tree,
+        &table,
+        &mut evaluation,
+        &context,
+        ScanUnit::Owner(body[0]),
+        None,
+    )
+    .expect("a function scan")
+}
+
+/// HF-1042: a value nested in itself once per iteration (`x = [x]`, the
+/// tuple form, gettext's `_parse_expr`) used to grow one result level per
+/// fixpoint round until `solve_values` gave up. Truncation at
+/// `MAX_RESULT_HEIGHT` bounds the lattice; the cut keeps the entry value's
+/// provenance, so the call after the loop still sees it.
+#[test]
+fn self_nesting_loop_values_converge_and_keep_provenance() {
+    for (shape, body) in [
+        ("list", "x = [x]"),
+        ("tuple", "x = (x,)"),
+        ("gettext", "x = (\"binop\", seed, x, other)"),
+    ] {
+        let source = format!(
+            "\
+def use(seed, other, sink, count):
+    x = seed.first
+    for _ in range(count):
+        {body}
+    sink(x)
+"
+        );
+        let tree = tree_of(&source, 12);
+        let entry = tree
+            .walk(Tree::ROOT)
+            .into_iter()
+            .find(|&node| matches!(tree.node(node), Node::Attribute { .. }))
+            .map(|node| tree.source_key(node))
+            .expect("the entry attribute");
+        let scan = scan_first_function(&tree);
+        let sink = scan
+            .calls
+            .iter()
+            .find(|call| call.arguments.len() == 1)
+            .unwrap_or_else(|| panic!("{shape}: the sink call"));
+        let (_, _, exposed) = &sink.arguments[0];
+        assert!(
+            exposed.contains(&entry),
+            "{shape}: the entry value's origin reaches the sink"
+        );
+    }
+}
