@@ -121,8 +121,9 @@ schema = "molt-perf-methodology-v1"
 # v215: Use Rust source-refusal diagnostics before native or Wasm target setup.
 # v216 moves ordinary Darwin native runs to the launcher and shares host
 # process policy and incident redaction between guard consumers.
-version = 217
-content_sha256 = "118aa484f2da8d50a79e9e960650dd13156d94280d7e9a89da046e4a4f988ac9"
+# v218 removes unused resolver traffic from the compiler request schema.
+version = 218
+content_sha256 = "53828fb109751c02c4d960861b2bbe6f885460869a9053076f29b1d640bb7397"
 
 [[methodology]]
 path = "tools/safe_run.py"
