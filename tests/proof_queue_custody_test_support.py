@@ -8,6 +8,7 @@ custody digests remain real. These inputs are never product/native proof receipt
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import partial, wraps
 import inspect
@@ -18,6 +19,7 @@ from pathlib import Path
 import subprocess
 import sqlite3
 import sys
+import time
 from types import SimpleNamespace
 from typing import NoReturn, Protocol
 
@@ -380,6 +382,77 @@ def synthetic_python_toolchain(directory: Path) -> dict[str, object]:
     return {**material, "identity_sha256": canonical_json_sha256(material)}
 
 
+def _rehash(
+    row: Mapping[str, object],
+) -> tuple[str, str | None, int | None, str | None]:
+    raw_path = row.get("path")
+    expected = row.get("sha256")
+    if not isinstance(raw_path, str) or not isinstance(expected, str):
+        return str(raw_path), None, None, "malformed-row"
+    path = Path(raw_path)
+    try:
+        stat = path.stat()
+        with path.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError as exc:
+        return raw_path, None, None, type(exc).__name__
+    return raw_path, actual, stat.st_size, None
+
+
+def scalar_capture_verification(
+    reference: Mapping[str, object], *, workers: int, cas_root: Path
+) -> dict[str, object]:
+    payload = toolchain_capture.load_capture(reference, cas_root=cas_root)
+    return _scalar_observations(payload["files"], reference["semantic_sha256"], workers)
+
+
+def _scalar_observations(
+    rows: list[dict[str, object]], capture_digest: object, workers: int
+) -> dict[str, object]:
+    started = time.perf_counter()
+    if workers < 1:
+        raise ValueError("toolchain verification workers must be positive")
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        actual = list(executor.map(_rehash, rows))
+    mismatches: list[dict[str, object]] = []
+    bytes_hashed = 0
+    for row, (path, digest, size, error) in zip(rows, actual, strict=True):
+        assert isinstance(row, Mapping)
+        if isinstance(size, int):
+            bytes_hashed += size
+        expected_size = row.get("size")
+        if (
+            error is not None
+            or digest != row.get("sha256")
+            or (isinstance(expected_size, int) and size != expected_size)
+        ):
+            mismatches.append(
+                {
+                    "path": path,
+                    "expected_sha256": row.get("sha256"),
+                    "actual_sha256": digest,
+                    "expected_size": expected_size,
+                    "actual_size": size,
+                    "error": error,
+                }
+            )
+    material = {
+        "capture_semantic_sha256": capture_digest,
+        "verified_file_count": len(rows),
+        "bytes_hashed": bytes_hashed,
+        "mismatches": mismatches,
+    }
+    return {
+        "schema": toolchain_capture.VERIFICATION_SCHEMA,
+        **material,
+        "stable": not mismatches,
+        "verification_s": time.perf_counter() - started,
+        "identity_sha256": hashlib.sha256(
+            json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+    }
+
+
 @pytest.fixture
 def synthetic_receipt_custody(
     tmp_path: Path,
@@ -448,12 +521,23 @@ def synthetic_receipt_custody(
         # every console code page; the fake holds that contract explicitly.
         assert check is False and capture_output is True and text is True
         assert encoding == "utf-8"
-        assert len(command) == 6 and command[1:3] == ["verify", "--policy"]
+        assert len(command) == 8 and command[1:3] == ["verify", "--policy"]
         assert command[4] == "--receipt"
         expected = issued.get(command[5])
         assert expected is not None, "unissued synthetic native verification request"
         exact, policy_bytes, receipt_bytes = expected
-        assert tuple(command) == exact
+        assert tuple(command[:6]) == exact and command[6] == "--capture"
+        capture = Path(command[7])
+        request = json.loads(capture.read_bytes())
+        assert request["nonce"] == json.loads(policy_bytes)["nonce"]
+        supervisor_custody._atomic_json(
+            capture.with_suffix(".result.json"),
+            _scalar_observations(
+                request["frozen"],
+                request["capture_semantic_sha256"],
+                request["workers"],
+            ),
+        )
         unchanged = (Path(command[3]).read_bytes(), Path(command[5]).read_bytes()) == (
             policy_bytes,
             receipt_bytes,
@@ -500,7 +584,7 @@ def publish_receipt_custody(
     summaries, artifact, telemetry = toolchain_capture.publish_capture(
         directory / "custody-cas", toolchains
     )
-    verification = toolchain_capture.verify_capture(
+    verification = scalar_capture_verification(
         artifact, workers=1, cas_root=directory / "custody-cas"
     )
     binary_artifact = custody_cas.put_file(

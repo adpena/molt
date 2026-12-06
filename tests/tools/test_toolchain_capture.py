@@ -27,6 +27,7 @@ from tests.python_environment_test_support import environment_location_manifest
 from molt import file_publication
 from molt.exact_json import canonical_json_sha256
 from molt.process_environment import NameRule, ProcessEnvironment
+from tests.proof_queue_custody_test_support import scalar_capture_verification
 from tools.proof_queue_pkg import (
     custody_cas,
     process_image_capture,
@@ -218,13 +219,13 @@ def test_toolchain_capture_frozen_manifest_rehash_detects_mutation(
     assert summary["version"] == "3.12.test"  # type: ignore[index]
     assert summary["location"]["base_executable_selector"] == str(owned)  # type: ignore[index]
     assert (
-        toolchain_capture.verify_capture(
-            reference, workers=2, cas_root=tmp_path / "cas"
-        )["stable"]
+        scalar_capture_verification(reference, workers=2, cas_root=tmp_path / "cas")[
+            "stable"
+        ]
         is True
     )
     owned.write_text("after\n", encoding="utf-8")
-    verification = toolchain_capture.verify_capture(
+    verification = scalar_capture_verification(
         reference, workers=2, cas_root=tmp_path / "cas"
     )
     assert verification["stable"] is False
@@ -276,9 +277,7 @@ def test_frozen_file_coordinates_survive_canonical_json_order(tmp_path: Path) ->
     _, reference, _ = toolchain_capture.publish_capture(cas, {"fixture": payload})
     loaded = toolchain_capture.load_capture(reference, cas_root=cas)
     assert loaded["files"] == expected
-    assert toolchain_capture.verify_capture(reference, workers=1, cas_root=cas)[
-        "stable"
-    ]
+    assert scalar_capture_verification(reference, workers=1, cas_root=cas)["stable"]
 
 
 def test_python_relative_node_inventory_keeps_full_file_custody_in_cas(
@@ -304,7 +303,7 @@ def test_python_relative_node_inventory_keeps_full_file_custody_in_cas(
     assert loaded["toolchains"]["python"]["file_custody"] == python["file_custody"]
     assert loaded["toolchains"]["python"]["node_custody"] == python["node_custody"]
     owned.write_bytes(b"after!")
-    verification = toolchain_capture.verify_capture(
+    verification = scalar_capture_verification(
         reference, workers=1, cas_root=tmp_path / "cas"
     )
     assert verification["stable"] is False
