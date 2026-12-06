@@ -454,6 +454,14 @@ and edits separate from Cargo/rustc compilation of Molt itself. A JSON or
 diagnostic request can change which reuse path runs; verify that path before
 comparing numbers.
 
+The native and linked Wasm publishers now check admitted source inputs
+after acquiring destination locks and before replacing any output in the
+generation (HF-938). A controlled edit during lock admission reproduced
+stale native publication before the change. The corrected check refuses
+both single-output and linked-family transactions and retains the previous
+output bytes. Rust discovery still needs to pass its held revision through
+this boundary and advance retained state only after the output commits.
+
 The native arm64/Python 3.12 `release-fast` two-file diagnostic at `9371de27ee`
 takes 4.77 seconds with 40/40 frontend cache hits. Its 3.23-second build core
 includes backend preparation 1.26 seconds, linking 0.66 and graph work 0.65.

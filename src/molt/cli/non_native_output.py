@@ -2308,11 +2308,11 @@ def _prepare_non_native_build_result_in_generation(
                     verify_stable_regular_file_identity(
                         identity, label="WASM link input"
                     )
-                validate_inputs()
                 deployment.publish(
                     link_fingerprints.FinalLinkReceiptRequest.from_fingerprint(
                         link_fingerprint_path, link_fingerprint
                     ),
+                    validate_inputs=validate_inputs,
                     observe_commit=observe_publication,
                 )
             except (OSError, ValueError, RuntimeError) as exc:

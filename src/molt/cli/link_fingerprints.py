@@ -247,6 +247,7 @@ def publish_link_outputs(
     receipt: FinalLinkReceiptRequest | None = None,
     removals: tuple[Path, ...] = (),
     retire_previous_outputs_under: Path | None = None,
+    validate_inputs: Callable[[], None] | None = None,
     observe_commit: Callable[[], None] | None = None,
 ) -> None:
     """Publish finalized private bytes and their input binding as one generation.
@@ -332,6 +333,7 @@ def publish_link_outputs(
             pairs,
             removals=removals,
             select_removals=previous_outputs if retirement_root is not None else None,
+            validate_inputs=validate_inputs,
             observe_commit=observe_commit,
         )
     finally:
