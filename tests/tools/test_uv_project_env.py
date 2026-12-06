@@ -4,6 +4,7 @@ import os
 import platform
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 from tests.process_guard_common import (
@@ -167,10 +168,14 @@ def test_parse_command_strips_separator() -> None:
 def test_forward_command_waits_for_child_on_windows(monkeypatch, cwd) -> None:
     calls = []
 
-    def fake_popen(command, *, cwd, env):
-        from types import SimpleNamespace
-
-        calls.append((command, cwd, env))
+    def fake_popen(
+        command: list[str] | str,
+        *,
+        executable: str | None,
+        cwd: str | None,
+        env: dict[str, str],
+    ) -> SimpleNamespace:
+        calls.append((command, executable, cwd, env))
         return SimpleNamespace(
             communicate=lambda: (None, None),
             poll=lambda: 7,
@@ -186,7 +191,7 @@ def test_forward_command_waits_for_child_on_windows(monkeypatch, cwd) -> None:
         uv_project_env.forward_command(["uv", "--version"], cwd=cwd, env={"X": "1"})
         == 7
     )
-    assert calls == [(["uv", "--version"], cwd, {"X": "1"})]
+    assert calls == [(["uv", "--version"], None, cwd, {"X": "1"})]
 
 
 @pytest.mark.parametrize("status", [0, 7])

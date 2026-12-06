@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-from molt._wasm_abi_generated import compiled_execution_symbol
+from molt._wasm_abi_generated import RUNTIME_EXECUTION_ABIS, compiled_execution_symbol
 from molt.capability_manifest import ResolvedRuntimePolicy
 from molt.cli.native_launch_abi_generated import NATIVE_LAUNCH_C_DECLARATIONS
 from molt.cli.native_launch_plan import NativeLaunchPlan
@@ -200,7 +200,7 @@ static void molt_set_runtime_module_roots() {{
 /* The launch ABI (runtime/native_launch_abi.toml). */
 /* MOLT_NATIVE_LAUNCH_DECLARATIONS */
 #ifdef _WIN32
-extern void molt_set_argv_utf16(int argc, const wchar_t** argv);
+extern void MOLT_WINDOWS_SET_ARGV(unsigned long long context, int argc, const wchar_t** argv);
 #endif
 extern void MOLT_COMPILED_MAIN(unsigned long long context);
 
@@ -241,8 +241,8 @@ int wmain(int argc, wchar_t** argv) {
     molt_module_registry_install(molt_module_registry_blob, molt_module_ready);
     molt_runtime_init();
     molt_runtime_ensure_gil();
-    molt_set_argv_utf16(argc, (const wchar_t**)argv);
     unsigned long long context = molt_attached_context();
+    MOLT_WINDOWS_SET_ARGV(context, argc, (const wchar_t**)argv);
     unsigned long long scope = molt_compiled_execution_enter(context);
     molt_run_program_entry((unsigned long long)(void*)MOLT_COMPILED_MAIN, context);
     molt_compiled_execution_leave(context, scope);
@@ -268,6 +268,10 @@ int main(int argc, char** argv) {
 """
     main_c_content = main_c_content.replace(
         "MOLT_COMPILED_MAIN", compiled_execution_symbol("molt_main")
+    )
+    main_c_content = main_c_content.replace(
+        "MOLT_WINDOWS_SET_ARGV",
+        RUNTIME_EXECUTION_ABIS["molt_set_argv_utf16"].physical_symbol,
     )
     main_c_content = main_c_content.replace(
         "/* MOLT_NATIVE_LAUNCH_DECLARATIONS */", NATIVE_LAUNCH_C_DECLARATIONS

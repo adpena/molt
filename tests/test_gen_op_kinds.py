@@ -6613,10 +6613,7 @@ def test_drop_insertion_consumes_python_lifetime_facts_from_ownership_lattice() 
     assert "python_lifetime_facts.is_local_store_root(" not in drop
     assert "python_lifetime_facts.is_bound_local_root(" not in drop
     assert "python_lifetime_facts.is_named_slot_root(" not in drop
-    assert (
-        "python_lifetime_facts.boundary_release_roots(&drop_eligibility, &ownership_lattice)"
-        in drop
-    )
+    assert "python_lifetime_facts.boundary_release_roots(&drop_eligibility)" in drop
     assert "python_lifetime_facts.is_statement_release_boundary_root(" not in drop
     assert (
         "python_lifetime_facts.is_return_boundary_deferred_root(r, &drop_eligibility)"
@@ -6631,9 +6628,10 @@ def test_drop_insertion_consumes_python_lifetime_facts_from_ownership_lattice() 
     assert "fn is_named_slot_root(" not in lattice
     assert "fn is_explicit_release_root(" not in lattice
     assert _rust_pub_fn(lattice, "boundary_release_roots")
-    assert "drop_eligibility.is_droppable(*root)" in lattice
-    assert "ownership_lattice.is_finalizer_sensitive_root(*root)" in lattice
-    assert "!self.has_explicit_release_boundary(*root)" in lattice
+    boundary_projection = _rust_fn_body(lattice, "fn boundary_release_roots(")
+    assert "self.bound_local_roots.contains(root)" in boundary_projection
+    assert "drop_eligibility.is_droppable(*root)" in boundary_projection
+    assert "!self.has_explicit_release_boundary(*root)" in boundary_projection
     assert _rust_pub_fn(lattice, "is_statement_release_boundary_root")
     assert "drop_eligibility.is_droppable(root)" in lattice
     assert "!self.local_store_roots.contains(&root)" in lattice

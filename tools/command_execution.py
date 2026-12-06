@@ -26,7 +26,11 @@ from pathlib import Path
 from typing import IO, Any
 
 from molt.guard_stems_generated import GuardStem
-from molt.process_spawn import PROCESS_STATE_HANDOFF_TIMEOUT_S, ProcessStateUse
+from molt.process_spawn import (
+    PROCESS_STATE_HANDOFF_TIMEOUT_S,
+    ProcessStateUse,
+    native_popen_application,
+)
 
 from tools.import_file import (
     bind_repository_imports,
@@ -564,6 +568,7 @@ class CommandExecutor:
         process_guard = _process_guard_authority(str(self.repo_root))
         process = subprocess.Popen(
             process_guard.native_popen_command(command),
+            executable=native_popen_application(command[0]),
             cwd=cwd,
             env=None if env is None else env.child_block(),
             stdin=stdin,
