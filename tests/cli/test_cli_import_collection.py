@@ -16427,6 +16427,10 @@ def test_backend_source_paths_are_feature_aware() -> None:
         "runtime/molt-discovery",
         "runtime/molt-obj-model",
         "vendor/rust/ruff_unicode_names2",
+        # Shared source text and codec representation used by discovery and IR.
+        "runtime/molt-python-codec",
+        "runtime/molt-python-text",
+        "runtime/molt-text-storage",
         # molt-discovery's recorded-corpus tests read gzip fixtures through
         # flate2's maintained zlib-rs backend; the lock closure is
         # conservative over dev-dependencies as it is over features.

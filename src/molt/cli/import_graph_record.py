@@ -1714,6 +1714,7 @@ def _replay(
         context.target,
         context.target_python,
     )
+    resolver.source_cache.update(snapshots)
     plan = _assemble_import_plan(
         settled,
         resolver=resolver,

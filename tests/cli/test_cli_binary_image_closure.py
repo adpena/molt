@@ -419,6 +419,9 @@ def test_persisted_import_graph_replays_body_edit_and_refuses_new_demand(
     fresh = _materialize_plan(tmp_path, entry, "app", image_scope=resolved.image_scope)
     assert replayed.closure_payload() == fresh.closure_payload()
     assert replayed.scan_authority == fresh.scan_authority
+    for source in replayed.scan_authority.sources:
+        capture = replayed.module_resolution_cache.source_cache[source.source_path]
+        assert capture.sha256 == source.source_sha256
 
     def unexpected_rebuild(*args: object, **kwargs: object) -> None:
         pytest.fail("equivalent replay rescanned a body or unexpectedly republished")
