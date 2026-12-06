@@ -131,11 +131,7 @@ fn finalizer_sensitive_container_releases_at_return_boundary() {
         let b = func.blocks.get_mut(&entry).unwrap();
         b.ops.push(finalizer_object(item));
         b.ops.push(op(OpCode::BuildList, vec![item], vec![list]));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -165,6 +161,63 @@ fn finalizer_sensitive_container_releases_at_return_boundary() {
     );
 }
 
+/// HF-1054: a compiler slot (here the frontend phi's `_phi_` transport) holds
+/// a finalizer-bearing value without binding a Python name. Its value dies at
+/// its last use, as CPython releases a consumed temporary, not at the return.
+#[test]
+fn finalizer_value_in_compiler_slot_releases_at_last_use() {
+    let mut func = TirFunction::new(
+        "finalizer_compiler_slot".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let callable = func.fresh_value();
+    let carried = func.fresh_value();
+    func.value_types.insert(callable, TirType::DynBox);
+    func.value_types.insert(carried, TirType::DynBox);
+    let entry = func.entry_block;
+    {
+        let b = func.blocks.get_mut(&entry).unwrap();
+        b.ops.push(finalizer_object(callable));
+        b.ops.push(original_copy_with_operands(
+            molt_ir::OpKind::StoreVar,
+            vec![callable],
+            vec![carried],
+        ));
+        b.ops.push(named_call("consume", vec![carried], vec![]));
+        b.ops.push(marker());
+        b.terminator = Terminator::Return { values: vec![] };
+    }
+
+    let mut am = AnalysisManager::new();
+    run(&mut func, &mut am);
+
+    let ops = &func.blocks[&entry].ops;
+    let call_idx = ops
+        .iter()
+        .position(|op| op.opcode == OpCode::Call)
+        .expect("the consuming call must survive");
+    let marker_idx = ops
+        .iter()
+        .position(is_observation)
+        .expect("marker op must survive");
+    let released: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| {
+            op.opcode == OpCode::DecRef && (op.operands[0] == callable || op.operands[0] == carried)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    assert_eq!(
+        released,
+        vec![call_idx + 1],
+        "the slot's value releases once, right after its consuming call and before \
+         the next observation (marker at {marker_idx})"
+    );
+}
+
 #[test]
 fn result_carrying_store_var_keeps_container_owner_to_return_boundary() {
     let mut func = TirFunction::new(
@@ -188,11 +241,7 @@ fn result_carrying_store_var_keeps_container_owner_to_return_boundary() {
             vec![item],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![stored],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![stored]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -696,11 +745,8 @@ fn store_var_boundary_mixed_return_paths_split_non_transfer_release() {
     {
         let b = func.blocks.get_mut(&entry).unwrap();
         b.ops.push(finalizer_call(class_obj));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![class_obj],
-            vec![stored],
-        ));
+        b.ops
+            .push(python_local_store(vec![class_obj], vec![stored]));
         b.ops.push(finalizer_object(fallback));
         b.ops.push(op(OpCode::Copy, vec![cond_input], vec![cond]));
         b.terminator = Terminator::CondBranch {
@@ -1305,11 +1351,7 @@ fn result_carrying_store_var_later_container_absorb_keeps_owner_to_return_bounda
             vec![],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![stored],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![stored]));
         b.ops.push(finalizer_object(item));
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListAppend,
@@ -1396,11 +1438,7 @@ fn copy_list_new_finalizer_sensitive_container_releases_at_return_boundary() {
             vec![item],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -1457,11 +1495,7 @@ fn copy_class_def_descriptor_temp_releases_at_class_construction_boundary() {
             vec![name, descriptor],
             vec![class_obj],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![class_obj],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![class_obj], vec![]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -1540,11 +1574,7 @@ fn call_result_list_new_finalizer_sensitive_container_releases_at_return_boundar
             vec![item],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -1672,11 +1702,7 @@ fn call_bind_check_exception_list_new_finalizer_releases_at_return_boundary() {
             vec![item],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![]));
         b.ops.push(op(OpCode::CheckException, vec![], vec![]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
@@ -1734,11 +1760,7 @@ fn list_append_absorbed_temp_releases_at_append_boundary() {
             vec![],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![]));
         b.ops.push(finalizer_object(item));
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListAppend,
@@ -1974,11 +1996,7 @@ fn discarded_list_pop_result_releases_at_pop_boundary() {
             vec![item],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![]));
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListPop,
             vec![list],
@@ -2044,11 +2062,7 @@ fn named_local_absorbed_into_list_is_not_released_at_absorption_boundary() {
     {
         let b = func.blocks.get_mut(&entry).unwrap();
         b.ops.push(finalizer_object(item));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![item],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![item], vec![]));
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
             vec![item],
@@ -2179,11 +2193,7 @@ fn edge_dying_skips_finalizer_boundary_owned_local_root() {
             vec![item],
             vec![list],
         ));
-        b.ops.push(original_copy_with_operands(
-            molt_ir::OpKind::StoreVar,
-            vec![list],
-            vec![],
-        ));
+        b.ops.push(python_local_store(vec![list], vec![]));
         b.terminator = Terminator::Branch {
             target: gate,
             args: vec![],

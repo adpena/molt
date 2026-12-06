@@ -841,6 +841,14 @@ impl PythonLifetimeFacts {
                 if op.opcode == OpCode::Copy {
                     match original_kind(op) {
                         Some(molt_ir::OpKind::StoreVar) => {
+                            // A store binds its operand: a Python-name store
+                            // marks the stored value even when the copy has
+                            // no result.
+                            if matches!(op.attrs.get("bound_local"), Some(AttrValue::Bool(true))) {
+                                facts.bound_local_roots.extend(
+                                    op.operands.iter().copied().map(|value| aliases.root(value)),
+                                );
+                            }
                             facts.local_store_roots.extend(
                                 op.operands
                                     .iter()
@@ -888,22 +896,16 @@ impl PythonLifetimeFacts {
     /// Explicit physical release keeps a reference to its boundary; it does not
     /// turn an expression or handler-control owner into a Python local name.
     /// Home stores end this provenance, including its canonical phi carriers.
+    /// A finalizer on the value never makes a compiler slot a binding.
     pub(crate) fn binding_custody_roots(
         &self,
         drop_eligibility: &DropEligibility<'_>,
-        ownership_lattice: &OwnershipLattice,
     ) -> HashSet<ValueId> {
         self.bound_local_roots
             .iter()
             .copied()
             .chain(self.parameter_binding_roots.iter().copied())
             .chain(self.binding_release_roots.iter().copied())
-            .chain(
-                self.local_store_roots
-                    .iter()
-                    .copied()
-                    .filter(|&root| ownership_lattice.is_finalizer_sensitive_root(root)),
-            )
             .filter(|&root| drop_eligibility.is_droppable(root))
             .collect()
     }
@@ -949,20 +951,17 @@ impl PythonLifetimeFacts {
     /// declaration. For a local store, positive `bound_local` provenance
     /// requires the Python owner lifetime even without a known finalizer:
     /// opaque results and mutable classes do not prove destruction
-    /// unobservable. The existing finalizer closure also retains transported
-    /// legacy slot owners. Unmarked, nonsensitive compiler temporaries stay out.
+    /// unobservable. An unmarked local store is a compiler slot (a phi
+    /// transport, an accumulator): it releases at its last SSA use, with or
+    /// without a finalizer, as CPython releases a consumed temporary (HF-1054).
     pub(crate) fn boundary_release_roots(
         &self,
         drop_eligibility: &DropEligibility<'_>,
-        ownership_lattice: &OwnershipLattice,
     ) -> HashSet<ValueId> {
         self.local_store_roots
             .iter()
             .copied()
-            .filter(|root| {
-                self.bound_local_roots.contains(root)
-                    || ownership_lattice.is_finalizer_sensitive_root(*root)
-            })
+            .filter(|root| self.bound_local_roots.contains(root))
             .chain(self.parameter_binding_roots.iter().copied())
             .filter(|root| {
                 drop_eligibility.is_droppable(*root)
