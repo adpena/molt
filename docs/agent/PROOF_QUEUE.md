@@ -1709,9 +1709,11 @@ unclassified overrides, URL credentials, and secret-bearing names are rejected
 or omitted. Queue-owned `PYTHONDONTWRITEBYTECODE`, `PYTHONNOUSERSITE`, and the
 Node global-search-path policy are canonical inputs; `uv --no-config` prevents
 user or host configuration from silently changing resolution. Managed Python
-payloads and admitted descendants select `-B -X pycache_prefix=<image>/bytecode`
-before startup, including when `-E`/`-I` ignores environment variables. The
-ordinary cache namespace is read-only. Admission verifiers instead start with
+payloads and admitted descendants select the environment's shared bytecode cache
+before startup. `-X pycache_prefix=` carries that selection past `-E` or `-I`.
+The selected cache supports writes under the shared environment policy. A launch
+that requires read-only bytecode uses Python's `-B` startup option. Admission
+verifiers start with
 the shared `-B -I -X` policy against fresh empty owned scratch and inspect the
 image's caches by explicit path; they never import through an unadmitted image
 cache. The selected interpreter's existing capture process performs canonical
