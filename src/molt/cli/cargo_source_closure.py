@@ -17,7 +17,7 @@ def _dedupe_source_paths(paths: Sequence[Path]) -> list[Path]:
     return deduped
 
 
-def _crate_build_inputs(
+def crate_build_inputs(
     crate_root: Path, data: dict[str, Any], project_root: Path
 ) -> tuple[Path, ...]:
     """The files outside a crate that its build script or ``include_str!`` reads.
@@ -352,7 +352,7 @@ def _cargo_crate_source_closure(
         source_paths.extend(_crate_source_paths(current_root))
         data = _read_cargo_document(current_root / "Cargo.toml")
         source_paths.extend(
-            _crate_build_inputs(current_root, data, project_root_resolved)
+            crate_build_inputs(current_root, data, project_root_resolved)
         )
         selected_optional_deps, child_features = _feature_dependency_selection(
             data, current_features

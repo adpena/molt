@@ -1172,17 +1172,20 @@ class WatchCoordinates:
         return (*aliases, entry) if resolved == entry else (*aliases, entry, resolved)
 
 
-def unarmed_paths(specs: Sequence[WatchSpec], paths: Iterable[Path]) -> list[str]:
-    """The paths that some entry selecting them leaves outside every live watch."""
+def capture_watch_rows(
+    specs: Sequence[WatchSpec], paths: Iterable[Path]
+) -> dict[str, object]:
     coordinates = WatchCoordinates()
-    return [
-        str(path)
-        for path in paths
-        if not all(
-            any(spec.owns(coordinate) for spec in specs)
-            for coordinate in coordinates.of(path)
-        )
-    ]
+    return {
+        "coordinates": [list(map(str, coordinates.of(path))) for path in paths],
+        "specs": [
+            {
+                "root": spec._root_key,
+                "paths": None if spec.paths is None else sorted(spec.paths),
+            }
+            for spec in specs
+        ],
+    }
 
 
 def _identity_paths(payload: object, *, broad_roots: Sequence[Path] = ()) -> list[Path]:

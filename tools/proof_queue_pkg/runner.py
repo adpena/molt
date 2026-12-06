@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
+from functools import partial
 import hashlib
 import json
 import os
@@ -11,10 +12,11 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Mapping, TextIO, TypeGuard
+from typing import Mapping, TextIO, TypeGuard, cast
 
 from molt.dx import bind_repo_src_pythonpath, development_artifact_env
 from molt import disk_capacity
@@ -472,10 +474,6 @@ def _validated_execution_context(
         or capture.get("schema") != "molt.proof-toolchain-custody.v1"
         or not _is_receipt_object(artifact)
         or not _is_receipt_object(verification)
-        or verification.get("schema") != "molt.proof-toolchain-verification.v1"
-        or verification.get("stable") is not True
-        or verification.get("capture_semantic_sha256")
-        != artifact.get("semantic_sha256")
         or not _is_receipt_object(capture_telemetry)
         or capture_telemetry.get("full_capture_count") != 1
     ):
@@ -489,35 +487,14 @@ def _validated_execution_context(
     ):
         raise ValueError("guarded receipt toolchain closure is not stable")
     cas_root = execution_path.parent / "custody-cas"
-    custody_cas.verify_ref(artifact, expected_root=cas_root)
     capture_payload = toolchain_capture.load_capture(
-        artifact, cas_root=cas_root, envelope=envelope
+        artifact, cas_root=cas_root, envelope=envelope, native_verification=True
     )
-    full_toolchains = capture_payload.get("toolchains")
-    if (
-        not _is_receipt_object(full_toolchains)
-        or toolchain_capture.compact_toolchains(full_toolchains) != captured_toolchains
-    ):
+    full_toolchains = cast(dict[str, object], capture_payload["toolchains"])
+    if toolchain_capture.compact_toolchains(full_toolchains) != captured_toolchains:
         raise ValueError(
             "guarded receipt compact toolchains disagree with full capture"
         )
-    reverified_capture = toolchain_capture.verify_capture(
-        artifact, workers=1, cas_root=cas_root
-    )
-    verification_authority_fields = {
-        "schema",
-        "capture_semantic_sha256",
-        "verified_file_count",
-        "bytes_hashed",
-        "mismatches",
-        "stable",
-        "identity_sha256",
-    }
-    if any(
-        reverified_capture.get(field) != verification.get(field)
-        for field in verification_authority_fields
-    ):
-        raise ValueError("guarded receipt toolchain verification is not reproducible")
     live_custody = context.get("live_input_custody")
     if (
         not _is_receipt_object(live_custody)
@@ -895,8 +872,7 @@ def _validated_execution_context(
         )
         output_layout.validate(
             protected_roots=[
-                Path(item.path).parent
-                for item in toolchain_capture.frozen_files(full_toolchains)
+                Path(item["path"]).parent for item in capture_payload["files"]
             ]
         )
         if policy_environment.get(supervisor_custody.PROOF_SCRATCH_ROOT_ENV) != str(
@@ -923,40 +899,40 @@ def _validated_execution_context(
         cas_root=cas_root,
         expected_target=supervisor_layout.supervisor_target,
     )
-    verified_supervisor = _COMMANDS.run(
-        [
-            str(binary_path),
-            "verify",
-            "--policy",
-            str(policy_path),
-            "--receipt",
-            str(receipt_path),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    if verified_supervisor.returncode != 0:
-        raise ValueError(
-            "native process supervisor receipt failed independent verification"
+    capture_sha = str(artifact["semantic_sha256"])
+    with tempfile.TemporaryDirectory(dir=execution_path.parent) as directory:
+        capture_request = Path(directory) / "terminal-capture.json"
+        toolchain_capture.prepare_capture_request(
+            capture_request, capture_payload, execution_nonce, authority=capture_sha
         )
+        verification_payload = supervisor_custody.verify_receipt(
+            partial(
+                _COMMANDS.run,
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ),
+            binary_path,
+            policy_identity,
+            receipt_identity,
+            capture=capture_request,
+        )
+        reverified_capture = toolchain_capture.read_capture_observation(
+            capture_request, capture_sha
+        )
+    if reverified_capture["stable"] is not True or any(
+        verification.get(field) != value
+        for field, value in reverified_capture.items()
+        if field != "verification_s"
+    ):
+        raise ValueError("guarded receipt toolchain verification is not reproducible")
     execution_custody.require_derived_child_image_bindings(
         child_receipt, Path(str(durable_event["path"]))
     )
-    verification_payload = supervisor_custody.validate_supervisor_receipt_verification(
-        verified_supervisor.stdout,
-        receipt_identity=receipt_identity,
-        policy_identity=policy_identity,
-    )
-    verification_capability = (
-        verification_payload.get("capability")
-        if _is_receipt_object(verification_payload)
-        else None
-    )
     try:
         verified_required_environment = supervisor_custody.decode_supervisor_capability(
-            verification_capability,
+            verification_payload.get("capability"),
             mode=expected_mode,
             context="verified_terminal",
             expected_platform={"win32": "windows", "darwin": "macos"}.get(
