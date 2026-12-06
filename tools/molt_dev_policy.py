@@ -1441,6 +1441,7 @@ def select_landing_gates(
     recent_failures: Collection[str] = (),
     diff_base: str | None = None,
     trigger_paths: list[str] | None = None,
+    reuse_local_results: bool = True,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
     """The policy, touched paths and bound gates of ``commit`` over ``upstream``.
 
@@ -1485,7 +1486,9 @@ def select_landing_gates(
 
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
-    if mode is LandingMode.PRESUBMIT and upstream is not None:
+    # A result key file belongs to the executor that created it. Remote
+    # selection must keep the tests and let that executor produce receipts.
+    if reuse_local_results and mode is LandingMode.PRESUBMIT and upstream is not None:
         from tools.test_result_cache import PresubmitResultCache
 
         config.result_cache = PresubmitResultCache(
