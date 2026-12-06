@@ -224,11 +224,9 @@ _record("category_specific", _category_specific)
 
 def _compile_expression_case() -> object:
     code = SYMBOL("sum(i*i for i in range(5))", "<expr>", "eval")
-    # No co_consts: its contents are CPython's bytecode constant table, which
-    # changes by minor (3.14 stopped storing small ints) and compiled code
-    # does not have (spec 0216, code objects).
     return {
         "co_name": code.co_name,
+        "const_count": len(code.co_consts),
         "flags": code.co_flags,
     }
 
