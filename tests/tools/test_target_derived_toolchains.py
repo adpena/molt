@@ -37,6 +37,7 @@ from tests.runtime_build_identity_helper import (
 )
 from molt.exact_json import canonical_json_sha256
 from molt.source_extension_link_inputs import SourceExtensionLinkInputs
+from tests.proof_queue_custody_test_support import scalar_capture_verification
 from tools import proof_plan
 from tools.proof_queue_pkg import process_image_capture, toolchain_capture
 from tools.proof_queue_pkg import target_derived_toolchains as provider
@@ -1147,7 +1148,7 @@ def test_shared_sdk_armed_capture_and_cas_preserve_exact_family(tmp_path, monkey
         row.as_dict() for row in toolchain_capture.frozen_files(expanded["toolchains"])
     ]
     (abi.include / "errno.h").write_bytes(b"changed under proof custody")
-    checked = toolchain_capture.verify_capture(reference, workers=1, cas_root=cas)
+    checked = scalar_capture_verification(reference, workers=1, cas_root=cas)
     assert not checked["stable"]
     assert abi.include / "errno.h" in {
         Path(row["path"]) for row in checked["mismatches"]

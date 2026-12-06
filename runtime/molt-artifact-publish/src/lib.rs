@@ -28,6 +28,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod regular_file;
 pub use regular_file::open_regular_artifact;
 
+#[cfg(windows)]
+#[path = "../../build_support/windows_file_identity.rs"]
+mod windows_identity;
+#[cfg(windows)]
+pub use windows_identity::{FileIdentityFacts, file_identity_facts};
+
 static PUBLICATION_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// Replacement and durability are separate state transitions. A failed parent

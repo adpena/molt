@@ -12,6 +12,11 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+#[cfg(windows)]
+mod path_batch_windows;
+
+mod capture_verification;
+
 fn main() -> ExitCode {
     match dispatch(std::env::args().skip(1).collect()) {
         Ok(code) => ExitCode::from(code),
@@ -55,7 +60,22 @@ fn dispatch(args: Vec<String>) -> Result<u8, String> {
         [command, policy_flag, policy, receipt_flag, receipt]
             if command == "verify" && policy_flag == "--policy" && receipt_flag == "--receipt" =>
         {
-            verify_receipt(Path::new(policy), Path::new(receipt), None)
+            verify_receipt(Path::new(policy), Path::new(receipt), None, None)
+        }
+        [command, policy_flag, policy, receipt_flag, receipt, capture_flag, capture]
+            if command == "verify" && policy_flag == "--policy" && receipt_flag == "--receipt"
+                && capture_flag == "--capture" =>
+        {
+            verify_receipt(Path::new(policy), Path::new(receipt), None, Some(Path::new(capture)))
+        }
+        [command, input] if command == "project-capture" => {
+            capture_verification::publish_projection(Path::new(input))?;
+            Ok(0)
+        }
+        [command, input] if command == "verify-capture" => {
+            println!("{}", serde_json::to_string(&capture_verification::verify(Path::new(input), None)?)
+                .map_err(|error| error.to_string())?);
+            Ok(0)
         }
         [command, root_flag, root, policy_flag, policy, receipt_flag, receipt]
             if command == "verify-rooted"
@@ -63,7 +83,7 @@ fn dispatch(args: Vec<String>) -> Result<u8, String> {
                 && policy_flag == "--policy"
                 && receipt_flag == "--receipt" =>
         {
-            verify_receipt(Path::new(policy), Path::new(receipt), Some(Path::new(root)))
+            verify_receipt(Path::new(policy), Path::new(receipt), Some(Path::new(root)), None)
         }
         [command, fixture, code] if command == "fixture-child" && fixture == "exit" => {
             let code: u8 = code
@@ -787,6 +807,7 @@ fn verify_receipt(
     policy_path: &Path,
     receipt_path: &Path,
     rootfs: Option<&Path>,
+    capture: Option<&Path>,
 ) -> Result<u8, String> {
     let policy_bytes = read_policy(policy_path)?;
     let raw_policy = molt_proof_supervisor::budget::decode_policy(&policy_bytes)?;
@@ -855,9 +876,7 @@ fn verify_receipt(
     let native_custody_valid = receipt.native_custody_is_valid();
     let custody_closed = receipt.native_custody.is_closed();
     let journal_coverage_valid = receipt.coverage_is_valid();
-    println!(
-        "{}",
-        serde_json::json!({
+    let report = serde_json::json!({
             "receipt_sha256": sha256_bytes(&bytes),
             "receipt_bytes": bytes.len(),
             "policy_input_sha256": sha256_bytes(&policy_bytes),
@@ -884,31 +903,29 @@ fn verify_receipt(
             "custody_closed": custody_closed,
             "journal_coverage_valid": journal_coverage_valid,
             "event_log_error": event_verification.err(),
-        })
-    );
-    Ok(
-        if schema_valid
-            && capability_valid
-            && admission_replay_valid
-            && identity_valid
-            && terminal_consistent
-            && lifecycle_valid
-            && policy_digest_valid
-            && nonce_digest_valid
-            && receipt_size_valid
-            && event_log_valid
-            && derived_summary_valid
-            && accounting_valid
-            && root_exit_valid
-            && violation_replay_valid
-            && native_custody_valid
-            && journal_coverage_valid
-        {
-            0
-        } else {
-            79
-        },
-    )
+    });
+    println!("{report}");
+    let valid = schema_valid
+        && capability_valid
+        && admission_replay_valid
+        && identity_valid
+        && terminal_consistent
+        && lifecycle_valid
+        && policy_digest_valid
+        && nonce_digest_valid
+        && receipt_size_valid
+        && event_log_valid
+        && derived_summary_valid
+        && accounting_valid
+        && root_exit_valid
+        && violation_replay_valid
+        && native_custody_valid
+        && journal_coverage_valid;
+    if valid && let Some(capture) = capture {
+        capture_verification::publish(capture, &policy.policy.nonce)
+            .map_err(|error| format!("terminal toolchain capture: {error}"))?;
+    }
+    Ok(if valid { 0 } else { 79 })
 }
 
 fn parse_mode(value: &str) -> Result<ClosureMode, String> {

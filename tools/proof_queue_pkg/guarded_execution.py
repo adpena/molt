@@ -272,6 +272,7 @@ def execute_guarded_request(request_path: Path) -> int:
     command = request.get("command")
     envelope = request.get("envelope")
     result_path = Path(str(request["result_path"]))
+    cas_root = result_path.parent / "custody-cas"
     cwd = Path(str(request["cwd"]))
     run_id = request.get("run_id")
     execution_nonce = request.get("execution_nonce")
@@ -346,7 +347,7 @@ def execute_guarded_request(request_path: Path) -> int:
         # command execution; ambient target directories cannot redirect it.
         output_layout.admit_supervisor_target_path()
         custody_cas.admit_executable_path(
-            result_path.parent / "custody-cas",
+            cas_root,
             "molt-proof-supervisor.exe"
             if sys.platform == "win32"
             else "molt-proof-supervisor",
@@ -454,18 +455,18 @@ def execute_guarded_request(request_path: Path) -> int:
             supervisor_generation.provision(cwd=cwd, env=supervisor_build_env)
         )
         supervisor_binary_artifact = custody_cas.put_file(
-            result_path.parent / "custody-cas",
+            cas_root,
             built_supervisor,
             logical_name=built_supervisor.name,
             executable=True,
         ).as_dict()
         supervisor_provision_telemetry = supervisor_generation.publish_receipt(
-            supervisor_provision_telemetry, cas_root=result_path.parent / "custody-cas"
+            supervisor_provision_telemetry, cas_root=cas_root
         )
         supervisor_generation.validate_receipt(
             supervisor_provision_telemetry,
             binary=supervisor_binary_artifact,
-            cas_root=result_path.parent / "custody-cas",
+            cas_root=cas_root,
             expected_target=supervisor_target,
         )
         supervisor_binary = Path(str(supervisor_binary_artifact["path"])).resolve(
@@ -584,9 +585,6 @@ def execute_guarded_request(request_path: Path) -> int:
                 execution_env, cwd=cwd
             )
         )
-        process_closure = envelope.get("process_closure")
-        if not isinstance(process_closure, Mapping):
-            raise ValueError("proof envelope has no process-closure authority")
         platform_process_images_pre = process_image_capture.platform_auxiliary_images(
             process_closure.get("descendants")
         )
@@ -757,8 +755,30 @@ def execute_guarded_request(request_path: Path) -> int:
             command_identity._validate_toolchain_identity(
                 plan, name, identity, full_capture=True, envelope=envelope
             )
+        projection = run_scratch / "prelaunch-capture.json"
+        toolchain_capture.prepare_capture_request(
+            projection,
+            {"toolchains": toolchains_full, "environment": environment_executables_pre},
+            execution_nonce,
+            watches=live_watch_specs,
+        )
+        remaining = execution_deadline - time.monotonic() - shutdown_reserve
+        argv = [str(supervisor_binary), "project-capture", str(projection)]
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout_seconds)
+        projected = admission._COMMANDS.run(
+            argv, cwd=cwd, env=execution_env, timeout=remaining, stderr=subprocess.PIPE
+        )
+        if projected.returncode:
+            detail = projected.stderr.decode("utf-8", errors="replace").strip()
+            raise ValueError(detail.removeprefix("molt-proof-supervisor: "))
+        frozen = toolchain_capture.read_capture_observation(
+            projection, execution_nonce, schema=toolchain_capture.PROJECTION_SCHEMA
+        )
         toolchains, capture_ref, capture_telemetry = toolchain_capture.publish_capture(
-            result_path.parent / "custody-cas", toolchains_full
+            cas_root,
+            toolchains_full,
+            files=cast(list[dict[str, object]], frozen["files"]),
         )
         source_content = None
         source_content_telemetry = None
@@ -778,7 +798,7 @@ def execute_guarded_request(request_path: Path) -> int:
                     overlays=tuple(
                         Path(source_root_raw) / path for path in selected_sources
                     ),
-                    cas_root=result_path.parent / "custody-cas",
+                    cas_root=cas_root,
                     hash_workers=plan.inventory_hash_workers,
                     expected_files=selected_sources,
                 )
@@ -829,20 +849,6 @@ def execute_guarded_request(request_path: Path) -> int:
             result_path=result_path,
             cargo_cache=cargo_cache.provenance if cargo_cache is not None else None,
         )
-        frozen = toolchain_capture.frozen_files(
-            {
-                "toolchains": toolchains_full,
-                "environment_executables": environment_executables_pre,
-            }
-        )
-        uncovered = execution_custody.unarmed_paths(
-            live_watch_specs, [Path(row.path) for row in frozen]
-        )
-        if uncovered:
-            raise ValueError(
-                "toolchain capture contains paths outside armed custody: "
-                + ", ".join(uncovered[:3])
-            )
         monitor.admit_uv_environment_locks(
             [execution_custody.captured_uv_environment_locks(toolchains_full)]
         )
@@ -910,7 +916,7 @@ def execute_guarded_request(request_path: Path) -> int:
                 cargo_output_lifetime=admission.validated_cargo_output_lifetime(
                     envelope
                 ),
-                cas_root=result_path.parent / "custody-cas",
+                cas_root=cas_root,
                 command=execution_command,
                 outputs=cargo_outputs,
                 env=execution_env,
@@ -1145,17 +1151,28 @@ def execute_guarded_request(request_path: Path) -> int:
             shutdown_reserve=shutdown_reserve,
         )
         supervisor_run_s = time.perf_counter() - supervisor_started
+        capture_request = run_scratch / "terminal-capture.json"
+        toolchain_capture.prepare_capture_request(
+            capture_request,
+            toolchain_capture.load_capture(
+                capture_ref, cas_root=cas_root, native_verification=True
+            ),
+            execution_nonce,
+            authority=str(capture_ref["semantic_sha256"]),
+            workers=plan.inventory_hash_workers,
+        )
         supervisor_receipt = supervisor._validated_supervisor_receipt(
             binary=supervisor_binary,
             policy_path=supervisor_policy_path,
             receipt_path=supervisor_receipt_path,
             cwd=cwd,
             env=execution_env,
+            capture_request=capture_request,
         )
         supervisor_event_artifact = supervisor._publish_supervisor_event_artifact(
             receipt_path=supervisor_receipt_path,
             receipt=supervisor_receipt,
-            cas_root=result_path.parent / "custody-cas",
+            cas_root=cas_root,
         )
         root_exit_code = supervisor_receipt.get("root_exit_code")
         if not isinstance(root_exit_code, int):
@@ -1234,10 +1251,8 @@ def execute_guarded_request(request_path: Path) -> int:
             if delegated_pre is not None
             else None
         )
-        capture_verification = toolchain_capture.verify_capture(
-            capture_ref,
-            workers=plan.inventory_hash_workers,
-            cas_root=result_path.parent / "custody-cas",
+        capture_verification = toolchain_capture.read_capture_observation(
+            capture_request, str(capture_ref["semantic_sha256"])
         )
         environment_post = environment._execution_environment_authority(
             execution_env,
@@ -1263,7 +1278,7 @@ def execute_guarded_request(request_path: Path) -> int:
             "lifecycle": session_receipt["lifecycle"],
         }
         context["live_input_custody"] = supervisor._publish_live_custody_receipt(
-            live_custody_receipt, cas_root=result_path.parent / "custody-cas"
+            live_custody_receipt, cas_root=cas_root
         )
         child_process_custody = context["child_process_custody"]
         assert isinstance(child_process_custody, dict)
@@ -1441,9 +1456,7 @@ def execute_guarded_request(request_path: Path) -> int:
                 "identical": platform_process_images_identical,
             }
         )
-        context = execution_receipt_details.compact_context(
-            context, cas_root=result_path.parent / "custody-cas"
-        )
+        context = execution_receipt_details.compact_context(context, cas_root=cas_root)
         result["receipt_context"] = context
         telemetry = capture_context["telemetry"]
         assert isinstance(telemetry, dict)
@@ -1474,7 +1487,7 @@ def execute_guarded_request(request_path: Path) -> int:
         if isinstance(exc, toolchain_capture.RustLinkCaptureError):
             try:
                 artifact = custody_cas.put_json(
-                    result_path.parent / "custody-cas",
+                    cas_root,
                     {
                         "schema": custody_cas.ARTIFACT_SCHEMA,
                         "kind": exc.diagnostic["schema"],

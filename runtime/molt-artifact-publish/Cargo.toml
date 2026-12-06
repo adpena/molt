@@ -7,6 +7,9 @@ rust-version.workspace = true
 license = "Apache-2.0"
 description = "Shared atomic artifact publication for Molt's Rust producers"
 
+[package.metadata.molt]
+build-inputs = ["../build_support/windows_file_identity.rs"]
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

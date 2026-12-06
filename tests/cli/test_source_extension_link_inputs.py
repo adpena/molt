@@ -10,6 +10,7 @@ from molt import source_extension_link_inputs as link_inputs_contract
 from molt.cli import source_extension_link_inputs as link_inputs_resolver
 from molt.cli import wasm_link_inputs
 from molt.process_environment import NameRule, ProcessEnvironment
+from tests.proof_queue_custody_test_support import scalar_capture_verification
 from tools.proof_queue_pkg import execution_environment, toolchain_capture
 from tests.executable_test_support import custody_spelling
 from tests.runtime_build_identity_helper import (
@@ -57,9 +58,7 @@ def test_bound_archive_is_consumed_without_rediscovery(tmp_path, monkeypatch):
     )
     # Only the bound archive is an input, rather than every sibling in the SDK.
     (archive.parent / "unselected-neighbor.a").write_bytes(b"!<arch>\nunselected")
-    assert toolchain_capture.verify_capture(reference, workers=1, cas_root=cas)[
-        "stable"
-    ]
+    assert scalar_capture_verification(reference, workers=1, cas_root=cas)["stable"]
     archive.write_bytes(b"!<arch>\nmutated!")
     assert (
         link_inputs_resolver.resolve_source_extension_link_inputs(
@@ -67,7 +66,7 @@ def test_bound_archive_is_consumed_without_rediscovery(tmp_path, monkeypatch):
         )
         == captured
     )
-    verified = toolchain_capture.verify_capture(reference, workers=1, cas_root=cas)
+    verified = scalar_capture_verification(reference, workers=1, cas_root=cas)
     assert not verified["stable"]
     assert [row["path"] for row in verified["mismatches"]] == [str(archive)]
 

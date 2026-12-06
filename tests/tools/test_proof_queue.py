@@ -55,6 +55,7 @@ from tests.executable_test_support import (
     native_executable_name,
 )
 from tests.proof_queue_custody_test_support import (
+    scalar_capture_verification,
     ReceiptCustodyFactory,
     assert_execution_context_rejects_substitutions,
     capability_aware_proof_execution,
@@ -5065,6 +5066,8 @@ def test_synthetic_receipt_verifier_rejects_unissued_requests(
                 str(tmp_path / "unknown-policy.json"),
                 "--receipt",
                 str(tmp_path / "unknown-receipt.json"),
+                "--capture",
+                str(tmp_path / "unknown-capture.json"),
             ],
             check=False,
             capture_output=True,
@@ -6151,11 +6154,13 @@ def test_guarded_execution_rejects_frozen_file_outside_armed_roots(
         ),
         encoding="utf-8",
     )
-    # Provisioning, native event transport and full tool discovery are outside
-    # this receiver claim. Keep request admission, frozen-file projection,
-    # watch selection/ownership, session cleanup and failure publication real.
-    supervisor = tmp_path / native_executable_name("fixture-supervisor")
-    supervisor.write_bytes(b"supervisor transport is never executed\n")
+    # Keep the projection and coverage refusal real. The observer and tool
+    # discovery do not need to run for this receiver test.
+    from tests.tools.test_proof_supervisor_inventory import (
+        _test_proof_supervisor_binary,
+    )
+
+    supervisor = _test_proof_supervisor_binary()
     layout = SimpleNamespace(
         declaration=None,
         admit_supervisor_target_path=lambda: None,
@@ -21276,9 +21281,7 @@ def test_selected_runtime_watch_capture_compact_and_cas_receivers(
         full[fixture.policy.name]["python_runtime"]["file_custody"]
     )
     assert any(row["path"] == custody_spelling(unicode_file) for row in loaded["files"])
-    assert toolchain_capture.verify_capture(reference, workers=1, cas_root=cas)[
-        "stable"
-    ]
+    assert scalar_capture_verification(reference, workers=1, cas_root=cas)["stable"]
     for missing in ("python_runtime", "file_custody", "node_custody"):
         broken = copy.deepcopy(full)
         if missing == "python_runtime":
@@ -21291,9 +21294,7 @@ def test_selected_runtime_watch_capture_compact_and_cas_receivers(
         stream.write(b"changed Unicode runtime input")
     with pytest.raises(ValueError, match="changed|startup"):
         capture(located)
-    assert not toolchain_capture.verify_capture(reference, workers=1, cas_root=cas)[
-        "stable"
-    ]
+    assert not scalar_capture_verification(reference, workers=1, cas_root=cas)["stable"]
 
 
 def test_terminal_pytest_receipt_retains_its_incident_case(tmp_path):

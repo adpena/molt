@@ -2,6 +2,10 @@
 
 use std::ffi::c_void;
 
+#[path = "../../build_support/windows_file_identity.rs"]
+mod file_identity;
+pub use file_identity::{FileIdentityFacts, file_identity_facts};
+
 pub const FILE_TYPE_CHAR: u32 = 0x0002;
 pub const FILE_TYPE_PIPE: u32 = 0x0003;
 pub const PROCESS_DUP_HANDLE: u32 = 0x0040;
@@ -16,7 +20,6 @@ const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
 const FILE_SHARE_DELETE: u32 = 4;
 const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
-const FILE_ID_INFO_CLASS: i32 = 18;
 pub const WSAENOTSOCK: i32 = 10038;
 pub const WSAESHUTDOWN: i32 = 10058;
 
@@ -90,7 +93,6 @@ unsafe extern "system" {
         output: *mut c_void,
         size: u32,
     ) -> i32;
-    fn GetFileInformationByHandle(handle: *mut c_void, output: *mut c_void) -> i32;
     pub fn GetFileType(hFile: *mut c_void) -> u32;
     pub fn GetConsoleMode(hConsoleHandle: *mut c_void, lpMode: *mut u32) -> i32;
     pub fn GetHandleInformation(hObject: *mut c_void, lpdwFlags: *mut u32) -> i32;
@@ -240,70 +242,6 @@ pub fn open_metadata_file(path: &std::path::Path, follow: bool) -> std::io::Resu
         return Err(std::io::Error::last_os_error());
     }
     Ok(unsafe { std::fs::File::from_raw_handle(raw) })
-}
-
-/// The identity facts of an open handle that CPython's
-/// `_Py_attribute_data_to_stat` (`Python/fileutils.c`) reports as `st_dev`,
-/// `st_ino` and `st_nlink`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileIdentityFacts {
-    pub volume_serial: u64,
-    pub file_id: u128,
-    pub links: u32,
-}
-
-/// Read the identity facts in CPython's order (`win32_xstat_slow_impl`):
-/// `BY_HANDLE_FILE_INFORMATION` always, for the link count, the 32-bit serial
-/// and the 64-bit index; then `FILE_ID_INFO` where the file system has it, whose
-/// 64-bit serial and 128-bit ID take precedence. A zero ID falls back to the
-/// index, as CPython does.
-pub fn file_identity_facts(file: &std::fs::File) -> std::io::Result<FileIdentityFacts> {
-    use std::os::windows::io::AsRawHandle;
-    #[repr(C)]
-    struct FileIdInfo {
-        volume_serial_number: u64,
-        file_id: [u8; 16],
-    }
-    #[repr(C)]
-    struct ByHandleFileInformation {
-        attributes: u32,
-        times: [u32; 6],
-        volume_serial_number: u32,
-        size: [u32; 2],
-        links: u32,
-        index_high: u32,
-        index_low: u32,
-    }
-    const _: () = assert!(std::mem::size_of::<FileIdInfo>() == 24);
-    const _: () = assert!(std::mem::size_of::<ByHandleFileInformation>() == 52);
-    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::uninit();
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr().cast()) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let info = unsafe { info.assume_init() };
-    let mut facts = FileIdentityFacts {
-        volume_serial: u64::from(info.volume_serial_number),
-        file_id: 0,
-        links: info.links,
-    };
-    let mut id = std::mem::MaybeUninit::<FileIdInfo>::uninit();
-    let success = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FILE_ID_INFO_CLASS,
-            id.as_mut_ptr().cast(),
-            std::mem::size_of::<FileIdInfo>() as u32,
-        )
-    };
-    if success != 0 {
-        let id = unsafe { id.assume_init() };
-        facts.volume_serial = id.volume_serial_number;
-        facts.file_id = u128::from_le_bytes(id.file_id);
-    }
-    if facts.file_id == 0 {
-        facts.file_id = u128::from((u64::from(info.index_high) << 32) | u64::from(info.index_low));
-    }
-    Ok(facts)
 }
 
 /// True when opening a path for metadata failed in a way CPython's
