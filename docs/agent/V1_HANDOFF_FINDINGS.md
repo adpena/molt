@@ -144,6 +144,21 @@ consumer migrations. A source checkpoint is not a completed finding.
 | WASM through LLVM's wasm32 target, P0 | `e605908087` moved WASM codegen to LLVM and deleted the handwritten generator. `edfc0b42c9` delivered the LLVM split side-module execution path. The split app meets its budget (HF-859). Active work includes shared runtime size (HF-869), build latency (HF-861) and installed native/WASM qualification. The [performance design](../design/foundation/call_anatomy.md) owns the architecture and measurements. |
 | Scientific witness and remaining matrix (HF-04 and E1/E3) | Reproduce NumPy/SciPy extension seals through the current source-extension producer. Preserved schema-4 native seals are historical; schema-7 admission additionally binds consumed Python providers and Meson dependency facts. Historical digests cannot supply current registry entries. Reuse compatible products for native/WASM witness execution and the remaining declared platform/version/profile consumers. |
 
+On 2026-12-06 the held-out `bench_etl_orders` release LLVM binary at
+`81184a5d46` retired 1,071,179,926 instructions on macOS ARM64, versus
+1,071,137,844 at `28ff1a2b44` and 927,048,934 on CPython 3.12.16. These
+are medians of five equal-output launches. Both Molt images were 15,902,104
+bytes. The recent frame and callable-cell wins did not materially move this
+application. A 15-launch sample of the current image attributed 312 of 1,513
+samples to class construction beneath the application loop and 300 to string
+split. These inclusive counts localize the emitted work and do not measure
+instruction shares. HF-847 and HF-682 own the proof that can eliminate or
+specialize the constructed instance. HF-981 and HF-979 own moving split
+deforestation from Python serialization into the existing Rust SSA pass, where
+frame-home observability and the lifetime of the source string can be checked
+before any split fields are materialized. Validate any resulting gain on this
+application and another untuned workload.
+
 On 2026-11-24 the exploratory core run at `22ea11aec3` attempted all 62
 Cranelift workloads. CPython and Molt matched stdout, stderr and exit status
 on 57. Four CPython controls failed to start or import, and one async compile
