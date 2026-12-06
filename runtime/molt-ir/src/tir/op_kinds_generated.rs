@@ -49409,7 +49409,7 @@ impl ProofWitness {
     pub const fn coverage(self) -> WitnessCoverage {
         match self {
             ProofWitness::NoPendingException => WitnessCoverage::Checked,
-            ProofWitness::PythonEntryCountUnchanged => WitnessCoverage::Pending,
+            ProofWitness::PythonEntryCountUnchanged => WitnessCoverage::Checked,
             ProofWitness::ResultTypeMatches => WitnessCoverage::Partial,
             ProofWitness::ResultInRange => WitnessCoverage::Partial,
             ProofWitness::ResultFitsInlineInt => WitnessCoverage::Partial,
@@ -49427,7 +49427,7 @@ impl ProofWitness {
                 "Clear before the op implies clear after it: an op may run with an exception already pending (a failed allocation's sentinel)."
             }
             ProofWitness::PythonEntryCountUnchanged => {
-                "A thread-record counter the runtime bumps on every Python entry, finalizer and weakref callback, read at the op that relies on the proof (slice 1c)."
+                "The checked build's compiled prologues count Python entries in the thread record (`THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET`); every executed Python body enters one, finalizers, weakref callbacks and C-API callbacks included. The witness reads the count before and after the op, raised or completed."
             }
             ProofWitness::ResultTypeMatches => {
                 "Raw carriers and the bool, float and None tags. A boxed int, str, big int or class result needs the object's class word. Checked on completion: a pending exception after the op passes it, so an op that completes while an earlier exception is in flight goes unchecked."
@@ -49440,7 +49440,7 @@ impl ProofWitness {
             }
             ProofWitness::NoOverflow => "The op's operands recomputed with the overflow flag.",
             ProofWitness::ReleaseUnobservable => {
-                "Checked where it is relied on (DecRef, frame-home placement, fresh stores), not at the allocation: a typed reliance edge and the slice 1c observer counter. Scalar-replaced allocations leave no object to check."
+                "Checked where it is relied on (DecRef, frame-home placement, fresh stores), not at the allocation. A relying DecRef also carries `callback_free_proof`, which the checked build witnesses (`python_entry_count_unchanged`); frame-home placement and fresh-store `Nothrow` reliance still need a typed reliance edge. Scalar-replaced allocations leave no object to check."
             }
             ProofWitness::IndexInBounds => "The container's length word at the access.",
             ProofWitness::ClassWordStable => {

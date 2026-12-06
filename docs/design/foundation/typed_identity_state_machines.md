@@ -194,9 +194,24 @@ feeds callee parameters, callee selection and exact-receiver rewrites, none of
 which carries the attribute. A witness at the producer would check the wrong
 point. Slice 1c therefore adds typed reliance edges (each relying op names the
 proof it relies on, and its witness runs there) and one thread-record counter
-the runtime bumps whenever it runs a Python entry, a finalizer or a weakref
-callback; compared across an op, the counter checks `callback_free_proof` and
-`release_unobservable`.
+of Python entries; compared across an op, the counter checks
+`callback_free_proof`, and through the relying `DecRef`, `release_unobservable`.
+
+As built, slice 1c-1 (2026-12-06): the counter is the thread-record word at
+`THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET` (128; the virtual exception depth
+moved to 136, generated-object ABI revision 21). The runtime never bumps it.
+In the checked build, every compiled function prologue adds one
+(`lower_function`, `count_python_entry`). Molt has no interpreter, so every
+executed Python body enters a compiled prologue: finalizers, weakref callbacks,
+dunders the runtime dispatches, generator resumes and C-API callbacks included.
+Inlined bodies run no prologue, but they are visible ops in the caller, not
+hidden behind the proven op. Helper bodies (release and field-release helpers)
+and trampolines are not Python bodies and never count; the Python they run
+enters its own prologue. The `CallbackFree` witness reads the count before the
+op and after it, raised or completed, and aborts if it changed. Unchecked
+builds emit no count and no read. The one semantic reader of the proof
+(`op_instance_effects_for_op`) clears only `may_call_python`, so "no Python
+entry across the op" is exactly the claim it relies on.
 
 ### Checking the shared NaN-box instruction generators
 

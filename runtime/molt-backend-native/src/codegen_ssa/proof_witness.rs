@@ -17,7 +17,7 @@ use molt_codegen_abi::boxed_word::{
     generate_unbox_inline_int,
 };
 use molt_codegen_abi::proof_witness::generate_signed_range_holds;
-use molt_codegen_abi::{INT_MAX_INLINE, INT_MIN_INLINE};
+use molt_codegen_abi::{INT_MAX_INLINE, INT_MIN_INLINE, THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET};
 use molt_ir::backend_environment::{self, BackendEnv};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ProofKind;
@@ -44,6 +44,7 @@ pub(crate) fn witnesses_enabled() -> bool {
 #[cfg(test)]
 const EMITTED: &[ProofWitness] = &[
     ProofWitness::NoPendingException,
+    ProofWitness::PythonEntryCountUnchanged,
     ProofWitness::ResultTypeMatches,
     ProofWitness::ResultInRange,
     ProofWitness::ResultFitsInlineInt,
@@ -54,6 +55,23 @@ const EMITTED: &[ProofWitness] = &[
 pub(crate) struct BeforeOp<W> {
     /// The pending-exception word, read when the op carries `Nothrow`.
     pending: Option<W>,
+    /// The Python entry count, read when the op carries `CallbackFree`.
+    entries: Option<W>,
+}
+
+/// The checked build's prologue charge: one more Python entry on this thread.
+pub(crate) fn count_python_entry<B: CodegenBuilder>(b: &mut B) {
+    let thread = b.thread_record_word();
+    let record = b.word_to_address(thread);
+    let count = b.load_word(record, THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET);
+    let next = b.add_immediate(count, 1);
+    b.store_word(record, THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET, next);
+}
+
+fn python_entry_count<B: CodegenBuilder>(b: &mut B) -> B::Word {
+    let thread = b.thread_record_word();
+    let record = b.word_to_address(thread);
+    b.load_word(record, THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET)
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
@@ -63,7 +81,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let thread = b.thread_record_word();
             pending::exception_pending_word(b, thread)
         });
-        BeforeOp { pending }
+        let entries = op
+            .has_proof(ProofKind::CallbackFree)
+            .then(|| python_entry_count(b));
+        BeforeOp { pending, entries }
     }
 
     /// Check each proof `op` carries, on its successful continuation.
@@ -75,6 +96,17 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         before: BeforeOp<B::Word>,
         ordinal: usize,
     ) {
+        if let Some(entries_before) = before.entries {
+            // The op ran no Python code: no compiled prologue counted an entry
+            // while it ran, whether it completed or raised.
+            let entries_after = python_entry_count(b);
+            let holds = b.compare(
+                molt_codegen_abi::word::WordComparison::Equal,
+                entries_before,
+                entries_after,
+            );
+            self.witness(b, holds, ProofKind::CallbackFree, ordinal);
+        }
         let has_result_proof =
             op.has_proof(ProofKind::InlineInt) || op.exact_result_proof().is_some();
         if before.pending.is_none() && !has_result_proof {
@@ -338,6 +370,61 @@ mod tests {
         assert_child_aborts(
             "a_false_proof_aborts_at_its_witness_naming_it",
             "molt: proof witness failed: inline_int_proof (test claim) in witness_kernel, op 7",
+        );
+    }
+
+    /// A `CallbackFree` witness around a stand-in op: `entries` prologue
+    /// charges run between the two reads, as a hidden callback's would.
+    #[cfg(feature = "native-backend")]
+    fn callback_free_kernel(
+        entries: usize,
+    ) -> impl crate::codegen_ssa::differential::Kernel<Fact = ()> {
+        crate::codegen_ssa::differential::kernel!(entries: usize = entries; |b, inputs| -> () {
+            let before = python_entry_count(b);
+            for _ in 0..*entries {
+                count_python_entry(b);
+            }
+            let after = python_entry_count(b);
+            let holds = b.compare(
+                molt_codegen_abi::word::WordComparison::Equal,
+                before,
+                after,
+            );
+            emit_witness(b, holds, "callback_free_proof (test claim) in callback_kernel", 5);
+            ((), vec![inputs[0]])
+        })
+    }
+
+    /// An op that entered no Python code passes its witness.
+    #[cfg(feature = "native-backend")]
+    #[test]
+    fn a_callback_free_op_continues_past_its_witness() {
+        use crate::codegen_ssa::scalar::tests::Value;
+        let run = crate::codegen_ssa::differential::machine(
+            &callback_free_kernel(0),
+            &[Value::Word(9)],
+            false,
+        );
+        assert!(run.runtime_calls.is_empty(), "{:?}", run.runtime_calls);
+        assert!(matches!(run.results[..], [Value::Word(9)]));
+    }
+
+    /// An op that entered Python code aborts at its witness.
+    #[cfg(feature = "native-backend")]
+    #[test]
+    fn an_op_that_entered_python_aborts_at_its_callback_free_witness() {
+        use crate::codegen_ssa::scalar::tests::Value;
+        if std::env::var_os(DEATH_CHILD).is_some() {
+            crate::codegen_ssa::differential::machine(
+                &callback_free_kernel(1),
+                &[Value::Word(9)],
+                false,
+            );
+            unreachable!("the witness let a false proof continue");
+        }
+        assert_child_aborts(
+            "an_op_that_entered_python_aborts_at_its_callback_free_witness",
+            "molt: proof witness failed: callback_free_proof (test claim) in callback_kernel, op 5",
         );
     }
 

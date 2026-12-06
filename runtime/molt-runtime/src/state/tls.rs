@@ -70,6 +70,10 @@ pub(crate) struct ExecutionTls {
     pub(crate) missing_slot: Cell<u64>,
     pub(crate) exception_handler_depth: ExceptionDepthWord,
     pub(crate) exception_stack_baseline: ExceptionDepthWord,
+    /// Python entries the checked build counted on this thread
+    /// (`THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET`); compiled prologues write
+    /// it, the runtime only zeroes it.
+    pub(crate) python_entry_count: Cell<u64>,
     /// Owns handled exceptions and lends the current virtual-admission depth
     /// to compiled frame guards.
     pub(crate) active_exception_stack: ActiveExceptionStack,
@@ -152,7 +156,8 @@ const _: () = {
     use molt_codegen_abi::{
         THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET,
         THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET, THREAD_RECORD_GC_RECORD_OFFSET,
-        THREAD_RECORD_MISSING_SLOT_OFFSET, THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
+        THREAD_RECORD_MISSING_SLOT_OFFSET, THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
+        THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
     };
     use std::mem::{offset_of, size_of};
     assert!(size_of::<Cell<bool>>() == 1);
@@ -198,6 +203,10 @@ const _: () = {
     assert!(
         offset_of!(ExecutionTls, exception_stack_baseline) as i32
             == THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET
+    );
+    assert!(
+        offset_of!(ExecutionTls, python_entry_count) as i32
+            == THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET
     );
     assert!(
         (offset_of!(ExecutionTls, active_exception_stack)
@@ -321,6 +330,7 @@ thread_local! {
                 crate::builtins::exceptions::state::ThreadExceptionState::new(),
             exception_handler_depth: ExceptionDepthWord(Cell::new(0)),
             exception_stack_baseline: ExceptionDepthWord(Cell::new(0)),
+            python_entry_count: Cell::new(0),
             active_exception_stack: ActiveExceptionStack::new(),
             active_exception_fallback: std::mem::ManuallyDrop::new(RefCell::new(Vec::new())),
             generator_raise: Cell::new(false),

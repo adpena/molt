@@ -817,6 +817,11 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
         Default::default()
     };
     let witnesses = super::proof_witness::witnesses_enabled();
+    if witnesses {
+        // Every executed Python body enters a compiled prologue, so this one
+        // count sees finalizers, weakref callbacks and C-API callbacks too.
+        super::proof_witness::count_python_entry(b);
+    }
     let mut op_index = 0usize;
     if entry_has_predecessor {
         b.jump(blocks[&entry_id], &entry_args);

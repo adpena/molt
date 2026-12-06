@@ -299,9 +299,14 @@ pub const THREAD_RECORD_MISSING_SLOT_OFFSET: i32 = 104;
 pub const THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET: i32 = 112;
 /// u64: the current activation's pop boundary, saved and restored on entry/exit.
 pub const THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET: i32 = 120;
+/// u64: the Python entries this thread ran, counted only by the checked build
+/// (`MOLT_PROOF_WITNESSES=1`): every compiled function prologue adds one, and
+/// a `CallbackFree` witness requires the count unchanged across its op.
+/// Unchecked code never touches it.
+pub const THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET: i32 = 128;
 /// u64: active stack depth with a spare lexical slot and tracing disabled.
 /// An unaligned handler depth or a deeper baseline still requires a real entry.
-pub const THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET: i32 = 128;
+pub const THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET: i32 = 136;
 pub const NO_VIRTUAL_EXCEPTION_DEPTH: u64 = u64::MAX;
 
 // A frame record: six header words, then the frame's homes. `base` is the
@@ -678,10 +683,11 @@ pub struct GeneratedObjectAbiFacts {
     pub thread_record_exception_stack_baseline_offset: i32,
     pub thread_record_virtual_exception_depth_offset: i32,
     pub no_virtual_exception_depth: u64,
+    pub thread_record_python_entry_count_offset: i32,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 84] {
+    pub const fn words(self) -> [u64; 85] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -767,6 +773,7 @@ impl GeneratedObjectAbiFacts {
             self.thread_record_exception_stack_baseline_offset as u64,
             self.thread_record_virtual_exception_depth_offset as u64,
             self.no_virtual_exception_depth,
+            self.thread_record_python_entry_count_offset as u64,
         ]
     }
 
@@ -875,6 +882,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     thread_record_exception_stack_baseline_offset: THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET,
     thread_record_virtual_exception_depth_offset: THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
     no_virtual_exception_depth: NO_VIRTUAL_EXCEPTION_DEPTH,
+    thread_record_python_entry_count_offset: THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
 };
 
 /// The runtime callable identity scheme that generated code embeds (HF-881):
@@ -925,16 +933,18 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 18 binds Buffer2D's direct cell pointer and its distinct packed tag.
 /// Revision 19 binds the exception depth and baseline of the thread record.
 /// Revision 20 binds the active stack's virtual lexical entry admission.
-pub const GENERATED_OBJECT_ABI_FINGERPRINT_V20: u64 = 0x1ccb_4cd2_9c2b_3681;
+/// Revision 21 binds the checked build's Python entry count word, which
+/// moves the virtual exception depth from 128 to 136.
+pub const GENERATED_OBJECT_ABI_FINGERPRINT_V21: u64 = 0x0e00_f452_67b0_2019;
 const _: () = assert!(
-    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V20,
+    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V21,
     "native generated-object ABI changed: bump the fingerprint revision and link symbols",
 );
 /// Link witnesses use this spelling in both the emitter and runtime producer.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_1ccb4cd29c2b3681_", $mode, "_v20")
+        concat!("molt_generated_object_abi_0e00f45267b02019_", $mode, "_v21")
     };
 }
 pub const GENERATED_OBJECT_ABI_GIL_SYMBOL: &str = generated_object_abi_link_symbol!("gil");
@@ -1975,14 +1985,14 @@ mod tests {
         let canonical = GENERATED_OBJECT_ABI_FACTS.words();
         assert_eq!(
             fingerprint_words(canonical),
-            GENERATED_OBJECT_ABI_FINGERPRINT_V20
+            GENERATED_OBJECT_ABI_FINGERPRINT_V21
         );
         for index in 0..canonical.len() {
             let mut changed = canonical;
             changed[index] ^= 1;
             assert_ne!(
                 fingerprint_words(changed),
-                GENERATED_OBJECT_ABI_FINGERPRINT_V20,
+                GENERATED_OBJECT_ABI_FINGERPRINT_V21,
                 "generated-object ABI word {index} is not fingerprinted"
             );
         }
@@ -1990,13 +2000,13 @@ mod tests {
 
     #[test]
     fn generated_object_link_symbols_embed_fingerprint_and_revision() {
-        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V20);
+        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V21);
         for symbol in [
             GENERATED_OBJECT_ABI_GIL_SYMBOL,
             GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
         ] {
             assert!(symbol.contains(&fingerprint), "{symbol}");
-            assert!(symbol.ends_with("_v20"), "{symbol}");
+            assert!(symbol.ends_with("_v21"), "{symbol}");
         }
     }
 
