@@ -456,11 +456,12 @@ def test_landing_pins_shared_gates_to_one_artifact_volume_target(
 
     monkeypatch.delenv("CARGO_TARGET_DIR")
     artifact_free = 10 << 30
-    with pytest.raises(disk_capacity.DiskCapacityError) as failure:
-        molt_dev.gate_environment(
-            source, session_id="exhausted", create_dirs=False, gates=(gate,)
-        )
-    assert failure.value.rejected[0].requested_path == external
+    # Placement only: admit_selected_output_capacity admits this target and
+    # reclaims the short artifact root before refusing (HF-1047).
+    exhausted = molt_dev.gate_environment(
+        source, session_id="exhausted", create_dirs=False, gates=(gate,)
+    )
+    assert exhausted["CARGO_TARGET_DIR"] == str(external)
     read_only = molt_dev.gate_environment(
         source, session_id="inspect-exhausted", create_dirs=False
     )
