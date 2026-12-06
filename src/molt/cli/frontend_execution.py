@@ -225,7 +225,6 @@ def _prepare_frontend_execution(
         module_functions=module_functions,
         native_callable_exports=native_callable_exports,
         native_python_exports=native_python_exports,
-        module_deps=module_deps,
         source_modules=source_modules,
         module_chunking=module_chunking,
         module_chunk_max_ops=module_chunk_max_ops,
@@ -451,7 +450,6 @@ def _run_frontend_parallel_layer_batches(
     module_functions: ModuleFunctionIndex,
     native_callable_exports: Mapping[str, Mapping[str, Any]],
     native_python_exports: Collection[str] = (),
-    module_deps: dict[str, set[str]],
     module_chunk_max_ops: int,
     known_modules_sorted: tuple[str, ...],
     stdlib_allowlist_sorted: tuple[str, ...],
@@ -469,7 +467,6 @@ def _run_frontend_parallel_layer_batches(
     )
     scoped_known_classes_by_module = _build_scoped_known_classes_snapshot(
         candidates,
-        module_deps=module_deps,
         module_dep_closures=module_dep_closures,
         known_classes_snapshot=known_classes_snapshot,
     )
@@ -497,7 +494,6 @@ def _run_frontend_parallel_layer_batches(
                 module_functions=module_functions,
                 native_callable_exports=native_callable_exports,
                 native_python_exports=native_python_exports,
-                module_deps=module_deps,
                 module_chunk_max_ops=module_chunk_max_ops,
                 known_modules_sorted=known_modules_sorted,
                 stdlib_allowlist_sorted=stdlib_allowlist_sorted,
@@ -887,7 +883,6 @@ def _run_frontend_layer(
                 module_functions=execution_context.module_functions,
                 native_callable_exports=execution_context.native_callable_exports,
                 native_python_exports=execution_context.native_python_exports,
-                module_deps=execution_context.module_deps,
                 module_chunk_max_ops=execution_context.module_chunk_max_ops,
                 known_modules_sorted=execution_context.known_modules_sorted,
                 stdlib_allowlist_sorted=execution_context.stdlib_allowlist_sorted,

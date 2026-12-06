@@ -555,7 +555,7 @@ def _lowering_context(module_path: Path, **changes: object) -> str | None:
         "stdlib_allowlist": set(),
         "module_functions": {},
         "native_callable_exports": None,
-        "module_deps": {"main": {"alpha"}, "alpha": set()},
+        "module_dep_closures": {"main": frozenset({"main", "alpha"})},
         "module_chunking": False,
         "module_chunk_max_ops": 0,
     }

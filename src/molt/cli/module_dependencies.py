@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from molt.typed_cache import typed_cache
 
-from collections import deque
 from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 
@@ -148,18 +147,3 @@ def _reverse_module_dependencies(
         for dep in deps:
             dependents.setdefault(dep, set()).add(name)
     return dependents
-
-
-def _module_dependency_closure(
-    module_name: str,
-    module_deps: dict[str, set[str]],
-) -> set[str]:
-    closure: set[str] = {module_name}
-    queue = deque([module_name])
-    while queue:
-        current = queue.popleft()
-        for dep in sorted(module_deps.get(current, ())):
-            if dep not in closure:
-                closure.add(dep)
-                queue.append(dep)
-    return closure

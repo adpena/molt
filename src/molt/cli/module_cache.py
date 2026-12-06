@@ -50,7 +50,6 @@ from molt.cli.models import (
     _ScopedLoweringInputView,
     _ScopedLoweringInputs,
 )
-from molt.cli.module_dependencies import _module_dependency_closure
 from molt.exact_json import decode_frontend_payload, encode_frontend_payload
 from molt.cli.source_record_store import shared_source_records
 from molt.cli.chain_control import body_function_controls
@@ -89,13 +88,10 @@ class _ModuleLoweringExecutionView:
 def _scoped_module_functions(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     module_functions: ModuleFunctionIndex,
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
 ) -> ModuleFunctionIndex:
-    scoped_names = module_dep_closures.get(module_name) if module_dep_closures else None
-    if scoped_names is None:
-        scoped_names = _module_dependency_closure(module_name, module_deps)
+    scoped_names = module_dep_closures[module_name]
     return {
         name: module_functions[name]
         for name in sorted(scoped_names)
@@ -106,14 +102,11 @@ def _scoped_module_functions(
 def _scoped_known_modules(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     known_modules: Collection[str],
     always_known_modules: Collection[str] = (),
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
 ) -> tuple[str, ...]:
-    scoped_names = module_dep_closures.get(module_name) if module_dep_closures else None
-    if scoped_names is None:
-        scoped_names = _module_dependency_closure(module_name, module_deps)
+    scoped_names = module_dep_closures[module_name]
     known_modules_set = set(known_modules)
     always_known_modules_set = set(always_known_modules)
     return tuple(
@@ -131,13 +124,10 @@ def _scoped_known_modules(
 def _scoped_direct_call_modules(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     direct_call_modules: Collection[str],
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
 ) -> tuple[str, ...]:
-    scoped_names = module_dep_closures.get(module_name) if module_dep_closures else None
-    if scoped_names is None:
-        scoped_names = _module_dependency_closure(module_name, module_deps)
+    scoped_names = module_dep_closures[module_name]
     direct_call_modules_set = set(direct_call_modules)
     return tuple(
         sorted(name for name in scoped_names if name in direct_call_modules_set)
@@ -154,15 +144,10 @@ def _always_known_modules(
 def _scoped_known_classes(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     known_classes: Mapping[ClassId, ClassModel],
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
 ) -> dict[ClassId, ClassModel]:
-    scoped_modules = (
-        module_dep_closures.get(module_name) if module_dep_closures else None
-    )
-    if scoped_modules is None:
-        scoped_modules = _module_dependency_closure(module_name, module_deps)
+    scoped_modules = module_dep_closures[module_name]
     return {
         class_id: class_info
         for class_id, class_info in known_classes.items()
@@ -173,17 +158,12 @@ def _scoped_known_classes(
 def _scoped_type_facts(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     type_facts: TypeFacts | None,
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
 ) -> TypeFacts | None:
     if type_facts is None:
         return None
-    scoped_modules = (
-        module_dep_closures.get(module_name) if module_dep_closures else None
-    )
-    if scoped_modules is None:
-        scoped_modules = _module_dependency_closure(module_name, module_deps)
+    scoped_modules = module_dep_closures[module_name]
     modules = getattr(type_facts, "modules", None)
     if not isinstance(modules, dict):
         return type_facts
@@ -230,17 +210,12 @@ def _native_callable_exports_payload(
 def _scoped_native_callable_exports(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     native_callable_exports: Mapping[str, Mapping[str, Any]],
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
 ) -> dict[str, dict[str, Any]]:
     if not native_callable_exports:
         return {}
-    scoped_modules = (
-        module_dep_closures.get(module_name) if module_dep_closures else None
-    )
-    if scoped_modules is None:
-        scoped_modules = _module_dependency_closure(module_name, module_deps)
+    scoped_modules = module_dep_closures[module_name]
     scoped: dict[str, dict[str, Any]] = {}
     for qualified_name, spec in sorted(native_callable_exports.items()):
         export_module = _native_callable_export_module(qualified_name, spec)
@@ -258,17 +233,12 @@ def _scoped_native_callable_exports(
 def _scoped_native_python_exports(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     native_python_exports: Collection[str],
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
 ) -> tuple[str, ...]:
     if not native_python_exports:
         return ()
-    scoped_modules = (
-        module_dep_closures.get(module_name) if module_dep_closures else None
-    )
-    if scoped_modules is None:
-        scoped_modules = _module_dependency_closure(module_name, module_deps)
+    scoped_modules = module_dep_closures[module_name]
     return tuple(
         sorted(
             qualified_name
@@ -293,7 +263,6 @@ def _scoped_native_support_function_roots(
 def _build_scoped_lowering_inputs(
     module_names: Collection[str],
     *,
-    module_deps: dict[str, set[str]],
     module_dep_closures: dict[str, frozenset[str]],
     known_modules: Collection[str],
     type_facts: TypeFacts | None,
@@ -318,21 +287,18 @@ def _build_scoped_lowering_inputs(
     for module_name in sorted(module_names):
         scoped_known_modules_by_module[module_name] = _scoped_known_modules(
             module_name,
-            module_deps=module_deps,
             known_modules=known_modules,
             always_known_modules=always_known_modules,
             module_dep_closures=module_dep_closures,
         )
         scoped_direct_call_modules_by_module[module_name] = _scoped_direct_call_modules(
             module_name,
-            module_deps=module_deps,
             direct_call_modules=direct_call_scope_source,
             module_dep_closures=module_dep_closures,
         )
         scoped_native_callable_exports_by_module[module_name] = (
             _scoped_native_callable_exports(
                 module_name,
-                module_deps=module_deps,
                 native_callable_exports=native_callable_scope_source,
                 module_dep_closures=module_dep_closures,
             )
@@ -340,7 +306,6 @@ def _build_scoped_lowering_inputs(
         scoped_native_python_exports_by_module[module_name] = (
             _scoped_native_python_exports(
                 module_name,
-                module_deps=module_deps,
                 native_python_exports=native_python_scope_source,
                 module_dep_closures=module_dep_closures,
             )
@@ -353,7 +318,6 @@ def _build_scoped_lowering_inputs(
         )
         scoped_type_facts_by_module[module_name] = _scoped_type_facts(
             module_name,
-            module_deps=module_deps,
             type_facts=type_facts,
             module_dep_closures=module_dep_closures,
         )
@@ -372,27 +336,27 @@ def _build_scoped_lowering_inputs(
 def _build_scoped_known_classes_snapshot(
     module_names: Collection[str],
     *,
-    module_deps: dict[str, set[str]],
     module_dep_closures: dict[str, frozenset[str]],
     known_classes_snapshot: Mapping[ClassId, ClassModel],
 ) -> dict[str, dict[ClassId, ClassModel]]:
-    scoped_known_classes_by_module: dict[str, dict[ClassId, ClassModel]] = {}
-    for module_name in sorted(module_names):
-        scoped_known_classes_by_module[module_name] = _scoped_known_classes(
-            module_name,
-            module_deps=module_deps,
-            known_classes=known_classes_snapshot,
-            module_dep_closures=module_dep_closures,
-        )
-    return scoped_known_classes_by_module
+    scoped: dict[str, dict[ClassId, ClassModel]] = {
+        name: {} for name in sorted(module_names)
+    }
+    readers: dict[str, list[str]] = {}
+    for name in scoped:
+        for supplier in module_dep_closures[name]:
+            readers.setdefault(supplier, []).append(name)
+    for class_id, model in known_classes_snapshot.items():
+        for reader in readers.get(class_id.module, ()):
+            scoped[reader][class_id] = model
+    return scoped
 
 
 def _scoped_known_classes_view(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     known_classes_snapshot: Mapping[ClassId, ClassModel],
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
     scoped_known_classes_by_module: Mapping[str, dict[ClassId, ClassModel]]
     | None = None,
 ) -> dict[ClassId, ClassModel]:
@@ -403,7 +367,6 @@ def _scoped_known_classes_view(
         return scoped_known_classes_by_module[module_name]
     return _scoped_known_classes(
         module_name,
-        module_deps=module_deps,
         known_classes=known_classes_snapshot,
         module_dep_closures=module_dep_closures,
     )
@@ -412,11 +375,10 @@ def _scoped_known_classes_view(
 def _scoped_lowering_input_view(
     module_name: str,
     *,
-    module_deps: dict[str, set[str]],
     known_modules: Collection[str],
     module_functions: ModuleFunctionIndex,
     type_facts: TypeFacts | None,
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
     scoped_lowering_inputs: _ScopedLoweringInputs | None = None,
     known_modules_sorted: tuple[str, ...] | None = None,
     source_modules: Collection[str] | None = None,
@@ -446,7 +408,6 @@ def _scoped_lowering_input_view(
             )
         scoped_known_modules = _scoped_known_modules(
             module_name,
-            module_deps=module_deps,
             known_modules=known_modules_scope_source,
             always_known_modules=always_known_modules,
             module_dep_closures=module_dep_closures,
@@ -466,13 +427,11 @@ def _scoped_lowering_input_view(
         )
         scoped_direct_call_modules = _scoped_direct_call_modules(
             module_name,
-            module_deps=module_deps,
             direct_call_modules=direct_call_scope_source,
             module_dep_closures=module_dep_closures,
         )
     scoped_module_functions = _scoped_module_functions(
         module_name,
-        module_deps=module_deps,
         module_functions=module_functions,
         module_dep_closures=module_dep_closures,
     )
@@ -486,7 +445,6 @@ def _scoped_lowering_input_view(
     else:
         scoped_native_callable_exports = _scoped_native_callable_exports(
             module_name,
-            module_deps=module_deps,
             native_callable_exports=native_callable_exports or {},
             module_dep_closures=module_dep_closures,
         )
@@ -500,7 +458,6 @@ def _scoped_lowering_input_view(
     else:
         scoped_native_python_exports = _scoped_native_python_exports(
             module_name,
-            module_deps=module_deps,
             native_python_exports=native_python_exports or (),
             module_dep_closures=module_dep_closures,
         )
@@ -525,7 +482,6 @@ def _scoped_lowering_input_view(
     else:
         scoped_type_facts = _scoped_type_facts(
             module_name,
-            module_deps=module_deps,
             type_facts=type_facts,
             module_dep_closures=module_dep_closures,
         )
@@ -587,7 +543,6 @@ def _module_lowering_execution_view(
     module_name: str,
     *,
     module_graph_metadata: _ModuleGraphMetadata,
-    module_deps: dict[str, set[str]],
     known_modules: Collection[str],
     module_functions: ModuleFunctionIndex,
     type_facts: TypeFacts | None,
@@ -608,7 +563,6 @@ def _module_lowering_execution_view(
     )
     scoped_inputs = _scoped_lowering_input_view(
         module_name,
-        module_deps=module_deps,
         known_modules=known_modules,
         direct_call_modules=direct_call_modules,
         module_functions=module_functions,
@@ -622,7 +576,6 @@ def _module_lowering_execution_view(
     )
     scoped_known_classes = _scoped_known_classes_view(
         module_name,
-        module_deps=module_deps,
         known_classes_snapshot=known_classes_snapshot,
         module_dep_closures=module_dep_closures,
         scoped_known_classes_by_module=scoped_known_classes_by_module,
@@ -833,12 +786,11 @@ def _module_lowering_context_payload(
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
-    module_deps: dict[str, set[str]],
     module_chunking: bool,
     module_chunk_max_ops: int,
     known_modules_sorted: tuple[str, ...] | None = None,
     stdlib_allowlist_sorted: tuple[str, ...] | None = None,
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
     scoped_lowering_inputs: _ScopedLoweringInputs | None = None,
     scoped_inputs: _ScopedLoweringInputView | None = None,
     source_modules: Collection[str] | None = None,
@@ -856,7 +808,6 @@ def _module_lowering_context_payload(
     if scoped_inputs is None:
         scoped_inputs = _scoped_lowering_input_view(
             module_name,
-            module_deps=module_deps,
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
             module_functions=module_functions,
@@ -881,7 +832,6 @@ def _module_lowering_context_payload(
     if scoped_known_classes is None:
         scoped_known_classes = _scoped_known_classes_view(
             module_name,
-            module_deps=module_deps,
             known_classes_snapshot=known_classes_snapshot,
             module_dep_closures=module_dep_closures,
             scoped_known_classes_by_module=scoped_known_classes_by_module,
@@ -1125,12 +1075,11 @@ def _module_lowering_context_digest_for_module(
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
-    module_deps: dict[str, set[str]],
     module_chunking: bool,
     module_chunk_max_ops: int,
     known_modules_sorted: tuple[str, ...] | None = None,
     stdlib_allowlist_sorted: tuple[str, ...] | None = None,
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
     scoped_lowering_inputs: _ScopedLoweringInputs | None = None,
     scoped_inputs: _ScopedLoweringInputView | None = None,
     source_modules: Collection[str] | None = None,
@@ -1165,7 +1114,6 @@ def _module_lowering_context_digest_for_module(
         native_support_function_roots_by_module=(
             native_support_function_roots_by_module
         ),
-        module_deps=module_deps,
         module_chunking=module_chunking,
         module_chunk_max_ops=module_chunk_max_ops,
         known_modules_sorted=known_modules_sorted,
@@ -1474,12 +1422,11 @@ def _load_cached_module_lowering_result(
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
-    module_deps: dict[str, set[str]],
     module_chunking: bool,
     module_chunk_max_ops: int,
     known_modules_sorted: tuple[str, ...] | None = None,
     stdlib_allowlist_sorted: tuple[str, ...] | None = None,
-    module_dep_closures: dict[str, frozenset[str]] | None = None,
+    module_dep_closures: dict[str, frozenset[str]],
     scoped_lowering_inputs: _ScopedLoweringInputs | None = None,
     scoped_inputs: _ScopedLoweringInputView | None = None,
     scoped_known_classes_by_module: Mapping[str, dict[ClassId, ClassModel]]
@@ -1517,7 +1464,6 @@ def _load_cached_module_lowering_result(
             native_support_function_roots_by_module=(
                 native_support_function_roots_by_module
             ),
-            module_deps=module_deps,
             module_chunking=module_chunking,
             module_chunk_max_ops=module_chunk_max_ops,
             known_modules_sorted=known_modules_sorted,
@@ -1587,7 +1533,6 @@ def _module_worker_payload(
     native_callable_exports: Mapping[str, Mapping[str, Any]] | None = None,
     native_python_exports: Collection[str] | None = None,
     native_support_function_roots_by_module: Mapping[str, Sequence[str]] | None = None,
-    module_deps: dict[str, set[str]],
     module_chunking: bool,
     module_chunk_max_ops: int,
     module_dep_closures: dict[str, frozenset[str]],
@@ -1608,7 +1553,6 @@ def _module_worker_payload(
     if scoped_inputs is None:
         scoped_inputs = _scoped_lowering_input_view(
             module_name,
-            module_deps=module_deps,
             known_modules=known_modules,
             direct_call_modules=direct_call_modules,
             module_functions=module_functions,
@@ -1628,7 +1572,6 @@ def _module_worker_payload(
     if scoped_known_classes is None:
         scoped_known_classes = _scoped_known_classes_view(
             module_name,
-            module_deps=module_deps,
             known_classes_snapshot=known_classes_snapshot,
             module_dep_closures=module_dep_closures,
             scoped_known_classes_by_module=scoped_known_classes_by_module,

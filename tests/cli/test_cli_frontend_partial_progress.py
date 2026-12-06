@@ -91,7 +91,6 @@ def _run_batch(
         module_functions={},
         native_callable_exports={},
         native_python_exports=(),
-        module_deps={n: set() for n in names},
         module_chunk_max_ops=0,
         known_modules_sorted=tuple(names),
         stdlib_allowlist_sorted=(),
