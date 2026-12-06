@@ -10,7 +10,9 @@ Start with the limiting user outcome and trace it across the pipeline. Correct t
 invariant or missing fact that removes the most work. Use a failing case or benchmark to expose
 the mechanism and a distinct case to check it. Keep trunk green and moving: short presubmit,
 revert within an hour, few lanes, differential tests over implementation pins, release gates apart
-from development load. Add process only for a measured bottleneck.
+from development load. Add process only for a measured bottleneck. Real applications steer
+and kernels verify: `docs/agent/V1_HANDOFF_FINDINGS.md` names the flagship demos; rank work
+by distance to them.
 
 ## Bind the work and finish the outcome
 
@@ -84,8 +86,10 @@ from development load. Add process only for a measured bottleneck.
   lanes, shims, duplicate registries or speculative fallbacks. No aliases, adapters or permissive
   validators may hide unfinished migration. Exercise real consumers; a green producer is insufficient.
 - Define operation semantics once in late-TIR primitives every backend lowers, otherwise one
-  `molt-codegen-abi` generator. Backends select instructions only; migrate duplicate lowering and
-  build each backend with its feature enabled.
+  `molt-codegen-abi` generator. Each operation is one TIR body over a small primitive set; fast
+  paths come from inlining and folding that body against site facts. `molt-codegen-abi` emitter
+  families only decrease: a new one needs a named primitive TIR cannot express. Backends select
+  instructions only; migrate duplicate lowering and build each backend with its feature enabled.
 - Research code/history/WIP and leading designs before architecture/performance work: AOT first
   (GraalVM Native Image, Go, mypyc, Codon, MLIR/LLVM, Cranelift, rustc), dynamic systems where static
   proof fails. Reuse matching research; record sources/licenses, invariants, alternatives and measured

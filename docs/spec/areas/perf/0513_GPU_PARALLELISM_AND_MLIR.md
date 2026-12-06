@@ -203,9 +203,55 @@ Key rule: `poll()` must never block.
 
 ## Backend Strategy
 
-- **Cranelift**: stays default CPU backend (fast compilation, Rust-native, lean)
-- **LLVM**: only for GPU targets (NVPTX for NVIDIA, AMDGPU for AMD) via MLIR
-- MLIR pathway: TIR → Molt MLIR dialect → linalg/affine → gpu dialect → nvvm/rocdl → PTX/GCN
+- **Cranelift**: the primary development and JIT backend.
+- **LLVM**: the primary release backend; it also emits WASM.
+- **MLIR**: Lane 2 only, behind the gate above:
+  TIR kernel region → linalg/affine → gpu dialect → nvvm/rocdl → PTX/GCN.
+
+## When MLIR is relevant (owner question, 2026-12-06)
+
+MLIR serves one region class in Molt: numeric kernels over typed buffers
+(Lane 2). It does not serve the general compiler path.
+
+Why not the general path:
+
+- Molt's limiting costs are dynamic-language costs: unproven call sites,
+  boxing, reference counts, frames and exceptions
+  (`docs/design/foundation/call_anatomy.md`). Whole-program facts on TIR
+  remove them. MLIR's dialects have no mechanism for them.
+- TIR is already the high-level dialect: one table generates its ops, effects
+  and proof kinds (`runtime/molt-ir/src/tir/op_kinds.toml`).
+- Cranelift cannot consume MLIR. A general MLIR path would define operation
+  semantics a second time, outside late TIR.
+- Precedent: Codon and mypyc lower their own IR to LLVM or C. Mojo uses MLIR
+  because tensor and accelerator code is its product.
+
+The gate for Lane 2 to leave experimental status. All three must hold, each
+with recorded evidence:
+
+1. The fact engine proves element type, shape and non-aliasing for loops over
+   `array`, `memoryview` and buffer-protocol objects, with a witness in the
+   checked build.
+2. A census of CPython's pinned `Lib` and the program corpus shows those loop
+   nests are common, and a profile shows they are hot after call and object
+   costs are gone.
+3. The target is vectorized loop nests (fusion, tiling) or an accelerator.
+   Scalar auto-vectorization alone stays on LLVM: a typed, unboxed TIR loop
+   already gets it.
+
+When the gate opens, MLIR enters as an optional lowering for that region
+class only: TIR kernel region, then linalg/affine, then LLVM or the gpu
+dialect. Every other op stays on TIR and its backends.
+
+What Molt takes from MLIR now, with no dependency: structured regions kept
+until late lowering, table-driven rewrite patterns whose legality the
+generator checks, and one verified legalization step per backend.
+
+Existing general path (HF-830): `runtime/molt-backend-mlir` lowers general
+TIR through the standard dialects to LLVM. It is outside the Cargo
+workspace, no proof cell builds it, and it does not compile against current
+TIR. It is a second general lowering path, which this section rules out.
+The owner decided on 2026-12-06 to retire it (HF-830).
 
 ## Staged Execution Plan
 

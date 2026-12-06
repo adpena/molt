@@ -105,8 +105,13 @@ and 7 consume its facts; stages 1 and 2 remove the per-call costs that remain af
 1. Generated code is call-threaded: every operation enters the runtime. Stages 1-7 below.
 2. Correctness and custody hardening made each runtime entry heavier before inline fast paths
    existed to skip it. Stages 2-5 (HF-198, HF-205).
-3. Three backends hand-write the same fast paths, so each stage costs three implementations and
-   the backends drift. Shared fast-path lowering, below (HF-821).
+3. Fast paths are hand-written instruction emitters, one family per operation shape
+   (`molt-codegen-abi`, 21,691 lines on 2026-12-06). The optimizer cannot fold an emitter
+   against site facts, and the runtime's Rust function is a second copy of the semantics. There
+   are two backends, Cranelift and LLVM; WASM comes through LLVM. End state (owner,
+   2026-12-06): each operation is one TIR body over a small primitive set, the same body is the
+   out-of-line entry and the inline candidate, backends lower only the primitives, and emitter
+   lines only decrease (HF-821).
 4. Effort went to process: in one measured week, 82 of 656 commits touched the compiler, runtime
    or differential tests. Family S owns presubmit cost (HF-801 and the consumer gate).
 5. Nothing tracked performance per landing, so regressions such as the cycle collector's landed
