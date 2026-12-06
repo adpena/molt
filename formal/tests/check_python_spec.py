@@ -171,6 +171,7 @@ def main() -> None:
                          "check_python_import_from_resolution.py",
                          "check_python_import_from_bindings.py",
                          "check_python_import_statement_hook.py",
+                         "check_python_import_registry_writes.py",
                          "check_python_import_body_rollback.py",
                          "check_python_import_registry_selection.py",
                          "check_python_import_registry_get.py",

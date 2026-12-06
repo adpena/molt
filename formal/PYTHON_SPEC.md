@@ -3139,3 +3139,18 @@ failure. See CPython's [shared binary string methods](https://github.com/python/
 The checker also verifies nine named outputs from the existing center-padding
 differential fixture; its wider identity observations are not compiled guest
 or language-level identity claims.
+
+## Cold-loader writes to the live registry
+
+`importlib.live_registry_writes` observes one absent name and two distinct
+ordinary dictionary registries. Four cold-loader schedules isolate publication
+after `create_module`, successful result selection after an `exec_module`
+replacement, and error rollback after the same replacement. Lean proves that
+creation publishes to the registry active after construction, success reads
+the live replacement, and failure rolls back the active entry while preserving
+the old registry. The oracle checks both dicts and the original error identity.
+
+This is a narrow, serial boundary from [CPython's loader transaction](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py).
+It does not prove custom mappings, spec-name callbacks, lock ordering, dotted
+imports, reload, or native and Wasm conformance. Existing import-admission
+observations still own discovery and parent resolution.

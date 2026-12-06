@@ -83,6 +83,7 @@ import MoltPython.Spec.ByteIdentity
 import MoltPython.Spec.WeakrefObservation
 import MoltPython.Spec.ImportFromMetadata
 import MoltPython.Spec.ImportAdmission
+import MoltPython.Spec.ImportRegistryWrites
 import MoltPython.Spec.FrameHomeReceipt
 import MoltPython.Spec.DictKeyIdentity
 import MoltPython.Spec.BufferCustody
@@ -259,6 +260,7 @@ private def response (args : Json) : Except String Json := do
     | "import.registry_selection" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.registryOutputs
     | "import.dotted_child_admission" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.outputs
     | "import.dotted_parent_reload" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.registryOutputs
+    | "importlib.live_registry_writes" => args.getObjValAs? (List Json) "inputs" >>= ImportRegistryWrites.outputs
     | "import.busy_child" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.busyOutputs
     | "import.loader_transaction" => args.getObjValAs? (List Json) "inputs" >>= MoltImportAdmission.LoaderTransaction.outputs
     | "import.registry_get" => args.getObjValAs? (List Json) "inputs" >>= ImportFromMetadata.registryGetOutputs

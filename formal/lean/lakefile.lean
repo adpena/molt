@@ -124,6 +124,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ByteIdentity,
              `MoltPython.Spec.ImportFromMetadata,
              `MoltPython.Spec.ImportAdmission,
+             `MoltPython.Spec.ImportRegistryWrites,
              `MoltPython.Spec.FrameHomeReceipt,
              `MoltPython.Spec.DictKeyIdentity,
              `MoltPython.Spec.BufferCustody,
