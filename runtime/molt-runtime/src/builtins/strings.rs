@@ -11,8 +11,8 @@ use crate::const_data_cache::{
     ConstDataLiteralKind, const_data_literal_insert, const_data_literal_lookup,
 };
 use crate::{
-    MAX_SMALL_LIST, alloc_bytes, alloc_string, inc_ref_bits, obj_from_bits, string_bytes,
-    usize_from_bits, utf8_codepoint_count_cached,
+    MAX_SMALL_LIST, alloc_bytes, alloc_string, inc_ref_bits, usize_from_bits,
+    utf8_codepoint_count_cached,
 };
 
 pub(crate) fn bytes_find_impl(hay_bytes: &[u8], needle_bytes: &[u8]) -> i64 {
@@ -514,72 +514,6 @@ fn push_allocated_split_part<'a, 'py>(
     unsafe { list.push_owned(MoltObject::from_ptr(part.as_ptr()).bits()) }
 }
 
-const SPLIT_CACHE_MAX_ENTRIES: usize = 8;
-const SPLIT_CACHE_MAX_LEN: usize = 32;
-
-#[derive(Clone, Copy)]
-struct SplitTokenCacheEntry {
-    bits: u64,
-    len: usize,
-}
-
-/// The first few distinct short parts of one split, so a repeated field
-/// shares one object. Fixed inline storage: a split allocates no cache.
-struct SplitTokenCache {
-    entries: [SplitTokenCacheEntry; SPLIT_CACHE_MAX_ENTRIES],
-    used: usize,
-}
-
-impl SplitTokenCache {
-    fn new() -> Self {
-        Self {
-            entries: [SplitTokenCacheEntry { bits: 0, len: 0 }; SPLIT_CACHE_MAX_ENTRIES],
-            used: 0,
-        }
-    }
-
-    fn lookup(&self, part: &[u8]) -> Option<u64> {
-        if part.len() > SPLIT_CACHE_MAX_LEN {
-            return None;
-        }
-        self.entries[..self.used]
-            .iter()
-            .find(|entry| {
-                entry.len == part.len()
-                    && obj_from_bits(entry.bits)
-                        .as_ptr()
-                        .is_some_and(|ptr| unsafe {
-                            std::slice::from_raw_parts(string_bytes(ptr), entry.len) == part
-                        })
-            })
-            .map(|entry| entry.bits)
-    }
-
-    fn store(&mut self, bits: u64, len: usize) {
-        if len <= SPLIT_CACHE_MAX_LEN && self.used < SPLIT_CACHE_MAX_ENTRIES {
-            self.entries[self.used] = SplitTokenCacheEntry { bits, len };
-            self.used += 1;
-        }
-    }
-}
-
-fn split_string_push_part<'a, 'py>(
-    py: &'a PyToken<'py>,
-    cache: &mut SplitTokenCache,
-    list: OwnedListBuilder<'a, 'py>,
-    part: &[u8],
-) -> Option<OwnedListBuilder<'a, 'py>> {
-    if let Some(bits) = cache.lookup(part) {
-        inc_ref_bits(py, bits);
-        return unsafe { list.push_owned(bits) };
-    }
-    let ptr = std::ptr::NonNull::new(alloc_string(py, part))?;
-    let bits = MoltObject::from_ptr(ptr.as_ptr()).bits();
-    let list = unsafe { list.push_owned(bits) }?;
-    cache.store(bits, part.len());
-    Some(list)
-}
-
 fn build_explicit_split_list<'a, 'py>(
     py: &'a PyToken<'py>,
     hay: &[u8],
@@ -630,12 +564,20 @@ fn explicit_split_to_list<'a, 'py>(
         return build_explicit_split_list(_py, hay, needle.len(), [], 0, push_part);
     }
     if let [separator] = *needle {
-        // A single byte cannot overlap itself. Keep the allocation-free match
-        // count and forward scan for the unlimited case in either direction.
+        // One-byte matches do not overlap, so unlimited reverse split uses
+        // the same offsets. Keep the common small result's offsets on the
+        // stack. For larger results count only the remaining suffix.
         if maxsplit < 0 {
-            let matches = memchr::memchr_iter(separator, hay);
-            let count = matches.clone().count();
-            return build_explicit_split_list(_py, hay, 1, matches, count, push_part);
+            let mut matches = memchr::memchr_iter(separator, hay);
+            let mut prefix = [0; MAX_SMALL_LIST - 1];
+            let mut len = 0;
+            for offset in matches.by_ref().take(prefix.len()) {
+                prefix[len] = offset;
+                len += 1;
+            }
+            let count = len + matches.clone().count();
+            let offsets = prefix[..len].iter().copied().chain(matches);
+            return build_explicit_split_list(_py, hay, 1, offsets, count, push_part);
         }
         if !from_right {
             return split_from_forward_search(
@@ -672,16 +614,35 @@ fn explicit_split_to_list<'a, 'py>(
 }
 
 pub(crate) fn split_string_bytes_to_list_maxsplit(
-    _py: &PyToken<'_>,
+    py: &PyToken<'_>,
+    original: u64,
     hay: &[u8],
     needle: &[u8],
     maxsplit: i64,
     from_right: bool,
 ) -> Option<u64> {
-    let mut cache = SplitTokenCache::new();
-    explicit_split_to_list(_py, hay, needle, maxsplit, from_right, |list, part| {
-        split_string_push_part(_py, &mut cache, list, part)
+    explicit_split_to_list(py, hay, needle, maxsplit, from_right, |list, part| {
+        let bits = split_string_part(py, original, hay.len(), part)?;
+        unsafe { list.push_owned(bits) }
     })
+}
+
+pub(crate) fn split_string_part(
+    py: &PyToken<'_>,
+    original: u64,
+    original_len: usize,
+    part: &[u8],
+) -> Option<u64> {
+    // A whole unsplit exact string retains its identity. Substrings
+    // follow the ordinary Unicode constructor's singleton rules.
+    if part.len() == original_len
+        && crate::type_of_bits(py, original) == crate::builtin_classes(py).str
+    {
+        inc_ref_bits(py, original);
+        return Some(original);
+    }
+    let ptr = std::ptr::NonNull::new(crate::object::builders::alloc_string_uninterned(py, part))?;
+    Some(MoltObject::from_ptr(ptr.as_ptr()).bits())
 }
 
 pub(crate) fn bytes_strip_range(
