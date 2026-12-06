@@ -123,6 +123,19 @@ extern "C" fn bigint_from_bytes(_: u64, data: u64, len: u64) -> u64 {
 extern "C" fn literal_cell_fill(_: u64, cell: u64, data: u64, kind: u64, len: u64) -> u64 {
     runtime(RuntimeFn::LiteralCellFill, &[cell, data, kind, len])
 }
+/// A failed proof witness (HF-1029): print the site and abort, as the
+/// runtime's `molt_proof_witness_failed` does. A test that reaches it runs
+/// in a child process.
+extern "C" fn proof_witness_failed(_: u64, message: u64, len: u64, ordinal: u64) -> u64 {
+    // SAFETY: the walker passes the address and length of a constant it
+    // placed in the program's read-only data.
+    let bytes = unsafe { std::slice::from_raw_parts(message as *const u8, len as usize) };
+    eprintln!(
+        "molt: proof witness failed: {}, op {ordinal}",
+        String::from_utf8_lossy(bytes)
+    );
+    std::process::abort()
+}
 extern "C" fn exception_last(_: u64) -> u64 {
     runtime(RuntimeFn::ExceptionLast, &[])
 }
@@ -515,6 +528,7 @@ pub(crate) fn lookup(name: &str) -> Option<*const u8> {
         }
         RuntimeFn::ExceptionLastPending => exception_last_pending as *const u8,
         RuntimeFn::ExceptionLast => exception_last as *const u8,
+        RuntimeFn::ProofWitnessFailed => proof_witness_failed as *const u8,
         RuntimeFn::Ellipsis => ellipsis as *const u8,
         RuntimeFn::GeneratorSend => generator_send as *const u8,
         RuntimeFn::TypeOf => type_of as *const u8,

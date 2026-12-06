@@ -154,16 +154,49 @@ Proof kinds today, with their witnesses:
 | `bce_safe` | The index is in bounds | A bounds check before the unchecked access |
 | `stable_instance_class` | The instance's class never changes | The class word matches the allocation's class at each use |
 
-Typed identity: the kinds become one closed `ProofKind` enum generated from
-one table (`runtime/molt-ir/proof_kinds.toml`), which names each kind's claim,
-producers, consumers, static checker and witness. Generation refuses a kind
-with no witness. The spelled attribute keys (`"bce_safe"` and the `*_PROOF_ATTR`
+Typed identity: the kinds are one closed `ProofKind` enum generated from the
+`[[proof]]` and `[[proof_witness]]` rows of `runtime/molt-ir/src/tir/op_kinds.toml`
+(slice 1a, 5d6b5f027f), which name each kind's attribute, claim and witness.
+Producers, consumers and the static checker join the table with the reliance
+edges of slice 1c. Generation refuses a kind with no witness. The spelled attribute keys (`"bce_safe"` and the `*_PROOF_ATTR`
 strings) retire with the migration. A new pass that records a fact cannot
 compile until the fact has a witness.
 
 Prior art: proof-carrying code (Necula); Alive2 and CompCert translation
 validation; TScert's producer/checker split; sanitizer builds (ASan, UBSan),
 which check at runtime what the optimizer assumed.
+
+As built, slice 1b (2026-12-06): `MOLT_PROOF_WITNESSES=1` selects the checked
+build. Its value is part of the backend's semantic identity, so checked and
+unchecked builds never share cached code. The final-TIR walker
+(`codegen_ssa/proof_witness.rs`) places the witnesses, not a TIR pass. Final
+TIR lowers only through that walker (Cranelift, LLVM native and LLVM wasm32),
+so the checked build compiles exactly the TIR the unchecked build compiles, and
+no pass can move or delete a check. The flag adds witness code only and gates
+no lowering decision. An op the walker fuses with its block's packed branch is
+witnessed on the hit edge. A failed witness leaves through one cold call to
+`molt_proof_witness_failed`, which prints the proof attribute, its claim, the
+function and the op's ordinal, then aborts. The producing pass joins that
+message once `mark_proof` carries a typed pass identity.
+
+Coverage is a column of the `[[proof_witness]]` table in `op_kinds.toml`
+(`checked`, `partial` or `pending`, with a note naming what is not tested or
+what the check needs). Generation refuses a witness that serves no proof, and a
+walker test holds the checked and partial rows equal to the witnesses it emits.
+Checked in slice 1b: `no_pending_exception` (clear before the op implies clear
+after it) and `result_fits_inline_int`; partial: `result_in_range` and
+`result_type_matches`.
+
+A heap proof is relied on where it is consumed, not where a pass records it.
+`release_unobservable` sits on the allocation, while `DecRef`, frame-home
+placement, fresh stores and partial escape rely on it; `stable_instance_class`
+feeds callee parameters, callee selection and exact-receiver rewrites, none of
+which carries the attribute. A witness at the producer would check the wrong
+point. Slice 1c therefore adds typed reliance edges (each relying op names the
+proof it relies on, and its witness runs there) and one thread-record counter
+the runtime bumps whenever it runs a Python entry, a finalizer or a weakref
+callback; compared across an op, the counter checks `callback_free_proof` and
+`release_unobservable`.
 
 ### Checking the shared NaN-box instruction generators
 

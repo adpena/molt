@@ -7108,10 +7108,61 @@ name = "Unwind"
 wire = "unwind"
 tag = 1
 
+# Proof witnesses (HF-1029): the runtime check the checked build profile
+# (MOLT_PROOF_WITNESSES=1) inserts for a proof, built from molt_codegen_abi
+# generators. `coverage` states how far the checked build tests the claim:
+# "checked" at every carrying op; "partial", where `note` names what is not
+# tested; "pending", where `note` names what the check needs. Every witness
+# serves at least one [[proof]] row.
+
+[[proof_witness]]
+name = "no_pending_exception"
+coverage = "checked"
+note = "Clear before the op implies clear after it: an op may run with an exception already pending (a failed allocation's sentinel)."
+
+[[proof_witness]]
+name = "python_entry_count_unchanged"
+coverage = "pending"
+note = "A thread-record counter the runtime bumps on every Python entry, finalizer and weakref callback, read at the op that relies on the proof (slice 1c)."
+
+[[proof_witness]]
+name = "result_type_matches"
+coverage = "partial"
+note = "Raw carriers and the bool, float and None tags. A boxed int, str, big int or class result needs the object's class word. Checked on completion: a pending exception after the op passes it, so an op that completes while an earlier exception is in flight goes unchecked."
+
+[[proof_witness]]
+name = "result_in_range"
+coverage = "partial"
+note = "Raw integers, and boxed results whose range lies in the inline window. A wider boxed range needs the heap integer's value. Checked on completion: a pending exception after the op passes it, so an op that completes while an earlier exception is in flight goes unchecked."
+
+[[proof_witness]]
+name = "result_fits_inline_int"
+coverage = "partial"
+note = "Raw and boxed integer results. Checked on completion: a pending exception after the op passes it, so an op that completes while an earlier exception is in flight goes unchecked."
+
+[[proof_witness]]
+name = "no_overflow"
+coverage = "pending"
+note = "The op's operands recomputed with the overflow flag."
+
+[[proof_witness]]
+name = "release_unobservable"
+coverage = "pending"
+note = "Checked where it is relied on (DecRef, frame-home placement, fresh stores), not at the allocation: a typed reliance edge and the slice 1c observer counter. Scalar-replaced allocations leave no object to check."
+
+[[proof_witness]]
+name = "index_in_bounds"
+coverage = "pending"
+note = "The container's length word at the access."
+
+[[proof_witness]]
+name = "class_word_stable"
+coverage = "pending"
+note = "Checked at each op that relies on the class (direct calls, callee selection, exact-receiver rewrites) against the class object, through a typed reliance edge (slice 1c)."
+
 # Proof kinds (HF-1029). `attr` is the TIR attribute that carries the proof;
-# `witness` names the runtime check the checked build profile inserts beside
-# the op (one molt_codegen_abi generator per witness). Generation refuses a
-# kind without a witness, so no pass can record an unchecked proof.
+# `witness` names its [[proof_witness]] row. Generation refuses a kind without
+# a witness, so no pass can record an unchecked proof.
 
 [[proof]]
 name = "Nothrow"

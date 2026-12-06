@@ -169,6 +169,26 @@ pub unsafe extern "C" fn molt_module_cache_del(__context: u64, name_bits: u64) -
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_module_cache_del_attached_body(_py, name_bits)
 }
+#[unsafe(export_name = "molt_proof_witness_failed__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_proof_witness_failed(
+    __context: u64,
+    message_ptr_bits: u64,
+    message_len_bits: u64,
+    op_ordinal_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_proof_witness_failed,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_proof_witness_failed_attached_body(
+        _py,
+        message_ptr_bits,
+        message_len_bits,
+        op_ordinal_bits,
+    )
+}
 #[unsafe(export_name = "molt_debug_trace__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_debug_trace(

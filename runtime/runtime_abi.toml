@@ -7725,6 +7725,13 @@ return_contract = "raw_bits"
 type = 4
 
 [[import]]
+# (site message address, message length, op ordinal): a checked build's
+# failed proof witness (HF-1029). It never returns; the process aborts.
+name = "proof_witness_failed"
+return_contract = "raw_bits"
+type = 4
+
+[[import]]
 name = "set_attr_object"
 return_contract = "owned_object"
 type = 19

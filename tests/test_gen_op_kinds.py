@@ -7795,3 +7795,35 @@ def test_the_c_api_dict_builder_stays_sized() -> None:
     }
     assert declared["dict_from_pairs"] == "sized"
     assert declared["dict_literal"] == "fixed"
+
+
+def test_proof_witness_rows_state_coverage_and_serve_a_proof() -> None:
+    """HF-1029: witness coverage lives in one table, and every witness serves
+    a proof; a malformed or unused witness row is refused."""
+    from tools.op_kinds.validate import _validate_proofs
+
+    gen = _gen()
+    data = gen.load_table()
+    _validate_proofs(data)
+    for field, value in [
+        ("coverage", "complete"),
+        ("note", ""),
+        ("name", "NotSnake"),
+        ("unknown_field", True),
+    ]:
+        malformed = json.loads(json.dumps(data))
+        malformed["proof_witness"][0][field] = value
+        with pytest.raises(gen.OpKindTableError, match="proof_witness"):
+            _validate_proofs(malformed)
+    unused = json.loads(json.dumps(data))
+    unused["proof_witness"].append(
+        {"name": "never_served", "coverage": "pending", "note": "No proof uses it."}
+    )
+    with pytest.raises(gen.OpKindTableError, match="serve no"):
+        _validate_proofs(unused)
+    missing = json.loads(json.dumps(data))
+    missing["proof"][0]["witness"] = "never_served"
+    with pytest.raises(
+        gen.OpKindTableError, match="not a \\[\\[proof_witness\\]\\] row"
+    ):
+        _validate_proofs(missing)

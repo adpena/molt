@@ -4878,6 +4878,16 @@ _REGISTRY_JSON = r"""{
     },
     {
       "audience": "developer",
+      "default": "0",
+      "kind": "bool",
+      "name": "MOLT_PROOF_WITNESSES",
+      "output_neutral": false,
+      "owner": "runtime/molt-backend-native/src/codegen_ssa/proof_witness.rs",
+      "summary": "Set to 1 to build the checked profile of HF-1029: native and LLVM (including wasm32) code checks each compiler proof the optimizer relied on beside the operation that carries it, and a false proof aborts the program naming the proof, its claim, the function and the operation. Part of the backend's semantic identity, so checked and unchecked builds never share cached code; only the exact value 1 enables it.",
+      "values": []
+    },
+    {
+      "audience": "developer",
       "default": ".venv/bin/python3",
       "kind": "path",
       "name": "MOLT_PY",

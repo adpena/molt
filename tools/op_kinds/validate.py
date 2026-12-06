@@ -2662,20 +2662,42 @@ def _validate_source_call_kinds(data: dict, valid_spellings: dict[str, str]) -> 
                 )
 
 
-# The runtime witnesses the checked build profile can insert (HF-1029). A proof
-# kind must name one; each has one molt_codegen_abi generator.
-PROOF_WITNESSES = (
-    "no_pending_exception",
-    "python_entry_count_unchanged",
-    "result_type_matches",
-    "result_in_range",
-    "result_fits_inline_int",
-    "no_overflow",
-    "release_unobservable",
-    "index_in_bounds",
-    "class_word_stable",
-    "field_word_present",
-)
+# How far the checked build tests a witness's claim (HF-1029).
+WITNESS_COVERAGE = ("checked", "partial", "pending")
+
+
+def _validate_proof_witnesses(data: dict) -> tuple[str, ...]:
+    """Structurally validate ``[[proof_witness]]`` rows and return their names.
+
+    A witness names its coverage; a partial or pending witness states in
+    ``note`` what the checked build does not yet test.
+    """
+    rows = data.get("proof_witness", [])
+    if not isinstance(rows, list) or not rows:
+        raise OpKindTableError("[[proof_witness]] must be a non-empty array of tables")
+    names: list[str] = []
+    for row in rows:
+        unknown = set(row) - {"name", "coverage", "note"}
+        if unknown:
+            raise OpKindTableError(
+                f"[[proof_witness]] row has unknown keys {sorted(unknown)}: {row}"
+            )
+        name, coverage, note = row.get("name"), row.get("coverage"), row.get("note")
+        if not (isinstance(name, str) and name.isidentifier() and name == name.lower()):
+            raise OpKindTableError(
+                f"[[proof_witness]] name must be a snake_case identifier: {row}"
+            )
+        if coverage not in WITNESS_COVERAGE:
+            raise OpKindTableError(
+                f"[[proof_witness]] {name}: coverage {coverage!r} is not one of "
+                f"{WITNESS_COVERAGE}"
+            )
+        if not (isinstance(note, str) and note.strip()):
+            raise OpKindTableError(f"[[proof_witness]] {name}: note is required")
+        if name in names:
+            raise OpKindTableError(f"[[proof_witness]] duplicate name: {name}")
+        names.append(name)
+    return tuple(names)
 
 
 def _validate_proofs(data: dict) -> None:
@@ -2685,6 +2707,7 @@ def _validate_proofs(data: dict) -> None:
     A kind without a witness is refused: a pass may only record a proof the
     checked build can assert at the op.
     """
+    witnesses = _validate_proof_witnesses(data)
     rows = data.get("proof", [])
     if not isinstance(rows, list) or not rows:
         raise OpKindTableError("[[proof]] must be a non-empty array of tables")
@@ -2712,15 +2735,20 @@ def _validate_proofs(data: dict) -> None:
             )
         if not (isinstance(claim, str) and claim.strip()):
             raise OpKindTableError(f"[[proof]] {name}: claim is required")
-        if witness not in PROOF_WITNESSES:
+        if witness not in witnesses:
             raise OpKindTableError(
-                f"[[proof]] {name}: witness {witness!r} is not one of {PROOF_WITNESSES}; "
-                "a proof without a runtime witness cannot be recorded (HF-1029)"
+                f"[[proof]] {name}: witness {witness!r} is not a [[proof_witness]] "
+                "row; a proof without a runtime witness cannot be recorded (HF-1029)"
             )
         if name in names or attr in attrs:
             raise OpKindTableError(f"[[proof]] duplicate name or attr: {name} / {attr}")
         names.add(name)
         attrs.add(attr)
+    unused = set(witnesses) - {row["witness"] for row in rows}
+    if unused:
+        raise OpKindTableError(
+            f"[[proof_witness]] rows serve no [[proof]]: {sorted(unused)}"
+        )
 
 
 def _validate_absorbing_kinds(data: dict, mapper_spellings: dict[str, str]) -> None:

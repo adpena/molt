@@ -13156,6 +13156,10 @@
       "context": "Attached",
       "physical_symbol": "molt_promise_set_result__molt_context_66fa900595616b00"
     },
+    "molt_proof_witness_failed": {
+      "context": "Attached",
+      "physical_symbol": "molt_proof_witness_failed__molt_context_66fa900595616b00"
+    },
     "molt_property_builtin": {
       "context": "Attached",
       "physical_symbol": "molt_property_builtin__molt_context_66fa900595616b00"
@@ -23627,6 +23631,7 @@
     "molt_promise_new__molt_context_66fa900595616b00": "molt_promise_new__molt_context_66fa900595616b00",
     "molt_promise_poll__molt_context_66fa900595616b00": "molt_promise_poll__molt_context_66fa900595616b00",
     "molt_promise_set_result__molt_context_66fa900595616b00": "molt_promise_set_result__molt_context_66fa900595616b00",
+    "molt_proof_witness_failed__molt_context_66fa900595616b00": "molt_proof_witness_failed__molt_context_66fa900595616b00",
     "molt_property_builtin__molt_context_66fa900595616b00": "molt_property_builtin__molt_context_66fa900595616b00",
     "molt_property_delete__molt_context_66fa900595616b00": "molt_property_delete__molt_context_66fa900595616b00",
     "molt_property_deleter__molt_context_66fa900595616b00": "molt_property_deleter__molt_context_66fa900595616b00",
@@ -24997,6 +25002,7 @@
     "promise_new": "molt_promise_new__molt_context_66fa900595616b00",
     "promise_poll": "molt_promise_poll__molt_context_66fa900595616b00",
     "promise_set_result": "molt_promise_set_result__molt_context_66fa900595616b00",
+    "proof_witness_failed": "molt_proof_witness_failed__molt_context_66fa900595616b00",
     "property_delete": "molt_property_delete__molt_context_66fa900595616b00",
     "property_get": "molt_property_get__molt_context_66fa900595616b00",
     "property_init": "molt_property_init__molt_context_66fa900595616b00",

@@ -105,9 +105,8 @@ def render_rs(data: dict) -> str:
 def _render_proof_kinds(data: dict) -> str:
     """``ProofKind`` and ``ProofWitness`` from ``[[proof]]`` (HF-1029): every
     proof a pass may record, its TIR attribute and its runtime witness."""
-    from tools.op_kinds.validate import PROOF_WITNESSES
-
     rows = data["proof"]
+    witnesses = data["proof_witness"]
 
     def camel(snake: str) -> str:
         return "".join(part.capitalize() for part in snake.split("_"))
@@ -125,13 +124,58 @@ def _render_proof_kinds(data: dict) -> str:
     lines += [
         "}",
         "",
-        "/// The runtime check that witnesses a proof (one molt_codegen_abi generator",
-        "/// each).",
+        "/// The runtime check that witnesses a proof, built from molt_codegen_abi",
+        "/// generators.",
         "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]",
         "pub enum ProofWitness {",
     ]
-    lines += [f"    {camel(witness)}," for witness in PROOF_WITNESSES]
+    lines += [f"    {camel(row['name'])}," for row in witnesses]
     lines += [
+        "}",
+        "",
+        "/// How far the checked build tests a witness's claim.",
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]",
+        "pub enum WitnessCoverage {",
+        "    /// Tested at every op that carries the proof.",
+        "    Checked,",
+        "    /// Tested in part; the witness's note names what is not tested.",
+        "    Partial,",
+        "    /// Not tested yet; the witness's note names what the check needs.",
+        "    Pending,",
+        "}",
+        "",
+        "impl ProofWitness {",
+        "    /// Every witness, in table order.",
+        "    pub const ALL: &'static [ProofWitness] = &[",
+    ]
+    lines += [f"        ProofWitness::{camel(row['name'])}," for row in witnesses]
+    lines += [
+        "    ];",
+        "",
+        "    /// How far the checked build tests this witness's claim.",
+        "    pub const fn coverage(self) -> WitnessCoverage {",
+        "        match self {",
+    ]
+    lines += [
+        f"            ProofWitness::{camel(row['name'])} => "
+        f"WitnessCoverage::{row['coverage'].capitalize()},"
+        for row in witnesses
+    ]
+    lines += [
+        "        }",
+        "    }",
+        "",
+        "    /// What the checked build tests, or what the check still needs.",
+        "    pub const fn note(self) -> &'static str {",
+        "        match self {",
+    ]
+    lines += [
+        f"            ProofWitness::{camel(row['name'])} => {json.dumps(row['note'])},"
+        for row in witnesses
+    ]
+    lines += [
+        "        }",
+        "    }",
         "}",
         "",
         "impl ProofKind {",

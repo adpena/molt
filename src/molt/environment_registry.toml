@@ -3214,6 +3214,14 @@ owner = "tools/proof_plan.py"
 summary = "Proof tier this process gates (pr, main, or nightly as named in tools/proof_plan.toml); when unset the tier derives from GITHUB_EVENT_NAME, and with neither set every tier runs."
 
 [[variable]]
+name = "MOLT_PROOF_WITNESSES"
+audience = "developer"
+kind = "bool"
+default = "0"
+owner = "runtime/molt-backend-native/src/codegen_ssa/proof_witness.rs"
+summary = "Set to 1 to build the checked profile of HF-1029: native and LLVM (including wasm32) code checks each compiler proof the optimizer relied on beside the operation that carries it, and a false proof aborts the program naming the proof, its claim, the function and the operation. Part of the backend's semantic identity, so checked and unchecked builds never share cached code; only the exact value 1 enables it."
+
+[[variable]]
 name = "MOLT_PY"
 audience = "developer"
 kind = "path"

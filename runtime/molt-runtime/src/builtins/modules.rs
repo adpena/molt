@@ -2295,6 +2295,31 @@ pub(crate) fn module_cache_remove(name_bits: u64, expected: Option<u64>) -> u64 
     })
 }
 
+/// The failure path of a compiler proof witness (HF-1029). A build with
+/// `MOLT_PROOF_WITNESSES=1` checks each proof the optimizer relied on beside
+/// the operation that carries it; reaching this entry means the proof was
+/// false at run time. The code after the site was specialized on the false
+/// fact, so the process aborts instead of continuing. The message names the
+/// proof attribute, its claim and the function; `op_ordinal_bits` is the
+/// operation's position in the function's emitted order.
+pub(crate) fn molt_proof_witness_failed_attached_body(
+    _py: &crate::PyToken<'_>,
+    message_ptr_bits: u64,
+    message_len_bits: u64,
+    op_ordinal_bits: u64,
+) -> u64 {
+    let message = crate::provenance::abi::const_ptr::<u8>(message_ptr_bits)
+        .and_then(|ptr| unsafe { crate::provenance::abi::slice(ptr, message_len_bits) })
+        .map(String::from_utf8_lossy);
+    match message {
+        Some(message) => {
+            eprintln!("molt: proof witness failed: {message}, op {op_ordinal_bits}");
+        }
+        None => eprintln!("molt: proof witness failed: <unreadable site>, op {op_ordinal_bits}"),
+    }
+    std::process::abort()
+}
+
 pub(crate) fn molt_debug_trace_attached_body(
     _py: &crate::PyToken<'_>,
     func_ptr_bits: u64,

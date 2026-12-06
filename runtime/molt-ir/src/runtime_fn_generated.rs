@@ -2120,6 +2120,7 @@ pub enum RuntimeFn {
     PromiseNew,
     PromisePoll,
     PromiseSetResult,
+    ProofWitnessFailed,
     PropertyDelete,
     PropertyGet,
     PropertyInit,
@@ -4983,6 +4984,7 @@ impl RuntimeFn {
         Self::PromiseNew,
         Self::PromisePoll,
         Self::PromiseSetResult,
+        Self::ProofWitnessFailed,
         Self::PropertyDelete,
         Self::PropertyGet,
         Self::PropertyInit,
@@ -5857,7 +5859,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2859;
+    pub const COUNT: usize = 2860;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -38880,6 +38882,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         }),
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_proof_witness_failed",
+        linker_symbol: "molt_proof_witness_failed__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 3,
+        param_types: PARAMS_WWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::RawBits,
+        form: RuntimeCallForm::Helper,
         effects: RuntimeEffects::Impure,
         release_observer: None,
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,

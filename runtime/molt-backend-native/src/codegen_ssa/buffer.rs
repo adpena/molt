@@ -304,7 +304,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         &mut self,
         b: &mut B,
         op: &TirOp,
-        hit: B::Block,
         miss: B::Block,
         raw: Option<ValueId>,
     ) -> bool {
@@ -318,7 +317,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         } else {
             commit_packed_store(b, &operands, op, self.buffer_extents(op), miss);
         }
-        b.jump(hit, &[]);
+        // The caller emits the jump to the hit block, after any witness.
         true
     }
 

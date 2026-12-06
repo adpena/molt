@@ -12,7 +12,8 @@
         "MOLT_DISABLE_SPLIT_FIELD_DEFOREST",
         "MOLT_MAX_FUNCTION_OPS",
         "MOLT_BACKEND_BATCH_SIZE",
-        "MOLT_BACKEND_BATCH_OP_BUDGET"
+        "MOLT_BACKEND_BATCH_OP_BUDGET",
+        "MOLT_PROOF_WITNESSES"
       ],
       "request_reuse_only": false
     },

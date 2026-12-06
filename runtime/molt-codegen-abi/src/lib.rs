@@ -42,6 +42,7 @@ pub mod method_site;
 pub mod module_ready;
 pub mod module_registry;
 pub mod object_lifecycle;
+pub mod proof_witness;
 pub mod static_cell;
 pub mod task_site;
 pub mod tee_step;

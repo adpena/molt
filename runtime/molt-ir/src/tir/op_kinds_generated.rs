@@ -49365,8 +49365,8 @@ pub enum ProofKind {
     StableInstanceClass,
 }
 
-/// The runtime check that witnesses a proof (one molt_codegen_abi generator
-/// each).
+/// The runtime check that witnesses a proof, built from molt_codegen_abi
+/// generators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProofWitness {
     NoPendingException,
@@ -49378,7 +49378,76 @@ pub enum ProofWitness {
     ReleaseUnobservable,
     IndexInBounds,
     ClassWordStable,
-    FieldWordPresent,
+}
+
+/// How far the checked build tests a witness's claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WitnessCoverage {
+    /// Tested at every op that carries the proof.
+    Checked,
+    /// Tested in part; the witness's note names what is not tested.
+    Partial,
+    /// Not tested yet; the witness's note names what the check needs.
+    Pending,
+}
+
+impl ProofWitness {
+    /// Every witness, in table order.
+    pub const ALL: &'static [ProofWitness] = &[
+        ProofWitness::NoPendingException,
+        ProofWitness::PythonEntryCountUnchanged,
+        ProofWitness::ResultTypeMatches,
+        ProofWitness::ResultInRange,
+        ProofWitness::ResultFitsInlineInt,
+        ProofWitness::NoOverflow,
+        ProofWitness::ReleaseUnobservable,
+        ProofWitness::IndexInBounds,
+        ProofWitness::ClassWordStable,
+    ];
+
+    /// How far the checked build tests this witness's claim.
+    pub const fn coverage(self) -> WitnessCoverage {
+        match self {
+            ProofWitness::NoPendingException => WitnessCoverage::Checked,
+            ProofWitness::PythonEntryCountUnchanged => WitnessCoverage::Pending,
+            ProofWitness::ResultTypeMatches => WitnessCoverage::Partial,
+            ProofWitness::ResultInRange => WitnessCoverage::Partial,
+            ProofWitness::ResultFitsInlineInt => WitnessCoverage::Partial,
+            ProofWitness::NoOverflow => WitnessCoverage::Pending,
+            ProofWitness::ReleaseUnobservable => WitnessCoverage::Pending,
+            ProofWitness::IndexInBounds => WitnessCoverage::Pending,
+            ProofWitness::ClassWordStable => WitnessCoverage::Pending,
+        }
+    }
+
+    /// What the checked build tests, or what the check still needs.
+    pub const fn note(self) -> &'static str {
+        match self {
+            ProofWitness::NoPendingException => {
+                "Clear before the op implies clear after it: an op may run with an exception already pending (a failed allocation's sentinel)."
+            }
+            ProofWitness::PythonEntryCountUnchanged => {
+                "A thread-record counter the runtime bumps on every Python entry, finalizer and weakref callback, read at the op that relies on the proof (slice 1c)."
+            }
+            ProofWitness::ResultTypeMatches => {
+                "Raw carriers and the bool, float and None tags. A boxed int, str, big int or class result needs the object's class word. Checked on completion: a pending exception after the op passes it, so an op that completes while an earlier exception is in flight goes unchecked."
+            }
+            ProofWitness::ResultInRange => {
+                "Raw integers, and boxed results whose range lies in the inline window. A wider boxed range needs the heap integer's value. Checked on completion: a pending exception after the op passes it, so an op that completes while an earlier exception is in flight goes unchecked."
+            }
+            ProofWitness::ResultFitsInlineInt => {
+                "Raw and boxed integer results. Checked on completion: a pending exception after the op passes it, so an op that completes while an earlier exception is in flight goes unchecked."
+            }
+            ProofWitness::NoOverflow => "The op's operands recomputed with the overflow flag.",
+            ProofWitness::ReleaseUnobservable => {
+                "Checked where it is relied on (DecRef, frame-home placement, fresh stores), not at the allocation: a typed reliance edge and the slice 1c observer counter. Scalar-replaced allocations leave no object to check."
+            }
+            ProofWitness::IndexInBounds => "The container's length word at the access.",
+            ProofWitness::ClassWordStable => {
+                "Checked at each op that relies on the class (direct calls, callee selection, exact-receiver rewrites) against the class object, through a typed reliance edge (slice 1c)."
+            }
+        }
+    }
 }
 
 impl ProofKind {

@@ -23792,6 +23792,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_promise_set_result__molt_context_66fa900595616b00",
         },
+        "molt_proof_witness_failed" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_proof_witness_failed__molt_context_66fa900595616b00",
+        },
         "molt_property_builtin" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_property_builtin__molt_context_66fa900595616b00",

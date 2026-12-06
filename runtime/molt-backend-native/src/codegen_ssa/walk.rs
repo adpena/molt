@@ -816,6 +816,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
     } else {
         Default::default()
     };
+    let witnesses = super::proof_witness::witnesses_enabled();
     let mut op_index = 0usize;
     if entry_has_predecessor {
         b.jump(blocks[&entry_id], &entry_args);
@@ -861,21 +862,29 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
                 let index = b.constant(op_index as u64);
                 b.call_runtime(RuntimeFn::DebugTrace, &[name, len, index]);
             }
+            let ordinal = op_index;
             op_index += 1;
             at.op_index = index_in_block;
+            // The checked build (HF-1029) tests each proof the op carries on
+            // its successful continuation. The flag adds witness code only;
+            // it gates no lowering decision, so the checked build compiles
+            // what the unchecked build compiles.
+            let before = witnesses.then(|| cx.witness_before(b, op));
             if index_in_block + 1 == block.ops.len()
                 && let Some(branch) = packed_branches.get(&id)
-                && cx.try_buffer_branch(
-                    b,
-                    op,
-                    blocks[&branch.hit],
-                    blocks[&branch.miss],
-                    branch.raw,
-                )
+                && cx.try_buffer_branch(b, op, blocks[&branch.miss], branch.raw)
             {
+                // A fused op continues to its hit block: witness it there.
+                if let Some(before) = before {
+                    cx.witness_after(b, op, before, ordinal);
+                }
+                b.jump(blocks[&branch.hit], &[]);
                 continue 'block;
             }
             cx.lower_op(b, &at, op);
+            if let Some(before) = before {
+                cx.witness_after(b, op, before, ordinal);
+            }
         }
         let mut edge_diagnostics = Vec::new();
         let edges = Edges {
