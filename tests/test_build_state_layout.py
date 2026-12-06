@@ -457,15 +457,16 @@ def test_a_build_scope_recreates_and_binds_a_root_retired_after_its_selection(
     project.mkdir()
     target = artifact / "target" / "checkouts" / "project-0123456789ab"
     monkeypatch.setenv("MOLT_EXT_ROOT", str(artifact))
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
     monkeypatch.delenv("MOLT_BUILD_STATE_DIR", raising=False)
     owner = checkout_state.CheckoutOwner(target.resolve(), "build-control")
     runtime_paths._build_state_root_cached.cache_clear()
     with build_scope():
-        control = runtime_paths._build_state_root(project, target)
+        control = runtime_paths._build_state_root(project)
     assert checkout_state.read_checkout_owner(control) == owner
     shutil.rmtree(control)  # Retired between two builds of one process.
     with build_scope():
-        assert runtime_paths._build_state_root(project, target) == control
+        assert runtime_paths._build_state_root(project) == control
         assert checkout_state.read_checkout_owner(control) == owner
 
 

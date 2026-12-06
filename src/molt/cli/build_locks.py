@@ -237,12 +237,12 @@ def _build_lock(
     *,
     cargo_target: Path | None = None,
 ):
-    """Hold ``name`` in the build control of ``cargo_target`` (the project's)."""
-    lock_dir = _build_lock_dir_cached(
-        os.fspath(project_root),
-        os.fspath(_build_state_root(project_root, cargo_target)),
+    """Hold the lock in the selected state directory or Cargo target."""
+    state = (
+        _build_state_root(project_root)
+        if cargo_target is None
+        else cargo_target / ".molt_state"
     )
-    # An explicit target gives its mutable outputs one lock, including when
-    # callers use distinct project build-state roots or session identifiers.
+    lock_dir = _build_lock_dir_cached(os.fspath(project_root), os.fspath(state))
     with held_build_lock(lock_dir / f"{name}.lock", purpose=f"build ({name})"):
         yield

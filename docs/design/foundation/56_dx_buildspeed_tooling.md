@@ -1242,6 +1242,9 @@ tests that place their target in a temporary directory.
   open. CPU admission across
   builds stays with `molt.host_capacity` ([host capacity](../host_capacity.md),
   design item 6).
+- Compiler variant admission keeps its mutable Cargo output lock under the
+  selected Cargo target. Requests with different artifact or build-state roots
+  still acquire that lock when they publish from the same target and profile.
 - One wait policy covers the checkout's build locks, the identity's lock and
   the shared cache locks (`molt.file_locks.lock_wait_s`): a waiter waits while
   the holder holds the lock. Cargo waits on its build-directory and
