@@ -2,7 +2,7 @@
 //!
 //! Every use is checked by ValueId (including terminators and exception payloads).
 //! The replacement keeps the producer's observation edge, source site and runtime
-//! context, and assigns fresh SSA identities to its three property results.
+//! context. One runtime scan publishes the borrowed field's raw span and length.
 
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -37,6 +37,7 @@ fn has_target_override(op: &TirOp) -> bool {
 fn replace_kind(op: &mut TirOp, name: molt_ir::OpKind, operands: Vec<ValueId>) {
     op.opcode = crate::tir::op_kinds_generated::kind_to_opcode_table(name).unwrap_or(OpCode::Copy);
     op.origin = Some(name);
+    op.runtime = None;
     op.operands = operands;
     op.set_argument_custody(&vec![
         crate::ir::ParameterCustody::Borrowed;
@@ -160,21 +161,23 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
         let (hay, sep, field_index) = (*hay, *sep, *field_index);
         let start = func.fresh_value();
         let end = func.fresh_value();
-        let ascii = func.fresh_value();
+        let length = func.fresh_value();
+        for result in [start, end, length] {
+            func.value_types
+                .insert(result, crate::tir::types::TirType::I64);
+        }
         for (use_bid, at, _) in reads {
             let user = &mut func.blocks.get_mut(&use_bid).unwrap().ops[at];
             match kind(user) {
-                Some(molt_ir::OpKind::Len) => replace_kind(
-                    user,
-                    molt_ir::OpKind::StringSplitFieldLenFromBounds,
-                    vec![hay, start, end, ascii],
-                ),
+                Some(molt_ir::OpKind::Len) => {
+                    replace_kind(user, molt_ir::OpKind::CopyVar, vec![length]);
+                }
                 Some(molt_ir::OpKind::OrdAt) => {
                     let character = user.operands[1];
                     replace_kind(
                         user,
                         molt_ir::OpKind::StringSplitFieldOrdAtBounds,
-                        vec![hay, start, end, ascii, character],
+                        vec![hay, start, end, length, character],
                     );
                 }
                 Some(molt_ir::OpKind::Eq) => {
@@ -185,29 +188,24 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
                         .unwrap();
                     replace_kind(
                         user,
-                        molt_ir::OpKind::StringSplitFieldEq,
-                        vec![hay, sep, field_index, constant],
+                        molt_ir::OpKind::StringSplitFieldEqAtBounds,
+                        vec![hay, start, end, constant],
                     );
                 }
                 _ => unreachable!("split-field use changed during rewrite"),
             }
         }
-        let mut properties = Vec::new();
-        for (name, result) in [
-            (molt_ir::OpKind::StringSplitFieldStart, start),
-            (molt_ir::OpKind::StringSplitFieldEnd, end),
-            (molt_ir::OpKind::StringSplitFieldIsAscii, ascii),
-        ] {
-            let mut property = producer.clone();
-            replace_kind(&mut property, name, vec![hay, sep, field_index]);
-            property.results = vec![result];
-            property.attrs.remove("_simple_out");
-            property
-                .attrs
-                .retain(|key, _| !key.starts_with("_simple_result_"));
-            properties.push(property);
-        }
-        replacements.insert((bid, index), properties);
+        let mut span = producer;
+        replace_kind(
+            &mut span,
+            molt_ir::OpKind::StringSplitFieldSpan,
+            vec![hay, sep, field_index],
+        );
+        span.results = vec![start, end, length];
+        span.attrs.remove("_simple_out");
+        span.attrs
+            .retain(|key, _| !key.starts_with("_simple_result_"));
+        replacements.insert((bid, index), span);
         stats.values_changed += 1;
     }
     if replacements.is_empty() {
@@ -217,8 +215,8 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
         let block = func.blocks.get_mut(&bid).unwrap();
         let mut ops = Vec::with_capacity(block.ops.len());
         for (index, op) in std::mem::take(&mut block.ops).into_iter().enumerate() {
-            if let Some(properties) = replacements.remove(&(bid, index)) {
-                ops.extend(properties);
+            if let Some(span) = replacements.remove(&(bid, index)) {
+                ops.push(span);
             } else {
                 ops.push(op);
             }

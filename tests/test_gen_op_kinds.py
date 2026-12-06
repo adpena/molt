@@ -1440,6 +1440,8 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
         "Not": "bool",
         "Bool": "bool",
         "OrdAt": "i64",
+        "StringSplitFieldOrdAtBounds": "i64",
+        "StringSplitFieldEqAtBounds": "bool",
         "BuildList": "list_dynbox",
         "BuildDict": "dict_dynbox_dynbox",
         "BuildSet": "set_dynbox",
@@ -1466,6 +1468,7 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
             "NativeSymbolAddr": ["i64"],
             "IterNextUnboxed": ["operand", "bool"],
             "IterNextUnpack2": ["operand", "operand", "bool"],
+            "StringSplitFieldSpan": ["i64", "i64", "i64"],
             "ExceptionPending": ["bool"],
             "AsyncWorkPending": ["bool"],
             "IsPending": ["bool"],
@@ -2004,6 +2007,7 @@ def test_value_range_rules_delegate_to_generated_tables() -> None:
         "Shr": "shr",
         "Shl": "shl",
         "UnboxInlineInt": "inline_int_payload",
+        "StringSplitFieldOrdAtBounds": "unicode_code_point",
     }
     expected_const_fold_rows = {
         "Add": "add",
@@ -2052,6 +2056,7 @@ def test_value_range_rules_delegate_to_generated_tables() -> None:
         "shr": "Shr",
         "shl": "Shl",
         "inline_int_payload": "InlineIntPayload",
+        "unicode_code_point": "UnicodeCodePoint",
     }
     narrow_variant = {
         "lt_upper_exclusive": "LtUpperExclusive",
@@ -5459,6 +5464,7 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
     assert data["simpleir_trailing_arg_result"] == [
         {"kind": "unpack_sequence", "first_result_arg": 1},
         {"kind": "iter_next_unpack2", "first_result_arg": 1},
+        {"kind": "string_split_field_span", "first_result_arg": 3},
     ]
     decisions = _enum_match_decisions(rendered_rs, "simpleir_var_field_role_table")
     for kind in data["simpleir_var_result_kinds"]:
@@ -5469,6 +5475,12 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
         ]
         == "Some(1)"
     )
+    assert (
+        _enum_match_decisions(rendered_rs, "simpleir_first_trailing_result_arg_table")[
+            "StringSplitFieldSpan"
+        ]
+        == "Some(3)"
+    )
     assert "SIMPLEIR_VAR_RESULT_KINDS" in rendered_py
     assert '"unpack_sequence": 1' in rendered_py
     namespace: dict = {}
@@ -5476,10 +5488,12 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
     assert namespace["SIMPLEIR_FIRST_TRAILING_RESULT_ARG"] == {
         "unpack_sequence": 1,
         "iter_next_unpack2": 1,
+        "string_split_field_span": 3,
     }
     assert namespace["FRONTEND_FIRST_TRAILING_RESULT_ARG"] == {
         "UNPACK_SEQUENCE": 1,
         "ITER_NEXT_UNPACK2": 1,
+        "STRING_SPLIT_FIELD_SPAN": 3,
     }
 
     # A declared frontend rename must project the operand boundary directly;
@@ -5492,6 +5506,7 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
     assert namespace["FRONTEND_FIRST_TRAILING_RESULT_ARG"] == {
         "EXPAND_SEQUENCE": 1,
         "ITER_NEXT_UNPACK2": 1,
+        "STRING_SPLIT_FIELD_SPAN": 3,
     }
 
 

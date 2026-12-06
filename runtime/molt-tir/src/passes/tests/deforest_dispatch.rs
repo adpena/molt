@@ -81,18 +81,13 @@ fn split_field_deforestation_preserves_source_site() {
     let start = func
         .ops
         .iter()
-        .find(|op| op.kind == molt_ir::OpKind::StringSplitFieldStart)
-        .unwrap_or_else(|| {
-            panic!(
-                "field source op should be split into property reads: {:?}",
-                func.ops
-            )
-        });
+        .find(|op| op.kind == molt_ir::OpKind::StringSplitFieldSpan)
+        .unwrap_or_else(|| panic!("field source op should compute one span: {:?}", func.ops));
     assert_source_site(start, 31, 2, 12);
     let len_from_bounds = func
         .ops
         .iter()
-        .find(|op| op.kind == molt_ir::OpKind::StringSplitFieldLenFromBounds)
-        .expect("len consumer should be rewritten through bounds");
+        .find(|op| op.kind == molt_ir::OpKind::CopyVar)
+        .expect("len consumer should reuse the span's length");
     assert_source_site(len_from_bounds, 32, 4, 9);
 }

@@ -1862,6 +1862,7 @@ tests/differential/stdlib/string_basic.py
 tests/differential/stdlib/string_format_errors.py
 tests/differential/stdlib/string_format_method.py
 tests/differential/stdlib/string_methods_loops.py
+tests/differential/stdlib/string_split_field_ordinal_span.py
 tests/differential/stdlib/stringprep_semantics.py
 tests/differential/stdlib/struct_basic.py
 tests/differential/stdlib/struct_errors_basic.py

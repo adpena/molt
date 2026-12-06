@@ -48,6 +48,7 @@ static_type = [
   { params = ["i64", "ptr", "i64", "i64", "i64"], results = ["i64"] },
   { params = ["i64"], results = ["f64"] },
   { params = ["i64", "i64", "i64", "i64"], results = [] },
+  { params = ["i64", "i64", "i64", "ptr"], results = ["i64"] },
 ]
 
 non_runtime_callable_intrinsic = [
@@ -4972,28 +4973,23 @@ name = "string_split_field"
 type = 4
 
 [[import]]
-name = "string_split_field_end"
-type = 4
-
-[[import]]
-name = "string_split_field_is_ascii"
-type = 4
+name = "string_split_field_span"
+type = 33
+return_contract = "raw_bits"
 
 [[import]]
 name = "string_split_field_len"
 type = 4
 
 [[import]]
-name = "string_split_field_len_from_bounds"
-type = 6
-
-[[import]]
 name = "string_split_field_ord_at_bounds"
 type = 10
+return_contract = "raw_bits"
 
 [[import]]
-name = "string_split_field_start"
-type = 4
+name = "string_split_field_eq_at_bounds"
+type = 6
+return_contract = "raw_bits"
 
 [[import]]
 name = "string_split_field_to_int"
@@ -6163,9 +6159,6 @@ kinds = [
   "int_from_obj",
   "int_from_str_of_obj",
   "complex_from_obj",
-  "string_split_field_start",
-  "string_split_field_end",
-  "string_split_field_is_ascii",
   "string_split_field_to_int",
 ]
 
@@ -6174,7 +6167,6 @@ arg_count = 4
 boxed_call = true
 kinds = [
   "string_split_field_eq",
-  "string_split_field_len_from_bounds",
   "bytes_replace",
   "string_replace",
   "bytearray_replace",
@@ -6186,7 +6178,6 @@ kinds = [
 arg_count = 5
 boxed_call = true
 kinds = [
-  "string_split_field_ord_at_bounds",
   "string_split_sep_dict_inc",
 ]
 

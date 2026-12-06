@@ -585,7 +585,7 @@ def test_runtime_boxed_abi_projects_semantics_not_integer_carriers() -> None:
         ("molt_eq", 2, "i64"),
         ("molt_module_import_star", 2, "i64"),
         ("molt_set_update", 2, "i64"),
-        ("molt_string_split_field_len_from_bounds", 4, "i64"),
+        ("molt_string_split_field_len", 3, "i64"),
         ("molt_print_newline", 0, "void"),
         ("molt_spawn", 1, "i64"),
         ("molt_gpu_thread_id", 0, "i64"),

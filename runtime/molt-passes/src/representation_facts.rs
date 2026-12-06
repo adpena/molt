@@ -227,8 +227,20 @@ fn floor_module_chunk_carriers(tir_func: &TirFunction, repr: &mut HashMap<ValueI
     if !tir_func.code_temperature.runs_once() {
         return;
     }
-    for carrier in repr.values_mut() {
-        if matches!(carrier, Repr::RawI64FullDeopt | Repr::FloatUnboxed) {
+    let machine_results: HashSet<_> = tir_func
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| {
+            opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode)
+                == ReprRawI64FullDeoptSeedRule::RawWidthResults
+        })
+        .flat_map(|op| op.results.iter().copied())
+        .collect();
+    for (value, carrier) in repr.iter_mut() {
+        if matches!(carrier, Repr::RawI64FullDeopt | Repr::FloatUnboxed)
+            && !machine_results.contains(value)
+        {
             *carrier = Repr::DynBox;
         }
     }
@@ -745,6 +757,9 @@ fn integer_operand_use(op: &TirOp, value_types: &HashMap<ValueId, TirType>) -> I
         | OpCode::SplicedFrameSlot
         | OpCode::SplicedFrameObserved
         | OpCode::StringLiteralCellReady
+        | OpCode::StringSplitFieldSpan
+        | OpCode::StringSplitFieldOrdAtBounds
+        | OpCode::StringSplitFieldEqAtBounds
         | OpCode::FloatSqrt => (IntegerOperandObservation::Never, false),
         // Packed access uses exact integer operands without invoking Python
         // or publishing any operand.
@@ -983,17 +998,17 @@ fn raw_i64_full_deopt_values_for_with_types(
         .collect();
     for block in tir_func.blocks.values() {
         for op in &block.ops {
-            // Checked integer loop versioning proved the exact result in
-            // i64: the machine op computes it, and it boxes through the
-            // full-range path.
-            if op.has_proof(ProofKind::I64Exact) {
+            let rule = opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode);
+            if op.has_proof(ProofKind::I64Exact)
+                || rule == ReprRawI64FullDeoptSeedRule::RawWidthResults
+            {
                 seed.extend(op.results.iter().copied().filter(|&result| {
                     is_raw_i64_semantic_candidate(value_types, result)
                         && !inline_safe_values.contains(&result)
                 }));
                 continue;
             }
-            match opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode) {
+            match rule {
                 // Two values in the inline window sum exactly in i64; the result
                 // may leave the window, so it boxes through the full-range path.
                 // At least one operand is a late-stage payload, so only the
