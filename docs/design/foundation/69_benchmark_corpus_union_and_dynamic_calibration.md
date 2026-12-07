@@ -238,21 +238,31 @@ states, as above.
 | 7 | Django, then Flask | A full web framework with templates, routing and a database | No |
 
 Admission rule. A candidate joins a rung only after a census of its `exec`,
-`compile` and computed-import sites. A site is staged (fixed source supplied
-at build time), static (a literal the compiler can resolve) or dynamic.
-Record the counts here. Census counts so far:
+`eval`, `compile`, `FunctionType`/`CodeType` and computed-import call sites.
+Each site gets one class: staged (source fixed at build time), static (a
+literal the compiler can resolve), dynamic (source known only at run time),
+import selection (a computed import that picks among known modules), parse
+only (the source is validated, never run) or unclear. Record the counts here.
 
-| Corpus | exec/compile sites | Staged | Static | Dynamic | Computed imports |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| CPython Lib | 119 | 12 | 6 | 75 | 23 |
-| Flask stack | 20 | 5 | - | - | - |
-| SQLGlot | 8 | 0 | - | - | - |
-| Django | 47 | 0 | - | - | 27 |
+Census, reviewed 2026-12-06. Corpora: CPython 3.14.10 `Lib` without tests;
+the Flask witness stack (flask 3.1.3, werkzeug 3.1.8, jinja2 3.1.6, click
+8.4.2, itsdangerous 2.2.0, blinker 1.9.0, markupsafe 3.0.3); SQLGlot 30.24.0;
+Django 6.1.2.
 
-A dash means the census has not split that class yet.
+| Corpus | Sites | Staged | Static | Dynamic | Import selection | Parse only | Unclear |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CPython Lib | 119 | 5 | 6 | 73 | 23 | 3 | 9 |
+| Flask stack | 20 | 4 | 0 | 14 | 2 | 0 | 0 |
+| SQLGlot | 8 | 0 | 0 | 3 | 5 | 0 | 0 |
+| Django | 47 | 0 | 0 | 20 | 27 | 0 | 0 |
 
-- Flask is the last rung, not a gate. Werkzeug compiles and runs generated code
-  per route. That is a dynamic site under
+Census limits. The census matches call sites by name. It does not catch
+aliases, `getattr(builtins, "exec")`, or descriptor routes such as six's
+`exec_`. Its counts are a floor.
+
+- Flask is the last rung, not a gate. Werkzeug compiles generated code for
+  every route at startup, and Jinja for every render: staged sites. The stack
+  also has 14 dynamic sites under
   [contract 0216](../../spec/areas/compat/contracts/dynamic_execution_policy_contract.md).
   Jinja templates compile ahead of time (the static template witness below);
   scope does not grow past the verified subset for this rung.
