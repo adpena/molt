@@ -29,7 +29,7 @@ fn function(params: Vec<TirType>, ops: Vec<TirOp>, result: u32) -> TirFunction {
         molt_ir::FunctionReturnAbi::Value,
     );
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops = ops;
     block.terminator = Terminator::Return {
         values: vec![ValueId(result)],

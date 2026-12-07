@@ -35,7 +35,7 @@ pub(crate) fn run() -> Result<(Value, bool), String> {
 
         function_reports.push(json!({
             "name": tir_func.name,
-            "blocks": tir_func.blocks.len(),
+            "blocks": tir_func.block_count(),
             "passes": pass_stats.iter().map(|stat| {
                 json!({
                     "name": stat.name,

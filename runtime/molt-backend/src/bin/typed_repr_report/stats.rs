@@ -34,16 +34,16 @@ pub(crate) fn collect_function_stats(
 ) -> FunctionStats {
     let mut stats = FunctionStats::default();
     let mut types = func.value_types.clone();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for arg in &block.args {
             types.entry(arg.id).or_insert_with(|| arg.ty.clone());
         }
     }
 
-    let mut block_ids = func.blocks.keys().copied().collect::<Vec<_>>();
+    let mut block_ids = func.block_ids().collect::<Vec<_>>();
     block_ids.sort_by_key(|bid| bid.0);
     for block_id in block_ids {
-        let block = &func.blocks[&block_id];
+        let block = func.block(block_id);
         for arg in &block.args {
             record_value(&mut stats, &arg.ty, repr.get(&arg.id).copied());
         }

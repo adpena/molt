@@ -267,8 +267,7 @@ fn roundtrip_preserves_structural_source_site() {
 
     let tir_func = molt_backend::tir::lower_from_simple::lower_to_tir(&ir);
     let mut sites = tir_func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter())
         .filter_map(|op| op.source_site());
     let site = sites
