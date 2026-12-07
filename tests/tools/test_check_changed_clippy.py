@@ -158,12 +158,12 @@ def test_all_selected_boundaries_are_checked_before_the_first_clippy(
         pytest.fail("a later invalid project must refuse before the first clippy")
 
     monkeypatch.setattr(gate, "run", no_build)
-    assert gate.main([]) == 1
+    assert gate.main(["--mode", "postsubmit"]) == 1
     assert "explicit [workspace]" in capsys.readouterr().err
     manifest.write_text(
         manifest.read_text(encoding="utf-8") + "[workspace]\n", encoding="utf-8"
     )
-    assert gate.main(["--dry-run"]) == 0
+    assert gate.main(["--mode", "postsubmit", "--dry-run"]) == 0
 
 
 @pytest.mark.parametrize(
@@ -196,7 +196,7 @@ def test_selected_cells_stop_on_failure_and_all_run_on_success(
         return 0
 
     monkeypatch.setattr(gate, "run", run)
-    assert gate.main([]) == exitcode
+    assert gate.main(["--mode", "postsubmit"]) == exitcode
     count = len(COMMANDS) if failed_index is None else failed_index + 1
     assert calls == list(COMMANDS[:count])
     output = capsys.readouterr()
@@ -679,3 +679,35 @@ def test_raw_clippy_scope_uses_typed_cargo_options_and_forwarding():
         "build", ["cargo", "--manifest-path", "clippy", "build", "-pbackend"]
     )
     assert gate.clippy_argv(build) is None
+
+
+# HF-1047: presubmit leaves release-profile and feature-tier lints to
+# postsubmit, by command id; postsubmit runs them.
+DEFERRED_LINTS = {
+    "llvm.clippy.backend": "release profile (release-fast)",
+    "rust.clippy.runtime-micro": "feature tier (--no-default-features)",
+    "rust.clippy.runtime-edge": "feature tier (--no-default-features)",
+    "rust.clippy.runtime-standard": "feature tier (--no-default-features)",
+}
+
+
+def test_presubmit_defers_exactly_the_named_lints_from_the_real_plan() -> None:
+    plan = ProofPlan.load()
+    by_id = {command.id: command for command in plan.commands}
+    for command_id, reason in DEFERRED_LINTS.items():
+        assert gate.presubmit_deferral(by_id[command_id]) == reason
+    deferred = {
+        command.id
+        for command in gate.local_clippy_commands(plan)
+        if gate.presubmit_deferral(command) is not None
+    }
+    # Only those four (or a host cell standing in for one of them).
+    assert len(deferred) == len(DEFERRED_LINTS)
+    assert gate.presubmit_deferral(by_id["rust.clippy.workspace-default"]) is None
+    # A separate project's only lint cell is never deferred.
+    assert gate.presubmit_deferral(by_id["rust.clippy.browser-simd"]) is None
+
+
+def test_the_mode_is_required() -> None:
+    with pytest.raises(SystemExit):
+        gate.main([])

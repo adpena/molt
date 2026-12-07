@@ -147,6 +147,46 @@ def workspace_member_packages(project_root: Path) -> dict[str, Path]:
     return names
 
 
+CargoProfileRoot = Literal["dev", "release"]
+
+
+def cargo_profile_root(project_root: Path, profile: str) -> CargoProfileRoot:
+    """The built-in profile ``profile`` inherits from, through the root
+    manifest's ``inherits`` chain (``test`` is dev's, ``bench`` release's).
+
+    The root decides debug assertions and overflow checks unless a profile
+    sets them itself; a profile that does is refused, so two profiles with
+    one root always share those semantics.
+    """
+    profiles = _read_manifest(project_root / "Cargo.toml").get("profile", {})
+    seen: set[str] = set()
+    current = profile
+    while True:
+        if current in seen:
+            raise ValueError(f"Cargo profile inheritance cycle at {current!r}")
+        seen.add(current)
+        table = profiles.get(current, {})
+        if not isinstance(table, dict):
+            raise ValueError(f"Cargo profile {current!r} is not a table")
+        if current not in {"dev", "release"} and (
+            "debug-assertions" in table or "overflow-checks" in table
+        ):
+            raise ValueError(
+                f"Cargo profile {current!r} overrides debug-assertions or "
+                "overflow-checks; its semantics are not its root's"
+            )
+        parent = table.get("inherits")
+        if parent is None:
+            if current in {"dev", "test"}:
+                return "dev"
+            if current in {"release", "bench"}:
+                return "release"
+            raise ValueError(f"Cargo profile {current!r} names no inherits")
+        if not isinstance(parent, str):
+            raise ValueError(f"Cargo profile {current!r} inherits must be a string")
+        current = parent
+
+
 def workspace_package_names(project_root: Path) -> tuple[str, ...]:
     """Return package identities, never directory aliases or partial results."""
     return tuple(workspace_member_packages(project_root))

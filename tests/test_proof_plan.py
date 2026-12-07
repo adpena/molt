@@ -487,7 +487,7 @@ def test_local_change_gates_use_one_captured_integration_upstream() -> None:
     expected = {
         f"python tools/check_rustfmt.py --changed --base {upstream}",
         f"python tools/check_commit_attribution.py --range {upstream}..HEAD",
-        f"python tools/check_changed_clippy.py --base {upstream}",
+        f"python tools/check_changed_clippy.py --base {upstream} --mode {{landing_mode}}",
     }
     commands = {
         declaration.command
@@ -9418,8 +9418,10 @@ def test_native_execution_helper_selects_all_compiled_consumers(rule_name: str) 
 
     config = molt_dev_policy.GateConfig.load(PLAN.path)
     rule = next(rule for rule in config.rules if rule.name == rule_name)
+    # backend-native and backend-llvm are postsubmit-only (HF-1047).
     gates, matched = _rule_only(config, rule).select(
-        ["runtime/molt-backend-native/src/test_support/native_object_execution.rs"]
+        ["runtime/molt-backend-native/src/test_support/native_object_execution.rs"],
+        mode=molt_dev_policy.LandingMode.POSTSUBMIT,
     )
     assert [rule.name for rule in matched] == [rule_name]
     test_gates = [

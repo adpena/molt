@@ -24,7 +24,10 @@ tools/toolchain_env.py projects them, so the gate and CI lint the same cells.
 The declared `--config build.warnings="deny"` rejects emitted lint warnings,
 including cached diagnostics, without changing Clippy compiler arguments.
 Cargo replays cached results for unchanged crates; a warm target pays only for
-the reached crates. A successful gate runs every selected cell; the first
+the reached crates. Presubmit (`--mode presubmit`, HF-1047) defers to
+postsubmit each lint built in a profile whose root is `release` or with
+`--no-default-features` (the stdlib-tier and release backend cells): each is
+printed by command id, and postsubmit runs every selected command. A successful gate runs every selected cell; the first
 failed cell stops the gate without launching later cells.
 """
 
@@ -50,6 +53,7 @@ from molt.cargo_execution_policy import (  # noqa: E402
     load_ci_cargo_policy,
 )
 from molt.cargo_workspace import (  # noqa: E402
+    cargo_profile_root,
     require_cargo_workspace_root,
 )
 from tools.command_execution import CommandExecutor  # noqa: E402
@@ -57,6 +61,8 @@ from tools.proof_command_argv import _basename  # noqa: E402
 from tools.proof_queue_pkg import command_admission  # noqa: E402
 from tools.runtime_test_gate_plan import lint_cargo_operation  # noqa: E402
 from tools.proof_plan import (  # noqa: E402
+    LANDING_MODES,
+    LandingModeName,
     ProofCommand,
     ProofPlan,
     _normalized_arch,
@@ -194,6 +200,35 @@ def select(
     return tuple(selected)
 
 
+def presubmit_deferral(command: ProofCommand, *, root: Path = ROOT) -> str | None:
+    """Why presubmit leaves ``command`` to postsubmit, or None to run it.
+
+    A lint in a profile whose root is `release` repeats the dev lint without
+    debug assertions; a `--no-default-features` lint proves a feature tier
+    builds clean. Both are feature-gating proofs postsubmit owns. A
+    separate project (`cwd`) has only its own cell, so it always runs.
+    """
+    if command.data.get("cwd") is not None:
+        return None
+    argv = clippy_argv(command)
+    if argv is None:
+        raise ValueError(f"{command.id}: command has no Cargo clippy operation")
+    invocation = command_admission.parse_cargo_invocation(argv)
+    profiles = [
+        value for name, value in invocation.option_values if name == "--profile"
+    ]
+    profile = (
+        profiles[-1]
+        if profiles
+        else ("release" if "--release" in invocation.flags else "dev")
+    )
+    if cargo_profile_root(root, profile) == "release":
+        return f"release profile ({profile})"
+    if "--no-default-features" in invocation.flags:
+        return "feature tier (--no-default-features)"
+    return None
+
+
 def run(command: ProofCommand, plan: ProofPlan) -> int:
     env = dict(os.environ)
     env.update(
@@ -228,14 +263,32 @@ def main(argv: list[str] | None = None) -> int:
         help="compare against the merge base with this ref (default: origin/main)",
     )
     parser.add_argument(
+        "--mode",
+        choices=LANDING_MODES,
+        required=True,
+        help="presubmit defers release-profile and feature-tier lints to "
+        "postsubmit; postsubmit runs every selected command",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="print the selection; run nothing"
     )
     args = parser.parse_args(argv)
+    mode: LandingModeName = args.mode
     plan = ProofPlan.load()
     paths = changed_paths(args.base)
     workspace = Workspace.load(ROOT)
     change = dependency_reach(workspace, paths, base_reader(args.base))
     selected = select(local_clippy_commands(plan), change)
+    if mode == "presubmit":
+        kept: list[tuple[ProofCommand, str]] = []
+        for command, reason in selected:
+            if (deferral := presubmit_deferral(command)) is not None:
+                print(
+                    f"changed-clippy: deferred to postsubmit: {command.id} ({deferral})"
+                )
+            else:
+                kept.append((command, reason))
+        selected = tuple(kept)
     if not selected:
         print("changed-clippy: no Cargo package reached; nothing to lint")
         return 0

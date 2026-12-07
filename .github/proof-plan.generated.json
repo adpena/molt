@@ -10007,7 +10007,7 @@
       "local.runtime-vfs.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_browser_vfs.py",
       "local.runtime-wasm-signatures.0": "python -m molt.cli internal-runtime-wasm-build --build-profile dev --stdlib-profile full --kind both --json",
       "local.runtime-wasm-signatures.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_wasm_runtime_call_signature_authority.py",
-      "local.rust-clippy-changed.0": "python tools/check_changed_clippy.py --base {integration_upstream_commit}",
+      "local.rust-clippy-changed.0": "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}",
       "local.rust-source-scan-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_rust_source_scan.py",
       "local.rust-test-changed.0": "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}",
       "local.rust-toolchain.0": "python tools/check_rust_toolchain.py",
@@ -12463,9 +12463,9 @@
           "local.rust-clippy-changed.0"
         ],
         "commit": true,
-        "description": "Clippy with Cargo-owned warning denial and the proof plan's feature, target and profile cells for every Cargo package a change reaches.",
+        "description": "Clippy with Cargo-owned warning denial and the proof plan's feature, target and profile cells for every Cargo package a change reaches; presubmit defers release-profile and feature-tier cells to postsubmit by name.",
         "gates": [
-          "python tools/check_changed_clippy.py --base {integration_upstream_commit}"
+          "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
         ],
         "globs": [
           "runtime/**",
@@ -12548,6 +12548,9 @@
           "runtime/molt-artifact-publish/**/*.rs",
           "runtime/molt-artifact-publish/Cargo.toml"
         ],
+        "modes": [
+          "postsubmit"
+        ],
         "name": "backend-native",
         "toolchains": [
           "python",
@@ -12573,6 +12576,9 @@
           "runtime/molt-host-process/**/*.rs",
           "runtime/molt-host-process/Cargo.toml",
           "tools/wasm_link_fact_provider.py"
+        ],
+        "modes": [
+          "postsubmit"
         ],
         "name": "wasm-facts-host-tool",
         "toolchains": [
@@ -12714,7 +12720,7 @@
         "command_ids": [
           "local.backend-llvm.0"
         ],
-        "description": "LLVM backend Rust: clippy + LLVM-feature lib tests.",
+        "description": "LLVM backend Rust: LLVM-feature lib tests in release-fast.",
         "gates": [
           "cargo test --locked --profile release-fast -p molt-backend-native -p molt-backend --features molt-backend/native-backend,molt-backend/llvm --lib --test ir_contract_validation --no-fail-fast"
         ],
@@ -12727,6 +12733,9 @@
           "src/molt/llvm_link_plan.py",
           "runtime/molt-backend-native/src/codegen_ssa/**/*.rs",
           "runtime/molt-backend-native/src/llvm_backend/**/*.rs"
+        ],
+        "modes": [
+          "postsubmit"
         ],
         "name": "backend-llvm",
         "toolchains": [

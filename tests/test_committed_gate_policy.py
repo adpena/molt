@@ -871,7 +871,8 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
 )
 def test_committed_native_policy_includes_owning_crate(path):
     cfg = GateConfig.load(COMMITTED_GATES)
-    gates, matched = cfg.select([path])
+    # backend-native is postsubmit-only (HF-1047).
+    gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     gates = [gate.command for gate in gates]
     rule = next(rule for rule in matched if rule.name == "backend-native")
     (tests,) = [shlex.split(gate) for gate in rule.gates]
@@ -887,7 +888,7 @@ def test_committed_native_policy_includes_owning_crate(path):
     }
     assert "--test" not in tests
     assert (
-        "python tools/check_changed_clippy.py --base {integration_upstream_commit}"
+        "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
         in gates
     )
     assert tests[1] == "test" and "--lib" in tests and "--no-fail-fast" in tests
@@ -906,7 +907,8 @@ def test_committed_native_policy_includes_owning_crate(path):
 )
 def test_committed_facts_policy_excludes_compiler_codegen(path):
     cfg = GateConfig.load(COMMITTED_GATES)
-    gates, matched = cfg.select([path])
+    # wasm-facts-host-tool is postsubmit-only (HF-1047).
+    gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     gates = [gate.command for gate in gates]
     assert "backend-native" not in {rule.name for rule in matched}
     rule = next(rule for rule in matched if rule.name == "wasm-facts-host-tool")
@@ -930,7 +932,7 @@ def test_committed_facts_policy_excludes_compiler_codegen(path):
     # Rust edits select changed-crate lint cells; the Python bridge reuses the
     # Rust image and exercises its consumers without another lint campaign.
     assert (
-        "python tools/check_changed_clippy.py --base {integration_upstream_commit}"
+        "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
         in gates
     ) == path.startswith("runtime/")
     assert tests[1] == "test" and "--lib" in tests and "--no-fail-fast" in tests
@@ -962,15 +964,13 @@ def test_committed_source_checks_precede_complete_native_build_selection():
         "committed-gate-policy",
         "ci-wiring",
     }
+    # backend-native is postsubmit-only (HF-1047).
     build_names = [
-        "backend-native",
         "native-object-emission",
         "tir-midend",
         "pending-call-source-authority",
     ]
-    lint_gate = (
-        "python tools/check_changed_clippy.py --base {integration_upstream_commit}"
-    )
+    lint_gate = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     assert {rule.name for rule in matched} == source_names | set(build_names) | {
         "rust-clippy-changed",
         "rust-test-changed",
@@ -1023,9 +1023,15 @@ def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
 
 def test_committed_gate_manifest_selects_backend_native_llvm():
     cfg = GateConfig.load(COMMITTED_GATES)
-    gates, matched = cfg.select(
-        ["runtime/molt-backend-native/src/llvm_backend/lowering/codegen_builder.rs"]
-    )
+    path = "runtime/molt-backend-native/src/llvm_backend/lowering/codegen_builder.rs"
+    _, presubmit = cfg.select([path])
+    assert [r.name for r in presubmit] == [
+        "op-kind-registry",
+        "rust-clippy-changed",
+        "rust-test-changed",
+    ]
+    # backend-llvm's release-fast tests are postsubmit-only (HF-1047).
+    gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     gates = [gate.command for gate in gates]
 
     assert [r.name for r in matched] == [
@@ -1086,7 +1092,7 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
     ]
     # Clippy for every reached crate belongs to the changed-crate gate.
     assert (
-        "python tools/check_changed_clippy.py --base {integration_upstream_commit}"
+        "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
         in gates
     )
     assert "cargo build --locked --profile release-fast -p molt-wasm-host" in gates
@@ -1118,7 +1124,7 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
     # Changed-crate Clippy, whole-crate lib tests and the runtime gate run in
     # the lane: their rules declare `precheck` (the runtime gate since HF-937,
     # when a fast landing had waived it to a batch that never ran).
-    clippy = "python tools/check_changed_clippy.py --base {integration_upstream_commit}"
+    clippy = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     crate_tests = (
         "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}"
         " --mode {landing_mode}"
@@ -1225,7 +1231,15 @@ def test_an_unreadable_plan_change_selects_every_rule():
     _gates, matched = cfg.select(
         ["tools/proof_plan.toml"], plan_changes=EVERY_PLAN_ENTITY
     )
-    assert {rule.name for rule in matched} == {rule.name for rule in cfg.rules}
+    assert {rule.name for rule in matched} == {
+        rule.name for rule in cfg.rules if "presubmit" in rule.modes
+    }
+    _gates, post = cfg.select(
+        ["tools/proof_plan.toml"],
+        plan_changes=EVERY_PLAN_ENTITY,
+        mode=LandingMode.POSTSUBMIT,
+    )
+    assert {rule.name for rule in post} == {rule.name for rule in cfg.rules}
 
 
 def test_every_plan_section_has_a_consumer_and_no_rule_globs_the_plan():
@@ -1340,6 +1354,28 @@ def test_rule_curated_direct_readers_run_in_the_lane_try_run():
         if argument.startswith("tests/")
     }
     assert "tests/test_molt_dev.py" not in batch_only
+
+
+# HF-1047: release-fast rule gates are named obligations postsubmit owns.
+POSTSUBMIT_ONLY_RULES = {
+    "backend-native": "runtime/molt-backend/src/lib.rs",
+    "backend-llvm": "runtime/molt-backend-native/src/llvm_backend/lowering/codegen_builder.rs",
+    "wasm-facts-host-tool": "runtime/molt-wasm-facts/src/lib.rs",
+}
+
+
+@pytest.mark.parametrize("rule", sorted(POSTSUBMIT_ONLY_RULES))
+def test_release_fast_rules_run_at_postsubmit_and_not_in_the_presubmit_batch(
+    rule: str,
+) -> None:
+    cfg = GateConfig.load(COMMITTED_GATES)
+    (declared,) = [entry for entry in cfg.rules if entry.name == rule]
+    assert declared.modes == ("postsubmit",)
+    path = POSTSUBMIT_ONLY_RULES[rule]
+    _, post = cfg.select([path], mode=LandingMode.POSTSUBMIT)
+    _, pre = cfg.select([path], mode=LandingMode.PRESUBMIT)
+    assert rule in {entry.name for entry in post}
+    assert rule not in {entry.name for entry in pre}
 
 
 def test_a_postsubmit_only_rule_cannot_run_before_a_commit() -> None:
