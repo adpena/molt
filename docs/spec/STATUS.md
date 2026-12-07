@@ -864,7 +864,7 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   under the micro profile with an explicit stdlib feature-profile diagnostic for
   `zipfile`/`csv`/compression dependencies; treat that as profile selection
   evidence, not semantic import failure. The static package `__all__`
-  star-child proof is `tests/test_native_import_star_all_regressions.py`,
+  star-child proof is
   `tests/cli/test_cli_import_collection.py::test_from_import_star_graph_admits_static_all_child_module`,
   the paired basic differential rerun
   (`logs/import_star_package_all_child_pair_diff.log`,
@@ -883,7 +883,6 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   `logs/importlib_public_api_validation_diff.log`, and
   `logs/importlib_public_api_validation_diff_results.jsonl`.
   The load-module spec-execution transaction proof is
-  `tests/test_native_importlib_load_module_transaction.py`,
   `tests/differential/stdlib/importlib_load_module_transaction.py`,
   `logs/importlib_load_module_transaction_diff.log`,
   `logs/importlib_load_module_transaction_diff_results.jsonl`,
