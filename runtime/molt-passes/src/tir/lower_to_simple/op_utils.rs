@@ -35,8 +35,7 @@ pub(super) fn annotate_lowered_op(
     original_to_new_label: &HashMap<i64, i64>,
 ) {
     annotate_type_flags(opir, tir_op);
-    opir.stable_instance_class =
-        molt_ir::class_identity::stable_allocation_class(&tir_op.attrs).is_some();
+    opir.stable_instance_class = molt_ir::class_identity::stable_allocation_class(tir_op).is_some();
     if let Some(AttrValue::Int(bits)) = tir_op.attrs.get("runtime_requirement_bits") {
         opir.runtime_requirement_bits = (*bits).try_into().unwrap_or_else(|_| {
             panic!("TIR runtime_requirement_bits is outside the generated bitset domain: {bits}")
@@ -85,33 +84,16 @@ pub(super) fn annotate_lowered_op(
         if let Some(AttrValue::Str(symbol)) = tir_op.attrs.get("class_definition") {
             cold.class_definition = Some(symbol.clone());
         }
-        // An allocation's proven instance plan rides with it across every
-        // relift (HF-202).
-        if let Some(&AttrValue::Int(words)) =
-            tir_op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR)
-        {
-            cold.release_plan =
-                Some(u16::try_from(words).expect("a release plan's field words come from a u16"));
-        }
-        cold.exact_method = molt_ir::class_identity::ExactMethod::from_tir(tir_op)
-            .expect("verified method publication");
-        cold.super_owners =
-            molt_ir::class_identity::SuperOwners::from_tir(tir_op).expect("verified super owners");
-        // A class definition stamp's exact field slots ride with its class.
-        if let Some(AttrValue::Bytes(bytes)) = tir_op
-            .attrs
-            .get(molt_ir::class_identity::EXACT_FIELD_SLOTS_ATTR)
-        {
-            cold.exact_field_slots = Some(
-                molt_ir::class_identity::decode_field_slots(bytes)
-                    .expect("exact field slots decode from their own encoding"),
-            );
-        }
+        let facts = tir_op.definition_facts();
+        cold.release_plan = facts.release_plan;
+        cold.exact_method = facts.exact_method.clone();
+        cold.super_owners = facts.super_owners.clone();
+        cold.exact_field_slots = facts.exact_field_slots.clone();
         // The module global slot a read or store names (call_anatomy.md 4.5)
         // is a typed transport fact; every relift and back-conversion keeps it.
         cold.global_slot = tir_op.global_slot();
         cold.method_site = tir_op.method_site();
-        cold.runtime_candidate = molt_ir::tir::call_targets::runtime_candidate(tir_op);
+        cold.runtime_candidate = facts.runtime_candidate;
         cold.python_signature = tir_op.python_signature();
         cold.keyword_names = tir_op.keyword_names();
         cold.exception_source = tir_op.exception_source_kind();

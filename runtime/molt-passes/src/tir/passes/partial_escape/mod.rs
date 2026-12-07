@@ -183,11 +183,8 @@ enum Use {
 enum Kind {
     /// A planned instance of a quiet class: fields are fixed-offset words; a
     /// proven store replaces one; a materialization allocates the class and
-    /// stores each field (`attrs` are the allocation's).
-    Instance {
-        class: ValueId,
-        attrs: crate::tir::ops::AttrDict,
-    },
+    /// stores each field using the original allocation's metadata.
+    Instance { class: ValueId, template: TirOp },
     /// A fresh tuple or dict (`TirOp::fresh_container`): fields are its
     /// constructor operands by position, and nothing stores into it; a
     /// materialization reruns the constructor over the current fields.
@@ -438,7 +435,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             };
             let kind = Kind::Instance {
                 class,
-                attrs: allocation_op.attrs.clone(),
+                template: allocation_op.clone(),
             };
             (layout.result, kind)
         }
@@ -1965,10 +1962,11 @@ fn materialize(
 ) -> ValueId {
     let object = func.fresh_value();
     match &plan.kind {
-        Kind::Instance { class, attrs } => {
+        Kind::Instance { class, template } => {
             func.value_types.insert(object, TirType::DynBox);
             let mut allocation = TirOp::new(OpCode::ObjectAllocPlanned, vec![*class], vec![object]);
-            allocation.attrs = attrs.clone();
+            allocation.attrs = template.attrs.clone();
+            allocation.set_definition_facts(template.definition_facts().clone());
             allocation.source_span = plan.span;
             ops.push(allocation);
             for (&offset, &field) in fields {

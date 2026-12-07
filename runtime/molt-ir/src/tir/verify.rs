@@ -7,7 +7,6 @@
 use std::collections::BTreeSet;
 
 use crate::deterministic_hash::{HashMap, HashSet};
-use crate::tir::op_kinds_generated::ProofKind;
 
 use crate::native_callable_abi::{NATIVE_CALLABLE_ABI_CHOICES, parse_native_callable_abi};
 
@@ -221,11 +220,16 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 }
             }
 
-            if let Err(error) = crate::class_identity::ExactMethod::from_tir(op) {
+            let facts = op.definition_facts();
+            if let Some(method) = &facts.exact_method
+                && let Err(error) = method.validate_tir(op)
+            {
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;
             }
-            if let Err(error) = crate::class_identity::SuperOwners::from_tir(op) {
+            if let Some(owners) = &facts.super_owners
+                && let Err(error) = owners.validate_tir(op)
+            {
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;
             }
@@ -268,16 +272,39 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 Some(_) => Some(""),
                 None => None,
             };
-            if let Some(flag) = op.attrs.get(ProofKind::StableInstanceClass.attr())
-                && (!matches!(
+            if facts.stable_instance_class
+                && !matches!(
                     op.opcode,
                     OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
-                ) || flag != &AttrValue::Bool(true))
+                )
             {
                 errors.push(VerifyError::op(
                     *bid,
                     op_index,
-                    "stable_instance_class must be true and carried by an allocation",
+                    "stable_instance_class must be carried by an allocation",
+                ));
+                continue;
+            }
+            if facts.release_plan.is_some()
+                && !matches!(
+                    op.opcode,
+                    OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned
+                )
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "release_plan requires an allocation",
+                ));
+                continue;
+            }
+            if facts.exact_field_slots.is_some()
+                && original_kind.or(kind) != Some(crate::OpKind::ClassSetDefinition)
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "exact_field_slots requires a class definition stamp",
                 ));
                 continue;
             }
@@ -336,20 +363,15 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     ),
                 ));
             }
-            if op
-                .attrs
-                .contains_key(super::call_targets::RUNTIME_CANDIDATE_ATTR)
+            if let Some(candidate) = op.definition_facts().runtime_candidate
                 && !(op.opcode == OpCode::Call
                     && op.origin == Some(crate::OpKind::CallFunc)
                     && op.argument_custody().is_some()
-                    && super::call_targets::runtime_candidate(op)
-                        .and_then(|candidate| {
-                            super::call_targets::positional_runtime_candidate(
-                                candidate,
-                                op.operands.len(),
-                            )
-                        })
-                        .is_some())
+                    && super::call_targets::positional_runtime_candidate(
+                        candidate,
+                        op.operands.len(),
+                    )
+                    .is_some())
             {
                 errors.push(VerifyError::op(
                     *bid,

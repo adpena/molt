@@ -178,9 +178,7 @@ pub(super) fn expand(
     fast_call.origin = Some(OpKind::CallGuarded);
     fast_call.callee = Some(target);
     fast_call.set_proven_target(true);
-    fast_call
-        .attrs
-        .remove(molt_ir::tir::call_targets::RUNTIME_CANDIDATE_ATTR);
+    fast_call.set_runtime_candidate(None);
     fast_call.set_keyword_names(None);
     fast_call.set_python_signature(None);
     fast_call.operands = bound;

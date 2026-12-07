@@ -929,10 +929,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             .with_cold(|cold| {
                 // The planned opcode is the lift of a proven release plan; the
                 // round trip restores the plan, which selects it again.
-                cold.release_plan = match op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR) {
-                    Some(&AttrValue::Int(words)) => u16::try_from(words).ok(),
-                    _ => None,
-                };
+                cold.release_plan = op.definition_facts().release_plan;
             }),
         ),
         OpCode::Free => Some(OpIR {

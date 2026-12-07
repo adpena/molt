@@ -5,14 +5,13 @@ use crate::tir::op_kinds_generated::{
     opcode_operand_independent_result_tir_type, opcode_type_refine_attr_result_type_rule_table,
     opcode_type_refine_operand_type_rule_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, OpCode};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 
 pub(super) fn infer_result_facts_with_attrs(
     opcode: OpCode,
-    origin: Option<molt_ir::OpKind>,
     operand_facts: &[TirType],
-    attrs: Option<&AttrDict>,
+    op: Option<&TirOp>,
     result_count: usize,
 ) -> Vec<TirType> {
     if !opcode_accepts_shape(opcode, operand_facts.len(), result_count) {
@@ -23,7 +22,7 @@ pub(super) fn infer_result_facts_with_attrs(
     }
 
     let operands_ready = operand_facts.iter().all(|ty| !is_bottom_type(ty));
-    infer_result_types_with_attrs(opcode, origin, operand_facts, attrs, result_count)
+    infer_result_types_with_attrs(opcode, operand_facts, op, result_count)
         .into_iter()
         .map(|inferred| match inferred {
             Some(ty) if contains_bottom_type(&ty) => TirType::Never,
@@ -49,30 +48,25 @@ fn dict_index_key_matches(dict_key_ty: &TirType, index_ty: &TirType) -> bool {
 pub(super) fn exact_allocation_class(op: &crate::tir::ops::TirOp) -> Option<TirType> {
     (opcode_type_refine_attr_result_type_rule_table(op.opcode)
         == TypeRefineAttrResultTypeRule::ObjectClassDefinition)
-        .then(|| attr_result_type_override(op.opcode, op.origin, &op.attrs, &[] as &[TirType]))
+        .then(|| attr_result_type_override(op, &[] as &[TirType]))
         .flatten()
 }
 
-pub(super) fn attr_result_type_override<T>(
-    opcode: OpCode,
-    origin: Option<molt_ir::OpKind>,
-    attrs: &AttrDict,
-    operands: &[T],
-) -> Option<TirType> {
-    match opcode_type_refine_attr_result_type_rule_table(opcode) {
+pub(super) fn attr_result_type_override<T>(op: &TirOp, operands: &[T]) -> Option<TirType> {
+    match opcode_type_refine_attr_result_type_rule_table(op.opcode) {
         TypeRefineAttrResultTypeRule::None => None,
         // The allocation's class statement (I6, C1).
         TypeRefineAttrResultTypeRule::ObjectClassDefinition => {
-            molt_ir::class_identity::stable_allocation_class(attrs).map(TirType::Class)
+            molt_ir::class_identity::stable_allocation_class(op).map(TirType::Class)
         }
         TypeRefineAttrResultTypeRule::CallReturnType => {
-            attrs.get("return_type").and_then(|v| match v {
+            op.attrs.get("return_type").and_then(|v| match v {
                 AttrValue::Str(s) => parse_return_type_str(s.as_str()),
                 _ => None,
             })
         }
         TypeRefineAttrResultTypeRule::CopyOriginalKind => {
-            let original_kind = origin;
+            let original_kind = op.origin;
             if let Some(ty) =
                 original_kind.and_then(crate::tir::op_semantics::container_constructor_result_type)
             {
@@ -96,9 +90,8 @@ pub(super) fn attr_result_type_override<T>(
 
 pub(super) fn infer_result_types_with_attrs(
     opcode: OpCode,
-    origin: Option<molt_ir::OpKind>,
     operand_types: &[TirType],
-    attrs: Option<&AttrDict>,
+    op: Option<&TirOp>,
     result_count: usize,
 ) -> Vec<Option<TirType>> {
     if result_count == 0 {
@@ -136,7 +129,7 @@ pub(super) fn infer_result_types_with_attrs(
                         _ => None,
                     }
                 } else if result_count == 1 {
-                    infer_single_result_type_with_attrs(opcode, origin, operand_types, attrs)
+                    infer_single_result_type_with_attrs(opcode, operand_types, op)
                 } else {
                     None
                 }
@@ -147,17 +140,16 @@ pub(super) fn infer_result_types_with_attrs(
 
 fn infer_single_result_type_with_attrs(
     opcode: OpCode,
-    origin: Option<molt_ir::OpKind>,
     operand_types: &[TirType],
-    attrs: Option<&AttrDict>,
+    op: Option<&TirOp>,
 ) -> Option<TirType> {
     if let Some(result_type) = crate::tir::op_semantics::op_instance_facts(opcode, operand_types)
         .and_then(|facts| facts.result_type)
     {
         return Some(result_type);
     }
-    if let Some(attrs) = attrs
-        && let Some(ty) = attr_result_type_override(opcode, origin, attrs, operand_types)
+    if let Some(op) = op
+        && let Some(ty) = attr_result_type_override(op, operand_types)
     {
         return Some(ty);
     }

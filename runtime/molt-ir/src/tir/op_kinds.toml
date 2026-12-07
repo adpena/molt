@@ -7185,11 +7185,6 @@ name = "index_in_bounds"
 coverage = "pending"
 note = "The container's length word at the access."
 
-[[proof_witness]]
-name = "class_word_stable"
-coverage = "pending"
-note = "Checked at each op that relies on the class (direct calls, callee selection, exact-receiver rewrites) against the class object, through a typed reliance edge (slice 1c)."
-
 # Proof kinds (HF-1029). `attr` is the TIR attribute that carries the proof;
 # `witness` names its [[proof_witness]] row. Generation refuses a kind without
 # a witness, so no pass can record an unchecked proof.
@@ -7241,10 +7236,3 @@ name = "BoundsChecked"
 attr = "bce_safe"
 claim = "The index is in bounds, so the access needs no bounds check."
 witness = "index_in_bounds"
-
-[[proof]]
-name = "StableInstanceClass"
-attr = "stable_instance_class"
-claim = "No code can assign the allocated instance's __class__."
-witness = "class_word_stable"
-

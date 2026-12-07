@@ -10,7 +10,7 @@
 //! class statements of one program whose ids collide ([`check_class_identities`]).
 
 use crate::deterministic_hash::HashMap;
-use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::ops::{AttrValue, TirOp};
 
 use sha2::{Digest, Sha256};
 
@@ -84,15 +84,14 @@ pub(crate) fn check_class_symbols<'a>(
 /// frontend never builds such a class inline (`classes.py`,
 /// `_class_constructor_refusal`). Until the class stamp carries that fact,
 /// a finalizer class reaching this point stops the build.
-pub fn stable_allocation_class(attrs: &crate::tir::ops::AttrDict) -> Option<ClassId> {
-    use crate::tir::ops::AttrValue;
-    match (
-        attrs.get(ProofKind::StableInstanceClass.attr()),
-        attrs.get("class_definition"),
-    ) {
-        (Some(AttrValue::Bool(true)), Some(AttrValue::Str(symbol))) => {
+pub fn stable_allocation_class(op: &TirOp) -> Option<ClassId> {
+    if !op.definition_facts().stable_instance_class {
+        return None;
+    }
+    match op.attrs.get("class_definition") {
+        Some(AttrValue::Str(symbol)) => {
             assert!(
-                !matches!(attrs.get("defines_del"), Some(AttrValue::Bool(true))),
+                !matches!(op.attrs.get("defines_del"), Some(AttrValue::Bool(true))),
                 "exact allocation of {symbol}, whose MRO defines __del__: release \
                  observability has no per-class finalizer fact to refuse it"
             );
@@ -116,8 +115,6 @@ pub struct ExactMethod(
 );
 
 impl ExactMethod {
-    pub const ATTR: &'static str = "exact_method";
-
     pub fn validate(&self, kind: Option<crate::OpKind>, arity: Option<i64>) -> Result<(), String> {
         if !matches!(
             kind,
@@ -132,33 +129,18 @@ impl ExactMethod {
         Ok(())
     }
 
-    pub fn encode(&self) -> crate::tir::ops::AttrValue {
-        crate::tir::ops::AttrValue::Bytes(
-            rmp_serde::to_vec(self).expect("method strings serialize"),
-        )
-    }
-
-    pub fn from_tir(op: &crate::tir::ops::TirOp) -> Result<Option<Self>, String> {
-        use crate::tir::ops::AttrValue;
-        let Some(attr) = op.attrs.get(Self::ATTR) else {
-            return Ok(None);
-        };
-        let AttrValue::Bytes(bytes) = attr else {
-            return Err("invalid exact_method payload".into());
-        };
+    pub fn validate_tir(&self, op: &TirOp) -> Result<(), String> {
         if op.opcode != crate::tir::ops::OpCode::Copy
             || op.attrs.contains_key("task_kind")
             || op.results.len() != 1
         {
             return Err("exact_method must describe a synchronous function creation".into());
         }
-        let method: Self = rmp_serde::from_slice(bytes).map_err(|err| err.to_string())?;
         let arity = match op.attrs.get("value") {
             Some(AttrValue::Int(n)) => Some(*n),
             _ => None,
         };
-        method.validate(op.origin, arity)?;
-        Ok(Some(method))
+        self.validate(op.origin, arity)
     }
 }
 
@@ -180,8 +162,6 @@ pub struct SuperOwners {
 }
 
 impl SuperOwners {
-    pub const ATTR: &'static str = "super_owners";
-
     pub fn validate(&self, kind: Option<crate::OpKind>) -> Result<(), String> {
         if kind != Some(crate::OpKind::LoadSuperMethod)
             || self.defining.is_empty()
@@ -196,63 +176,12 @@ impl SuperOwners {
         Ok(())
     }
 
-    pub fn encode(&self) -> crate::tir::ops::AttrValue {
-        crate::tir::ops::AttrValue::Bytes(rmp_serde::to_vec(self).expect("super owners serialize"))
-    }
-
-    pub fn from_tir(op: &crate::tir::ops::TirOp) -> Result<Option<Self>, String> {
-        use crate::tir::ops::AttrValue;
-        let Some(attr) = op.attrs.get(Self::ATTR) else {
-            return Ok(None);
-        };
-        let AttrValue::Bytes(bytes) = attr else {
-            return Err("invalid super_owners payload".into());
-        };
+    pub fn validate_tir(&self, op: &TirOp) -> Result<(), String> {
         if op.opcode != crate::tir::ops::OpCode::LoadSuperMethod {
             return Err("super_owners must describe a super method load".into());
         }
-        let owners: Self = rmp_serde::from_slice(bytes).map_err(|err| err.to_string())?;
-        owners.validate(Some(crate::OpKind::LoadSuperMethod))?;
-        Ok(Some(owners))
+        self.validate(Some(crate::OpKind::LoadSuperMethod))
     }
-}
-
-/// The TIR attribute that carries a class definition stamp's exact field
-/// slots (`OpIR::exact_field_slots`).
-pub const EXACT_FIELD_SLOTS_ATTR: &str = "exact_field_slots";
-
-/// The TIR attribute that carries an allocation's proven instance plan, the
-/// field word count (`OpIR::release_plan`).
-pub const RELEASE_PLAN_ATTR: &str = "release_plan";
-
-/// Encode `(name, offset)` field slots as the bytes of one TIR attribute:
-/// per slot, the name's length (u32 little endian), its UTF-8 bytes, then the
-/// offset (i64 little endian). [`decode_field_slots`] is the only reader.
-pub fn encode_field_slots(slots: &[(String, i64)]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for (name, offset) in slots {
-        let length = u32::try_from(name.len()).expect("a field name fits u32");
-        bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(&offset.to_le_bytes());
-    }
-    bytes
-}
-
-/// The field slots [`encode_field_slots`] wrote, or `None` for bytes it did
-/// not write.
-pub fn decode_field_slots(mut bytes: &[u8]) -> Option<Vec<(String, i64)>> {
-    let mut slots = Vec::new();
-    while !bytes.is_empty() {
-        let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-        bytes = &bytes[4..];
-        let name = std::str::from_utf8(bytes.get(..length)?).ok()?.to_owned();
-        bytes = &bytes[length..];
-        let offset = i64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
-        bytes = &bytes[8..];
-        slots.push((name, offset));
-    }
-    Some(slots)
 }
 
 #[cfg(test)]

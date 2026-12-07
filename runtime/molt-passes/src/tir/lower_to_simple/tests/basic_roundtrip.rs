@@ -418,7 +418,7 @@ fn positional_runtime_candidate_keeps_dynamic_callee_and_custody() {
             assert_eq!(call.operands.len(), 2);
             assert_eq!(call.argument_custody(), Some(vec![Transferred; 2]));
             assert_eq!(
-                molt_ir::tir::call_targets::runtime_candidate(call),
+                call.definition_facts().runtime_candidate,
                 admitted.then_some(candidate)
             );
             func.ops = lower_to_simple_ir(&tir);

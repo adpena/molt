@@ -382,13 +382,7 @@ fn intrinsic_result_slots_preserve_exact_status_without_payload_or_purity_infere
                     [(TirType::I64, TirType::I64), (TirType::F64, TirType::F64)]
                 {
                     assert_eq!(
-                        infer_result_types_with_attrs(
-                            opcode,
-                            None,
-                            &[operand.clone(), operand],
-                            None,
-                            2
-                        ),
+                        infer_result_types_with_attrs(opcode, &[operand.clone(), operand], None, 2),
                         vec![Some(expected), Some(TirType::Bool)]
                     );
                 }
@@ -427,7 +421,7 @@ fn intrinsic_result_slots_reject_malformed_result_shapes_and_unknown_indices() {
                 assert!(!proven.contains_key(&result));
             }
             assert_eq!(
-                infer_result_types_with_attrs(opcode, None, &[], None, count),
+                infer_result_types_with_attrs(opcode, &[], None, count),
                 vec![None; count]
             );
         }
@@ -435,7 +429,6 @@ fn intrinsic_result_slots_reject_malformed_result_shapes_and_unknown_indices() {
     assert_eq!(
         infer_result_types_with_attrs(
             OpCode::IterNextUnboxed,
-            None,
             &[TirType::Iterator(Box::new(TirType::Str))],
             None,
             2

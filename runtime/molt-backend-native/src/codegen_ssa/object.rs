@@ -141,10 +141,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             // count; its plan is then the shared formula's constant.
             Some(class) => (
                 false,
-                match op.attrs.get(molt_ir::class_identity::RELEASE_PLAN_ATTR) {
-                    Some(&AttrValue::Int(words)) => {
-                        let words = u16::try_from(words)
-                            .expect("a release plan's field words come from a u16");
+                match op.definition_facts().release_plan {
+                    Some(words) => {
                         if let [result] = op.results.as_slice() {
                             self.values.set_plain_field_words(*result, words);
                         }
@@ -155,7 +153,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                             ),
                         )
                     }
-                    _ => molt_codegen_abi::object_lifecycle::PlanSource::Guarded,
+                    None => molt_codegen_abi::object_lifecycle::PlanSource::Guarded,
                 },
                 RuntimeArg::Operand(class),
             ),

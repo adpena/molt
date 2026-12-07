@@ -66,13 +66,7 @@ pub fn extract_proven_map(func: &TirFunction) -> HashMap<ValueId, TirType> {
             {
                 vec![facts.result_type]
             } else {
-                infer_result_types_with_attrs(
-                    op.opcode,
-                    op.origin,
-                    &operand_types,
-                    Some(&op.attrs),
-                    op.results.len(),
-                )
+                infer_result_types_with_attrs(op.opcode, &operand_types, Some(op), op.results.len())
             };
             for (&result_id, result_ty) in op.results.iter().zip(result_types) {
                 if let Some(result_ty) = result_ty {

@@ -1032,14 +1032,15 @@ key, pre-order ordinal of the call, decorator or class build in the function's o
 
 Rule 1 (HF-1068): the emitter writes no string-keyed attr. Every payload is a typed field or a typed side
 table keyed by op or value id. Debt, which only shrinks (HF-1068's first evidence): the SSA lift
-writes 34 keys backends read
+wrote 34 keys backends read at the start of this migration. The remaining keys are
 (literal `value`/`f_value`/`s_value`/`bytes`; `name`/`method` on nine opcodes; `task_kind`, `task_closure_size`, `container_type`,
-`builtin_name`, `runtime_symbol`, `runtime_candidate`, `class_definition`, four `native_callable_*`,
-`stable_instance_class`, `exact_method`, `super_owners`, `exact_field_slots`, `release_plan`,
+`builtin_name`, `runtime_symbol`, `class_definition`, four `native_callable_*`,
 `runtime_requirement_bits`, `passes_execution_context`, `defines_del`, `bound_local`, `await_slot`,
 `frame_slot_release`, `lazy_handler_level`, `_type_hint`, `exception_source`, `exception_edge`,
-`frame_location`, `async_work_poll`); `origin`, `runtime` and `callee` are already typed. The
-SimpleIR keys (`_simple_out`, `_simple_result_N`, `_var`, `_simple_var_operand`) die with SimpleIR.
+`frame_location`, `async_work_poll`); `origin`, `runtime` and `callee` are already typed. Definition,
+allocation and runtime-candidate facts live in `OpDefinitionFacts` while the opcode
+payload migration is in flight. The opcode payload will own those facts when their carriers move.
+The SimpleIR keys (`_simple_out`, `_simple_result_N`, `_var`, `_simple_var_operand`) die with SimpleIR.
 Rule 2 (HF-1068): the emitter builds IR only through a builder (create block, append op, add block
 argument, attach fact), never by constructing `TirOp` or `TirBlock`, so the storage can become an
 arena or a Cranelift-style data-flow graph later.

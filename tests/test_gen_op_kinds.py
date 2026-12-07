@@ -1700,24 +1700,16 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
         assert f"OpCode::{opcode} => TypeRefineOperandTypeRule::None," in operand_block
 
     production = _rust_tokens(_rs_production_source(type_refine))
-    assert "opcode_type_refine_attr_result_type_rule_table(opcode)" in production
-    assert "opcode_type_refine_operand_type_rule_table(opcode)" in production
-    assert (
-        "attr_result_type_override( op.opcode, op.origin, &op.attrs, &op.operands, )"
-        in production
-    )
     override_body = _rust_fn_body(production, "fn attr_result_type_override")
+    assert "opcode_type_refine_attr_result_type_rule_table(op.opcode)" in override_body
     # Public callable spelling cannot establish a return type. Copy-lifted
     # runtime primitives use their shared representation and result authorities.
     assert "builtin_call_view(" not in override_body
     assert "container_constructor_result_type" in override_body
     assert "copy_kind_raw_carrier_type" in override_body
-    infer_body = production.split("fn infer_single_result_type_with_attrs", maxsplit=1)[
-        1
-    ].split("fn owned_value_kind_result_type", maxsplit=1)[0]
-    assert (
-        "attr_result_type_override(opcode, origin, attrs, operand_types)" in infer_body
-    )
+    infer_body = _rust_fn_body(production, "fn infer_single_result_type_with_attrs")
+    assert "opcode_type_refine_operand_type_rule_table(opcode)" in infer_body
+    assert "attr_result_type_override(" in infer_body
     assert "match opcode {" not in infer_body
     assert "OpCode::Add | OpCode::InplaceAdd" not in infer_body
     assert "OpCode::Copy =>" not in infer_body

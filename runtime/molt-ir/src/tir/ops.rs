@@ -510,7 +510,6 @@ pub enum AttrValue {
     Str(String),
     Bool(bool),
     Bytes(Vec<u8>),
-    RuntimeCandidate(crate::runtime_fn_generated::RuntimeFn),
     IntRange(super::numeric_facts::IntRange),
 }
 
@@ -575,6 +574,25 @@ impl SourceSite {
     }
 }
 
+/// Facts about definitions, allocations and eligible runtime call targets.
+/// The backing storage is allocated only for operations with one of these facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OpDefinitionFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exact_method: Option<crate::class_identity::ExactMethod>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub super_owners: Option<crate::class_identity::SuperOwners>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exact_field_slots: Option<Vec<(String, i64)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_plan: Option<u16>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stable_instance_class: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_candidate: Option<crate::runtime_fn_generated::RuntimeFn>,
+}
+
 /// A single operation in the TIR.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TirOp {
@@ -591,6 +609,9 @@ pub struct TirOp {
     /// forbids a callee `s_value` beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callee: Option<crate::FunctionId>,
+    /// Kept separately while the opcode payload representation is migrated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
     /// Dialect this operation belongs to.
     pub dialect: Dialect,
     /// The operation code.
@@ -646,14 +667,31 @@ impl StarShape {
 }
 
 /// Legacy identity metadata is rejected, never interpreted as a second kind channel.
+/// Retired dictionary keys cannot be used to smuggle a second payload.
 pub(crate) fn validate_op_attr_keys<'a>(
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
-    if keys.into_iter().any(|key| key == "_original_kind") {
-        Err("legacy _original_kind attribute is forbidden; use the typed origin field")
-    } else {
-        Ok(())
+    for key in keys {
+        match key {
+            "_original_kind" => {
+                return Err(
+                    "legacy _original_kind attribute is forbidden; use the typed origin field",
+                );
+            }
+            "exact_method"
+            | "super_owners"
+            | "exact_field_slots"
+            | "release_plan"
+            | "stable_instance_class"
+            | "runtime_candidate" => {
+                return Err(
+                    "legacy definition fact attribute is forbidden; use typed definition facts",
+                );
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 fn deserialize_op_attrs<'de, D: serde::Deserializer<'de>>(
@@ -817,6 +855,42 @@ pub fn alloc_task_operands<T>(operands: &[T]) -> (&T, &[T]) {
 }
 
 impl TirOp {
+    pub fn has_definition_facts(&self) -> bool {
+        self.definition_facts.is_some()
+    }
+
+    pub fn definition_facts(&self) -> &OpDefinitionFacts {
+        static EMPTY: OpDefinitionFacts = OpDefinitionFacts {
+            exact_method: None,
+            super_owners: None,
+            exact_field_slots: None,
+            release_plan: None,
+            stable_instance_class: false,
+            runtime_candidate: None,
+        };
+        self.definition_facts.as_deref().unwrap_or(&EMPTY)
+    }
+
+    pub fn set_definition_facts(&mut self, facts: OpDefinitionFacts) {
+        self.definition_facts = (facts != OpDefinitionFacts::default()).then(|| Box::new(facts));
+    }
+
+    pub fn set_runtime_candidate(
+        &mut self,
+        candidate: Option<crate::runtime_fn_generated::RuntimeFn>,
+    ) {
+        if let Some(candidate) = candidate {
+            self.definition_facts
+                .get_or_insert_with(Box::default)
+                .runtime_candidate = Some(candidate);
+        } else if let Some(facts) = &mut self.definition_facts {
+            facts.runtime_candidate = None;
+            if **facts == OpDefinitionFacts::default() {
+                self.definition_facts = None;
+            }
+        }
+    }
+
     pub fn task_kind(&self) -> Option<crate::task_kind::TaskKind> {
         let AttrValue::Str(kind) = self.attrs.get("task_kind")? else {
             return None;
@@ -844,6 +918,7 @@ impl TirOp {
             origin: None,
             runtime: None,
             callee: None,
+            definition_facts: None,
             dialect: Dialect::Molt,
             opcode,
             operands,
@@ -1490,6 +1565,7 @@ impl TirOp {
             && self.operands.len() == 1
             && self.results.len() == 1
             && self.origin.is_none()
+            && !self.has_definition_facts()
             && self.attrs.is_empty()
     }
 

@@ -43,6 +43,9 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
     {
         return None;
     }
+    if op.has_definition_facts() {
+        return None;
+    }
     for (key, value) in &op.attrs {
         let provenance = matches!(
             (key.as_str(), value),

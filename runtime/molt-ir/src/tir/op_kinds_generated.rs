@@ -49509,8 +49509,6 @@ pub enum ProofKind {
     ReleaseUnobservable,
     /// The index is in bounds, so the access needs no bounds check.
     BoundsChecked,
-    /// No code can assign the allocated instance's __class__.
-    StableInstanceClass,
 }
 
 /// The runtime check that witnesses a proof, built from molt_codegen_abi
@@ -49525,7 +49523,6 @@ pub enum ProofWitness {
     NoOverflow,
     ReleaseUnobservable,
     IndexInBounds,
-    ClassWordStable,
 }
 
 /// How far the checked build tests a witness's claim.
@@ -49550,7 +49547,6 @@ impl ProofWitness {
         ProofWitness::NoOverflow,
         ProofWitness::ReleaseUnobservable,
         ProofWitness::IndexInBounds,
-        ProofWitness::ClassWordStable,
     ];
 
     /// How far the checked build tests this witness's claim.
@@ -49564,7 +49560,6 @@ impl ProofWitness {
             ProofWitness::NoOverflow => WitnessCoverage::Pending,
             ProofWitness::ReleaseUnobservable => WitnessCoverage::Pending,
             ProofWitness::IndexInBounds => WitnessCoverage::Pending,
-            ProofWitness::ClassWordStable => WitnessCoverage::Pending,
         }
     }
 
@@ -49591,9 +49586,6 @@ impl ProofWitness {
                 "Checked where it is relied on (DecRef, frame-home placement, fresh stores), not at the allocation. A relying DecRef also carries `callback_free_proof`, which the checked build witnesses (`python_entry_count_unchanged`); frame-home placement and fresh-store `Nothrow` reliance still need a typed reliance edge. Scalar-replaced allocations leave no object to check."
             }
             ProofWitness::IndexInBounds => "The container's length word at the access.",
-            ProofWitness::ClassWordStable => {
-                "Checked at each op that relies on the class (direct calls, callee selection, exact-receiver rewrites) against the class object, through a typed reliance edge (slice 1c)."
-            }
         }
     }
 }
@@ -49609,7 +49601,6 @@ impl ProofKind {
         ProofKind::I64Exact,
         ProofKind::ReleaseUnobservable,
         ProofKind::BoundsChecked,
-        ProofKind::StableInstanceClass,
     ];
 
     /// The TIR attribute that carries this proof.
@@ -49623,7 +49614,6 @@ impl ProofKind {
             ProofKind::I64Exact => "i64_exact_proof",
             ProofKind::ReleaseUnobservable => "release_unobservable",
             ProofKind::BoundsChecked => "bce_safe",
-            ProofKind::StableInstanceClass => "stable_instance_class",
         }
     }
 
@@ -49638,7 +49628,6 @@ impl ProofKind {
             ProofKind::I64Exact => ProofWitness::NoOverflow,
             ProofKind::ReleaseUnobservable => ProofWitness::ReleaseUnobservable,
             ProofKind::BoundsChecked => ProofWitness::IndexInBounds,
-            ProofKind::StableInstanceClass => ProofWitness::ClassWordStable,
         }
     }
 
@@ -49656,9 +49645,6 @@ impl ProofKind {
             }
             ProofKind::BoundsChecked => {
                 "The index is in bounds, so the access needs no bounds check."
-            }
-            ProofKind::StableInstanceClass => {
-                "No code can assign the allocated instance's __class__."
             }
         }
     }

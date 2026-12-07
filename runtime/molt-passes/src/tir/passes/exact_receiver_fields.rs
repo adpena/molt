@@ -19,9 +19,7 @@ mod late_cells;
 use crate::tir::blocks::BlockId;
 use crate::tir::values::ValueId;
 pub(super) use late_cells::CellRequests;
-use molt_ir::class_identity::{
-    EXACT_FIELD_SLOTS_ATTR, ExactMethod, SuperOwners, decode_field_slots,
-};
+use molt_ir::class_identity::ExactMethod;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::GlobalSlotRef;
 use molt_ir::tir::dominators::ProgramPointDominance;
@@ -335,10 +333,8 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                         .and_modify(|unique| *unique = false)
                         .or_insert(true);
                     class_points.insert(class, (block, index));
-                    if let Some(AttrValue::Bytes(bytes)) = op.attrs.get(EXACT_FIELD_SLOTS_ATTR) {
-                        let slots = decode_field_slots(bytes)
-                            .expect("exact field slots decode from their own encoding");
-                        table.fields.insert(class, slots.into_iter().collect());
+                    if let Some(slots) = &op.definition_facts().exact_field_slots {
+                        table.fields.insert(class, slots.iter().cloned().collect());
                     }
                 } else if (op.opcode == OpCode::StaticCellSet
                     || matches!(op.origin, Some(OpKind::ModuleSetAttr | OpKind::DictSet)))
@@ -354,7 +350,8 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     {
                         publications.insert(value, (block, index, slot));
                     }
-                } else if let Ok(Some(owners)) = SuperOwners::from_tir(op)
+                } else if let Some(owners) = &op.definition_facts().super_owners
+                    && owners.validate_tir(op).is_ok()
                     && let Some(AttrValue::Str(name)) = op.attrs.get("name")
                 {
                     let pairs: Vec<(ClassId, ClassId)> = owners
@@ -382,14 +379,15 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                             }
                         })
                         .or_insert(Some(pairs));
-                } else if let Ok(Some(ExactMethod(definition, name, owner))) =
-                    ExactMethod::from_tir(op)
+                } else if let Some(method) = &op.definition_facts().exact_method
+                    && method.validate_tir(op).is_ok()
                 {
+                    let ExactMethod(definition, name, owner) = method;
                     methods.push((
                         op,
-                        ClassId::of_definition(&definition),
-                        name,
-                        owner,
+                        ClassId::of_definition(definition),
+                        name.clone(),
+                        owner.clone(),
                         block,
                         index,
                     ));
@@ -598,7 +596,8 @@ pub(super) fn method_load(op: &TirOp) -> Option<((ValueId, ValueId), ValueId, Lo
             let [_, receiver] = op.operands[..] else {
                 return None;
             };
-            let owners = SuperOwners::from_tir(op).ok()??;
+            let owners = op.definition_facts().super_owners.as_ref()?;
+            owners.validate_tir(op).ok()?;
             let defining = ClassId::of_definition(&owners.defining);
             Some((
                 (callable, bound_self),

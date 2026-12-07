@@ -732,13 +732,7 @@ impl<'a> ExactScalarPlan<'a> {
                 {
                     vec![ty; op.results.len()]
                 } else if op.opcode != OpCode::Copy && effects.consistent && effects.effect_free {
-                    infer_result_facts_with_attrs(
-                        op.opcode,
-                        op.origin,
-                        &operand_types,
-                        None,
-                        op.results.len(),
-                    )
+                    infer_result_facts_with_attrs(op.opcode, &operand_types, None, op.results.len())
                 } else {
                     vec![TirType::DynBox; op.results.len()]
                 }

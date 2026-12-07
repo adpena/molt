@@ -150,6 +150,10 @@ fn print_op(op: &TirOp) -> String {
         format!(" {{{}}}", inner)
     };
 
+    let attrs_str = match &op.definition_facts {
+        Some(facts) => format!(" definition_facts={facts:?}{attrs_str}"),
+        None => attrs_str,
+    };
     let attrs_str = match op.origin {
         Some(origin) => format!(" origin={origin}{attrs_str}"),
         None => attrs_str,
@@ -560,7 +564,6 @@ pub fn print_terminator(term: &Terminator) -> String {
 
 pub fn print_attr_value(val: &AttrValue) -> String {
     match val {
-        AttrValue::RuntimeCandidate(runtime) => format!("@{}", runtime.symbol()),
         AttrValue::IntRange(range) => format!("[{}, {}]", range.lo, range.hi),
         AttrValue::Int(i) => i.to_string(),
         AttrValue::Float(f) => format!("{:?}", f),

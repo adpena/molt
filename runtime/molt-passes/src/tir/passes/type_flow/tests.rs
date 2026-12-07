@@ -210,8 +210,8 @@ fn id_of(module: &TirModule, name: &str) -> FunctionId {
 #[test]
 fn factory_result_specializes_a_field_only_clone() {
     use molt_ir::OpKind;
-    use molt_ir::class_identity::{EXACT_FIELD_SLOTS_ATTR, encode_field_slots};
     use molt_ir::tir::op_kinds_generated::kind_to_opcode_table;
+    use molt_ir::tir::ops::OpDefinitionFacts;
 
     let symbol = "class:m:Point";
     let class = TirType::Class(molt_ir::ClassId::of_definition(symbol));
@@ -229,21 +229,19 @@ fn factory_result_specializes_a_field_only_clone() {
     stamp
         .attrs
         .insert("class_definition".into(), AttrValue::Str(symbol.into()));
-    stamp.attrs.insert(
-        EXACT_FIELD_SLOTS_ATTR.into(),
-        AttrValue::Bytes(encode_field_slots(&[("x".into(), 8)])),
-    );
+    stamp.set_definition_facts(OpDefinitionFacts {
+        exact_field_slots: Some(vec![("x".into(), 8)]),
+        ..Default::default()
+    });
     push(&mut factory, entry, stamp);
     let allocated = factory.fresh_value();
     let mut new = field_op(OpKind::ObjectNewBound, vec![class_object], vec![allocated]);
     new.attrs
         .insert("class_definition".into(), AttrValue::Str(symbol.into()));
-    new.attrs.insert(
-        molt_ir::tir::op_kinds_generated::ProofKind::StableInstanceClass
-            .attr()
-            .into(),
-        AttrValue::Bool(true),
-    );
+    new.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
+        stable_instance_class: true,
+        ..Default::default()
+    });
     push(&mut factory, entry, new);
     observe(&mut factory, entry);
     factory.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
@@ -814,12 +812,10 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
     alloc
         .attrs
         .insert("class_definition".into(), AttrValue::Str(symbol.into()));
-    alloc.attrs.insert(
-        molt_ir::tir::op_kinds_generated::ProofKind::StableInstanceClass
-            .attr()
-            .into(),
-        AttrValue::Bool(true),
-    );
+    alloc.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
+        stable_instance_class: true,
+        ..Default::default()
+    });
     push(&mut driver, entry, alloc);
     let accepted = proven_call(&mut driver, entry, FunctionId(0), &[cls, child]);
     let opaque = proven_call(&mut driver, entry, FunctionId(0), &[cls, unknown]);

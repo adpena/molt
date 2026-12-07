@@ -1,5 +1,5 @@
 use crate::deterministic_hash::HashMap;
-use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::ops::OpDefinitionFacts;
 
 use crate::ir::OpIR;
 
@@ -214,53 +214,18 @@ impl<'a> SsaContext<'a> {
         if let Some(ref v) = op.cold().builtin_name {
             attrs.insert("builtin_name".into(), AttrValue::Str(v.clone()));
         }
-        if let Some(candidate) = op.cold().runtime_candidate
-            && super::super::call_targets::positional_runtime_candidate(
+        let runtime_candidate = op.cold().runtime_candidate.filter(|&candidate| {
+            super::super::call_targets::positional_runtime_candidate(
                 candidate,
                 op.args.as_ref().map_or(0, Vec::len),
             )
             .is_some()
-        {
-            attrs.insert(
-                super::super::call_targets::RUNTIME_CANDIDATE_ATTR.into(),
-                AttrValue::RuntimeCandidate(candidate),
-            );
-        }
+        });
         if let Some(ref v) = op.cold().runtime_symbol {
             attrs.insert("runtime_symbol".into(), AttrValue::Str(v.clone()));
         }
         if let Some(ref v) = op.cold().class_definition {
             attrs.insert("class_definition".into(), AttrValue::Str(v.clone()));
-        }
-        if op.stable_instance_class {
-            attrs.insert(
-                ProofKind::StableInstanceClass.attr().into(),
-                AttrValue::Bool(true),
-            );
-        }
-        if let Some(method) = &op.cold().exact_method {
-            attrs.insert(
-                crate::class_identity::ExactMethod::ATTR.into(),
-                method.encode(),
-            );
-        }
-        if let Some(owners) = &op.cold().super_owners {
-            attrs.insert(
-                crate::class_identity::SuperOwners::ATTR.into(),
-                owners.encode(),
-            );
-        }
-        if let Some(slots) = &op.cold().exact_field_slots {
-            attrs.insert(
-                crate::class_identity::EXACT_FIELD_SLOTS_ATTR.into(),
-                AttrValue::Bytes(crate::class_identity::encode_field_slots(slots)),
-            );
-        }
-        if let Some(words) = op.cold().release_plan {
-            attrs.insert(
-                crate::class_identity::RELEASE_PLAN_ATTR.into(),
-                AttrValue::Int(i64::from(words)),
-            );
         }
         if op.runtime_requirement_bits != 0 {
             attrs.insert(
@@ -341,16 +306,6 @@ impl<'a> SsaContext<'a> {
         if let Some(ref th) = op.type_hint {
             attrs.insert("_type_hint".into(), AttrValue::Str(th.clone()));
         }
-        // An allocation's result is exactly an instance of the class
-        // statement it names (I6, C1): the only producer of `Class(id)`.
-        if op.kind == crate::OpKind::ObjectNewBound
-            && let Some(id) = crate::class_identity::stable_allocation_class(&attrs)
-        {
-            let class = TirType::Class(id);
-            for &result in &results {
-                self.value_types.insert(result, class.clone());
-            }
-        }
         if let Some(source) = op.cold().exception_source {
             attrs.insert("exception_source".into(), AttrValue::Int(source as i64));
         }
@@ -417,6 +372,23 @@ impl<'a> SsaContext<'a> {
             .with_callee(op.callee)
             .with_payload(payload)
             .with_attrs(attrs);
+        let cold = op.cold();
+        tir_op.set_definition_facts(OpDefinitionFacts {
+            exact_method: cold.exact_method.clone(),
+            super_owners: cold.super_owners.clone(),
+            exact_field_slots: cold.exact_field_slots.clone(),
+            release_plan: cold.release_plan,
+            stable_instance_class: op.stable_instance_class,
+            runtime_candidate,
+        });
+        // Only a stable allocation creates an exact Class(id) result.
+        if op.kind == crate::OpKind::ObjectNewBound
+            && let Some(id) = crate::class_identity::stable_allocation_class(&tir_op)
+        {
+            for &result in &tir_op.results {
+                self.value_types.insert(result, TirType::Class(id));
+            }
+        }
         tir_op.set_global_slot(op.cold().global_slot.as_ref());
         tir_op.set_method_site(op.cold().method_site);
         tir_op.set_proven_target(op.proven_target);

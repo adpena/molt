@@ -409,12 +409,15 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let entry = b.runtime_callee(RuntimeFn::CallClassCandidateOwned);
             b.call(entry, &[callable, args, nargs, slot, code])
         } else {
-            let key = molt_ir::tir::call_targets::runtime_candidate(op).map_or(0, |candidate| {
-                candidate
-                    .callable()
-                    .expect("verified runtime candidate")
-                    .key
-            });
+            let key = op
+                .definition_facts()
+                .runtime_candidate
+                .map_or(0, |candidate| {
+                    candidate
+                        .callable()
+                        .expect("verified runtime candidate")
+                        .key
+                });
             let key = b.constant(key);
             let key = b.word_value(key);
             let entry = b.runtime_callee(RuntimeFn::CallFuncOwned);
@@ -1445,9 +1448,8 @@ mod tests {
                 Route::FuncOrBind => cx.call_func_or_bind_runtime(b, ValueId(0), &args),
                 Route::Owned(candidate) => {
                     let mut op = TirOp::new(OpCode::Call, (0..inputs.len() as u32).map(ValueId).collect(), vec![]);
-                    if let Some(candidate) = candidate {
-                        op.attrs.insert(molt_ir::tir::call_targets::RUNTIME_CANDIDATE_ATTR.into(),
-                            AttrValue::RuntimeCandidate(candidate));
+                    if candidate.is_some() {
+                        op.set_runtime_candidate(candidate);
                         op.origin = Some(OpKind::CallFunc);
                         op.set_argument_custody(&vec![ParameterCustody::Transferred; inputs.len()]);
                     }

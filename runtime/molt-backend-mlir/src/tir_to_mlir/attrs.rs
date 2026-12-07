@@ -6,24 +6,21 @@ use melior::{
         r#type::IntegerType,
     },
 };
-use molt_backend::tir::ops::{AttrDict, AttrValue};
+use molt_backend::tir::ops::{AttrDict, AttrValue, TirOp};
 
 pub(super) fn mlir_attributes<'c>(
     ctx: &'c MlirContext,
-    attrs: &AttrDict,
+    op: &TirOp,
 ) -> Vec<(Identifier<'c>, Attribute<'c>)> {
     let i64_type: Type<'c> = IntegerType::new(ctx, 64).into();
     let i1_type: Type<'c> = IntegerType::new(ctx, 1).into();
     let f64_type = Type::float64(ctx);
-    let mut ordered: Vec<_> = attrs.iter().collect();
+    let mut ordered: Vec<_> = op.attrs.iter().collect();
     ordered.sort_by_key(|(name, _)| *name);
-    ordered
+    let mut attributes: Vec<_> = ordered
         .into_iter()
         .map(|(name, value)| {
             let value: Attribute<'c> = match value {
-                AttrValue::RuntimeCandidate(runtime) => {
-                    StringAttribute::new(ctx, runtime.symbol()).into()
-                }
                 AttrValue::IntRange(range) => ArrayAttribute::new(
                     ctx,
                     &[
@@ -46,7 +43,16 @@ pub(super) fn mlir_attributes<'c>(
             };
             (Identifier::new(ctx, name), value)
         })
-        .collect()
+        .collect();
+    if op.has_definition_facts() {
+        let facts =
+            serde_json::to_string(op.definition_facts()).expect("serialize definition facts");
+        attributes.push((
+            Identifier::new(ctx, "definition_facts"),
+            StringAttribute::new(ctx, &facts).into(),
+        ));
+    }
+    attributes
 }
 
 pub(super) fn extract_int_attr(attrs: &AttrDict, key: &str) -> Option<i64> {

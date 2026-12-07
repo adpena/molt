@@ -238,8 +238,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
             call.callee = Some(target);
             call.origin = Some(OpKind::CallGuarded);
             call.set_proven_target(true);
-            call.attrs
-                .remove(molt_ir::tir::call_targets::RUNTIME_CANDIDATE_ATTR);
+            call.set_runtime_candidate(None);
         } else {
             expand::expand(body, block, index, target, &sources, &entry, observed);
         }

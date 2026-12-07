@@ -131,30 +131,24 @@ fn parse_return_type_str_uses_centralized_helper() {
 fn object_new_bound_class_statement_is_its_exact_result_type() {
     let result = ValueId(0);
     let mut attrs = AttrDict::default();
-    attrs.insert(
-        molt_ir::tir::op_kinds_generated::ProofKind::StableInstanceClass
-            .attr()
-            .into(),
-        AttrValue::Bool(true),
-    );
     // A spelled hint is inert; the stable class statement types the result.
     attrs.insert("_type_hint".into(), AttrValue::Str("Other".into()));
     attrs.insert(
         "class_definition".into(),
         AttrValue::Str("class:m:Point".into()),
     );
-    let mut func = single_block_func(
-        vec![make_op(OpCode::ObjectNewBound, vec![], vec![result], attrs)],
-        1,
-    );
+    let mut allocation = make_op(OpCode::ObjectNewBound, vec![], vec![result], attrs);
+    allocation.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
+        stable_instance_class: true,
+        ..Default::default()
+    });
+    let mut func = single_block_func(vec![allocation], 1);
     func.blocks.get_mut(&BlockId(0)).unwrap().terminator = Terminator::Return {
         values: vec![result],
     };
 
     let mut mutable = func.clone();
-    mutable.blocks.get_mut(&BlockId(0)).unwrap().ops[0]
-        .attrs
-        .remove(molt_ir::tir::op_kinds_generated::ProofKind::StableInstanceClass.attr());
+    mutable.blocks.get_mut(&BlockId(0)).unwrap().ops[0].set_definition_facts(Default::default());
     refine_types(&mut mutable);
     assert!(!matches!(
         extract_type_map(&mutable).get(&result),
