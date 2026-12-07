@@ -129,7 +129,7 @@ def test_signature_plan_builds_candidate_before_its_compiled_oracle(changed):
     # Keep real policy prerequisites and the actual executor dependency builder;
     # unrelated rules/graph consumers are outside this ordering obligation.
     config.rules = [owner]
-    config.always = []
+    config.always = {}
     config.dependency_graph = None
     for mode in LandingMode:
         gates, matched = config.select([changed], mode=mode)

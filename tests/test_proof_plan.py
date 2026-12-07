@@ -82,7 +82,10 @@ def test_clippy_json_diagnostics_cannot_bypass_warning_policy(scope, format_args
             ),
         )
     elif scope == "always":
-        plan = replace(PLAN, always=(*PLAN.always, shlex.join(argv)))
+        plan = replace(
+            PLAN,
+            always={**PLAN.always, shlex.join(argv): proof_plan.LANDING_MODES},
+        )
     else:
         plan = replace(
             PLAN,
@@ -348,7 +351,7 @@ def test_local_generator_freshness_has_one_execution_owner() -> None:
         and not row.get("discovery_only")
         and row.get("ci_checkable", True)
     }
-    assert PLAN.always.count("python tools/generators.py check") == 1
+    assert "python tools/generators.py check" in PLAN.always
     assert not covered.intersection(PLAN.always)
     duplicates = {
         rule["name"]: sorted(covered.intersection(rule.get("gates", ())))
@@ -469,7 +472,7 @@ def test_generated_local_dx_projection_has_stable_command_ids() -> None:
             )
             assert projected["headroom_seconds"] >= 0
     local = projection["local"]
-    assert local["commands"]["local.always.0"] == PLAN.always[0]
+    assert local["commands"]["local.always.0"] == next(iter(PLAN.always))
     first = PLAN.local_rules[0]
     projected = next(rule for rule in local["rules"] if rule["name"] == first["name"])
     assert projected["command_ids"] == [
@@ -480,27 +483,6 @@ def test_generated_local_dx_projection_has_stable_command_ids() -> None:
     ]
     # Landing pytest sizes its workers per host (-n auto); no count is projected.
     assert "pytest_workers" not in local
-
-
-def test_local_change_gates_use_one_captured_integration_upstream() -> None:
-    upstream = "{integration_upstream_commit}"
-    expected = {
-        f"python tools/check_commit_attribution.py --range {upstream}..HEAD",
-        f"python tools/check_changed_clippy.py --base {upstream} --mode {{landing_mode}}",
-    }
-    commands = {
-        declaration.command
-        for declaration in proof_plan.local_gate_commands(
-            {"always": PLAN.always, "rule": PLAN.local_rules},
-            memory_units=proof_plan.PytestMemoryUnits(
-                (c.data for c in PLAN.commands), root=proof_plan.ROOT
-            ),
-        ).values()
-    }
-    assert expected <= commands
-    assert not any("origin/main" in command for command in commands)
-    projection = json.loads(gen_proof_plan._json_projection(PLAN))["local"]["commands"]
-    assert expected <= set(projection.values())
 
 
 def test_local_gate_binding_keeps_raw_prerequisite_and_projection_identity() -> None:
@@ -539,10 +521,9 @@ def test_local_gate_binding_keeps_raw_prerequisite_and_projection_identity() -> 
     assert (
         proof_plan.bind_local_gate_command(literal, upstream_commit=upstream) is literal
     )
-    assert (
+    # A local gate measures from the captured upstream, never a moving ref.
+    with pytest.raises(ValueError, match="names a ref"):
         proof_plan.bind_local_gate_command("echo origin/main", upstream_commit=upstream)
-        == "echo origin/main"
-    )
 
 
 @pytest.mark.parametrize(
@@ -576,7 +557,7 @@ def test_local_gate_binding_has_a_closed_template_contract(command) -> None:
 def test_proof_plan_validation_rejects_unknown_local_bindings(scope) -> None:
     command = "echo {integration_upstream_ref}"
     plan = (
-        replace(PLAN, always=(command,))
+        replace(PLAN, always={command: proof_plan.LANDING_MODES})
         if scope == "always"
         else replace(
             PLAN,
@@ -786,7 +767,7 @@ def _rule_only(config, rule):
     test_test_dependency_graph.py proves that the full selection keeps every
     test and cohort each rule selects on its own.
     """
-    return replace(config, rules=[rule], always=[], dependency_graph=None)
+    return replace(config, rules=[rule], always={}, dependency_graph=None)
 
 
 def test_explicit_unfiltered_pytest_cohort_keeps_full_scope_and_cargo_custody():

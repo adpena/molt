@@ -9646,29 +9646,92 @@
     }
   },
   "local": {
-    "always": [
-      "python -m ruff check .",
-      "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}",
-      "python tools/generators.py check",
-      "python tools/check_environment_registry.py --check",
-      "python tools/check_test_ownership.py --check",
-      "python tools/check_generator_manifest.py --check",
-      "python tools/structural_audit.py --check",
-      "python tools/degrade_to_slow_gate.py",
-      "python tools/canonicalization_contract.py --check",
-      "python tools/check_subprocess_guard_coverage.py",
-      "python tools/check_cargo_test_truth.py",
-      "python tools/check_github_actions.py",
-      "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD",
-      "python tools/check_stdlib_intrinsic_surface.py --check",
-      "python tools/build_graph_audit.py --check",
-      "python tools/check_runtime_symbol_owners.py",
-      "python tools/check_runtime_serial_bridge_imports.py",
-      "python tools/check_perf_gate_wiring.py",
-      "python tools/check_ratio_direction.py",
-      "python tools/check_public_source_boundary.py",
-      "python tools/perf_methodology.py --check"
-    ],
+    "always": {
+      "python -m ruff check .": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/build_graph_audit.py --check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/canonicalization_contract.py --check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_cargo_test_truth.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_environment_registry.py --check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_generator_manifest.py --check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_github_actions.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_perf_gate_wiring.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_public_source_boundary.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_ratio_direction.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_runtime_serial_bridge_imports.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_runtime_symbol_owners.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_stdlib_intrinsic_surface.py --check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_subprocess_guard_coverage.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_test_ownership.py --check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/degrade_to_slow_gate.py": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/generators.py check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/perf_methodology.py --check": [
+        "presubmit",
+        "postsubmit"
+      ],
+      "python tools/structural_audit.py --check": [
+        "presubmit",
+        "postsubmit"
+      ]
+    },
     "always_command_ids": [
       "local.always.0",
       "local.always.1",

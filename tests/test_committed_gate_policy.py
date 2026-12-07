@@ -30,6 +30,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMITTED_GATES = REPO_ROOT / "tools" / "proof_plan.toml"
 
 
+def _presubmit_always(cfg: GateConfig) -> list[str]:
+    return [gate for gate, modes in cfg.always.items() if "presubmit" in modes]
+
+
 def test_committed_gate_manifest_is_valid():
     # The shipped manifest must parse and carry rules + always-gates.
     cfg = GateConfig.load(COMMITTED_GATES)
@@ -139,7 +143,7 @@ def test_clippy_selector_edits_do_not_run_landing_simulations(
         *expected,
     }
     gates, _ = cfg.select([path])
-    assert {gate.command for gate in gates} >= set(cfg.always)
+    assert {gate.command for gate in gates} >= set(_presubmit_always(cfg))
 
 
 @pytest.mark.parametrize(
@@ -201,7 +205,7 @@ def test_source_closure_test_edits_do_not_compile_compression_providers():
     assert "tests/test_molt_dev.py" not in selected
     gates, matched = cfg.select([path])
     assert "maintained-zlib-counters" not in {rule.name for rule in matched}
-    assert {gate.command for gate in gates} >= set(cfg.always)
+    assert {gate.command for gate in gates} >= set(_presubmit_always(cfg))
 
 
 def test_compression_provider_edits_keep_compiled_and_source_oracles():
@@ -270,7 +274,7 @@ def test_scanner_gate_edits_select_direct_owners_without_ci_siblings():
     )
     gates, _ = cfg.select(paths)
     # Narrowing the consumer run must retain every independent always gate.
-    assert {gate.command for gate in gates} >= set(cfg.always)
+    assert {gate.command for gate in gates} >= set(_presubmit_always(cfg))
     assert "python tools/check_docs_architecture.py" in {gate.command for gate in gates}
 
 
@@ -565,7 +569,7 @@ def test_proof_plan_test_leaf_runs_complete_file_without_production_consumers():
     assert cohort.command[-1:] == (target,)
     assert "-k" not in cohort.command and "-m" not in cohort.command[3:]
     assert cohort.toolchains == ("python", "uv", "cargo")
-    assert {gate.command for gate in gates} >= set(cfg.always)
+    assert {gate.command for gate in gates} >= set(_presubmit_always(cfg))
 
 
 def test_combined_proof_plan_leaf_and_ci_share_one_complete_cargo_cohort():
@@ -986,7 +990,7 @@ def test_committed_source_checks_precede_complete_native_build_selection():
     build_gates = [gate for rule in build_rules for gate in rule.gates]
     assert source_gates <= set(gates)
     assert set(build_gates) <= set(gates)
-    assert gates[: len(cfg.always)] == cfg.always
+    assert gates[: len(_presubmit_always(cfg))] == _presubmit_always(cfg)
     # Clippy fails a lint after the source checks and before any build.
     assert max(gates.index(gate) for gate in source_gates) < gates.index(lint_gate)
     assert gates.index(lint_gate) < min(gates.index(gate) for gate in build_gates)
@@ -1125,7 +1129,7 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
         return "pytest" in _gate_args(gate.command)
 
     # Every always gate and the frontend type check read files only.
-    assert {display(command) for command in cfg.always} <= pre
+    assert {display(command) for command in _presubmit_always(cfg)} <= pre
     assert "python -m ty check src" in pre
     # Changed-crate Clippy, whole-crate lib tests and the runtime gate run in
     # the lane: their rules declare `precheck` (the runtime gate since HF-937,

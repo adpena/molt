@@ -221,7 +221,7 @@ def _json_projection(plan: ProofPlan) -> str:
     cargo_policy = shared_cargo_policy.execution_budgets
     local_rows = local_gate_commands(
         {
-            "always": plan.always,
+            "always": list(plan.always),
             "always_toolchains": plan.always_toolchains,
             "repair": plan.repair,
             "repair_toolchains": plan.repair_toolchains,
@@ -295,7 +295,7 @@ def _json_projection(plan: ProofPlan) -> str:
             "measurement_command": cargo_policy.measurement_command,
         },
         "local": {
-            "always": list(plan.always),
+            "always": {command: list(modes) for command, modes in plan.always.items()},
             "always_command_ids": local_ids.get("local.always", []),
             "repair": list(plan.repair),
             "repair_command_ids": local_ids.get("local.repair", []),

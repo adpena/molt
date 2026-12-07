@@ -181,7 +181,8 @@ controller  →  fetch  →  rebase  →  verify-commits  →  cite  →  marker
    `repository-policy` resource class and `molt.host_capacity` at one GiB per
    gate bound the block. Each gate reports in declared order. The first
    observed failure is the block's trigger, and the executor skips or cancels
-   the rest. A trigger that failed for its own reason (partition scope) raises
+   the rest; postsubmit lets every gate finish and its failure names each failed
+   gate, so the receipt records them all. A trigger that failed for its own reason (partition scope) raises
    `GateFailure` (a `CandidateFailure`), even when a cancelled sibling's guard
    reports unresolved cleanup. A source refusal, or a runner or guard stop with
    no such trigger, stays a plain `DriverError`. The block leaves an executor receipt with
@@ -841,7 +842,8 @@ before changing the payload, increasing timeouts, or repeating the campaign.
 
 `integrate` selects gates by matching the touched paths of the integrated
 commits against each rule's globs. `always` gates run for every non-empty
-change; a rule matches when **any** touched path matches **any** of its globs;
+change, in the landing modes an entry's `modes` names (every mode when absent,
+as for a rule); a rule matches when **any** touched path matches **any** of its globs;
 gates are de-duplicated preserving first-seen order. Rules ship for: native &
 LLVM backend Rust, TIR midend Rust, WASM host Rust, runtime/object-model Rust,
 frontend & bootstrap stdlib Python, the op-kind registry, the suite-honesty and

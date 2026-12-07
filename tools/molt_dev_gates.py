@@ -921,9 +921,11 @@ def run_selected_gates(
     ``keep_going`` (postsubmit) runs every gate and raises one CandidateFailure
     naming each failed gate at the end: postsubmit reports main's state, and a
     first-failure stop hid every later gate (HF-937: no run since 2026-11-01
-    reached a Cargo gate past its first red static check). Read-only checks
-    then run one at a time. Each batch reruns gates that a failure cancelled.
-    Runner, custody and cancellation faults still stop at once.
+    reached a Cargo gate past its first red static check). The always block
+    then lets every gate finish (``collect``), so its receipt still records
+    each one for ``tools/gate_yield.py``; the other read-only checks run one at
+    a time. Each batch reruns gates that a failure cancelled. Runner, custody
+    and cancellation faults still stop at once.
     """
     for item in runtime.deferred:
         runtime.say(item.diagnostic())
@@ -978,10 +980,21 @@ def run_selected_gates(
         ),
     )
     block = 0
-    while not keep_going and block < len(light) and light[block][1].concurrent:
+    while block < len(light) and light[block][1].concurrent:
         block += 1
     if block >= 2:
-        _run_executor_block(light[:block], runtime, gate_seconds, host_limit())
+        try:
+            _run_executor_block(
+                light[:block],
+                runtime,
+                gate_seconds,
+                host_limit(),
+                collect=keep_going,
+            )
+        except GateFailure as failure:
+            if not keep_going:
+                raise
+            failures.append(failure)
     else:
         block = 0
     for ordinal, gate in light[block:]:
@@ -1013,11 +1026,14 @@ def run_selected_gates(
         raise
     _check_cancellation(runtime)
     if failures:
-        failure = CandidateFailure(
-            f"{len(failures)} gate(s) failed:\n"
-            + "\n".join(str(failure).splitlines()[0] for failure in failures)
-        )
-        failure.shown = tuple(name for each in failures for name in each.shown)
+        shown = tuple(name for each in failures for name in each.shown)
+        lines = []
+        for each in failures:
+            # A collected block's failure names its other failed gates.
+            lines.append(str(each).splitlines()[0])
+            lines.extend(f"gate failed: {name}" for name in each.shown[1:])
+        failure = CandidateFailure(f"{len(shown)} gate(s) failed:\n" + "\n".join(lines))
+        failure.shown = shown
         raise failure
 
 
@@ -1837,12 +1853,15 @@ def _run_executor_block(
     *,
     receipt_kind: str | None = None,
     log_dir: Path | None = None,
+    collect: bool = False,
 ) -> None:
     """Run the block through the proof executor; report it in declared order.
 
     ``log_dir`` holds the block's gate logs; it defaults to the run's
     ``output_dir``. A block that reruns gates passes its own directory: gate
     streams are created exclusively, and a rerun keeps the first run's logs.
+    ``collect`` lets every gate finish after a gate fails; the one failure
+    raised names each failed gate.
     """
     log_dir = runtime.output_dir if log_dir is None else log_dir
     from tools.proof_plan import _normalized_arch, _normalized_os
@@ -2039,7 +2058,9 @@ def _run_executor_block(
         plan,
         commands,
         receipt_path,
-        failure_policy=proof_executor.FailurePolicy.CANCEL_REMAINING,
+        failure_policy=proof_executor.FailurePolicy.COLLECT_INDEPENDENT
+        if collect
+        else proof_executor.FailurePolicy.CANCEL_REMAINING,
         granted_memory_bytes=memory_budget,
         granted_cpus=pytest_cpu_budget,
         _source_tree_changes=runtime.source_changes,
@@ -2069,6 +2090,8 @@ def _run_executor_block(
     memory_stops: list[str] = []
     # Cancelled gates whose guard closure stayed indeterminate.
     unresolved: list[str] = []
+    # Gates that failed for their own reason, in declared order.
+    failed: list[str] = []
     for command in commands:
         outcome = outcomes.get(command.id)
         record = records.get(command.id, {})
@@ -2124,6 +2147,8 @@ def _run_executor_block(
                     and outcome.guard_result.descendants_closed is True
                 ):
                     memory_stops.append(shown)
+            else:
+                failed.append(shown)
             continue
         if status != "success":
             control_failures.append(
@@ -2169,7 +2194,13 @@ def _run_executor_block(
             gate_seconds,
             record,
         )
+        if collect:
+            failure.shown = (
+                failure.shown[0],
+                *(name for name in failed if name != failure.shown[0]),
+            )
         for evidence in (
+            *(f"gate also failed: {name}" for name in failure.shown[1:]),
             *(f"gate block also stopped at {item}" for item in unresolved),
             *(f"gate block also stopped {control}" for control in control_failures),
             *(f"gate runner also failed: {error!r}" for error in runner_errors),

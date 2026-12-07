@@ -298,7 +298,8 @@ class PreparedGates:
 class GateConfig:
     pytest_memory_units: "PytestMemoryUnits"
     rules: list[GateRule] = field(default_factory=list)
-    always: list[str] = field(default_factory=list)
+    # Each always gate, in plan order, and the landing modes that run it.
+    always: dict[str, tuple[LandingModeName, ...]] = field(default_factory=dict)
     prerequisites: dict[str, LocalGateDeclaration] = field(default_factory=dict)
     prerequisite_policy: dict = field(default_factory=dict)
     root: Path = field(default_factory=lambda: Path(__file__).resolve().parents[1])
@@ -356,6 +357,7 @@ class GateConfig:
     def parse(source: str, label: str, *, root: Path | None = None) -> "GateConfig":
         from tools.proof_plan import (
             PytestMemoryUnits,
+            always_gates,
             local_gate_commands,
             PlanClaims,
             local_pytest_select_errors,
@@ -427,9 +429,10 @@ class GateConfig:
                     modes=local_rule_modes(entry),
                 )
             )
-        always = data.get("always", [])
-        if not isinstance(always, list) or not all(isinstance(g, str) for g in always):
-            raise DriverError("gate manifest `always` must be a list of str")
+        try:
+            always = always_gates(data)
+        except ValueError as exc:
+            raise DriverError(f"invalid gate manifest `always`: {exc}") from exc
         repair = data.get("repair", [])
         if not isinstance(repair, list) or not all(isinstance(g, str) for g in repair):
             raise DriverError("gate manifest `repair` must be a list of str")
@@ -470,7 +473,7 @@ class GateConfig:
         return GateConfig(
             pytest_memory_units=memory_units,
             rules=rules,
-            always=list(always),
+            always=always,
             prerequisites=commands,
             prerequisite_policy={"toolchain_policy": data.get("toolchain_policy", [])},
             root=_REPO_ROOT if root is None else root,
@@ -953,7 +956,9 @@ class GateConfig:
             return [(part, part is direct) for part in (direct, rest) if part]
 
         if touched:
-            for index, command in enumerate(self.always):
+            for index, (command, modes) in enumerate(self.always.items()):
+                if mode.gate_binding not in modes:
+                    continue
                 add(
                     command,
                     tools(f"local.always.{index}"),

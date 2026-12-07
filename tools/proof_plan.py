@@ -100,6 +100,9 @@ _ARGV_PLACEHOLDER = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 # Local integration gates bind the fetched upstream once, never a mutable ref
 # name or an ambient environment value. Standalone tools retain their defaults.
 INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER = "{integration_upstream_commit}"
+# The arguments of a local gate that take a revision, and a ref spelled in one.
+_LOCAL_REVISION_FLAGS = frozenset({"--base", "--range", "--since"})
+_REF_NAME_ARGUMENT = re.compile(r"(^|[=.:])(origin|upstream)/|@\{")
 # Where a landing runs a gate: "presubmit" (the landing's own gates) or
 # "postsubmit" (main's qualification). A gate that narrows presubmit names it.
 LANDING_MODE_PLACEHOLDER = "{landing_mode}"
@@ -1336,6 +1339,36 @@ def local_rule_modes(rule: Mapping[str, Any]) -> tuple[LandingModeName, ...]:
     return tuple(mode for mode in LANDING_MODES if mode in declared)
 
 
+def always_gates(data: Mapping[str, Any]) -> dict[str, tuple[LandingModeName, ...]]:
+    """Each `always` gate, in plan order, and the landing modes that run it.
+
+    An entry is a command, run in every mode, or a table with `gate` and
+    `modes`, declared as a rule declares them (``local_rule_modes``).
+    """
+    gates: dict[str, tuple[LandingModeName, ...]] = {}
+    for index, entry in enumerate(data.get("always", [])):
+        if isinstance(entry, str):
+            command, modes = entry, LANDING_MODES
+        elif (
+            isinstance(entry, Mapping)
+            and not set(entry) - {"gate", "modes"}
+            and isinstance(entry.get("gate"), str)
+        ):
+            try:
+                command, modes = entry["gate"], local_rule_modes(entry)
+            except ValueError as exc:
+                raise ValueError(f"local.always.{index}: {exc}") from exc
+        else:
+            raise ValueError(
+                f"local.always.{index}: an entry is a command or a table "
+                "with `gate` and `modes`"
+            )
+        if command in gates:
+            raise ValueError(f"local.always.{index}: {command!r} is declared twice")
+        gates[command] = modes
+    return gates
+
+
 @dataclass(frozen=True)
 class LocalGateDeclaration:
     command: str
@@ -1687,8 +1720,11 @@ def local_gate_commands(
             tuple(assets),
         )
 
-    for section in ("always", "repair"):
-        for index, command in enumerate(data.get(section, [])):
+    for section, section_commands in (
+        ("always", always_gates(data)),
+        ("repair", data.get("repair", [])),
+    ):
+        for index, command in enumerate(section_commands):
             identifier = f"local.{section}.{index}"
             if error := local_gate_template_error(command):
                 raise ValueError(f"{identifier}: {error}")
@@ -1793,6 +1829,27 @@ def local_gate_template_error(command: str) -> str | None:
         for argument in arguments
     ):
         return "landing mode placeholder must be a whole argument"
+    # Every local change gate measures from the one captured upstream: a
+    # revision argument is the placeholder, never a ref name a later fetch
+    # moves, and a `--changed` gate names its base rather than a tool default.
+    revisions = [
+        *((flag, value) for flag, value in zip(arguments, arguments[1:])),
+        *(argument.partition("=")[::2] for argument in arguments if "=" in argument),
+    ]
+    for flag, value in revisions:
+        if flag in _LOCAL_REVISION_FLAGS and value not in (
+            INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER,
+            INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER + "..HEAD",
+        ):
+            return f"{flag} must name {INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER}"
+    if any(_REF_NAME_ARGUMENT.search(argument) for argument in arguments):
+        return (
+            f"a local gate names a ref; use {INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER}"
+        )
+    if "--changed" in arguments and "--base" not in arguments:
+        return (
+            f"a --changed gate needs --base {INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER}"
+        )
     if INTEGRATION_UPSTREAM_COMMIT_PLACEHOLDER not in command:
         return None
     for argument in arguments:
@@ -2016,7 +2073,8 @@ class ProofPlan:
     inventory_hash_workers: int
     resource_policies: tuple[ResourcePolicy, ...]
     local_rules: tuple[dict[str, Any], ...]
-    always: tuple[str, ...]
+    # Each always gate, in plan order, and the landing modes that run it.
+    always: Mapping[str, tuple[LandingModeName, ...]]
     always_toolchains: tuple[str, ...] = ()
     repair: tuple[str, ...] = ()
     repair_toolchains: tuple[str, ...] = ()
@@ -2226,7 +2284,7 @@ class ProofPlan:
                 for entry in data.get("resource_policy", [])
             ),
             local_rules=tuple(dict(entry) for entry in data.get("rule", [])),
-            always=tuple(data.get("always", [])),
+            always=always_gates(data),
             always_toolchains=tuple(data.get("always_toolchains", [])),
             repair=tuple(data.get("repair", [])),
             repair_toolchains=tuple(data.get("repair_toolchains", [])),

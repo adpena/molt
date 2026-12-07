@@ -4053,8 +4053,11 @@ def test_postsubmit_keeps_going_and_names_every_failed_gate(
         say=lambda message: None,
         ok=lambda message: None,
     )
+    # The always block: every gate finishes and its receipt records each one.
     light = [
-        SelectedGate(command=("gate", f"light-{index}"), toolchains=("python",))
+        SelectedGate(
+            command=("gate", f"light-{index}"), toolchains=("python",), concurrent=True
+        )
         for index in (1, 2, 3)
     ]
     heavy = [
@@ -4097,6 +4100,13 @@ def test_postsubmit_keeps_going_and_names_every_failed_gate(
     assert "tests/test_heavy_2.py" in ran
     passed = {gate.command[-1] for gate in runtime.passed}
     assert passed == {"light-2", "tests/test_heavy_2.py"}
+    receipt = json.loads(runtime.receipt_path.read_text(encoding="utf-8"))
+    statuses = {record["argv"][-1]: record["status"] for record in receipt["commands"]}
+    assert statuses == {
+        "light-1": "failure",
+        "light-2": "success",
+        "light-3": "failure",
+    }
 
 
 def test_postsubmit_continuation_preserves_real_cancelled_streams(
