@@ -365,9 +365,6 @@ def test_native_and_wasm_cli_share_the_frontend_diagnostic(
     # out of the checkout.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTHONHASHSEED", "0")
-    # The CLI loads the selected Rust compiler for syntax facts before this
-    # rejection. Build artifact generation must still stop at the diagnostic.
-    monkeypatch.setenv("MOLT_RUST_COMPILER_CACHE", "off")
     errors: list[list[str]] = []
     for target in ("native", "wasm"):
         monkeypatch.setattr(
@@ -382,6 +379,7 @@ def test_native_and_wasm_cli_share_the_frontend_diagnostic(
                 "--profile",
                 "dev",
                 "--json",
+                "--quiet",
             ],
         )
         assert entrypoint.main() == 2
