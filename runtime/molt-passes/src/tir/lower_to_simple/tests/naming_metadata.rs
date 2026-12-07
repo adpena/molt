@@ -1076,7 +1076,7 @@ fn tir_round_trip_preserves_method_loads_as_first_class_ops() {
             .find(|op| op.opcode == opcode)
             .unwrap_or_else(|| panic!("{opcode:?} must lift to a first-class opcode"));
         assert!(!load.origin.is_some(), "{opcode:?}");
-        assert_eq!(load.attrs.get("name"), Some(&AttrValue::Str(name.into())));
+        assert_eq!(load.name(), Some(name));
         assert_eq!(load.operands.len(), operands);
         assert_eq!(
             load.results.len(),

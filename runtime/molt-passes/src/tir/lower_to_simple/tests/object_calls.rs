@@ -35,43 +35,37 @@ fn call_argument_form_survives_tir_roundtrip() {
 
 #[test]
 fn builtin_roundtrip_uses_the_shared_named_and_dynamic_argument_contract() {
-    for (origin, attrs, count, expected_kind, expected_name) in [
+    for (origin, name, count, expected_kind, expected_name) in [
         (
             None,
-            AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]),
+            Some("len"),
             1,
             molt_ir::OpKind::CallBuiltin,
             Some("len"),
         ),
-        (
-            None,
-            AttrDict::default(),
-            2,
-            molt_ir::OpKind::CallBuiltin,
-            None,
-        ),
+        (None, None, 2, molt_ir::OpKind::CallBuiltin, None),
         (
             Some(molt_ir::OpKind::RangeNew),
-            AttrDict::from_iter([("name".into(), AttrValue::Str("range".into()))]),
+            Some("range"),
             3,
             molt_ir::OpKind::RangeNew,
             Some("range"),
         ),
         (
             Some(molt_ir::OpKind::BuiltinPrint),
-            AttrDict::default(),
+            None,
             1,
             molt_ir::OpKind::BuiltinPrint,
             Some("print"),
         ),
     ] {
-        let op = TirOp::new(
+        let mut op = TirOp::new(
             OpCode::CallBuiltin,
             (0..count).map(ValueId).collect(),
             vec![ValueId(4)],
         )
-        .with_origin(origin)
-        .with_attrs(attrs);
+        .with_origin(origin);
+        op.set_name(name.map(Into::into));
         let simple = super::super::op_lowering::lower_op_many(&op);
         assert_eq!(simple.len(), 1);
         assert_eq!(simple[0].kind, expected_kind);
@@ -86,10 +80,7 @@ fn builtin_roundtrip_uses_the_shared_named_and_dynamic_argument_contract() {
 fn conflicting_builtin_identity_never_silently_disappears_in_roundtrip() {
     let op = TirOp::new(OpCode::CallBuiltin, vec![ValueId(0)], vec![ValueId(1)])
         .with_origin(molt_ir::OpKind::Print)
-        .with_attrs(AttrDict::from_iter([(
-            "name".into(),
-            AttrValue::Str("len".into()),
-        )]));
+        .with_name("len");
     super::super::op_lowering::lower_op_many(&op);
 }
 

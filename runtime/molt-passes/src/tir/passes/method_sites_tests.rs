@@ -1,6 +1,6 @@
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -20,7 +20,7 @@ fn load(func: &mut TirFunction, opcode: OpCode, operands: Vec<ValueId>) -> (TirO
         func.value_types.insert(value, TirType::DynBox);
     }
     let mut op = TirOp::new(opcode, operands, pair.to_vec());
-    op.attrs.insert("name".into(), AttrValue::Str("m".into()));
+    op.set_name(Some("m".into()));
     (op, pair)
 }
 

@@ -253,7 +253,7 @@ fn factory_result_specializes_a_field_only_clone() {
     let point = read.blocks[&entry].args[0].id;
     let result = read.fresh_value();
     let mut get = field_op(OpKind::GetAttrGenericObj, vec![point], vec![result]);
-    get.attrs.insert("name".into(), AttrValue::Str("x".into()));
+    get.set_name(Some("x".into()));
     push(&mut read, entry, get);
     observe(&mut read, entry);
     read.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {

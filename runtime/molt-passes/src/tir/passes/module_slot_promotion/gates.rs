@@ -9,8 +9,9 @@ use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{
-    ModuleConcurrencyMarkerSourceRole, ModuleSlotAccessRole, opcode_is_state_machine_table,
-    opcode_module_concurrency_marker_source_facts_table, opcode_module_slot_access_role_table,
+    ModuleConcurrencyMarkerSourceRole, ModuleSlotAccessRole, opcode_has_ssa_name_table,
+    opcode_is_state_machine_table, opcode_module_concurrency_marker_source_role_table,
+    opcode_module_slot_access_role_table,
 };
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::values::ValueId;
@@ -21,30 +22,28 @@ pub(super) fn module_has_concurrency_markers(module: &TirModule) -> bool {
     for func in &module.functions {
         for block in func.blocks.values() {
             for op in &block.ops {
-                let facts = opcode_module_concurrency_marker_source_facts_table(op.opcode);
-                match facts.role {
+                let role = opcode_module_concurrency_marker_source_role_table(op.opcode);
+                if role == ModuleConcurrencyMarkerSourceRole::None {
+                    continue;
+                }
+                let name = if opcode_has_ssa_name_table(op.opcode) {
+                    op.name()
+                } else {
+                    match op.attrs.get("s_value") {
+                        Some(AttrValue::Str(name)) => Some(name.as_str()),
+                        _ => None,
+                    }
+                };
+                if name.is_some_and(|name| match role {
                     ModuleConcurrencyMarkerSourceRole::ModuleName => {
-                        for &key in facts.attrs {
-                            if let Some(AttrValue::Str(s)) = op.attrs.get(key)
-                                && (s == "threading" || s == "_thread")
-                            {
-                                return true;
-                            }
-                        }
+                        name == "threading" || name == "_thread"
                     }
-                    // A direct intrinsic CALL to the thread machinery (no
-                    // module import needed) — the callee symbol, not an
-                    // argument string.
                     ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee => {
-                        for &key in facts.attrs {
-                            if let Some(AttrValue::Str(s)) = op.attrs.get(key)
-                                && s.starts_with("molt_thread")
-                            {
-                                return true;
-                            }
-                        }
+                        name.starts_with("molt_thread")
                     }
-                    ModuleConcurrencyMarkerSourceRole::None => {}
+                    ModuleConcurrencyMarkerSourceRole::None => false,
+                }) {
+                    return true;
                 }
             }
         }

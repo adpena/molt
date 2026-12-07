@@ -338,11 +338,9 @@ fn builtin_names_do_not_prove_argument_admission_or_effects() {
                     .ops
                     .push(TirOp::new(OpCode::ConstNone, vec![], vec![operand]));
             }
-            let mut attrs = AttrDict::default();
-            attrs.insert("name".into(), AttrValue::Str(name.into()));
             block
                 .ops
-                .push(TirOp::new(OpCode::CallBuiltin, operands, vec![result]).with_attrs(attrs));
+                .push(TirOp::new(OpCode::CallBuiltin, operands, vec![result]).with_name(name));
             block.terminator = Terminator::Return {
                 values: vec![result],
             };

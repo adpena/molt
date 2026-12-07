@@ -44,6 +44,12 @@ pub(super) fn mlir_attributes<'c>(
             (Identifier::new(ctx, name), value)
         })
         .collect();
+    if let Some(name) = op.name() {
+        attributes.push((
+            Identifier::new(ctx, "name"),
+            StringAttribute::new(ctx, name).into(),
+        ));
+    }
     if op.has_definition_facts() {
         let facts =
             serde_json::to_string(op.definition_facts()).expect("serialize definition facts");

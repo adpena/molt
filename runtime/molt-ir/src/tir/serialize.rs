@@ -6,15 +6,17 @@ use serde::{Deserialize, Serialize};
 
 use super::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use super::function::TirFunction;
+use super::names::{TirNameId, TirNameInterner};
 use super::ops::{AttrDict, AttrValue, Dialect, OpCode, OpDefinitionFacts, OpPayload, TirOp};
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 
+/// v9: names are separate typed handles.
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v8\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v9\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -67,6 +69,8 @@ struct TirOpArtifact {
     callee: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition_facts: Option<Box<OpDefinitionFacts>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<TirNameId>,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
     #[serde(default, skip_serializing_if = "OpPayload::is_none")]
@@ -124,6 +128,8 @@ struct TirOpArtifactRef<'a> {
     callee: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     definition_facts: Option<&'a OpDefinitionFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a TirNameId>,
     operands: &'a [ValueId],
     results: &'a [ValueId],
     #[serde(skip_serializing_if = "OpPayload::is_none")]
@@ -200,6 +206,7 @@ fn artifact_op_ref<'a>(
         runtime: op.runtime,
         callee: op.callee.map(|id| relocations.slot(id)),
         definition_facts: op.definition_facts.as_deref(),
+        name: op.name_id(),
         operands: &op.operands,
         results: &op.results,
         payload: op.payload,
@@ -271,7 +278,7 @@ impl<'a> TirFunctionArtifactRef<'a> {
 }
 
 impl TirOpArtifact {
-    fn into_op(self, callees: &[crate::FunctionId]) -> Option<TirOp> {
+    fn into_op(self, callees: &[crate::FunctionId], names: &mut TirNameInterner) -> Option<TirOp> {
         let op = self;
         Some(TirOp {
             dialect: op.dialect,
@@ -283,6 +290,7 @@ impl TirOpArtifact {
                 None => None,
             },
             definition_facts: op.definition_facts,
+            name: op.name.as_ref().map(|name| names.intern(name.as_str())),
             operands: op.operands,
             results: op.results,
             payload: op.payload,
@@ -293,14 +301,18 @@ impl TirOpArtifact {
 }
 
 impl TirBlockArtifact {
-    fn into_block(self, callees: &[crate::FunctionId]) -> Option<TirBlock> {
+    fn into_block(
+        self,
+        callees: &[crate::FunctionId],
+        names: &mut TirNameInterner,
+    ) -> Option<TirBlock> {
         Some(TirBlock {
             id: self.id,
             args: self.args,
             ops: self
                 .ops
                 .into_iter()
-                .map(|op| op.into_op(callees))
+                .map(|op| op.into_op(callees, names))
                 .collect::<Option<_>>()?,
             terminator: self.terminator,
         })
@@ -310,6 +322,7 @@ impl TirBlockArtifact {
 impl TirFunctionArtifact {
     fn into_function(self, callees: &[crate::FunctionId]) -> Option<TirFunction> {
         let function = self;
+        let mut names = TirNameInterner::default();
         Some(TirFunction {
             name: function.name,
             return_abi: function.return_abi,
@@ -323,7 +336,7 @@ impl TirFunctionArtifact {
             blocks: function
                 .blocks
                 .into_iter()
-                .map(|(id, block)| Some((id, block.into_block(callees)?)))
+                .map(|(id, block)| Some((id, block.into_block(callees, &mut names)?)))
                 .collect::<Option<_>>()?,
             entry_block: function.entry_block,
             next_value: function.next_value,
@@ -600,6 +613,8 @@ mod tests {
             ("release_plan", "typed definition facts"),
             ("stable_instance_class", "typed definition facts"),
             ("runtime_candidate", "typed definition facts"),
+            ("name", "typed op name"),
+            ("method", "typed op name"),
         ] {
             let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
             op.attrs.insert(key.into(), AttrValue::Str("len".into()));

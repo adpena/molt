@@ -17,6 +17,7 @@ fn assert_opaque_use_preserves_allocation(
     arity: usize,
     result_count: usize,
     attrs: AttrDict,
+    name: Option<&str>,
 ) {
     let mut func = TirFunction::new(
         "capture".into(),
@@ -32,9 +33,9 @@ fn assert_opaque_use_preserves_allocation(
         entry.ops.push(make_op(OpCode::Alloc, vec![], vec![value]));
         entry.ops.push(make_op(OpCode::IncRef, vec![value], vec![]));
     }
-    entry
-        .ops
-        .push(make_op_with_attrs(opcode, operands.clone(), results, attrs));
+    let mut op = make_op_with_attrs(opcode, operands.clone(), results, attrs);
+    op.set_name(name.map(Into::into));
+    entry.ops.push(op);
     for &value in &operands {
         entry.ops.push(make_op(OpCode::DecRef, vec![value], vec![]));
     }
@@ -74,7 +75,8 @@ fn callable_spelling_and_method_encodings_never_prove_noncapture() {
             OpCode::CallBuiltin,
             1,
             1,
-            AttrDict::from_iter([("name".into(), AttrValue::Str(name.into()))]),
+            AttrDict::default(),
+            Some(name),
         );
     }
     for opcode in [OpCode::CallMethod, OpCode::CallLoadedMethod] {
@@ -89,14 +91,12 @@ fn callable_spelling_and_method_encodings_never_prove_noncapture() {
                 opcode,
                 1,
                 1,
-                AttrDict::from_iter([
-                    ("method".into(), AttrValue::Str(method.into())),
-                    ("receiver_type".into(), AttrValue::Str("str".into())),
-                ]),
+                AttrDict::from_iter([("receiver_type".into(), AttrValue::Str("str".into()))]),
+                Some(method),
             );
         }
     }
-    assert_opaque_use_preserves_allocation(OpCode::Call, 2, 1, AttrDict::default());
+    assert_opaque_use_preserves_allocation(OpCode::Call, 2, 1, AttrDict::default(), None);
     // A method load returns its receiver as `self_or_null`, and its lookup
     // can run Python code: the receiver escapes like a call operand.
     for (opcode, arity) in [(OpCode::LoadMethod, 1), (OpCode::LoadSuperMethod, 2)] {
@@ -104,7 +104,8 @@ fn callable_spelling_and_method_encodings_never_prove_noncapture() {
             opcode,
             arity,
             2,
-            AttrDict::from_iter([("name".into(), AttrValue::Str("upper".into()))]),
+            AttrDict::default(),
+            Some("upper"),
         );
     }
 }
@@ -137,7 +138,7 @@ fn overloaded_reads_iteration_and_store_receivers_are_capture_boundaries() {
         OpCode::NotIn,
         OpCode::Index,
     ] {
-        assert_opaque_use_preserves_allocation(opcode, 2, 1, AttrDict::default());
+        assert_opaque_use_preserves_allocation(opcode, 2, 1, AttrDict::default(), None);
     }
     for opcode in [
         OpCode::Neg,
@@ -148,16 +149,16 @@ fn overloaded_reads_iteration_and_store_receivers_are_capture_boundaries() {
         OpCode::LoadAttr,
         OpCode::GetIter,
     ] {
-        assert_opaque_use_preserves_allocation(opcode, 1, 1, AttrDict::default());
+        assert_opaque_use_preserves_allocation(opcode, 1, 1, AttrDict::default(), None);
     }
     for opcode in [OpCode::IterNext, OpCode::IterNextUnboxed, OpCode::ForIter] {
-        assert_opaque_use_preserves_allocation(opcode, 1, 2, AttrDict::default());
+        assert_opaque_use_preserves_allocation(opcode, 1, 2, AttrDict::default(), None);
     }
-    assert_opaque_use_preserves_allocation(OpCode::UnpackSequence, 1, 2, AttrDict::default());
-    assert_opaque_use_preserves_allocation(OpCode::StoreAttr, 2, 0, AttrDict::default());
-    assert_opaque_use_preserves_allocation(OpCode::StoreIndex, 3, 0, AttrDict::default());
-    assert_opaque_use_preserves_allocation(OpCode::DelAttr, 1, 0, AttrDict::default());
-    assert_opaque_use_preserves_allocation(OpCode::DelIndex, 2, 0, AttrDict::default());
+    assert_opaque_use_preserves_allocation(OpCode::UnpackSequence, 1, 2, AttrDict::default(), None);
+    assert_opaque_use_preserves_allocation(OpCode::StoreAttr, 2, 0, AttrDict::default(), None);
+    assert_opaque_use_preserves_allocation(OpCode::StoreIndex, 3, 0, AttrDict::default(), None);
+    assert_opaque_use_preserves_allocation(OpCode::DelAttr, 1, 0, AttrDict::default(), None);
+    assert_opaque_use_preserves_allocation(OpCode::DelIndex, 2, 0, AttrDict::default(), None);
 }
 
 #[test]

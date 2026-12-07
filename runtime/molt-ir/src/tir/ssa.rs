@@ -124,6 +124,7 @@ struct SsaContext<'a> {
     tir_blocks: Vec<TirBlock>,
     /// Value → type mapping.
     value_types: HashMap<ValueId, TirType>,
+    op_names: super::names::TirNameInterner,
     /// Inline constant ops generated during translate_op (drained after each call).
     pending_inline_consts: Vec<super::ops::TirOp>,
     /// Function parameter names (treated as implicit entry-block definitions).
@@ -164,6 +165,7 @@ impl<'a> SsaContext<'a> {
             block_arg_vars: vec![Vec::new(); n],
             tir_blocks: Vec::new(),
             value_types: HashMap::default(),
+            op_names: Default::default(),
             pending_inline_consts: Vec::new(),
             params: params.to_vec(),
             undef_value: None,

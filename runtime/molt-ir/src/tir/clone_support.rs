@@ -119,6 +119,7 @@ pub fn clone_op_with(
         runtime: op.runtime,
         callee: op.callee,
         definition_facts: op.definition_facts.clone(),
+        name: op.name.clone(),
         dialect: op.dialect,
         opcode: op.opcode,
         operands,

@@ -1129,8 +1129,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             .blocks
             .values()
             .flat_map(|block| &block.ops)
-            .find_map(|op| match op.attrs.get("name") {
-                Some(AttrValue::Str(name)) if op.method_site() == Some(site) => {
+            .find_map(|op| match op.name() {
+                Some(name) if op.method_site() == Some(site) => {
                     let lookup = match opcode_method_lookup_rule_table(op.opcode) {
                         MethodLookupRule::Own => MethodSiteLookup::Ordinary,
                         // The compile-time name decides the typed identity
@@ -1142,7 +1142,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                             return None;
                         }
                     };
-                    Some((name.as_str(), lookup))
+                    Some((name, lookup))
                 }
                 _ => None,
             })?;
@@ -1168,7 +1168,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         } else {
             ("load_method", 1)
         };
-        let Some(AttrValue::Str(name)) = op.attrs.get("name") else {
+        let Some(name) = op.name() else {
             self.fatal(format!(
                 "malformed {op:?}: a method load names its attribute"
             ));
@@ -1391,7 +1391,6 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::AttrDict;
     use molt_ir::repr::Repr;
     use std::collections::BTreeMap;
 
@@ -1584,17 +1583,14 @@ mod tests {
         results: &[u32],
         name: Option<&str>,
     ) -> TirOp {
-        let mut attrs = AttrDict::default();
-        if let Some(name) = name {
-            attrs.insert("name".into(), AttrValue::Str(name.into()));
-        }
-        TirOp::new(
+        let mut op = TirOp::new(
             opcode,
             operands.iter().map(|&id| ValueId(id)).collect(),
             results.iter().map(|&id| ValueId(id)).collect(),
         )
-        .with_attrs(attrs)
-        .with_origin(origin)
+        .with_origin(origin);
+        op.set_name(name.map(Into::into));
+        op
     }
 
     /// Lower `op` by `family` over boxed inputs %0.. in a program whose

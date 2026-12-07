@@ -14,7 +14,7 @@ pub(in crate::tir::passes::sccp) fn evaluate_builtin_call(
     {
         return None;
     }
-    let call = builtin_call_view(op.opcode, op.origin, &op.attrs, operands)?;
+    let call = builtin_call_view(op, operands)?;
     if call.wire_kind != molt_ir::OpKind::RangeNew {
         return None;
     }

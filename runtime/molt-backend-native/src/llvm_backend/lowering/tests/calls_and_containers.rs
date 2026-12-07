@@ -464,32 +464,30 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
             let result = func.fresh_value();
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             entry.ops.push(const_none_def(input));
-            let mut attrs = AttrDict::from_iter([("method".into(), AttrValue::Str("m".into()))]);
-            // Generic CallBuiltin has no preserved source-kind metadata;
-            // only specialized primitives such as range_new retain it.
-            if result_name == "name_result" {
-                attrs.insert("name".into(), AttrValue::Str("len".into()));
-            }
             let kind = origin.unwrap_or(OpKind::CallBuiltin);
             let operands = if opcode == OpCode::CallLoadedMethod {
                 // CPython's CALL takes the pair its method load produced;
                 // the method-site pass stamps both with one site.
                 let pair = vec![func.fresh_value(), func.fresh_value()];
                 func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
-                    TirOp::new(OpCode::LoadMethod, vec![input], pair.clone()).with_attrs(
-                        AttrDict::from_iter([
-                            ("name".into(), AttrValue::Str("m".into())),
-                            ("method_site".into(), AttrValue::Int(0)),
-                        ]),
-                    ),
+                    TirOp::new(OpCode::LoadMethod, vec![input], pair.clone())
+                        .with_name("m")
+                        .with_attrs(AttrDict::from_iter([(
+                            "method_site".into(),
+                            AttrValue::Int(0),
+                        )])),
                 );
                 pair
             } else {
                 vec![input; argc]
             };
             let mut call = TirOp::new(opcode, operands, if bound { vec![result] } else { vec![] })
-                .with_origin(origin)
-                .with_attrs(attrs);
+                .with_origin(origin);
+            if opcode == OpCode::CallMethod {
+                call.set_name(Some("m".into()));
+            } else if result_name == "name_result" {
+                call.set_name(Some("len".into()));
+            }
             if opcode == OpCode::CallLoadedMethod {
                 call.set_argument_custody(&[molt_ir::ParameterCustody::Transferred; 2]);
                 call.set_method_site(Some(0));
@@ -1547,12 +1545,12 @@ fn loaded_method_call_function(argc: usize) -> TirFunction {
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_none_def(receiver));
     entry.ops.push(
-        TirOp::new(OpCode::LoadMethod, vec![receiver], pair.clone()).with_attrs(
-            AttrDict::from_iter([
-                ("name".into(), AttrValue::Str("m".into())),
-                ("method_site".into(), AttrValue::Int(0)),
-            ]),
-        ),
+        TirOp::new(OpCode::LoadMethod, vec![receiver], pair.clone())
+            .with_name("m")
+            .with_attrs(AttrDict::from_iter([(
+                "method_site".into(),
+                AttrValue::Int(0),
+            )])),
     );
     for &argument in &arguments {
         entry.ops.push(const_none_def(argument));

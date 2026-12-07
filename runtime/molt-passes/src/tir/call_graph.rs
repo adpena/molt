@@ -661,22 +661,20 @@ mod tests {
             );
             let argument = function.blocks[&function.entry_block].args[0].id;
             let result = function.fresh_value();
-            let mut attrs = AttrDict::default();
+            let mut op = TirOp::new(opcode, vec![argument], vec![result])
+                .with_origin(molt_ir::OpKind::BuiltinFunc);
             if opcode == OpCode::Copy {
-                attrs.insert("builtin_name".into(), AttrValue::Str("len".into()));
+                op.attrs
+                    .insert("builtin_name".into(), AttrValue::Str("len".into()));
             } else {
-                attrs.insert("name".into(), AttrValue::Str("print".into()));
+                op.set_name(Some("print".into()));
             }
             function
                 .blocks
                 .get_mut(&function.entry_block)
                 .unwrap()
                 .ops
-                .push(
-                    TirOp::new(opcode, vec![argument], vec![result])
-                        .with_origin(molt_ir::OpKind::BuiltinFunc)
-                        .with_attrs(attrs),
-                );
+                .push(op);
             let graph = G::build(&module(vec![function]));
             assert!(graph.makes_any_call("f"));
             assert!(graph.has_opaque_call("f"));

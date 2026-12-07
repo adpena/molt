@@ -1,3 +1,4 @@
+use super::names::TirNameId;
 use super::op_kinds_generated::ProofKind;
 use crate::deterministic_hash::HashMap;
 
@@ -144,7 +145,7 @@ pub enum OpCode {
     LoadAttr,
     /// CPython's `LOAD_ATTR` in method form.
     ///
-    /// Operands: `[receiver]`. Attr `name`: the attribute.
+    /// Operands: `[receiver]`. The typed name identifies the attribute.
     /// Results: `[callable, self_or_null]`. When the attribute is a plain
     /// function on the receiver's type, `callable` is that function and
     /// `self_or_null` a new reference to the receiver; otherwise `callable`
@@ -156,7 +157,7 @@ pub enum OpCode {
     /// CPython's `LOAD_SPECIAL`: a special method (`__enter__`, `__exit__`)
     /// found by type-only lookup; an instance attribute never intercepts it.
     ///
-    /// Operands: `[receiver]`. Attr `name`. Results as
+    /// Operands: `[receiver]`. The typed name identifies the special method. Results as
     /// [`OpCode::LoadMethod`]; a missing method raises `TypeError`.
     LoadSpecialMethod,
     /// CPython's `LOAD_DEREF __class__` and `LOAD_SUPER_ATTR` in method form
@@ -164,7 +165,7 @@ pub enum OpCode {
     ///
     /// Operands: `[class_cell, first_arg]`: the `__class__` cell and the
     /// method's first argument. The load reads the cell; an empty cell raises
-    /// LOAD_DEREF's `NameError`. Attr `name`. Results as
+    /// LOAD_DEREF's `NameError`. The typed name identifies the method. Results as
     /// [`OpCode::LoadMethod`], and no super object is created when the
     /// attribute is a plain function.
     LoadSuperMethod,
@@ -612,6 +613,9 @@ pub struct TirOp {
     /// Kept separately while the opcode payload representation is migrated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
+    /// Interned Python spelling on a named operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<TirNameId>,
     /// Dialect this operation belongs to.
     pub dialect: Dialect,
     /// The operation code.
@@ -687,6 +691,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
                 return Err(
                     "legacy definition fact attribute is forbidden; use typed definition facts",
                 );
+            }
+            "name" | "method" => {
+                return Err("legacy name or method attribute is forbidden; use the typed op name");
             }
             _ => {}
         }
@@ -769,12 +776,10 @@ impl<'a, T> BuiltinCallView<'a, T> {
 /// zero. Only metadata-free dynamic lookup takes its name from operand zero.
 /// This generic projection also serves analyses over operand facts.
 pub fn builtin_call_view<'a, T>(
-    opcode: OpCode,
-    origin: Option<crate::OpKind>,
-    attrs: &'a AttrDict,
+    op: &'a TirOp,
     operands: &'a [T],
 ) -> Option<BuiltinCallView<'a, T>> {
-    if opcode != OpCode::CallBuiltin
+    if op.opcode != OpCode::CallBuiltin
         || [
             "callee",
             "runtime_symbol",
@@ -782,26 +787,20 @@ pub fn builtin_call_view<'a, T>(
             "native_callable_export",
         ]
         .iter()
-        .any(|key| attrs.contains_key(*key))
+        .any(|key| op.attrs.contains_key(*key))
     {
         return None;
     }
-    let string = |key: &str| -> Option<Option<&'a str>> {
-        match attrs.get(key) {
-            None => Some(None),
-            Some(AttrValue::Str(value)) if !value.is_empty() => Some(Some(value.as_str())),
-            _ => None,
-        }
-    };
-    let (name, spelling) = (string("name")?, string("s_value")?);
-    if name
-        .zip(spelling)
-        .is_some_and(|(name, spelling)| name != spelling)
+    let name = op.name();
+    if name == Some("")
+        || op
+            .attrs
+            .get("s_value")
+            .is_some_and(|spelling| !matches!(spelling, AttrValue::Str(text) if name == Some(text)))
     {
         return None;
     }
-    let name = name.or(spelling);
-    let (target, arguments, wire_kind) = match origin {
+    let (target, arguments, wire_kind) = match op.origin {
         Some(crate::OpKind::RangeNew)
             if name.is_none_or(|name| name == "range") && operands.len() == 3 =>
         {
@@ -855,6 +854,24 @@ pub fn alloc_task_operands<T>(operands: &[T]) -> (&T, &[T]) {
 }
 
 impl TirOp {
+    pub fn name_id(&self) -> Option<&TirNameId> {
+        self.name.as_ref()
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name_id().map(TirNameId::as_str)
+    }
+
+    pub fn set_name(&mut self, name: Option<TirNameId>) {
+        self.name = name;
+    }
+
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<TirNameId>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     pub fn has_definition_facts(&self) -> bool {
         self.definition_facts.is_some()
     }
@@ -919,6 +936,7 @@ impl TirOp {
             runtime: None,
             callee: None,
             definition_facts: None,
+            name: None,
             dialect: Dialect::Molt,
             opcode,
             operands,
@@ -1101,7 +1119,7 @@ impl TirOp {
 
     pub fn builtin_call(&self) -> Option<BuiltinCallView<'_, ValueId>> {
         (self.has_valid_shape() && self.results.len() <= 1)
-            .then(|| builtin_call_view(self.opcode, self.origin, &self.attrs, &self.operands))
+            .then(|| builtin_call_view(self, &self.operands))
             .flatten()
     }
 
@@ -1565,6 +1583,7 @@ impl TirOp {
             && self.operands.len() == 1
             && self.results.len() == 1
             && self.origin.is_none()
+            && self.name.is_none()
             && !self.has_definition_facts()
             && self.attrs.is_empty()
     }
@@ -1619,75 +1638,59 @@ mod tests {
     #[test]
     fn builtin_call_has_one_identity_and_argument_authority() {
         let values = [ValueId(0), ValueId(1), ValueId(2)];
-        let mut attrs = AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]);
+        let named = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name("len");
         for count in 0..=3 {
-            let call =
-                builtin_call_view(OpCode::CallBuiltin, None, &attrs, &values[..count]).unwrap();
+            let call = builtin_call_view(&named, &values[..count]).unwrap();
             assert_eq!(call.named_target(), Some("len"));
             assert_eq!(
                 call.arguments,
                 &values[..count],
-                "named calls never discard operand zero"
+                "named calls keep operand zero"
             );
             assert_eq!(call.wire_kind, crate::OpKind::CallBuiltin);
         }
-        attrs.clear();
-        let call = builtin_call_view(OpCode::CallBuiltin, None, &attrs, &values).unwrap();
+        let dynamic = TirOp::new(OpCode::CallBuiltin, vec![], vec![]);
+        let call = builtin_call_view(&dynamic, &values).unwrap();
         assert_eq!(call.target, BuiltinCallTarget::Dynamic(&values[0]));
         assert_eq!(call.arguments, &values[1..]);
-        assert!(builtin_call_view::<ValueId>(OpCode::CallBuiltin, None, &attrs, &[]).is_none());
-        assert!(builtin_call_view(OpCode::Call, None, &attrs, &values).is_none());
-        for kind in [
-            crate::OpKind::RangeNew,
-            crate::OpKind::Print,
-            crate::OpKind::BuiltinPrint,
+        assert!(builtin_call_view::<ValueId>(&dynamic, &[]).is_none());
+        let ordinary = TirOp::new(OpCode::Call, vec![], vec![]);
+        assert!(builtin_call_view(&ordinary, &values).is_none());
+        for (kind, name) in [
+            (crate::OpKind::RangeNew, "range"),
+            (crate::OpKind::Print, "print"),
+            (crate::OpKind::BuiltinPrint, "print"),
         ] {
-            let name = if kind == crate::OpKind::RangeNew {
-                "range"
-            } else {
-                "print"
-            };
-            attrs = AttrDict::from_iter([
-                ("name".into(), AttrValue::Str(name.into())),
-                ("s_value".into(), AttrValue::Str(name.into())),
-            ]);
-            let call = builtin_call_view(OpCode::CallBuiltin, Some(kind), &attrs, &values).unwrap();
+            let op = dynamic.clone().with_origin(kind).with_name(name);
+            let call = builtin_call_view(&op, &values).unwrap();
             assert_eq!(call.named_target(), Some(name));
             assert_eq!(call.wire_kind, kind);
             assert_eq!(call.arguments, values);
         }
-        attrs.clear();
+        let range = dynamic.with_origin(crate::OpKind::RangeNew);
         for count in 0..3 {
-            assert!(
-                builtin_call_view(
-                    OpCode::CallBuiltin,
-                    Some(crate::OpKind::RangeNew),
-                    &attrs,
-                    &values[..count]
-                )
-                .is_none()
-            );
+            assert!(builtin_call_view(&range, &values[..count]).is_none());
         }
     }
 
     #[test]
     fn builtin_call_rejects_conflicting_or_foreign_dispatch_metadata() {
+        let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name("len");
         let operands = [ValueId(1)];
-        for attrs in [
-            AttrDict::from_iter([("name".into(), AttrValue::Int(1))]),
-            AttrDict::from_iter([("name".into(), AttrValue::Str(String::new()))]),
-            AttrDict::from_iter([
-                ("name".into(), AttrValue::Str("len".into())),
-                ("s_value".into(), AttrValue::Str("print".into())),
-            ]),
-            AttrDict::from_iter([
-                ("name".into(), AttrValue::Str("len".into())),
-                ("callee".into(), AttrValue::Str("evil".into())),
-            ]),
+        for malformed in [
+            op.clone().with_name(""),
+            op.clone().with_attrs(AttrDict::from_iter([(
+                "s_value".into(),
+                AttrValue::Str("print".into()),
+            )])),
+            op.with_attrs(AttrDict::from_iter([(
+                "callee".into(),
+                AttrValue::Str("evil".into()),
+            )])),
         ] {
             assert!(
-                builtin_call_view(OpCode::CallBuiltin, None, &attrs, &operands).is_none(),
-                "{attrs:?}"
+                builtin_call_view(&malformed, &operands).is_none(),
+                "{malformed:?}"
             );
         }
     }
@@ -1704,12 +1707,9 @@ mod tests {
                 serde_json::from_value::<crate::OpKind>(serde_json::json!(spelling)).unwrap_err();
             assert!(error.to_string().contains(spelling));
         }
-        let attrs = AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]);
+        let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name("len");
         for origin in [crate::OpKind::Print, crate::OpKind::Store] {
-            assert!(
-                builtin_call_view(OpCode::CallBuiltin, Some(origin), &attrs, &[ValueId(1)])
-                    .is_none()
-            );
+            assert!(builtin_call_view(&op.clone().with_origin(origin), &[ValueId(1)]).is_none());
         }
     }
 
@@ -1718,11 +1718,12 @@ mod tests {
         let mut op = dead_placeholder_const_for_type(&TirType::I64, ValueId(2));
         op.opcode = OpCode::CallBuiltin;
         op.operands = vec![ValueId(1)];
-        op.attrs = AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]);
+        op.set_name(Some("len".into()));
         assert_eq!(op.length_argument(), None);
         op.origin = Some(OpKind::Print);
         assert_eq!(op.length_argument(), None);
         op.opcode = OpCode::Copy;
+        op.set_name(None);
         op.attrs.clear();
         op.origin = Some(crate::OpKind::Len);
         assert_eq!(op.length_argument(), Some(ValueId(1)));

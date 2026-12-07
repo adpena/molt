@@ -1,7 +1,7 @@
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::INLINE_INT47_HI;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -12,12 +12,9 @@ fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> Tir
 }
 
 fn make_call_builtin(name: &str, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("name".to_string(), AttrValue::Str(name.to_string()));
-
     TirOp::new(OpCode::CallBuiltin, operands, results)
         .with_origin(molt_ir::OpKind::RangeNew)
-        .with_attrs(attrs)
+        .with_name(name)
 }
 
 fn make_const(result: ValueId, value: i64) -> TirOp {
@@ -229,8 +226,7 @@ fn generic_range_lookup_is_not_the_range_new_primitive() {
             .find(|op| op.opcode == OpCode::CallBuiltin)
             .unwrap();
         call.origin = None;
-        call.attrs
-            .insert("name".into(), AttrValue::Str(name.into()));
+        call.set_name(Some(name.into()));
         run(&mut func);
         assert!(
             func.blocks[&func.entry_block]

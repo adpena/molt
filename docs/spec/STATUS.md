@@ -353,8 +353,8 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   refinement, not private loop-header/body traversal or affine-body opcode
   sets.
 - SSA attr transport is registry-owned:
-  `ssa_s_value_attr_keys` generates the exhaustive
-  `opcode_ssa_s_value_attr_key_table`, and
+  `ssa_name_opcodes` generates the exhaustive
+  `opcode_has_ssa_name_table`, and
   `ssa_original_kind_preserving_kinds` generates
   `simpleir_kind_preserves_original_kind_for_ssa`. `ssa.rs` owns live operand
   resolution and attr insertion, not private opcode/string sets for string

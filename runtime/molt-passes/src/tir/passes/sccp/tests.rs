@@ -298,14 +298,12 @@ fn make_const_str(result: u32, value: &str) -> TirOp {
 }
 
 fn make_call_builtin(result: u32, name: &str, args: Vec<u32>) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("name".into(), AttrValue::Str(name.into()));
     TirOp::new(
         OpCode::CallBuiltin,
         args.into_iter().map(ValueId).collect(),
         vec![ValueId(result)],
     )
-    .with_attrs(attrs)
+    .with_name(name)
 }
 
 fn make_bool(result: u32, operand: u32) -> TirOp {
@@ -315,14 +313,12 @@ fn make_bool(result: u32, operand: u32) -> TirOp {
 }
 
 fn make_call_method(result: u32, method: &str, args: Vec<u32>) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("method".into(), AttrValue::Str(method.into()));
     TirOp::new(
         OpCode::CallMethod,
         args.into_iter().map(ValueId).collect(),
         vec![ValueId(result)],
     )
-    .with_attrs(attrs)
+    .with_name(method)
 }
 
 #[test]
@@ -340,16 +336,10 @@ fn defers_float_str_repr_constants_to_runtime_formatter() {
     let (result_ops, _) = run_sccp_on_ops(ops, 3);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
     assert_eq!(result_ops[1].operands, vec![ValueId(0)]);
-    assert_eq!(
-        result_ops[1].attrs.get("name"),
-        Some(&AttrValue::Str("str".into()))
-    );
+    assert_eq!(result_ops[1].name(), Some("str"));
     assert_eq!(result_ops[2].opcode, OpCode::CallBuiltin);
     assert_eq!(result_ops[2].operands, vec![ValueId(0)]);
-    assert_eq!(
-        result_ops[2].attrs.get("name"),
-        Some(&AttrValue::Str("repr".into()))
-    );
+    assert_eq!(result_ops[2].name(), Some("repr"));
 }
 
 #[test]
@@ -981,6 +971,7 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
         let mut call = make_call_builtin(2, "len", vec![1]);
         if dynamic {
             call.attrs.clear();
+            call.set_name(None);
             call.origin = None;
             call.operands.insert(0, ValueId(0));
         }
@@ -990,24 +981,21 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
         );
         assert_eq!(after[2].opcode, OpCode::CallBuiltin);
     }
-    for (origin, key, value) in [
+    for (origin, invalid_attr) in [
+        (Some(molt_ir::OpKind::Print), None),
+        (Some(molt_ir::OpKind::Add), None),
+        (None, Some(("s_value", AttrValue::Str("abs".into())))),
         (
-            Some(molt_ir::OpKind::Print),
-            "name",
-            AttrValue::Str("len".into()),
+            None,
+            Some(("callee", AttrValue::Str("molt_is_truthy".into()))),
         ),
-        (
-            Some(molt_ir::OpKind::Add),
-            "name",
-            AttrValue::Str("len".into()),
-        ),
-        (None, "name", AttrValue::Int(1)),
-        (None, "s_value", AttrValue::Str("abs".into())),
-        (None, "callee", AttrValue::Str("molt_is_truthy".into())),
     ] {
         let mut call = make_call_builtin(1, "len", vec![0]);
         call.origin = origin;
-        call.attrs.insert(key.into(), value);
+        let key = invalid_attr.as_ref().map_or("origin", |(key, _)| *key);
+        if let Some((key, value)) = invalid_attr {
+            call.attrs.insert(key.into(), value);
+        }
         // These are deliberately malformed local-analysis inputs, not
         // admitted pipeline fixtures. Prove rejection at the real boundary
         // separately, then retain SCCP's independent no-fold obligation.

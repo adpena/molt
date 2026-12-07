@@ -1110,20 +1110,18 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
     rendered = gen.render_rs(data)
     ssa = _read_rs_module_cluster(tir_path("ssa.rs"))
 
-    expected_attrs = {
-        "ImportFrom": "name",
-        "LoadAttr": "name",
-        "StoreAttr": "name",
-        "DelAttr": "name",
-        "CallBuiltin": "name",
-        "CallMethod": "method",
-        "LoadMethod": "name",
-        "LoadSpecialMethod": "name",
-        "LoadSuperMethod": "name",
+    expected_names = {
+        "ImportFrom",
+        "LoadAttr",
+        "StoreAttr",
+        "DelAttr",
+        "CallBuiltin",
+        "CallMethod",
+        "LoadMethod",
+        "LoadSpecialMethod",
+        "LoadSuperMethod",
     }
-    assert {
-        row["opcode"]: row["attr"] for row in data["ssa_s_value_attr_keys"]
-    } == expected_attrs
+    assert set(data["ssa_name_opcodes"]) == expected_names
 
     expected_original_kind = {
         "store_var",
@@ -1169,11 +1167,9 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
     assert "copy_var" not in data["ssa_original_kind_preserving_kinds"]
     assert "load_var" not in data["ssa_original_kind_preserving_kinds"]
 
-    attr_block = _rust_fn_body(rendered, "fn opcode_ssa_s_value_attr_key_table(")
-    for opcode, attr in expected_attrs.items():
-        assert f'OpCode::{opcode} => Some("{attr}"),' in attr_block
-    for opcode in ("Call", "Copy", "Index", "StoreIndex"):
-        assert f"OpCode::{opcode} => None," in attr_block
+    name_table = _enum_match_decisions(rendered, "opcode_has_ssa_name_table", "OpCode")
+    admitted_names = {opcode for opcode, admitted in name_table.items() if admitted == "true"}
+    assert admitted_names == expected_names
 
     preserved = _enum_match_decisions(rendered, "preserves_original_kind_for_ssa")
     assert {
@@ -1197,7 +1193,7 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         assert mapper[_wire_variant(kind)] == "Some(OpCode::Copy)"
 
     production = ssa.split("#[cfg(test)]", maxsplit=1)[0]
-    assert "opcode_ssa_s_value_attr_key_table(opcode)" in production
+    assert "opcode_has_ssa_name_table(opcode)" in production
     assert "op.kind.preserves_original_kind_for_ssa()" in production
     assert "kind_to_opcode_table(op.kind).is_some()" in production
     for stale in (
@@ -1223,22 +1219,22 @@ def test_ssa_attr_transport_validation_rejects_drift() -> None:
     }
 
     bad_attr = json.loads(json.dumps(data))
-    bad_attr["ssa_s_value_attr_keys"][0]["attr"] = "s_value"
+    bad_attr["ssa_name_opcodes"][0] = "NotAnOpcode"
     try:
         gen._validate_ssa_attr_transport(bad_attr, opcodes, mapper_opcode_by_spelling)
     except gen.OpKindTableError as exc:
-        assert "attr must be one of" in str(exc)
+        assert "ssa_name_opcodes must contain known opcodes" in str(exc)
     else:
-        raise AssertionError("bad SSA s_value attr key was accepted")
+        raise AssertionError("an unknown SSA name opcode was accepted")
 
     duplicate = json.loads(json.dumps(data))
-    duplicate["ssa_s_value_attr_keys"].append(
-        json.loads(json.dumps(duplicate["ssa_s_value_attr_keys"][0]))
+    duplicate["ssa_name_opcodes"].append(
+        json.loads(json.dumps(duplicate["ssa_name_opcodes"][0]))
     )
     try:
         gen._validate_ssa_attr_transport(duplicate, opcodes, mapper_opcode_by_spelling)
     except gen.OpKindTableError as exc:
-        assert "duplicate ssa_s_value_attr_keys opcode" in str(exc)
+        assert "ssa_name_opcodes has duplicate opcodes" in str(exc)
     else:
         raise AssertionError("duplicate SSA s_value attr row was accepted")
 
@@ -3362,7 +3358,7 @@ def test_state_machine_opcodes_delegate_to_generated_table() -> None:
     assert set(data["state_machine_opcodes"]) == expected
 
     table_block = rendered.split("fn opcode_is_state_machine_table")[1].split(
-        "fn opcode_module_concurrency_marker_source_facts_table"
+        "fn opcode_module_concurrency_marker_source_role_table"
     )[0]
     for row in data["opcode"]:
         expected_bool = "true" if row["name"] in expected else "false"
@@ -3404,22 +3400,18 @@ def test_module_slot_promotion_roles_delegate_to_generated_tables() -> None:
         {
             "opcode": "ModuleSlot",
             "role": "module_name",
-            "attrs": ["s_value"],
         },
         {
             "opcode": "ImportFrom",
             "role": "module_name",
-            "attrs": ["s_value", "name"],
         },
         {
             "opcode": "Call",
             "role": "thread_intrinsic_callee",
-            "attrs": ["s_value", "name"],
         },
         {
             "opcode": "CallBuiltin",
             "role": "thread_intrinsic_callee",
-            "attrs": ["s_value", "name"],
         },
     ]
     assert data["module_slot_access_roles"] == [
@@ -3431,28 +3423,16 @@ def test_module_slot_promotion_roles_delegate_to_generated_tables() -> None:
     ]
 
     assert _rust_pub_decl(rendered, "enum", "ModuleConcurrencyMarkerSourceRole")
-    assert _rust_pub_decl(rendered, "struct", "ModuleConcurrencyMarkerSourceFacts")
-    assert _rust_pub_fn(rendered, "opcode_module_concurrency_marker_source_facts_table")
+    assert _rust_pub_fn(rendered, "opcode_module_concurrency_marker_source_role_table")
     assert _rust_pub_decl(rendered, "enum", "ModuleSlotAccessRole")
     assert _rust_pub_fn(rendered, "opcode_module_slot_access_role_table")
 
     concurrency_table = rendered.split(
-        "fn opcode_module_concurrency_marker_source_facts_table"
+        "fn opcode_module_concurrency_marker_source_role_table"
     )[1].split("pub enum ModuleSlotAccessRole")[0]
-    assert (
-        "OpCode::ModuleSlot => ModuleConcurrencyMarkerSourceFacts" in concurrency_table
-    )
-    assert "role: ModuleConcurrencyMarkerSourceRole::ModuleName" in concurrency_table
-    assert "attrs: MODULE_CONCURRENCY_MARKER_ATTRS_MODULE_SLOT" in concurrency_table
-    assert "OpCode::Call => ModuleConcurrencyMarkerSourceFacts" in concurrency_table
-    assert (
-        "role: ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee"
-        in concurrency_table
-    )
-    assert "attrs: MODULE_CONCURRENCY_MARKER_ATTRS_CALL" in concurrency_table
-    assert "OpCode::ModuleCacheGet => MODULE_CONCURRENCY_MARKER_SOURCE_NONE" in (
-        concurrency_table
-    )
+    assert "OpCode::ModuleSlot => ModuleConcurrencyMarkerSourceRole::ModuleName" in concurrency_table
+    assert "OpCode::Call => ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee" in concurrency_table
+    assert "OpCode::ModuleCacheGet => ModuleConcurrencyMarkerSourceRole::None" in concurrency_table
 
     access_table = rendered.split("fn opcode_module_slot_access_role_table")[1].split(
         "fn opcode_sets_exception_handling_table"
@@ -3466,7 +3446,7 @@ def test_module_slot_promotion_roles_delegate_to_generated_tables() -> None:
     )
     assert "OpCode::ModuleCacheGet => ModuleSlotAccessRole::None" in access_table
 
-    assert "opcode_module_concurrency_marker_source_facts_table" in production
+    assert "opcode_module_concurrency_marker_source_role_table" in production
     assert "opcode_module_slot_access_role_table" in production
     for helper in (
         "fn module_has_concurrency_markers(",

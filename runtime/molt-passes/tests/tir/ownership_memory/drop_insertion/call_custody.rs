@@ -311,7 +311,7 @@ fn loaded_method_pair_moves_into_its_call_or_ends_at_a_raise() {
             vec![receiver],
             vec![callable, self_or_null],
         );
-        load.attrs.insert("name".into(), AttrValue::Str("m".into()));
+        load.set_name(Some("m".into()));
         body(
             &mut func,
             vec![

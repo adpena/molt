@@ -352,7 +352,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     }
                 } else if let Some(owners) = &op.definition_facts().super_owners
                     && owners.validate_tir(op).is_ok()
-                    && let Some(AttrValue::Str(name)) = op.attrs.get("name")
+                    && let Some(name) = op.name()
                 {
                     let pairs: Vec<(ClassId, ClassId)> = owners
                         .owners
@@ -369,10 +369,10 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                         block,
                         index,
                         ClassId::of_definition(&owners.defining),
-                        name.clone(),
+                        name.to_owned(),
                     ));
                     super_owners
-                        .entry((ClassId::of_definition(&owners.defining), name.clone()))
+                        .entry((ClassId::of_definition(&owners.defining), name.to_owned()))
                         .and_modify(|agreed| {
                             if agreed.as_ref() != Some(&pairs) {
                                 *agreed = None;
@@ -579,9 +579,7 @@ pub(super) fn method_load(op: &TirOp) -> Option<((ValueId, ValueId), ValueId, Lo
     let [callable, bound_self] = op.results[..] else {
         return None;
     };
-    let AttrValue::Str(name) = op.attrs.get("name")? else {
-        return None;
-    };
+    let name = op.name()?;
     match opcode_method_lookup_rule_table(op.opcode) {
         // On an exact, closed instance a candidate exists only where no
         // instance field shadows the name, so type-only special lookup
@@ -751,7 +749,7 @@ pub(super) fn run_with_cells(
             let Some(TirType::Class(class)) = exact.get(&op.operands[0]) else {
                 continue;
             };
-            let Some(AttrValue::Str(name)) = op.attrs.get("name") else {
+            let Some(name) = op.name() else {
                 continue;
             };
             let Some(&offset) = table.fields.get(class).and_then(|slots| slots.get(name)) else {

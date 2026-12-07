@@ -38,8 +38,8 @@ fn guarded_fields_preserve_tagged_receivers_at_runtime_admission() {
                 if read { vec![result] } else { vec![] },
             )
             .with_origin(kind)
+            .with_name("x")
             .with_attrs(AttrDict::from_iter([
-                ("name".into(), AttrValue::Str("x".into())),
                 ("value".into(), AttrValue::Int(0)),
                 (
                     "class_definition".into(),
@@ -194,12 +194,7 @@ fn lower_generic_get_attr_trusts_runtime_owned_result() {
     let result = func.fresh_value();
     let mut load = TirOp::new(OpCode::LoadAttr, vec![ValueId(0)], vec![result])
         .with_origin(OpKind::GetAttrGenericObj)
-        .with_attrs({
-            let mut attrs = AttrDict::default();
-
-            attrs.insert("name".into(), AttrValue::Str("items".into()));
-            attrs
-        });
+        .with_name("items");
     load.set_source_op_index(17);
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(load);
@@ -261,12 +256,7 @@ fn lower_generic_attribute_sites_follow_executable_order() {
             vec![result],
         )
         .with_origin(kind)
-        .with_attrs({
-            let mut attrs = AttrDict::default();
-
-            attrs.insert("name".into(), AttrValue::Str("field".into()));
-            attrs
-        });
+        .with_name("field");
         access.set_source_op_index(17);
         let mut inlined_access = access.clone();
         let inlined_result = func.fresh_value();

@@ -59,12 +59,15 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
         // A named zero-argument call is canonical. Its container annotation
         // remains the fact under test; admission needs no fabricated operand.
         let mut attrs = AttrDict::default();
-        attrs.insert("name".to_string(), AttrValue::Str("get_data".to_string()));
         attrs.insert(
             "container_type".to_string(),
             AttrValue::Str("list".to_string()),
         );
-        entry_ops.push(TirOp::new(OpCode::CallBuiltin, vec![], vec![list_val]).with_attrs(attrs));
+        entry_ops.push(
+            TirOp::new(OpCode::CallBuiltin, vec![], vec![list_val])
+                .with_name("get_data")
+                .with_attrs(attrs),
+        );
     }
 
     entry_ops.push(make_op(OpCode::GetIter, vec![list_val], vec![iter_val]));

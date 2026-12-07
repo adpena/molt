@@ -1102,6 +1102,7 @@ fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
     op.operands.clear();
     op.attrs = attrs;
     op.origin = None;
+    op.set_name(None);
     true
 }
 

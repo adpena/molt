@@ -323,7 +323,6 @@ _METHOD_PAIR_USES = {
     "pair": "Pair",
     "self_word": "SelfWord",
 }
-_SSA_S_VALUE_ATTR_KEYS = {"module", "name", "method"}
 _EXCEPTION_REGION_NESTING_ROLES = {
     "none": "None",
     "enter": "Enter",
@@ -579,7 +578,6 @@ __all__ = (
     "_SIMPLEIR_FIELD_ROLE_FACT_SETS",
     "_SIMPLEIR_VERIFIER_CONTROL_FACT_FIELDS",
     "_SIMPLEIR_CALL_TARGET_ROLES",
-    "_SSA_S_VALUE_ATTR_KEYS",
     "_STRENGTH_REDUCTION_RULES",
     "_TERMINATOR_OWNERSHIP_LEAVES",
     "_TIR_VERIFY_ATTR_RULES",

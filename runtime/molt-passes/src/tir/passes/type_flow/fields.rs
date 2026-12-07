@@ -157,7 +157,7 @@ impl Joins {
                     // instance it may reach (module docs).
                     continue;
                 }
-                let Some(AttrValue::Str(name)) = op.attrs.get("name") else {
+                let Some(name) = op.name() else {
                     continue;
                 };
                 let receiver = op.operands.first().and_then(class_of);
@@ -170,7 +170,7 @@ impl Joins {
                         });
                     }
                     None if receiver.is_none() => {
-                        self.lost_names.entry(name.clone()).or_insert_with(|| {
+                        self.lost_names.entry(name.to_owned()).or_insert_with(|| {
                             format!(
                                 "{} writes `{name}` on an instance of no proven class",
                                 site(func, op)

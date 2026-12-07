@@ -68,13 +68,9 @@ fn named_builtin_llvm_lowering_never_drops_the_first_argument() {
         for &operand in &operands {
             entry.ops.push(const_none_def(operand));
         }
-        entry.ops.push(
-            TirOp::new(OpCode::CallBuiltin, operands, vec![result]).with_attrs(if named {
-                AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))])
-            } else {
-                AttrDict::default()
-            }),
-        );
+        let mut call = TirOp::new(OpCode::CallBuiltin, operands, vec![result]);
+        call.set_name(named.then(|| "len".into()));
+        entry.ops.push(call);
         entry.terminator = Terminator::Return {
             values: vec![result],
         };

@@ -65,10 +65,7 @@ pub(crate) fn with_name<B: CodegenBuilder>(
 
 /// The op's attribute name (`name`), or `<unknown>`.
 fn attr_name(op: &TirOp) -> &str {
-    match op.attrs.get("name") {
-        Some(AttrValue::Str(name)) => name.as_str(),
-        _ => "<unknown>",
-    }
+    op.name().unwrap_or("<unknown>")
 }
 
 /// The op's integer `value` attribute, or 0.
@@ -845,7 +842,7 @@ mod tests {
     }
 
     fn named(mut op: TirOp, name: &str) -> TirOp {
-        op.attrs.insert("name".into(), AttrValue::Str(name.into()));
+        op.set_name(Some(name.into()));
         op
     }
 

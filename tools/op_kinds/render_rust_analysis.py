@@ -31,10 +31,6 @@ from .schema import (
     _VECTORIZE_BODY_ACTIONS,
     _VECTOR_REDUCTION_RULES,
 )
-from .render_rust_common import (
-    _opcode_const_suffix,
-    _rs_string,
-)
 
 _OPERAND_INDEPENDENT_RESULT_TYPE_VARIANTS = {
     "i64": "OperandIndependentResultType::I64",
@@ -845,19 +841,17 @@ def _render_counted_loop_comparison_roles(opcodes: list[dict], data: dict) -> st
     return "".join(lines)
 
 
-def _module_concurrency_marker_attrs_const(opcode: str) -> str:
-    return f"MODULE_CONCURRENCY_MARKER_ATTRS_{_opcode_const_suffix(opcode)}"
-
-
 def _render_module_slot_promotion_roles(opcodes: list[dict], data: dict) -> str:
-    concurrency_rows = list(data.get("module_concurrency_marker_source_roles", []))
-    concurrency_by_opcode = {row["opcode"]: row for row in concurrency_rows}
+    concurrency_by_opcode = {
+        row["opcode"]: _MODULE_CONCURRENCY_MARKER_SOURCE_ROLES[row["role"]]
+        for row in data.get("module_concurrency_marker_source_roles", [])
+    }
     access_by_opcode = {
         row["opcode"]: row["role"] for row in data.get("module_slot_access_roles", [])
     }
     lines = [
         "/// Module-slot promotion concurrency evidence role. The registry owns\n",
-        "/// opcode membership and attribute payload names; module_slot_promotion.rs\n",
+        "/// opcode membership; module_slot_promotion.rs\n",
         "/// owns the string policy for threading modules and direct thread intrinsics.\n",
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
         "pub enum ModuleConcurrencyMarkerSourceRole {\n",
@@ -867,52 +861,18 @@ def _render_module_slot_promotion_roles(opcodes: list[dict], data: dict) -> str:
     lines.extend(
         [
             "}\n\n",
-            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
-            "pub struct ModuleConcurrencyMarkerSourceFacts {\n",
-            "    pub role: ModuleConcurrencyMarkerSourceRole,\n",
-            "    pub attrs: &'static [&'static str],\n",
-            "}\n\n",
-            "const MODULE_CONCURRENCY_MARKER_SOURCE_NONE: ModuleConcurrencyMarkerSourceFacts =\n",
-            "    ModuleConcurrencyMarkerSourceFacts {\n",
-            "        role: ModuleConcurrencyMarkerSourceRole::None,\n",
-            "        attrs: &[],\n",
-            "    };\n",
-        ]
-    )
-    for row in concurrency_rows:
-        const_name = _module_concurrency_marker_attrs_const(row["opcode"])
-        attrs = ", ".join(_rs_string(attr) for attr in row.get("attrs", []))
-        lines.append(f"const {const_name}: &[&str] = &[{attrs}];\n")
-    lines.extend(
-        [
-            "\n",
-            "/// Module-slot promotion concurrency marker facts by opcode. EXHAUSTIVE over\n",
-            "/// OpCode so new import/call carriers cannot silently bypass the module-wide\n",
-            "/// concurrency refusal scan through pass-local wildcard/default logic.\n",
+            "/// Concurrency marker role by opcode. EXHAUSTIVE over OpCode.\n",
             "#[inline]\n",
-            "pub fn opcode_module_concurrency_marker_source_facts_table(\n",
+            "pub fn opcode_module_concurrency_marker_source_role_table(\n",
             "    opcode: OpCode,\n",
-            ") -> ModuleConcurrencyMarkerSourceFacts {\n",
+            ") -> ModuleConcurrencyMarkerSourceRole {\n",
             "    match opcode {\n",
         ]
     )
     for row in opcodes:
         name = row["name"]
-        facts = concurrency_by_opcode.get(name)
-        if facts is None:
-            lines.append(
-                f"        OpCode::{name} => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,\n"
-            )
-            continue
-        variant = _MODULE_CONCURRENCY_MARKER_SOURCE_ROLES[facts["role"]]
-        const_name = _module_concurrency_marker_attrs_const(name)
-        lines.append(
-            "        "
-            f"OpCode::{name} => ModuleConcurrencyMarkerSourceFacts {{ "
-            f"role: ModuleConcurrencyMarkerSourceRole::{variant}, "
-            f"attrs: {const_name} "
-            "},\n"
-        )
+        role = concurrency_by_opcode.get(name, "None")
+        lines.append(f"        OpCode::{name} => ModuleConcurrencyMarkerSourceRole::{role},\n")
     lines.extend(
         [
             "    }\n",

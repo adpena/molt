@@ -10,11 +10,7 @@ fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> Tir
 }
 
 fn make_call_builtin(name: &str, operand: ValueId, result: ValueId) -> TirOp {
-    TirOp::new(OpCode::CallBuiltin, vec![operand], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("name".into(), AttrValue::Str(name.into()));
-        m
-    })
+    TirOp::new(OpCode::CallBuiltin, vec![operand], vec![result]).with_name(name)
 }
 
 /// Build a minimal element-consumer graph, NOT `sum(x for x in data)`:
@@ -121,7 +117,7 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
         for block in func.blocks.values_mut() {
             for op in &mut block.ops {
                 if op.opcode == OpCode::CallBuiltin {
-                    op.attrs.insert("name".into(), AttrValue::Str(name.into()));
+                    op.set_name(Some(name.into()));
                 }
             }
         }

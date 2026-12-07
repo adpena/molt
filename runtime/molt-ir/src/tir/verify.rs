@@ -191,6 +191,16 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;
             }
+            if op.name_id().is_some()
+                && !super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode)
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "this opcode cannot carry a name",
+                ));
+                continue;
+            }
             if op.attrs.contains_key(super::ops::CHECKED_INVOCATION_ATTR)
                 && super::call_targets::bound_invocation(&block.ops[..op_index], op).is_none()
             {
@@ -529,7 +539,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     ));
                 }
                 TirVerifyAttrRule::CallMethod
-                    if !op.attrs.contains_key("method")
+                    if op.name_id().is_none()
                         && !op.attrs.contains_key("callee")
                         && !op.attrs.contains_key("s_value")
                         && op.operands.is_empty() =>
@@ -540,8 +550,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         "CallMethod op has no method (attr or operand)",
                     ));
                 }
-                TirVerifyAttrRule::MethodLoad if !matches!(op.attrs.get("name"), Some(AttrValue::Str(name)) if !name.is_empty()) =>
-                {
+                TirVerifyAttrRule::MethodLoad if op.name().is_none_or(str::is_empty) => {
                     errors.push(VerifyError::op(
                         *bid,
                         op_idx,
@@ -1510,7 +1519,7 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 fn names_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::RuntimeFn) -> bool {
     if op.opcode == OpCode::CallMethod {
         return op.callee.is_none()
-            && matches!(op.attrs.get("method"), Some(AttrValue::Str(hint))
+            && matches!(op.name(), Some(hint)
             if super::call_targets::bound_builtin_method(hint, op.operands.len()) == Some(runtime));
     }
     let target = match op.attrs.get("s_value") {
@@ -1539,7 +1548,7 @@ mod tests {
     #[test]
     fn loaded_method_self_or_null_reaches_only_its_call() {
         use super::super::blocks::TirBlock;
-        use super::super::ops::{AttrDict, OpCode, TirOp};
+        use super::super::ops::{OpCode, TirOp};
         use super::super::types::TirType;
         use super::super::values::TirValue;
 
@@ -1565,11 +1574,9 @@ mod tests {
             LoopCarried,
         }
         let op = |opcode, operands: Vec<ValueId>, results: Vec<ValueId>, name: Option<&str>| {
-            let mut attrs = AttrDict::default();
-            if let Some(name) = name {
-                attrs.insert("name".into(), AttrValue::Str(name.into()));
-            }
-            TirOp::new(opcode, operands, results).with_attrs(attrs)
+            let mut op = TirOp::new(opcode, operands, results);
+            op.set_name(name.map(Into::into));
+            op
         };
         let build = |shape: &Shape| {
             let mut func = TirFunction::new(
@@ -1944,19 +1951,25 @@ mod tests {
                 crate::FunctionReturnAbi::Void,
             );
             let mut attrs = AttrDict::default();
+            let name = match &target {
+                Some(("s_value", AttrValue::Str(text))) if opcode == OpCode::CallBuiltin => {
+                    Some(text.as_str().into())
+                }
+                _ => None,
+            };
             if let Some((key, value)) = target {
                 attrs.insert(key.into(), value);
             }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
-            block.ops.push(
-                TirOp::new(
-                    opcode,
-                    if operands { vec![ValueId(0)] } else { vec![] },
-                    vec![],
-                )
-                .with_origin(original)
-                .with_attrs(attrs),
-            );
+            let mut op = TirOp::new(
+                opcode,
+                if operands { vec![ValueId(0)] } else { vec![] },
+                vec![],
+            )
+            .with_origin(original)
+            .with_attrs(attrs);
+            op.set_name(name);
+            block.ops.push(op);
             block.terminator = Terminator::Return { values: vec![] };
             let result = verify_function(&func);
             if valid {
@@ -2091,6 +2104,7 @@ mod tests {
         use super::super::types::TirType;
 
         let check = |origin: Option<crate::OpKind>,
+                     name: Option<&str>,
                      attrs: AttrDict,
                      operands: usize,
                      results: usize,
@@ -2103,15 +2117,15 @@ mod tests {
             );
             let results = (0..results).map(|_| func.fresh_value()).collect();
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
-            block.ops.push(
-                TirOp::new(
-                    OpCode::CallBuiltin,
-                    (0..operands).map(|index| ValueId(index as u32)).collect(),
-                    results,
-                )
-                .with_origin(origin)
-                .with_attrs(attrs),
-            );
+            let mut op = TirOp::new(
+                OpCode::CallBuiltin,
+                (0..operands).map(|index| ValueId(index as u32)).collect(),
+                results,
+            )
+            .with_origin(origin)
+            .with_attrs(attrs);
+            op.set_name(name.map(Into::into));
+            block.ops.push(op);
             block.terminator = Terminator::Return { values: vec![] };
             let result = verify_function(&func);
             if valid {
@@ -2128,51 +2142,63 @@ mod tests {
         };
         for operands in [0, 1, 3] {
             for results in [0, 1] {
-                for key in ["name", "s_value"] {
-                    check(
-                        None,
-                        AttrDict::from_iter([(key.into(), AttrValue::Str("len".into()))]),
-                        operands,
-                        results,
-                        true,
-                    );
-                }
                 check(
                     None,
-                    AttrDict::from_iter([
-                        ("name".into(), AttrValue::Str("len".into())),
-                        ("s_value".into(), AttrValue::Str("len".into())),
-                    ]),
+                    Some("len"),
+                    AttrDict::default(),
                     operands,
                     results,
                     true,
                 );
-                check(None, AttrDict::default(), operands, results, operands != 0);
+                check(
+                    None,
+                    Some("len"),
+                    AttrDict::from_iter([("s_value".into(), AttrValue::Str("len".into()))]),
+                    operands,
+                    results,
+                    true,
+                );
+                check(
+                    None,
+                    None,
+                    AttrDict::default(),
+                    operands,
+                    results,
+                    operands != 0,
+                );
                 for kind in [crate::OpKind::Print, crate::OpKind::BuiltinPrint] {
-                    check(Some(kind), AttrDict::from_iter([]), operands, results, true);
+                    check(
+                        Some(kind),
+                        None,
+                        AttrDict::default(),
+                        operands,
+                        results,
+                        true,
+                    );
                 }
             }
         }
         for operands in 0..=4 {
             check(
                 Some(OpKind::RangeNew),
-                AttrDict::from_iter([]),
+                None,
+                AttrDict::default(),
                 operands,
                 1,
                 operands == 3,
             );
         }
         for operands in [0, 1] {
-            for key in ["name", "s_value"] {
-                for value in [AttrValue::Str(String::new()), AttrValue::Int(1)] {
-                    check(
-                        None,
-                        AttrDict::from_iter([(key.into(), value)]),
-                        operands,
-                        1,
-                        false,
-                    );
-                }
+            check(None, Some(""), AttrDict::default(), operands, 1, false);
+            for value in [AttrValue::Str(String::new()), AttrValue::Int(1)] {
+                check(
+                    None,
+                    None,
+                    AttrDict::from_iter([("s_value".into(), value)]),
+                    operands,
+                    1,
+                    false,
+                );
             }
             for key in [
                 "callee",
@@ -2180,38 +2206,23 @@ mod tests {
                 "native_callable_symbol",
                 "native_callable_export",
             ] {
-                let mut attrs = AttrDict::from_iter([(key.into(), AttrValue::Str("len".into()))]);
-                check(None, attrs.clone(), operands, 1, false);
-                attrs.insert("name".into(), AttrValue::Str("len".into()));
-                check(None, attrs, operands, 1, false);
+                let attrs = AttrDict::from_iter([(key.into(), AttrValue::Str("len".into()))]);
+                check(None, None, attrs.clone(), operands, 1, false);
+                check(None, Some("len"), attrs, operands, 1, false);
             }
-        }
-        for (origin, attrs) in [
-            (
-                None,
-                AttrDict::from_iter([
-                    ("name".into(), AttrValue::Str("len".into())),
-                    ("s_value".into(), AttrValue::Str("abs".into())),
-                ]),
-            ),
-            (
-                Some(crate::OpKind::Print),
-                AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]),
-            ),
-            (
-                Some(crate::OpKind::RangeNew),
-                AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]),
-            ),
-        ] {
-            check(origin, attrs, 3, 1, false);
         }
         check(
             None,
-            AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]),
+            Some("len"),
+            AttrDict::from_iter([("s_value".into(), AttrValue::Str("abs".into()))]),
+            3,
             1,
-            2,
             false,
         );
+        for origin in [crate::OpKind::Print, crate::OpKind::RangeNew] {
+            check(Some(origin), Some("len"), AttrDict::default(), 3, 1, false);
+        }
+        check(None, Some("len"), AttrDict::default(), 1, 2, false);
     }
 
     #[test]

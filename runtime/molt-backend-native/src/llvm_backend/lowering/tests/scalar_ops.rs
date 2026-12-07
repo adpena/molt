@@ -503,11 +503,11 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
         }
         text
     }
-    for (opcode, key, runtime, operands, has_result) in [
-        (OpCode::LoadAttr, "name", "molt_get_attr_name", 1, true),
-        (OpCode::StoreAttr, "name", "molt_set_attr_name", 2, false),
-        (OpCode::DelAttr, "name", "molt_del_attr_name", 1, false),
-        (OpCode::CallBuiltin, "name", "molt_call_builtin", 1, true),
+    for (opcode, runtime, operands, has_result) in [
+        (OpCode::LoadAttr, "molt_get_attr_name", 1, true),
+        (OpCode::StoreAttr, "molt_set_attr_name", 2, false),
+        (OpCode::DelAttr, "molt_del_attr_name", 1, false),
+        (OpCode::CallBuiltin, "molt_call_builtin", 1, true),
     ] {
         let ctx = Context::create();
         let backend = make_backend(&ctx);
@@ -534,10 +534,7 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
                 [first, second].into_iter().take(operands).collect(),
                 if has_result { vec![result_id] } else { vec![] },
             )
-            .with_attrs(AttrDict::from_iter([(
-                key.into(),
-                AttrValue::Str("same_name".into()),
-            )])),
+            .with_name("same_name"),
         );
         // The enclosing operation, not a private return, owns exception routing.
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![])

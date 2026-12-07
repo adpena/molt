@@ -527,9 +527,7 @@ mod tests {
         };
         let mut range_op = TirOp::new(OpCode::CallBuiltin, vec![start, stop, step], vec![range]);
         range_op.origin = Some(OpKind::RangeNew);
-        range_op
-            .attrs
-            .insert("name".into(), AttrValue::Str("range".into()));
+        range_op.set_name(Some("range".into()));
         let entry = func.entry_block;
         let block = func.blocks.get_mut(&entry).unwrap();
         block.ops = vec![

@@ -2048,9 +2048,7 @@ mod tests {
                         OpCode::CallBuiltin
                     });
                     if case == "callback_after_check" {
-                        operation
-                            .attrs
-                            .insert("name".into(), AttrValue::Str("user_callback".into()));
+                        operation.set_name(Some("user_callback".into()));
                     }
                     typed
                         .blocks

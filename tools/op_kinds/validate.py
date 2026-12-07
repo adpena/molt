@@ -62,7 +62,6 @@ from .schema import (
     _SIMPLEIR_RETURN_SHAPES,
     _SIMPLEIR_RUNTIME_SEMANTIC_FACT_SETS,
     _SIMPLEIR_VERIFIER_CONTROL_FACT_FIELDS,
-    _SSA_S_VALUE_ATTR_KEYS,
     _STRENGTH_REDUCTION_RULES,
     _TERMINATOR_OWNERSHIP_LEAVES,
     _TIR_VERIFY_ATTR_RULES,
@@ -1790,7 +1789,7 @@ def _validate_module_concurrency_marker_source_roles(
             raise OpKindTableError(
                 "module_concurrency_marker_source_roles rows must be inline tables"
             )
-        unknown = set(row) - {"opcode", "role", "attrs"}
+        unknown = set(row) - {"opcode", "role"}
         if unknown:
             raise OpKindTableError(
                 "module_concurrency_marker_source_roles row has unknown fields "
@@ -1816,24 +1815,6 @@ def _validate_module_concurrency_marker_source_roles(
             raise OpKindTableError(
                 f"module_concurrency_marker_source_roles {opcode}: role must be one of "
                 f"{sorted(k for k in _MODULE_CONCURRENCY_MARKER_SOURCE_ROLES if k != 'none')}"
-            )
-        attrs = row.get("attrs")
-        if not isinstance(attrs, list) or not attrs:
-            raise OpKindTableError(
-                f"module_concurrency_marker_source_roles {opcode}: attrs must be "
-                "a non-empty list"
-            )
-        if not all(
-            isinstance(attr, str) and re.fullmatch(r"[_a-z][a-z0-9_]*", attr)
-            for attr in attrs
-        ):
-            raise OpKindTableError(
-                f"module_concurrency_marker_source_roles {opcode}: attrs must be "
-                "attribute-name strings"
-            )
-        if len(set(attrs)) != len(attrs):
-            raise OpKindTableError(
-                f"module_concurrency_marker_source_roles {opcode}: duplicate attrs"
             )
 
 
@@ -1941,34 +1922,13 @@ def _validate_ssa_attr_transport(
     opcodes: set[str],
     mapper_opcode_by_spelling: dict[str, str],
 ) -> None:
-    rows = data.get("ssa_s_value_attr_keys", [])
-    if not isinstance(rows, list) or not rows:
-        raise OpKindTableError("ssa_s_value_attr_keys must be a non-empty array")
-    seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            raise OpKindTableError("ssa_s_value_attr_keys rows must be inline tables")
-        unknown = set(row) - {"opcode", "attr"}
-        if unknown:
-            raise OpKindTableError(
-                f"ssa_s_value_attr_keys row has unknown fields {sorted(unknown)}: {row}"
-            )
-        opcode = row.get("opcode")
-        if not isinstance(opcode, str) or not opcode:
-            raise OpKindTableError(f"ssa_s_value_attr_keys row missing opcode: {row}")
-        if opcode not in opcodes:
-            raise OpKindTableError(
-                f"ssa_s_value_attr_keys opcode {opcode!r} is not a known OpCode"
-            )
-        if opcode in seen:
-            raise OpKindTableError(f"duplicate ssa_s_value_attr_keys opcode: {opcode}")
-        seen.add(opcode)
-        attr = row.get("attr")
-        if attr not in _SSA_S_VALUE_ATTR_KEYS:
-            raise OpKindTableError(
-                f"ssa_s_value_attr_keys {opcode}: attr must be one of "
-                f"{sorted(_SSA_S_VALUE_ATTR_KEYS)}, got {attr!r}"
-            )
+    names = data.get("ssa_name_opcodes", [])
+    if not isinstance(names, list) or not names:
+        raise OpKindTableError("ssa_name_opcodes must be a non-empty array")
+    if not all(isinstance(opcode, str) and opcode in opcodes for opcode in names):
+        raise OpKindTableError("ssa_name_opcodes must contain known opcodes")
+    if len(set(names)) != len(names):
+        raise OpKindTableError("ssa_name_opcodes has duplicate opcodes")
 
     preserve = data.get("ssa_original_kind_preserving_kinds", [])
     if not isinstance(preserve, list) or not preserve:

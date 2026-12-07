@@ -566,7 +566,7 @@ pattern validation, lane typing, and hint emission while body eligibility,
 annotation targets, and reduction-family membership live in the registry.
 `LoopForest` owns loop headers and bodies.
 SSA attr transport is generated too:
-`ssa_s_value_attr_keys` feeds `opcode_ssa_s_value_attr_key_table`, and
+`ssa_name_opcodes` feeds `opcode_has_ssa_name_table`, and
 `ssa_original_kind_preserving_kinds` feeds
 `simpleir_kind_preserves_original_kind_for_ssa`. `ssa.rs` owns live value
 resolution and attr insertion while the registry owns string payload key routing

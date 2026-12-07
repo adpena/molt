@@ -6,8 +6,7 @@ use crate::ir::OpIR;
 use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_target};
 use super::super::dominators;
 use super::super::op_kinds_generated::{
-    kind_to_opcode_table, opcode_ssa_s_value_attr_key_table,
-    simpleir_first_trailing_result_arg_table,
+    kind_to_opcode_table, opcode_has_ssa_name_table, simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
     ASYNC_WORK_POLL_ATTR, AttrDict, AttrValue, OpCode, OpPayload, StarShape, TirOp,
@@ -329,21 +328,14 @@ impl<'a> SsaContext<'a> {
             attrs.insert(ASYNC_WORK_POLL_ATTR.into(), AttrValue::Bool(true));
         }
 
-        // Opcode-specific attr key aliases: the lowering reads SimpleIR's
-        // `s_value` under generated stable names. The registry owns opcode
-        // membership; SSA owns copying the live attr payload.
-        if let Some(ref v) = op.s_value
-            && let Some(attr_key) = opcode_ssa_s_value_attr_key_table(opcode)
-        {
-            attrs.insert(attr_key.into(), AttrValue::Str(v.clone()));
-        }
-
-        // range_new maps to CallBuiltin but has no s_value to provide the
-        // callee name.  Set it explicitly so downstream passes (range_devirt)
-        // can pattern-match on name = "range".
-        if op.kind == crate::OpKind::RangeNew && !attrs.contains_key("name") {
-            attrs.insert("name".into(), AttrValue::Str("range".into()));
-        }
+        let name = if opcode_has_ssa_name_table(opcode) {
+            op.s_value
+                .as_deref()
+                .or((op.kind == crate::OpKind::RangeNew).then_some("range"))
+                .map(|text| self.op_names.intern(text))
+        } else {
+            None
+        };
 
         // Preserve the SimpleIR `var` spelling as transport metadata for
         // re-emission. For `copy_var`/`load_var` it is both resolved into an SSA
@@ -372,6 +364,7 @@ impl<'a> SsaContext<'a> {
             .with_callee(op.callee)
             .with_payload(payload)
             .with_attrs(attrs);
+        tir_op.set_name(name);
         let cold = op.cold();
         tir_op.set_definition_facts(OpDefinitionFacts {
             exact_method: cold.exact_method.clone(),

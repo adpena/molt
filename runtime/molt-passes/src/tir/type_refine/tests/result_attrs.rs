@@ -5,14 +5,14 @@ fn attribute_overrides_cannot_bypass_snapshot_shape_admission() {
     use crate::tir::op_kinds_generated::opcode_accepts_shape;
 
     for (opcode, key, value) in [
-        (OpCode::ObjectNewBound, "_type_hint", "Point"),
-        (OpCode::Call, "return_type", "int"),
-        (OpCode::CallMethod, "return_type", "float"),
-        (OpCode::CallLoadedMethod, "return_type", "int"),
-        (OpCode::LoadMethod, "name", "upper"),
-        (OpCode::LoadSuperMethod, "name", "compute"),
-        (OpCode::CallBuiltin, "name", "len"),
-        (OpCode::Copy, "name", "len"),
+        (OpCode::ObjectNewBound, Some("_type_hint"), "Point"),
+        (OpCode::Call, Some("return_type"), "int"),
+        (OpCode::CallMethod, Some("return_type"), "float"),
+        (OpCode::CallLoadedMethod, Some("return_type"), "int"),
+        (OpCode::LoadMethod, None, "upper"),
+        (OpCode::LoadSuperMethod, None, "compute"),
+        (OpCode::CallBuiltin, None, "len"),
+        (OpCode::Copy, None, "len"),
     ] {
         for operand_count in 0..=3 {
             for result_count in 1..=2 {
@@ -25,16 +25,13 @@ fn attribute_overrides_cannot_bypass_snapshot_shape_admission() {
                 let results: Vec<_> = (0..result_count)
                     .map(|index| ValueId(8 + index as u32))
                     .collect();
-                let attrs = if opcode == OpCode::Copy {
-                    AttrDict::default()
-                } else {
-                    [(key.into(), AttrValue::Str(value.into()))]
-                        .into_iter()
-                        .collect()
-                };
-                let mut op = make_op(opcode, operands.clone(), results.clone(), attrs);
+                let mut op = TirOp::new(opcode, operands.clone(), results.clone());
                 if opcode == OpCode::Copy {
                     op.origin = Some(molt_ir::OpKind::Len);
+                } else if let Some(key) = key {
+                    op.attrs.insert(key.into(), AttrValue::Str(value.into()));
+                } else {
+                    op.set_name(Some(value.into()));
                 }
                 let mut func = single_block_func(vec![op], 8 + result_count as u32);
                 for operand in operands {

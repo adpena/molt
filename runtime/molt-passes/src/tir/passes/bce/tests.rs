@@ -970,7 +970,7 @@ fn while_lt_len_container_index_marked_safe() {
                 .find(|op| op.results == vec![len_val])
                 .unwrap();
             lookup.opcode = OpCode::CallBuiltin;
-            lookup.attrs = AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]);
+            lookup.set_name(Some("len".into()));
             lookup.origin = None;
         }
         let stats = run_bce(&mut candidate);

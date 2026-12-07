@@ -150,6 +150,10 @@ fn print_op(op: &TirOp) -> String {
         format!(" {{{}}}", inner)
     };
 
+    let attrs_str = match op.name() {
+        Some(name) => format!(" name={name:?}{attrs_str}"),
+        None => attrs_str,
+    };
     let attrs_str = match &op.definition_facts {
         Some(facts) => format!(" definition_facts={facts:?}{attrs_str}"),
         None => attrs_str,

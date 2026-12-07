@@ -1624,22 +1624,19 @@ def _render_observation_kind_predicates(data: dict) -> str:
 
 
 def _render_ssa_attr_transport(opcodes: list[dict], data: dict) -> str:
-    s_value_attr_by_opcode = {
-        row["opcode"]: row["attr"] for row in data.get("ssa_s_value_attr_keys", [])
-    }
+    named_opcodes = set(data["ssa_name_opcodes"])
     original_kind_preserving = data.get("ssa_original_kind_preserving_kinds", [])
     lines = [
-        "/// Opcode-specific attr key for SimpleIR `s_value` during SSA lift.\n",
+        "/// Whether SimpleIR supplies a typed name to this opcode.\n",
         "/// EXHAUSTIVE over OpCode so ssa.rs cannot grow a private string-payload\n",
         "/// transport match beside the generated op-kind registry.\n",
         "#[inline]\n",
-        "pub fn opcode_ssa_s_value_attr_key_table(opcode: OpCode) -> Option<&'static str> {\n",
+        "pub fn opcode_has_ssa_name_table(opcode: OpCode) -> bool {\n",
         "    match opcode {\n",
     ]
     for row in opcodes:
         name = row["name"]
-        attr = s_value_attr_by_opcode.get(name)
-        rendered = f'Some("{attr}")' if attr is not None else "None"
+        rendered = "true" if name in named_opcodes else "false"
         lines.append(f"        OpCode::{name} => {rendered},\n")
     lines.append("    }\n}\n\n")
     lines.append(

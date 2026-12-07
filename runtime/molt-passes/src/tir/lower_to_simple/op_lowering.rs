@@ -220,7 +220,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: attr_str(&op.attrs, "name").or_else(|| attr_str(&op.attrs, "s_value")),
+                s_value: op.name().map(str::to_owned),
                 value: attr_int(&op.attrs, "value"),
                 out: out_var,
                 ..OpIR::new(kind)
@@ -237,7 +237,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             let mut simple = OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: attr_str(&op.attrs, "name"),
+                s_value: op.name().map(str::to_owned),
                 ..OpIR::new(kind)
             };
             assign_multi_result_transport(&mut simple, op);
@@ -249,7 +249,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: attr_str(&op.attrs, "name").or_else(|| attr_str(&op.attrs, "s_value")),
+                s_value: op.name().map(str::to_owned),
                 value: attr_int(&op.attrs, "value"),
                 out,
                 ..OpIR::new(kind)
@@ -322,7 +322,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         OpCode::CallMethod => Some(OpIR {
             kind: molt_ir::OpKind::CallMethod,
             args: Some(operand_args(op)),
-            s_value: attr_str(&op.attrs, "method"),
+            s_value: op.name().map(str::to_owned),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::CallMethod)
         }),
@@ -765,7 +765,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         }),
         OpCode::ImportFrom => Some(OpIR {
             kind: molt_ir::OpKind::ImportFrom,
-            s_value: attr_str(&op.attrs, "name"),
+            s_value: op.name().map(str::to_owned),
             args: Some(operand_args(op)),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::ImportFrom)
@@ -948,7 +948,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: attr_str(&op.attrs, "name").or_else(|| attr_str(&op.attrs, "s_value")),
+                s_value: op.name().map(str::to_owned),
                 out,
                 ..OpIR::new(kind)
             })

@@ -43,7 +43,7 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
     {
         return None;
     }
-    if op.has_definition_facts() {
+    if op.name_id().is_some() || op.has_definition_facts() {
         return None;
     }
     for (key, value) in &op.attrs {

@@ -145,7 +145,7 @@ primitive_operator_effect_cases = [
 #                  call-return observation protocol. visit_sites combines
 #                  callback effects with exact primitive/slot proofs and source
 #                  target provenance; the polling list never defines call edges.
-#   - ssa_s_value_attr_keys / ssa_original_kind_preserving_kinds - generated
+#   - ssa_name_opcodes / ssa_original_kind_preserving_kinds - generated
 #                  SSA attr-transport facts. The registry owns which opcode gets
 #                  which string-payload attr key and which SimpleIR spellings
 #                  must be carried as `_original_kind`; ssa.rs owns live value
@@ -736,22 +736,22 @@ async_work_poll_after_kinds = [
 #
 # These facts replace ssa.rs's private opcode/kind matches. `s_value` starts as
 # SimpleIR's generic string payload; first-class TIR opcodes read that payload
-# under stable opcode-specific attr names. `_original_kind` is retained only
+# as a typed name on the op. `_original_kind` is retained only
 # when a non-canonical SimpleIR spelling affects round-trip or backend dispatch.
 # Unknown unmapped kinds still preserve their spelling as Copy fallbacks in
 # ssa.rs; this table owns the mapped spellings that must preserve.
 # ===========================================================================
 
-ssa_s_value_attr_keys = [
-    { opcode = "ImportFrom", attr = "name" },
-    { opcode = "LoadAttr", attr = "name" },
-    { opcode = "StoreAttr", attr = "name" },
-    { opcode = "DelAttr", attr = "name" },
-    { opcode = "CallBuiltin", attr = "name" },
-    { opcode = "CallMethod", attr = "method" },
-    { opcode = "LoadMethod", attr = "name" },
-    { opcode = "LoadSpecialMethod", attr = "name" },
-    { opcode = "LoadSuperMethod", attr = "name" },
+ssa_name_opcodes = [
+    "ImportFrom",
+    "LoadAttr",
+    "StoreAttr",
+    "DelAttr",
+    "CallBuiltin",
+    "CallMethod",
+    "LoadMethod",
+    "LoadSpecialMethod",
+    "LoadSuperMethod",
 ]
 
 ssa_original_kind_preserving_kinds = [
@@ -1389,10 +1389,10 @@ inliner_numeric_raw_lane_consumer_opcodes = [
 ]
 
 module_concurrency_marker_source_roles = [
-    { opcode = "ModuleSlot", role = "module_name", attrs = ["s_value"] },
-    { opcode = "ImportFrom", role = "module_name", attrs = ["s_value", "name"] },
-    { opcode = "Call", role = "thread_intrinsic_callee", attrs = ["s_value", "name"] },
-    { opcode = "CallBuiltin", role = "thread_intrinsic_callee", attrs = ["s_value", "name"] },
+    { opcode = "ModuleSlot", role = "module_name" },
+    { opcode = "ImportFrom", role = "module_name" },
+    { opcode = "Call", role = "thread_intrinsic_callee" },
+    { opcode = "CallBuiltin", role = "thread_intrinsic_callee" },
 ]
 
 module_slot_access_roles = [
