@@ -49,7 +49,7 @@ if TYPE_CHECKING:
         CapacityShortfall,
         DiskCapacityProbe,
     )
-    from molt.host_capacity import HostWorkDemand, HostWorkGrant
+    from molt.host_capacity import HostWorkBudget, HostWorkDemand, HostWorkGrant
     from tools.disk_guard import ReclaimResult
     from tools.proof_plan import ToolchainPolicy
 
@@ -76,20 +76,11 @@ CONCURRENT_GATE_BYTES = 1 << 30
 class CancelReason(StrEnum):
     """Why a runtime's owner stops its gates; each owner names its own."""
 
-    # A higher-priority landing request preempts a closed postsubmit run.
-    PENDING_LANDING = "postsubmit cancelled for a pending landing request"
     UPSTREAM_ADVANCED = "landing gates cancelled after upstream advanced"
     # The lane precheck's try run reached its budget (PRECHECK_BUDGET).
     PRECHECK_BUDGET = "the precheck try run reached its budget"
-
-    @property
-    def reports_unresolved_cancellation(self) -> bool:
-        """Retain the precheck or upstream cause and its unresolved cleanup.
-
-        Postsubmit still classifies unresolved custody as inconclusive (HF-655).
-        The precheck reports a refusal, and integration stops without a receipt.
-        """
-        return self is not CancelReason.PENDING_LANDING
+    # Postsubmit's farm share raised, so its local share stops.
+    FARM_SHARE_STOPPED = "postsubmit's farm share stopped its local share"
 
 
 class GateCancellation(DriverError):
@@ -390,7 +381,8 @@ class GateRuntime:
     toolchain_policies: tuple[ToolchainPolicy, ...] = ()
     mode: LandingMode = LandingMode.PRESUBMIT
     cancelled: Callable[[], bool] = lambda: False
-    cancel_reason: CancelReason = CancelReason.PENDING_LANDING
+    # The owner's reason; required of every runtime that can be cancelled.
+    cancel_reason: CancelReason | None = None
     deferred: tuple[Deferred, ...] = ()
     host_grant: HostWorkGrant | None = None
     try_run: TryRunClock | None = None
@@ -508,7 +500,15 @@ def _with_pytest_options(
 
 def _check_cancellation(runtime: GateRuntime) -> None:
     if runtime.cancelled():
-        raise GateCancellation(runtime.cancel_reason)
+        raise _cancellation(runtime)
+
+
+def _cancellation(
+    runtime: GateRuntime, unresolved: tuple[str, ...] = ()
+) -> GateCancellation:
+    if runtime.cancel_reason is None:
+        raise DriverError("gates were cancelled by an owner that named no reason")
+    return GateCancellation(runtime.cancel_reason, unresolved)
 
 
 def display(command: str | tuple[str, ...]) -> str:
@@ -1023,13 +1023,14 @@ def _run_heavy_batches(
     host_limit: Callable[[], int],
     keep_going: bool,
 ) -> list[CandidateFailure]:
+    from molt import host_capacity
+
     failures: list[CandidateFailure] = []
     continuation = 0
     try_run = runtime.try_run
+    postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
     for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit):
         _check_cancellation(runtime)
-        from molt import host_capacity
-
         with host_capacity.host_work_slot(
             host_capacity.host_work_dir(runtime.repo),
             label=try_run.label
@@ -1043,6 +1044,7 @@ def _run_heavy_batches(
             say=runtime.say,
             clock=try_run.clock if try_run else time.monotonic,
             demand=demand,
+            budget=_postsubmit_budget() if postsubmit else None,
         ) as admission:
             if try_run is not None:
                 try_run.waited += admission.waited_seconds
@@ -1097,6 +1099,19 @@ def _run_heavy_batches(
                         and display(gate.command) not in failed
                     ]
     return failures
+
+
+def _postsubmit_budget() -> HostWorkBudget:
+    """Half the host's CPUs and memory: postsubmit runs beside landings in the
+    development class, and the other half stays free for one landing."""
+    from molt.host_capacity import HostWorkBudget
+
+    host = HostWorkBudget.observe()
+    return replace(
+        host,
+        cpus=max(1, host.cpus // 2),
+        memory_bytes=None if host.memory_bytes is None else host.memory_bytes // 2,
+    )
 
 
 def _run_heavy_gates(
@@ -1675,13 +1690,9 @@ def _run_serial_gate(
         gate_seconds.append((elapsed, shown))
     runtime.check_source()
     if classified["cancellation_cleanup"] is not None:
-        if (
-            runtime.cancelled()
-            and runtime.cancel_reason.reports_unresolved_cancellation
-        ):
-            raise GateCancellation(
-                runtime.cancel_reason,
-                unresolved=(f"{shown}: {classified['cancellation_cleanup']}",),
+        if runtime.cancelled():
+            raise _cancellation(
+                runtime, (f"{shown}: {classified['cancellation_cleanup']}",)
             )
         raise DriverError(
             f"guard cancellation cleanup failed: {classified['cancellation_cleanup']}"
@@ -2168,9 +2179,8 @@ def _run_executor_block(
         and not runner_errors
         and not control_failures
         and runtime.cancelled()
-        and runtime.cancel_reason.reports_unresolved_cancellation
     ):
-        raise GateCancellation(runtime.cancel_reason, unresolved=tuple(unresolved))
+        raise _cancellation(runtime, tuple(unresolved))
     control_failures.extend(f"at {item}" for item in unresolved)
     if runner_errors:
         error = runner_errors[0]

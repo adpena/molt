@@ -725,15 +725,14 @@ def _retire_landed(git: Git, repo: Path, lane: str, args: argparse.Namespace) ->
 
 
 def _start_postsubmit(git: Git, args: argparse.Namespace) -> None:
-    """Start the queue runner, which qualifies main in postsubmit when no
-    request waits. A queued landing starts it; a fast landing did not, so
-    postsubmit last ran on 2026-11-16 while main took hundreds of fast
-    landings (HF-937). A runner already active takes main's new head."""
-    from tools.molt_dev_queue import _start_queue_runner, queue_paths
+    """Start the postsubmit runner. A queued landing starts it; a fast landing
+    did not, so postsubmit last ran on 2026-11-16 while main took hundreds of
+    fast landings (HF-937). A runner already active takes main's new head."""
+    from tools import molt_dev_queue as queue
 
     main = git.worktree_paths()[0]
     try:
-        _start_queue_runner(queue_paths(main), main, args)
+        queue._start_postsubmit(queue.queue_paths(main), main, args)
     except DriverError as exc:
         _warn(f"postsubmit was not started: {exc}")
 
