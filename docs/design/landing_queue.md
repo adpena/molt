@@ -179,7 +179,17 @@ A pending request sets a sticky cancellation predicate. Active gates pass it to
 their existing guards, and unscheduled work stops. A cancelled outcome is admitted
 only after the guard reports descendant closure; unresolved custody remains an
 error. The runner then services the request, and postsubmit selects the newest
-head. A passing run re-fetches main and checks that its tested revision is on
+head. Cancellation loses no obligation: `prior_main` measures only from decisive
+(GREEN or RED) receipts, so the range a cancelled or inconclusive run left
+carries to the next head, and a CANCELLED receipt records it as
+`owed: {since, through}`. Under continuous landing the owed range could wait
+forever, so after `CANCELLABLE_POSTSUBMIT_RUNS` (2) consecutive CANCELLED
+receipts since the newest decisive one, the next run is not cancellable and a
+landing waits for it. The count comes from the receipts; there is no other
+state. So at most every third run blocks one landing, for one run (complete
+runs took 737-3,274 s, median about 1,700 s, on 2026-12-06; letting landings
+run beside postsubmit would need a second sandbox and its Cargo target).
+A passing run re-fetches main and checks that its tested revision is on
 the fetched history. One Git ref transaction verifies the observed remote-tracking
 tip and advances `refs/molt/last-green` to the tested revision. An absent baseline
 uses Git's zero object ID. If main advanced, the runner repins and qualifies the

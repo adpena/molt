@@ -668,15 +668,93 @@ def test_postsubmit_measures_diff_relative_gates_from_the_main_it_last_observed(
     git = molt_dev.Git(repo)
     paths = queue.queue_paths(repo)
     results: list[dict[str, str]] = []
-    monkeypatch.setattr(queue, "postsubmit_results", lambda _paths: results)
+
+    def receipts(
+        _paths: object, *, statuses: frozenset | None = None
+    ) -> list[dict[str, str]]:
+        return [
+            record
+            for record in results
+            if statuses is None or queue.PostsubmitStatus(record["status"]) in statuses
+        ]
+
+    monkeypatch.setattr(queue, "postsubmit_results", receipts)
 
     # Nothing observed: the last green main; no green either: head's parent.
     assert queue.prior_main(git, paths, head, green) == green
     assert queue.prior_main(git, paths, head, None) == observed
     # The newest observed main wins over an older green, never over a newer one.
-    results[:] = [{"commit": head}, {"commit": observed}, {"commit": green}]
+    results[:] = [
+        {"commit": head, "status": "green"},
+        {"commit": observed, "status": "red"},
+        {"commit": green, "status": "green"},
+    ]
     assert queue.prior_main(git, paths, head, green) == observed
     assert queue.prior_main(git, paths, head, observed) == observed
+    # A cancelled or inconclusive run finished no gates: its range stays owed.
+    for status in ("cancelled", "inconclusive"):
+        results[1]["status"] = status
+        assert queue.prior_main(git, paths, head, green) == green
+
+
+def test_cancelled_postsubmit_carries_its_range_until_a_run_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two landings cancel postsubmit mid-run; the owed range carries to each
+    new head, and the third run finishes although a landing arrives."""
+    from tools import molt_dev_queue as queue
+    from tools.molt_dev_gates import CancelReason, GateCancellation
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    green = _commit_file(repo, "value.py", "VALUE = 0\n", "known green")
+    _git(repo, "update-ref", queue.LAST_GREEN_REF, green)
+    git = molt_dev.Git(repo)
+    monkeypatch.setattr(molt_dev.Git, "fetch", lambda *_args: None)
+    monkeypatch.setattr(queue, "_sandbox_git", lambda *_args: git)
+    paths = queue.QueuePaths(tmp_path / "queue", repo, tmp_path / "evidence")
+    args = argparse.Namespace(remote="origin", branch="main", pinned_controller=None)
+    bases: list[str | None] = []
+
+    def execute(
+        selected: molt_dev.Git,
+        commit: str,
+        last: str | None,
+        cancelled: Callable[[], bool],
+        output: Path,
+    ) -> tuple[()]:
+        bases.append(queue.prior_main(selected, paths, commit, last))
+        output.mkdir(parents=True)
+        queue.enqueue(paths, head=commit, worktree=repo, branch="lane/next")
+        if cancelled():
+            raise GateCancellation(CancelReason.PENDING_LANDING)
+        return ()
+
+    monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)
+    heads = []
+    for run in range(3):
+        head = _commit_file(repo, "value.py", f"VALUE = {run + 1}\n", "landed")
+        _git(repo, "update-ref", "refs/remotes/origin/main", head)
+        heads.append(head)
+        for request in queue.pending(paths):  # the landing closes its request
+            queue.record_result(
+                paths, request, status=queue.LandingStatus.LANDED, detail="landed"
+            )
+        state = queue._postsubmit(args, git, paths)
+        expected = queue.PostsubmitStatus.GREEN if run == 2 else "cancelled"
+        assert state == expected
+
+    # Every run measured from last green: no cancelled head moved the base.
+    assert bases == [green, green, green]
+    receipts = sorted(queue.postsubmit_results(paths), key=lambda r: r["finished_at"])
+    assert [r["owed"] for r in receipts] == [
+        {"since": green, "through": heads[0]},
+        {"since": green, "through": heads[1]},
+        None,
+    ]
+    assert [r["cancellable"] for r in receipts] == [True, True, False]
+    assert queue.last_green(git) == heads[2]
+    assert queue.consecutive_cancellations(paths) == 0
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(

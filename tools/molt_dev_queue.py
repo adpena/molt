@@ -137,6 +137,19 @@ class PostsubmitStatus(StrEnum):
     INCONCLUSIVE = "inconclusive"
 
 
+# Verdicts whose gates ran to completion. Only these move the diff base, so
+# a cancelled or inconclusive run leaves its range owed to the next run.
+DECISIVE_POSTSUBMIT = frozenset({PostsubmitStatus.GREEN, PostsubmitStatus.RED})
+# A landing may cancel postsubmit, mid-run too, so in the normal case it never
+# waits. Cancellation loses nothing (prior_main measures from decisive
+# receipts only), but continuous landing could postpone the owed range
+# forever. After this many consecutive CANCELLED receipts since the newest
+# decisive one, the next run is not cancellable and a landing waits for it:
+# under continuous landing at most every third run blocks one landing for one
+# run (a complete run took 737-3,274 s, median about 1,700 s, on 2026-12-06).
+CANCELLABLE_POSTSUBMIT_RUNS = 2
+
+
 def last_green(git) -> str | None:
     result = git._run(["rev-parse", "--verify", "--quiet", LAST_GREEN_REF], check=False)
     if result.returncode == 1:
@@ -181,11 +194,27 @@ def _last_decisive_red(paths: QueuePaths) -> dict[str, Any] | None:
     newest = postsubmit_results(
         paths,
         limit=1,
-        statuses=frozenset({PostsubmitStatus.GREEN, PostsubmitStatus.RED}),
+        statuses=DECISIVE_POSTSUBMIT,
     )
     if newest and PostsubmitStatus(newest[0]["status"]) is PostsubmitStatus.RED:
         return newest[0]
     return None
+
+
+def consecutive_cancellations(paths: QueuePaths) -> int:
+    """CANCELLED receipts newer than the newest decisive one."""
+    count = 0
+    for record in postsubmit_results(paths):
+        match PostsubmitStatus(record["status"]):
+            case PostsubmitStatus.GREEN | PostsubmitStatus.RED:
+                break
+            case PostsubmitStatus.CANCELLED:
+                count += 1
+            case PostsubmitStatus.INCONCLUSIVE:
+                pass
+            case state:
+                assert_never(state)
+    return count
 
 
 def main_red_failures(paths: QueuePaths) -> tuple[str, ...]:
@@ -269,8 +298,10 @@ def _postsubmit_failures(output: Path) -> tuple[str, ...]:
 def prior_main(git: Git, paths: QueuePaths, head: str, green: str | None) -> str | None:
     """The main postsubmit last observed before ``head``: its diff base.
 
-    The newest postsubmit result whose commit is a proper ancestor of
-    ``head``, or the last green main when that is newer. Without either,
+    The newest decisive (GREEN or RED) postsubmit result whose commit is a
+    proper ancestor of ``head``, or the last green main when that is newer.
+    A cancelled or inconclusive run did not finish its gates, so it never
+    moves the base: its range stays owed. Without either,
     ``head``'s first parent. On 2026-11-14 a two-week red streak measured
     check_typed_facts from the last green main 1,174 commits back and
     reported 1,474 facts that predate the rule.
@@ -281,7 +312,7 @@ def prior_main(git: Git, paths: QueuePaths, head: str, green: str | None) -> str
 
     candidates = [
         str(record["commit"])
-        for record in postsubmit_results(paths)
+        for record in postsubmit_results(paths, statuses=DECISIVE_POSTSUBMIT)
         if ancestor(str(record["commit"]))
     ]
     observed = candidates[0] if candidates else None
@@ -861,8 +892,10 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         if controller_key(git.repo, head) != args.pinned_controller:
             # Main can move between controller admission and this fetch.
             return PostsubmitStatus.CANCELLED
-    if pending(paths):
+    cancellable = consecutive_cancellations(paths) < CANCELLABLE_POSTSUBMIT_RUNS
+    if cancellable and pending(paths):
         return PostsubmitStatus.CANCELLED
+    owed_since = prior_main(git, paths, head, green)
     _reconcile(args, git.repo)
     sandbox = _sandbox_git(paths, git, head)
     drv._assert_integration_source(sandbox, sandbox.head_sha())
@@ -876,8 +909,15 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
 
     def cancelled() -> bool:
         nonlocal cancellation_seen
-        cancellation_seen = cancellation_seen or bool(pending(paths))
+        if cancellable:
+            cancellation_seen = cancellation_seen or bool(pending(paths))
         return cancellation_seen
+
+    if not cancellable:
+        _step(
+            f"postsubmit not cancellable: {CANCELLABLE_POSTSUBMIT_RUNS} consecutive "
+            "cancelled runs; a landing waits for this one"
+        )
 
     error = None
     failed: tuple[str, ...] = ()
@@ -993,6 +1033,13 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             "receipt": str(receipt),
             "gate_output": str(output),
             "deferred": deferred,
+            "cancellable": cancellable,
+            # The range a cancelled run leaves to the next one (prior_main).
+            "owed": (
+                {"since": owed_since, "through": head}
+                if state is PostsubmitStatus.CANCELLED
+                else None
+            ),
         },
     )
     match state:
@@ -1011,7 +1058,10 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
                 else "no last-green ref: no proven restore target"
             )
         case PostsubmitStatus.CANCELLED:
-            _step("postsubmit cancelled; landing takes priority")
+            _step(
+                "postsubmit cancelled; landing takes priority; "
+                f"{owed_since or 'full source'}..{head} stays owed"
+            )
         case PostsubmitStatus.INCONCLUSIVE:
             _warn(f"postsubmit inconclusive at {head}: {error}; receipt {receipt}")
         case _:
