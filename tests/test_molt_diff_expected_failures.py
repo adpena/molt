@@ -18,12 +18,36 @@ from types import ModuleType
 import pytest
 
 from tools.compat import test_policy
+from tools.compat.backends import BackendExecutionContext
 from tools.command_execution import CommandExecutor
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "tests" / "molt_diff.py"
 _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_PYTEST")
+
+
+def _native_context(
+    module: ModuleType, file_path: str, build_profile: str = "dev"
+) -> BackendExecutionContext:
+    """The execution context run_diff builds, with the harness as the oracle."""
+    import platform
+
+    backends = module.compat_backends
+    return module._backend_execution_context(
+        file_path,
+        sys.executable,
+        build_profile,
+        None,
+        budget=backends.ItemBudget.start(
+            backends.TimeoutPolicy.from_environment(os.environ),
+            ("native",),
+            cpython=False,
+        ),
+        compiler_frontend=backends.CompilerFrontend(
+            sys.executable, platform.python_version()
+        ),
+    )
 
 
 def _load_diff_module() -> ModuleType:
@@ -944,13 +968,21 @@ def test_batch_compile_server_ping_failure_closes_the_unpublished_client(
     monkeypatch.setattr(module, "_BatchCompileServerClient", _FakeClient)
     monkeypatch.setattr(module, "_BATCH_COMPILE_SERVER_CLIENT", None)
     monkeypatch.setattr(module, "_BATCH_COMPILE_SERVER_CLIENT_PID", 0)
+    budget = module.compat_backends.ItemBudget(
+        module.compat_backends.TimeoutPolicy.from_environment({}), None
+    )
     client, error = module._batch_compile_server_client(
         {},
-        execution_context=None,
-        request_timeout=0.1,
-        budget=module.compat_backends.ItemBudget(
-            module.compat_backends.TimeoutPolicy.from_environment({}), None
+        execution_context=module.compat_backends.BackendExecutionContext(
+            molt_cli_python=sys.executable,
+            target_python=_parse_target_python_version("3.15"),
+            build_profile="dev",
+            capabilities="",
+            environment={},
+            budget=budget,
         ),
+        request_timeout=0.1,
+        budget=budget,
     )
     assert client is None
     assert error is failure
@@ -1468,9 +1500,13 @@ def test_run_molt_preserves_explicit_runtime_environment(
     monkeypatch.setattr(module, "_rss_exceeded", lambda metrics, limit: (False, ""))
     monkeypatch.setattr(module, "_collect_env_overrides", lambda file_path: {})
 
+    context = _native_context(module, "tests/differential/stdlib/unicodedata_basic.py")
+    oracle_executable = context.environment["MOLT_SYS_EXECUTABLE"]
+    assert oracle_executable != "explicit-python"
     result = module.run_molt(
         "tests/differential/stdlib/unicodedata_basic.py",
         "dev",
+        execution_context=context,
         extra_env={"MOLT_DIAGNOSTICS_FILE": str(explicit_diagnostics)},
     )
     stdout, stderr, rc = result.stdout, result.stderr, result.returncode
@@ -1481,7 +1517,8 @@ def test_run_molt_preserves_explicit_runtime_environment(
         str(explicit_diagnostics)
     }
     for env in seen_envs:
-        assert env["MOLT_SYS_EXECUTABLE"] == "explicit-python"
+        # The guest's sys.executable is the oracle, never an ambient value.
+        assert env["MOLT_SYS_EXECUTABLE"] == oracle_executable
         assert env["PYTHONOPTIMIZE"] == "2"
         assert {name: env[name] for name in retired_overrides if name in env} == (
             retired_overrides if inherited_target_overrides else {}
@@ -1524,6 +1561,9 @@ def test_run_molt_build_only_uses_diff_stdlib_profile_flag(
     result = module.run_molt_build_only(
         "tests/differential/stdlib/unicodedata_basic.py",
         "dev",
+        execution_context=_native_context(
+            module, "tests/differential/stdlib/unicodedata_basic.py"
+        ),
     )
     stdout, stderr, rc = result.stdout, result.stderr, result.returncode
 
@@ -1573,6 +1613,9 @@ def test_run_molt_build_only_uses_metadata_stdlib_profile_flag(
     result = module.run_molt_build_only(
         "tests/differential/stdlib/stringprep_semantics.py",
         "dev",
+        execution_context=_native_context(
+            module, "tests/differential/stdlib/stringprep_semantics.py"
+        ),
     )
     stdout, stderr, rc = result.stdout, result.stderr, result.returncode
 
@@ -1581,47 +1624,21 @@ def test_run_molt_build_only_uses_metadata_stdlib_profile_flag(
     assert cmd[cmd.index("--stdlib-profile") + 1] == "full"
 
 
-def test_run_molt_build_only_rejects_conflicting_metadata_stdlib_profile(
-    monkeypatch, tmp_path: Path
+def test_execution_context_rejects_conflicting_metadata_stdlib_profile(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _load_diff_module()
-    seen_cmds: list[list[str]] = []
-    metric_statuses: list[str] = []
-    diff_root = tmp_path / "diff-root"
-    target_root = tmp_path / "target-root"
-
     monkeypatch.setenv("MOLT_DIFF_STDLIB_PROFILE", "micro")
-    monkeypatch.setattr(
-        module,
-        "_run_with_optional_time",
-        lambda cmd, **kwargs: seen_cmds.append(list(cmd)),
-    )
-    monkeypatch.setattr(module, "_diff_tmp_root", lambda _environment=None: tmp_path)
-    monkeypatch.setattr(module, "_diff_root", lambda: diff_root)
-    monkeypatch.setattr(module, "_diff_cargo_target_root", lambda: target_root)
     monkeypatch.setattr(module, "_collect_env_overrides", lambda file_path: {})
     monkeypatch.setattr(
         module.test_policy,
         "parse_metadata",
         lambda file_path: test_policy.TestMetadata(stdlib_profile="full"),
     )
-    monkeypatch.setattr(
-        module,
-        "_record_rss_metrics",
-        lambda *args, **kwargs: metric_statuses.append(kwargs["status"]),
-    )
-
-    result = module.run_molt_build_only(
-        "tests/differential/stdlib/stringprep_semantics.py",
-        "dev",
-    )
-    stdout, stderr, rc = result.stdout, result.stderr, result.returncode
-
-    assert stdout is None
-    assert rc == 2
-    assert "requires MOLT_DIFF_STDLIB_PROFILE=full but selected micro" in stderr
-    assert seen_cmds == []
-    assert metric_statuses == ["build_invalid_stdlib_profile"]
+    with pytest.raises(
+        ValueError, match="requires MOLT_DIFF_STDLIB_PROFILE=full but selected micro"
+    ):
+        _native_context(module, "tests/differential/stdlib/stringprep_semantics.py")
 
 
 def test_run_molt_build_only_uses_persistent_diff_cache_by_default(
@@ -1663,6 +1680,9 @@ def test_run_molt_build_only_uses_persistent_diff_cache_by_default(
     result = module.run_molt_build_only(
         "tests/differential/stdlib/unicodedata_basic.py",
         "dev",
+        execution_context=_native_context(
+            module, "tests/differential/stdlib/unicodedata_basic.py"
+        ),
     )
     stdout, stderr, rc = result.stdout, result.stderr, result.returncode
 
@@ -1713,6 +1733,9 @@ def test_run_molt_build_only_preserves_explicit_molt_cache(
     result = module.run_molt_build_only(
         "tests/differential/stdlib/unicodedata_basic.py",
         "dev",
+        execution_context=_native_context(
+            module, "tests/differential/stdlib/unicodedata_basic.py"
+        ),
     )
     stdout, stderr, rc = result.stdout, result.stderr, result.returncode
 
@@ -1942,7 +1965,7 @@ def test_guest_backends_preserve_primary_and_cleanup_failure(
         monkeypatch.setattr(module, "_run_cpython_owned", owned)
 
         def run():
-            return module.run_cpython("case.py")
+            return module.run_cpython("case.py", sys.executable)
     elif backend == "native":
         monkeypatch.setattr(module, "_run_molt_owned", owned)
 
@@ -2488,14 +2511,22 @@ def test_batch_startup_and_request_share_one_item_budget(
     monkeypatch.setattr(
         module.harness_outcomes, "read_suite_trip", lambda *a, **k: None
     )
+    target_python = _parse_target_python_version("3.15")
     result = module._run_batch_compile_build(
-        execution_context=None,
+        execution_context=backends.BackendExecutionContext(
+            molt_cli_python=sys.executable,
+            target_python=target_python,
+            build_profile="dev",
+            capabilities="",
+            environment={},
+            budget=budget,
+        ),
         env={},
         file_path="case.py",
         output_root=tmp_path,
         output_binary=tmp_path / "case",
         build_profile="dev",
-        target_python=None,
+        target_python=target_python,
         no_cache=False,
         rebuild=False,
         request_timeout=30,

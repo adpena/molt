@@ -1113,14 +1113,14 @@ def _backend_execution_context(
     oracle = _python_command_metadata(
         _resolve_python_command(python_exe, budget=budget), budget=budget
     )
-    if oracle is not None:
-        env["MOLT_SYS_EXECUTABLE"] = oracle.executable
+    if oracle is None:
+        raise python_interpreter.PythonInterpreterError(
+            f"cannot observe the CPython oracle {_python_command_display(python_exe)}"
+        )
+    # The guest's sys.executable is the interpreter the CPython side runs.
+    env["MOLT_SYS_EXECUTABLE"] = oracle.executable
     if compiler_frontend is None:
         # A direct caller selects per item; run_diff selects once per run.
-        if oracle is None:
-            raise python_interpreter.PythonInterpreterError(
-                f"cannot observe the CPython oracle {_python_command_display(python_exe)}"
-            )
         compiler_frontend = _compiler_frontend(
             oracle.version, python_interpreter.target_release_request(resolved_target)
         )
@@ -2350,7 +2350,7 @@ def _shutdown_batch_compile_server(*, force: bool = True) -> None:
 def _batch_compile_server_client(
     env: dict[str, str],
     *,
-    execution_context: compat_backends.BackendExecutionContext | None,
+    execution_context: compat_backends.BackendExecutionContext,
     request_timeout: float,
     budget: compat_backends.ItemBudget,
 ) -> tuple[_BatchCompileServerClient | None, Exception | None]:
@@ -2365,11 +2365,7 @@ def _batch_compile_server_client(
             raise TimeoutError(
                 "differential item budget exhausted before batch startup"
             )
-        molt_cli_python = (
-            execution_context.molt_cli_python
-            if execution_context is not None
-            else sys.executable
-        )
+        molt_cli_python = execution_context.molt_cli_python
         if _BATCH_COMPILE_SERVER_CLIENT is not None:
             if _BATCH_COMPILE_SERVER_CLIENT.child_process.command[0] != molt_cli_python:
                 raise ValueError(
@@ -2377,9 +2373,7 @@ def _batch_compile_server_client(
                 )
             return _BATCH_COMPILE_SERVER_CLIENT, None
         client = _BatchCompileServerClient(
-            env
-            if execution_context is None
-            else compat_backends.compiler_environment(execution_context, env),
+            compat_backends.compiler_environment(execution_context, env),
             molt_cli_python=molt_cli_python,
             budget=budget,
         )
@@ -2406,12 +2400,12 @@ def _batch_compile_server_client(
 def _run_batch_compile_build(
     *,
     env: dict[str, str],
-    execution_context: compat_backends.BackendExecutionContext | None,
+    execution_context: compat_backends.BackendExecutionContext,
     file_path: str,
     output_root: Path,
     output_binary: Path,
     build_profile: str,
-    target_python: TargetPythonVersion | None,
+    target_python: TargetPythonVersion,
     no_cache: bool,
     rebuild: bool,
     request_timeout: float,
@@ -2442,7 +2436,7 @@ def _run_batch_compile_build(
             emit="bin",
             cache=not no_cache and not rebuild,
             respect_pythonpath=True,
-            python_version=target_python.short if target_python is not None else None,
+            python_version=target_python.short,
             stdlib_profile=stdlib_profile,
             capabilities=diff_caps or None,
             # The native lane is Cranelift by name; `auto` would follow the
@@ -2533,7 +2527,7 @@ def _run_batch_compile_build(
 
 def run_cpython(
     file_path,
-    python_exe=sys.executable,
+    python_exe: PythonCommand,
     *,
     budget: compat_backends.ItemBudget | None = None,
 ) -> compat_backends.BackendResult:
@@ -2771,7 +2765,7 @@ def run_molt(
     no_cache: bool = False,
     rebuild: bool = False,
     extra_env: dict[str, str] | None = None,
-    execution_context: compat_backends.BackendExecutionContext | None = None,
+    execution_context: compat_backends.BackendExecutionContext,
 ) -> compat_backends.BackendResult:
     return _run_molt(
         file_path,
@@ -2793,7 +2787,7 @@ def run_molt_build_only(
     no_cache: bool = False,
     rebuild: bool = False,
     extra_env: dict[str, str] | None = None,
-    execution_context: compat_backends.BackendExecutionContext | None = None,
+    execution_context: compat_backends.BackendExecutionContext,
 ) -> compat_backends.BackendResult:
     return _run_molt(
         file_path,
@@ -2816,24 +2810,10 @@ def _run_molt(
     no_cache: bool,
     rebuild: bool,
     extra_env: dict[str, str] | None,
-    execution_context: compat_backends.BackendExecutionContext | None,
+    execution_context: compat_backends.BackendExecutionContext,
 ) -> compat_backends.BackendResult:
-    budget = (
-        execution_context.budget
-        if execution_context is not None
-        else compat_backends.ItemBudget.start(
-            compat_backends.TimeoutPolicy.from_environment(os.environ),
-            ("native",),
-            cpython=False,
-            build_only=build_only,
-        )
-    )
-    budget = budget.for_backend("native", build_only=build_only)
-    environment = (
-        dict(execution_context.environment)
-        if execution_context is not None
-        else os.environ.copy()
-    )
+    budget = execution_context.budget.for_backend("native", build_only=build_only)
+    environment = dict(execution_context.environment)
     if extra_env:
         environment.update(extra_env)
     trip = _memory_guard_trip_outcome(environment=environment)
@@ -2878,7 +2858,7 @@ def _run_molt_owned(
     no_cache: bool,
     rebuild: bool,
     extra_env: dict[str, str] | None,
-    execution_context: compat_backends.BackendExecutionContext | None,
+    execution_context: compat_backends.BackendExecutionContext,
     output_root: Path,
     environment: Mapping[str, str],
     budget: compat_backends.ItemBudget,
@@ -2896,10 +2876,7 @@ def _run_molt_owned(
     run_metrics: dict[str, int] | None = None
 
     # Build
-    if (
-        execution_context is not None
-        and execution_context.build_profile != build_profile
-    ):
+    if execution_context.build_profile != build_profile:
         raise ValueError("backend execution context build profile drifted")
     env = dict(environment)
     layout = _diff_artifact_layout(environment=env)
@@ -2945,23 +2922,6 @@ def _run_molt_owned(
     # Always route through the diff target root (which itself honors
     # MOLT_DIFF_CARGO_TARGET_DIR) instead of inheriting unrelated shell state.
     env["CARGO_TARGET_DIR"] = str(layout.cargo_target_root)
-    if execution_context is None:
-        env["MOLT_CAPABILITY_TIER"] = EXPLICIT_CAPABILITY_TIER
-        env["PYTHONPATH"] = "src"
-        env.update(_collect_env_overrides(file_path))
-        metadata_error = _apply_metadata_env_overrides(file_path, env)
-        if metadata_error is not None:
-            _record_rss_metrics(
-                file_path,
-                build_metrics=None,
-                run_metrics=None,
-                build_rc=2,
-                run_rc=None,
-                status="build_invalid_stdlib_profile",
-            )
-            return compat_backends.BackendResult(
-                None, metadata_error, 2, build_failed=True
-            )
     if extra_env:
         env.update(extra_env)
     diff_output_layout.enforce_child(env, repo_root=_repo_root())
@@ -2972,13 +2932,9 @@ def _run_molt_owned(
         no_cache = True
     if _diff_force_rebuild():
         rebuild = True
-    env.setdefault("MOLT_SYS_EXECUTABLE", sys.executable)
     try:
         stdlib_profile = compat_backends.stdlib_profile_from_environment(env)
-        if (
-            execution_context is not None
-            and stdlib_profile != execution_context.stdlib_profile
-        ):
+        if stdlib_profile != execution_context.stdlib_profile:
             raise ValueError("backend execution context stdlib profile drifted")
     except ValueError as exc:
         _record_rss_metrics(
@@ -3005,11 +2961,7 @@ def _run_molt_owned(
                 output_root=output_root,
                 output_binary=output_binary,
                 build_profile=build_profile,
-                target_python=(
-                    execution_context.target_python
-                    if execution_context is not None
-                    else None
-                ),
+                target_python=execution_context.target_python,
                 no_cache=no_cache,
                 rebuild=rebuild,
                 request_timeout=batch_request_timeout,
@@ -3049,9 +3001,7 @@ def _run_molt_owned(
         if budget.expired():
             return budget.exhausted_result(build_failed=True)
         build_cmd = [
-            execution_context.molt_cli_python
-            if execution_context is not None
-            else sys.executable,
+            execution_context.molt_cli_python,
             "-m",
             "molt.cli",
             "build",
@@ -3067,10 +3017,7 @@ def _run_molt_owned(
             "--output",
             str(output_binary),
         ]
-        if execution_context is not None:
-            build_cmd.extend(
-                ["--python-version", execution_context.target_python.short]
-            )
+        build_cmd.extend(["--python-version", execution_context.target_python.short])
         # Grant standard capabilities for CPython parity in differential tests.
         # Without these, compiled binaries cannot access the filesystem (tempfile,
         # pathlib, os.path), environment variables, or time functions — causing
@@ -3090,9 +3037,7 @@ def _run_molt_owned(
         build_res = _run_with_optional_time(
             build_cmd,
             # Only the compiler runs inside the frontend's image (HF-726).
-            env=env
-            if execution_context is None
-            else compat_backends.compiler_environment(execution_context, env),
+            env=compat_backends.compiler_environment(execution_context, env),
             timeout=build_timeout,
             time_path=build_time_path,
         )
@@ -3756,7 +3701,7 @@ def _expected_failure_pin_failure(
 
 def diff_test(
     file_path,
-    python_exe: PythonCommand = sys.executable,
+    python_exe: PythonCommand,
     build_profile: str = "dev",
     targets: tuple[str, ...] = ("native",),
     target_python: str | TargetPythonVersion | None = None,

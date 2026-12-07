@@ -930,8 +930,10 @@ def test_backend_budget_exhaustion_preserves_prior_infrastructure_and_all_rows(
     monkeypatch.setattr(registry["llvm"], "build_and_run", build)
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    actual = molt_diff.diff_test(
-        str(fake_test_file), targets=("native", "llvm", "wasm"), item_budget=budget
+    actual = _diff(
+        fake_test_file,
+        targets=("native", "llvm", "wasm"),
+        item_budget=budget,
     )
     assert actual["resolved_status"] == "uncalibrated"
     assert actual["reason_tag"] == "infrastructure_error"
@@ -1227,6 +1229,11 @@ def test_twins_compare_with_each_other_not_only_with_the_first_backend() -> None
 # ---------------------------------------------------------------------------
 
 
+def _diff(path: Path, **kwargs: object) -> dict[str, object]:
+    """diff_test with the stubbed run_cpython and oracle probe."""
+    return molt_diff.diff_test(str(path), sys.executable, **kwargs)
+
+
 @pytest.fixture
 def fake_test_file(tmp_path) -> Path:
     f = tmp_path / "prog.py"
@@ -1328,10 +1335,7 @@ def test_all_backends_receive_one_stdlib_profile(
     )
     records: list[dict[str, object]] = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=targets)["resolved_status"]
-        == "pass"
-    )
+    assert _diff(fake_test_file, targets=targets)["resolved_status"] == "pass"
     context = native_contexts[0]
     assert context.stdlib_profile == "full"
     for target in targets[1:]:
@@ -1386,8 +1390,8 @@ def test_all_backends_receive_one_explicit_untrusted_test_context(
         {target: compat_backends.BackendResult("42\n", "", 0) for target in targets}
     )
 
-    status = molt_diff.diff_test(
-        str(fake_test_file),
+    status = _diff(
+        fake_test_file,
         targets=targets,
         target_python=cpython_oracle.short,
     )["resolved_status"]
@@ -1433,8 +1437,10 @@ def test_target_mismatching_the_oracle_fails_before_any_execution(
     # 3.14 is a supported target but never the declared oracle.
     assert cpython_oracle.short != "3.14"
     with pytest.raises(ValueError, match="does not match the CPython oracle"):
-        molt_diff.diff_test(
-            str(fake_test_file), targets=("native", "wasm"), target_python="3.14"
+        _diff(
+            fake_test_file,
+            targets=("native", "wasm"),
+            target_python="3.14",
         )["resolved_status"]
     assert native_contexts == []
     assert registry["wasm"].contexts == []
@@ -1450,9 +1456,7 @@ def test_all_backends_agree_with_cpython_passes(
         },
         cpython=("42\n", "", 0),
     )
-    status = molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-        "resolved_status"
-    ]
+    status = _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"]
     assert status == "pass"
 
 
@@ -1477,10 +1481,7 @@ def test_diff_report_separates_compared_stderr_from_retained_diagnostics(
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
 
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=targets)["resolved_status"]
-        == "fail"
-    )
+    assert _diff(fake_test_file, targets=targets)["resolved_status"] == "fail"
 
     lines = capsys.readouterr().out.splitlines()
     assert lines.count(f"  Molt    return: 0 stderr: {guest_stderr!r}") == len(targets)
@@ -1497,10 +1498,7 @@ def test_diff_report_separates_compared_stderr_from_retained_diagnostics(
         {target: replace(result, stdout="42\n") for target in targets},
         cpython=("42\n", guest_stderr, 0),
     )
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=targets)["resolved_status"]
-        == "pass"
-    )
+    assert _diff(fake_test_file, targets=targets)["resolved_status"] == "pass"
     assert result.stderr == diagnostics
     assert result.child_stderr == guest_stderr
 
@@ -1516,9 +1514,7 @@ def test_backend_metadata_filters_each_requested_cell_before_execution(
         cpython=("42\n", "", 0),
     )
 
-    status = molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-        "resolved_status"
-    ]
+    status = _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"]
 
     assert status == "pass"
 
@@ -1536,14 +1532,10 @@ def test_one_backend_wrong_vs_cpython_fails(
         cpython=("42\n", "", 0),
     )
     # Sanity: native alone is green (the invisible-divergence baseline).
-    native_only = molt_diff.diff_test(str(fake_test_file), targets=("native",))[
-        "resolved_status"
-    ]
+    native_only = _diff(fake_test_file, targets=("native",))["resolved_status"]
     assert native_only == "pass"
     # Multi-backend: RED.
-    status = molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-        "resolved_status"
-    ]
+    status = _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"]
     assert status == "fail"
 
 
@@ -1559,9 +1551,7 @@ def test_backends_disagree_with_each_other_fails(
         },
         cpython=("Z\n", "", 0),
     )
-    status = molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-        "resolved_status"
-    ]
+    status = _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"]
     assert status == "fail"
 
 
@@ -1584,9 +1574,7 @@ def test_fault_injection_seam_produces_divergence(
         },
         cpython=("42\n", "", 0),
     )
-    status = molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-        "resolved_status"
-    ]
+    status = _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"]
     assert status == "fail"
 
 
@@ -1614,9 +1602,7 @@ def test_uncalibrated_when_no_backend_available(fake_test_file, monkeypatch) -> 
 
     monkeypatch.setattr(molt_diff, "_COMPAT_BACKEND_REGISTRY", {"wasm": _Unavailable()})
     monkeypatch.setattr(molt_diff, "run_cpython", lambda *a, **k: _outcome("42\n"))
-    status = molt_diff.diff_test(str(fake_test_file), targets=("wasm",))[
-        "resolved_status"
-    ]
+    status = _diff(fake_test_file, targets=("wasm",))["resolved_status"]
     assert status == "uncalibrated"
 
 
@@ -1783,10 +1769,7 @@ def test_timeout_cannot_be_xfailed_even_with_other_backend_divergence(
     install_fake_registry(outcomes)
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=targets)["resolved_status"]
-        == "fail"
-    )
+    assert _diff(fake_test_file, targets=targets)["resolved_status"] == "fail"
     assert records[0]["expect_molt_fail"] is True
     assert records[0]["reason_tag"] == "timeout"
     rows = records[0]["backend_rows"]
@@ -1810,12 +1793,7 @@ def test_oom_keeps_prior_backend_receipt_and_its_own_diagnostic(
     )
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-            "resolved_status"
-        ]
-        == "oom"
-    )
+    assert _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"] == "oom"
     rows = records[0]["backend_rows"]
     assert [(row["backend"], row["raw_status"]) for row in rows] == [
         ("native", "pass"),
@@ -1846,9 +1824,7 @@ def test_missing_target_is_not_pass_or_expected_semantic_failure(
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
     assert (
-        molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-            "resolved_status"
-        ]
+        _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"]
         == "uncalibrated"
     )
     assert records[0]["backend_rows"][1]["detail"] == "runner missing"
@@ -1870,7 +1846,7 @@ def test_cpython_timeout_cannot_become_semantic_parity(
     )
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert molt_diff.diff_test(str(fake_test_file))["resolved_status"] == "fail"
+    assert _diff(fake_test_file)["resolved_status"] == "fail"
     assert records[0]["reason_tag"] == "timeout"
     assert native_contexts == []
 
@@ -1881,10 +1857,7 @@ def test_intentional_exit_124_is_not_a_timeout(fake_test_file, install_fake_regi
         cpython=("", "", 124),
     )
     assert (
-        molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))[
-            "resolved_status"
-        ]
-        == "pass"
+        _diff(fake_test_file, targets=("native", "wasm"))["resolved_status"] == "pass"
     )
 
 
@@ -1905,10 +1878,7 @@ def test_infrastructure_failure_is_not_semantic_or_oom_evidence(
     monkeypatch.setenv("MOLT_COMPAT_FAULT_INJECT", backend)
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=targets)["resolved_status"]
-        == "uncalibrated"
-    )
+    assert _diff(fake_test_file, targets=targets)["resolved_status"] == "uncalibrated"
     assert records[0]["reason_tag"] == "infrastructure_error"
     assert records[0]["raw_status"] == records[0]["resolved_status"] == "uncalibrated"
     row = next(row for row in records[0]["backend_rows"] if row["backend"] == backend)
@@ -1953,10 +1923,7 @@ def test_guest_cleanup_failure_cannot_be_hidden_by_xfail(
         install_fake_registry(outcomes)
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=targets)["resolved_status"]
-        == "uncalibrated"
-    )
+    assert _diff(fake_test_file, targets=targets)["resolved_status"] == "uncalibrated"
     assert records[0]["reason_tag"] == "infrastructure_error"
     assert records[0]["raw_status"] == records[0]["resolved_status"] == "uncalibrated"
     payload = (
@@ -1978,7 +1945,7 @@ def test_cpython_infrastructure_failure_cannot_be_semantic_parity(
     )
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert molt_diff.diff_test(str(fake_test_file))["resolved_status"] == "uncalibrated"
+    assert _diff(fake_test_file)["resolved_status"] == "uncalibrated"
     assert contexts == []
     assert records[0]["reason_tag"] == "infrastructure_error"
     assert records[0]["cpython_child_returncode"] == 0
@@ -1992,7 +1959,7 @@ def test_intentional_exit_125_remains_semantic_evidence(
     fake_test_file, install_fake_registry
 ):
     install_fake_registry({"native": _outcome("", rc=125)}, cpython=("", "", 125))
-    assert molt_diff.diff_test(str(fake_test_file))["resolved_status"] == "pass"
+    assert _diff(fake_test_file)["resolved_status"] == "pass"
 
 
 @pytest.mark.parametrize(
@@ -2169,10 +2136,7 @@ def test_runtime_abort_with_oom_repro_stays_failure(
     )
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert (
-        molt_diff.diff_test(str(fake_test_file), targets=(backend,))["resolved_status"]
-        == "fail"
-    )
+    assert _diff(fake_test_file, targets=(backend,))["resolved_status"] == "fail"
     row = records[0]["backend_rows"][0]
     assert row["raw_status"] == "fail" and row["returncode"] == 0xC0000409
     assert row["resource_failure"] is None and not row["rss_limit_exceeded"]
@@ -2192,9 +2156,9 @@ def test_cpython_resource_verdict_uses_same_evidence(
     install_fake_registry({"native": _outcome("42\n")}, cpython=oracle)
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    assert molt_diff.diff_test(str(fake_test_file), targets=("native",))[
-        "resolved_status"
-    ] == ("oom" if measured else "fail")
+    assert _diff(fake_test_file, targets=("native",))["resolved_status"] == (
+        "oom" if measured else "fail"
+    )
     assert records[0]["cpython_resource_failure"] == (
         "rss_limit_exceeded" if measured else None
     )
@@ -2384,7 +2348,7 @@ def test_operator_signal_stops_case_before_semantic_overlay_or_next_backend(
     )
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    result = molt_diff.diff_test(str(fake_test_file), targets=targets)
+    result = _diff(fake_test_file, targets=targets)
     assert records[0] is result
     assert result["guard_signal"] == 15
     assert result["raw_status"] == result["resolved_status"] == "uncalibrated"
@@ -2410,7 +2374,7 @@ def test_child_exit_matching_signal_status_does_not_cancel(
         {"native": _outcome("", rc=exit_code), "wasm": _outcome("", rc=exit_code)},
         cpython=("", "", exit_code),
     )
-    result = molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))
+    result = _diff(fake_test_file, targets=("native", "wasm"))
     assert result["resolved_status"] == "pass"
     assert result["guard_signal"] is None
     assert len(result["backend_rows"]) == 2
@@ -2579,7 +2543,7 @@ def test_native_child_failure_is_reported_once_without_recovery(
     )
     records = []
     monkeypatch.setattr(molt_diff, "_record_diff_result", records.append)
-    result = molt_diff.diff_test(str(source))
+    result = _diff(source)
     assert launches.read_bytes() == b"x"
     assert len(outcomes) == 1
     assert result["raw_status"] == result["resolved_status"] == "fail"
@@ -2623,7 +2587,7 @@ _PINNED_SIGPIPE = (
 def _twin_record(fake_test_file, install_fake_registry, source, native, jit, cpython):
     fake_test_file.write_text(source, encoding="utf-8")
     install_fake_registry({"native": native, "jit": jit}, cpython=cpython)
-    return molt_diff.diff_test(str(fake_test_file), targets=("native", "jit"))
+    return _diff(fake_test_file, targets=("native", "jit"))
 
 
 def test_a_twin_divergence_fails_even_on_an_expected_failure(
@@ -2707,7 +2671,7 @@ def test_an_expected_failure_needs_a_pin_only_under_exact_twins(
     install_fake_registry(
         {name: failing for name in targets}, cpython=("BrokenPipeError\n", "", 0)
     )
-    record = molt_diff.diff_test(str(fake_test_file), targets=targets)
+    record = _diff(fake_test_file, targets=targets)
     if len(targets) == 2:
         assert (record["resolved_status"], record["reason_tag"]) == (
             "fail",
@@ -2733,7 +2697,7 @@ def test_a_divergence_between_any_backends_cannot_be_xfailed(
         },
         cpython=("42\n", "", 0),
     )
-    record = molt_diff.diff_test(str(fake_test_file), targets=("native", "wasm"))
+    record = _diff(fake_test_file, targets=("native", "wasm"))
     assert record["resolved_status"] == "fail"
     assert record["reason_tag"] == "cross_backend_divergence"
 

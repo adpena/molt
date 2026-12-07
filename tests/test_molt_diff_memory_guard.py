@@ -8,7 +8,7 @@ import stat
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Literal
 
 import pytest
@@ -20,6 +20,7 @@ from tests.process_guard_common import (
     install_thread_module_view,
 )
 from tools import resource_pressure
+from tools.compat.backends import BackendExecutionContext, ItemBudget
 
 # These tests fake process data the session sentinel also reads, and resolve
 # guard limits the CI plan's exported caps would otherwise decide.
@@ -36,6 +37,24 @@ def no_ambient_diff_job_caps(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(resource_pressure, "disk_latency_s", lambda _directory: 0.001)
     for key in ("MOLT_DIFF_MEM_PER_JOB_GB", "MOLT_DIFF_MAX_JOBS"):
         monkeypatch.delenv(key, raising=False)
+
+
+def _native_context(
+    module: ModuleType,
+    budget: ItemBudget | None = None,
+    molt_cli_python: str = sys.executable,
+) -> BackendExecutionContext:
+    """A 3.15 native context; these tests pass environment and budget apart."""
+    backends = module.compat_backends
+    return backends.BackendExecutionContext(
+        molt_cli_python=molt_cli_python,
+        target_python=_parse_target_python_version("3.15"),
+        build_profile="dev",
+        capabilities="",
+        environment={},
+        budget=budget
+        or backends.ItemBudget(backends.TimeoutPolicy.from_environment({}), None),
+    )
 
 
 def _load_diff_module():
@@ -809,10 +828,8 @@ def test_native_profiling_wraps_guarded_commands_only_when_requested(
         monkeypatch.setenv("MOLT_DIFF_MEASURE_RSS", "1")
     elif measure is None:
         monkeypatch.setenv("MOLT_DIFF_MAX_RSS_KB", "1024")
-    # A build with no execution context names no target: the harness compiles.
-    install_module_view(
-        monkeypatch, "sys", sys, module, platform=platform, executable="fixture-python"
-    )
+    # The execution context names the compiler interpreter; sys gives the host.
+    install_module_view(monkeypatch, "sys", sys, module, platform=platform)
     source = tmp_path / "program.py"
     source.write_text("print('guest')\n", encoding="utf-8")
     layout = SimpleNamespace(
@@ -860,7 +877,7 @@ def test_native_profiling_wraps_guarded_commands_only_when_requested(
         no_cache=False,
         rebuild=False,
         extra_env=None,
-        execution_context=None,
+        execution_context=_native_context(module, molt_cli_python="fixture-python"),
         output_root=tmp_path,
         environment={"MOLT_EXT_ROOT": str(tmp_path)},
         budget=module.compat_backends.ItemBudget(
@@ -1096,13 +1113,13 @@ def test_batch_suite_trip_uses_submitted_request_custody_before_shutdown(
         module, "_shutdown_batch_compile_server", lambda **k: shutdown.append(True)
     )
     result = module._run_batch_compile_build(
-        execution_context=None,
+        execution_context=_native_context(module),
         env=environment,
         file_path="fixture.py",
         output_root=tmp_path,
         output_binary=tmp_path / "fixture",
         build_profile="dev",
-        target_python=None,
+        target_python=_parse_target_python_version("3.15"),
         no_cache=False,
         rebuild=False,
         request_timeout=2.0,
@@ -1153,13 +1170,13 @@ def test_batch_admission_preserves_prior_suite_trip_without_launch(
 
     monkeypatch.setattr(module, "_batch_compile_server_client", forbidden)
     result = module._run_batch_compile_build(
-        execution_context=None,
+        execution_context=_native_context(module),
         env={module._DIFF_MEMORY_GUARD_TRIP_FILE_ENV: str(marker)},
         file_path="fixture.py",
         output_root=tmp_path,
         output_binary=tmp_path / "fixture",
         build_profile="dev",
-        target_python=None,
+        target_python=_parse_target_python_version("3.15"),
         no_cache=False,
         rebuild=False,
         request_timeout=2.0,
@@ -1486,7 +1503,7 @@ def test_terminal_batch_result_survives_deadline_during_cleanup(
         no_cache=False,
         rebuild=False,
         extra_env=None,
-        execution_context=None,
+        execution_context=_native_context(module),
         output_root=tmp_path,
         environment={"MOLT_EXT_ROOT": str(tmp_path)},
         budget=budget,
@@ -1648,7 +1665,7 @@ def test_native_timeout_preserves_guard_outcome_and_raw_streams(
         no_cache=False,
         rebuild=False,
         extra_env=None,
-        execution_context=None,
+        execution_context=_native_context(module),
         output_root=tmp_path,
         environment={"MOLT_EXT_ROOT": str(tmp_path)},
         budget=module.compat_backends.ItemBudget(
