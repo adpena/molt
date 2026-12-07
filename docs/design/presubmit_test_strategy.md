@@ -126,14 +126,16 @@ E. **Yield drives policy.** `tools/gate_yield.py` groups receipts by gate family
    `public-contract`) and `finding_coverage` and `check_subagent_contract`, which CI's
    repository-policy family still runs. None had a recorded catch.
 
-   Blocked: zero-catch `always` gates over 1 s (`generators.py check` 34.2 s, `structural_audit`
-   8.5, `check_environment_registry` 5.1, `check_generator_manifest` 4.5,
-   `check_ratio_direction` 1.7, `check_runtime_symbol_owners` 1.5,
-   `check_github_actions` 1.0; 216 runs each, about 56 gate-s per landing, about 33 s wall
-   because the block runs concurrently behind `generators.py check`). `always` has no `modes`
-   and `plan_policy_errors` refuses a rule glob that matches `tools/proof_plan.toml`, so the
-   move needs a policy-code landing first. `generators.py check` duplicates the repair step's
-   `generators.py write --changed-since`; it uniquely catches only an undeclared generator input.
+   Moved to postsubmit (2026-12-07): an `always` entry may name its `modes`, as a rule does.
+   The zero-catch `always` gates of 1 s or more run only at postsubmit: `generators.py check`
+   (34.2 s a run), `structural_audit` (9.0), `check_generator_manifest` (4.6),
+   `check_ratio_direction` (2.1), `check_runtime_symbol_owners` (1.5) and
+   `check_github_actions` (1.1), 52.4 gate-s a landing. `generators.py check` repeats the
+   repair step's `generators.py write --changed-since`; it uniquely catches only an undeclared
+   generator input. `check_environment_registry` (5.2 s) stays: it has one recorded catch.
+   Every other `always` gate costs under 1 s and stays. Postsubmit ran its always gates one by
+   one with no receipt, so `gate_yield` counted none of their postsubmit catches; it now runs
+   them as one executor block that lets every gate finish and records each in its receipt.
 
 ## Order
 

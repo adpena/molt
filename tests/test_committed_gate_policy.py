@@ -1010,7 +1010,11 @@ def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
 
     # Every host script change also proves its import identity.
     assert [r.name for r in matched] == ["op-kind-registry", "host-entrypoint-imports"]
-    assert gates.count("python tools/generators.py check") == 1
+    assert "python tools/generators.py check" not in gates
+    post, _ = cfg.select(["tools/op_kinds/render_rust.py"], mode=LandingMode.POSTSUBMIT)
+    assert [gate.command for gate in post].count(
+        "python tools/generators.py check"
+    ) == 1
     assert "python tools/gen_op_kinds.py --check" not in gates
     assert "python tools/audit_op_kinds.py --check" in gates
 
@@ -1021,7 +1025,13 @@ def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
         "rust-clippy-changed",
         "rust-test-changed",
     ]
-    assert gates.count("python tools/generators.py check") == 1
+    assert "python tools/generators.py check" not in gates
+    post, _ = cfg.select(
+        ["runtime/molt-ir/src/tir/op_kinds.toml"], mode=LandingMode.POSTSUBMIT
+    )
+    assert [gate.command for gate in post].count(
+        "python tools/generators.py check"
+    ) == 1
     assert "python tools/gen_op_kinds.py --check" not in gates
     assert "python tools/audit_op_kinds.py --check" in gates
 
@@ -1073,7 +1083,12 @@ def test_codec_table_inputs_select_their_generator_oracle(path):
     gates = [gate.command for gate in gates]
     assert "codec-tables" not in {rule.name for rule in cfg.rules}
     assert ("rust-clippy-changed" in {r.name for r in matched}) == path.endswith(".rs")
-    assert gates.count("python tools/generators.py check") == 1
+    # The generator oracle runs once, at postsubmit (gate yield, 2026-12-07).
+    post, _ = cfg.select([path], mode=LandingMode.POSTSUBMIT)
+    assert [gate.command for gate in post].count(
+        "python tools/generators.py check"
+    ) == 1
+    assert "python tools/generators.py check" not in gates
     assert "python tools/gen_codecs.py --check" not in gates
     # Selected exactly once: in presubmit when it imports the change (the
     # generator), in postsubmit when it reads the change as data (owner
@@ -1386,6 +1401,18 @@ def test_release_fast_rules_run_at_postsubmit_and_not_in_the_presubmit_batch(
     _, pre = cfg.select([path], mode=LandingMode.PRESUBMIT)
     assert rule in {entry.name for entry in post}
     assert rule not in {entry.name for entry in pre}
+
+
+def test_a_postsubmit_only_always_gate_still_runs_at_postsubmit() -> None:
+    # Moving an always gate out of presubmit must never drop it altogether.
+    cfg = GateConfig.load(COMMITTED_GATES)
+    moved = set(cfg.always) - set(_presubmit_always(cfg))
+    assert moved
+    path = "tools/gate_yield.py"
+    pre, _ = cfg.select([path], mode=LandingMode.PRESUBMIT)
+    post, _ = cfg.select([path], mode=LandingMode.POSTSUBMIT)
+    assert not moved & {gate.command for gate in pre}
+    assert set(cfg.always) <= {gate.command for gate in post}
 
 
 def test_a_postsubmit_only_rule_cannot_run_before_a_commit() -> None:

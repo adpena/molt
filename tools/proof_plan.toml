@@ -487,6 +487,10 @@ authority_inputs = [
 # rules add semantic checks and owning tests without repeating named generators.
 # A check that only repeats a `repair` step, or a rule's own gate, is not
 # listed here; CI's repository-policy family still runs each one.
+# A table entry `{ gate, modes }` names the landing modes that run it, as a
+# rule's `modes` does. A gate of 1 s or more with no presubmit catch runs only
+# at postsubmit (gate_yield, 2026-12-07: these six cost 52.4 gate-s a landing
+# and caught nothing at presubmit); a gate with a catch, or under 1 s, stays.
 # Local gates may use {integration_upstream_commit} as a whole commit or
 # BASE..HEAD argument. The driver binds its validated fetched full SHA, so
 # --remote/--branch select the same immutable base for every consumer.
@@ -494,23 +498,23 @@ always_toolchains = ["python", "git", "generators"]
 always = [
   "python -m ruff check .",
   "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}",
-  "python tools/generators.py check",
+  { gate = "python tools/generators.py check", modes = ["postsubmit"] },
   "python tools/check_environment_registry.py --check",
   "python tools/check_test_ownership.py --check",
-  "python tools/check_generator_manifest.py --check",
-  "python tools/structural_audit.py --check",
+  { gate = "python tools/check_generator_manifest.py --check", modes = ["postsubmit"] },
+  { gate = "python tools/structural_audit.py --check", modes = ["postsubmit"] },
   "python tools/degrade_to_slow_gate.py",
   "python tools/canonicalization_contract.py --check",
   "python tools/check_subprocess_guard_coverage.py",
   "python tools/check_cargo_test_truth.py",
-  "python tools/check_github_actions.py",
+  { gate = "python tools/check_github_actions.py", modes = ["postsubmit"] },
   "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD",
   "python tools/check_stdlib_intrinsic_surface.py --check",
   "python tools/build_graph_audit.py --check",
-  "python tools/check_runtime_symbol_owners.py",
+  { gate = "python tools/check_runtime_symbol_owners.py", modes = ["postsubmit"] },
   "python tools/check_runtime_serial_bridge_imports.py",
   "python tools/check_perf_gate_wiring.py",
-  "python tools/check_ratio_direction.py",
+  { gate = "python tools/check_ratio_direction.py", modes = ["postsubmit"] },
   "python tools/check_public_source_boundary.py",
   # The methodology lock covers compiler files no rule's globs name, so the
   # lane that edits one runs it (2026-11-21: five landings changed locked

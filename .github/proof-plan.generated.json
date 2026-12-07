@@ -9672,11 +9672,9 @@
         "postsubmit"
       ],
       "python tools/check_generator_manifest.py --check": [
-        "presubmit",
         "postsubmit"
       ],
       "python tools/check_github_actions.py": [
-        "presubmit",
         "postsubmit"
       ],
       "python tools/check_perf_gate_wiring.py": [
@@ -9688,7 +9686,6 @@
         "postsubmit"
       ],
       "python tools/check_ratio_direction.py": [
-        "presubmit",
         "postsubmit"
       ],
       "python tools/check_runtime_serial_bridge_imports.py": [
@@ -9696,7 +9693,6 @@
         "postsubmit"
       ],
       "python tools/check_runtime_symbol_owners.py": [
-        "presubmit",
         "postsubmit"
       ],
       "python tools/check_stdlib_intrinsic_surface.py --check": [
@@ -9720,7 +9716,6 @@
         "postsubmit"
       ],
       "python tools/generators.py check": [
-        "presubmit",
         "postsubmit"
       ],
       "python tools/perf_methodology.py --check": [
@@ -9728,7 +9723,6 @@
         "postsubmit"
       ],
       "python tools/structural_audit.py --check": [
-        "presubmit",
         "postsubmit"
       ]
     },
