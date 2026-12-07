@@ -137,7 +137,6 @@ mod tests {
 
     #[test]
     fn location_marker_is_nothrow_without_becoming_pure() {
-        
         for (kind, nothrow, may_call_python) in [
             (molt_ir::OpKind::Line, true, false),
             (molt_ir::OpKind::BuiltinFunc, false, true),
@@ -253,7 +252,6 @@ mod tests {
 
     #[test]
     fn value_selection_requires_exact_left_operand_for_effect_elision() {
-        
         for opcode in [OpCode::And, OpCode::Or] {
             assert!(
                 crate::tir::op_kinds_generated::opcode_raises_table(opcode),

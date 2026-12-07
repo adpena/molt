@@ -452,7 +452,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    
+
     use crate::tir::types::TirType;
     use molt_ir::repr::Repr;
 

@@ -771,7 +771,6 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    
 
     /// A receiver no site body treats as an object: an inline int.
     const RECEIVER: u64 = (0x7ff8 << 48) | (1 << 48) | 5;

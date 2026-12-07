@@ -10,9 +10,7 @@ use crate::tir::clone_support::{exception_label_of, function_label_ids};
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::call_graph::CallGraph;
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{
-    AttrDict, AttrValue, OpCode, TirOp, dead_placeholder_const_for_type,
-};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp, dead_placeholder_const_for_type};
 use crate::tir::passes::ip_summary::ModuleSummaries;
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;

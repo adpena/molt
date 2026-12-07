@@ -160,7 +160,6 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    
 
     #[test]
     fn a_global_slot_base_borrows_its_activation_word_from_the_runtime() {
