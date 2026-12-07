@@ -6,7 +6,7 @@ use super::op_kinds_generated::{
 };
 use super::ops::{AttrDict, AttrValue};
 use super::types::TirType;
-use super::values::ValueId;
+use super::values::{TirValue, ValueId};
 use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi, ParameterCustody};
 
 mod block_retention;
@@ -98,6 +98,109 @@ pub struct TirFunction {
 }
 
 impl TirFunction {
+    /// Iterate over the function's blocks. Sort by `BlockId` when order matters.
+    pub fn blocks(&self) -> impl Iterator<Item = &TirBlock> + Clone {
+        self.blocks.values()
+    }
+
+    pub fn blocks_mut(&mut self) -> impl Iterator<Item = &mut TirBlock> {
+        self.blocks.values_mut()
+    }
+
+    /// Edit blocks with access to the function name for diagnostics.
+    pub fn blocks_mut_with_name(&mut self) -> (&str, impl Iterator<Item = &mut TirBlock>) {
+        (&self.name, self.blocks.values_mut())
+    }
+
+    pub fn block_ids(&self) -> impl Iterator<Item = BlockId> {
+        self.blocks.keys().copied()
+    }
+
+    pub fn block_entries(&self) -> impl Iterator<Item = (BlockId, &TirBlock)> {
+        self.blocks.iter().map(|(&id, block)| (id, block))
+    }
+
+    pub fn block_entries_mut(&mut self) -> impl Iterator<Item = (BlockId, &mut TirBlock)> {
+        self.blocks.iter_mut().map(|(&id, block)| (id, block))
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub fn get_block(&self, id: BlockId) -> Option<&TirBlock> {
+        self.blocks.get(&id)
+    }
+
+    pub fn get_block_mut(&mut self, id: BlockId) -> Option<&mut TirBlock> {
+        self.blocks.get_mut(&id)
+    }
+
+    pub fn block(&self, id: BlockId) -> &TirBlock {
+        &self.blocks[&id]
+    }
+
+    pub fn block_mut(&mut self, id: BlockId) -> &mut TirBlock {
+        self.get_block_mut(id)
+            .unwrap_or_else(|| panic!("missing TIR block {id:?}"))
+    }
+
+    /// Edit a block and the function's value type facts together.
+    pub fn get_block_mut_with_value_types(
+        &mut self,
+        id: BlockId,
+    ) -> Option<(&mut TirBlock, &mut HashMap<ValueId, TirType>)> {
+        let block = self.blocks.get_mut(&id)?;
+        Some((block, &mut self.value_types))
+    }
+
+    /// Entry arguments paired with their declared and proven parameter types.
+    pub fn entry_arguments_with_types_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (&mut TirValue, &TirType, Option<&TirType>)> {
+        let exact_types = &self.exact_param_types;
+        self.blocks
+            .get_mut(&self.entry_block)
+            .into_iter()
+            .flat_map(|block| &mut block.args)
+            .zip(&self.param_types)
+            .enumerate()
+            .map(move |(index, (argument, declared))| (argument, declared, exact_types.get(index)))
+    }
+
+    pub fn contains_block(&self, id: BlockId) -> bool {
+        self.blocks.contains_key(&id)
+    }
+
+    pub fn insert_block(&mut self, block: TirBlock) -> Option<TirBlock> {
+        self.blocks.insert(block.id, block)
+    }
+
+    pub fn remove_block(&mut self, id: BlockId) -> Option<TirBlock> {
+        self.blocks.remove(&id)
+    }
+
+    pub fn clear_blocks(&mut self) {
+        self.blocks.clear();
+    }
+
+    /// Replace the block set with an iterator owned by the caller.
+    pub fn replace_blocks(&mut self, blocks: impl IntoIterator<Item = TirBlock>) {
+        self.blocks = blocks.into_iter().map(|block| (block.id, block)).collect();
+    }
+
+    pub fn get_or_insert_block_with(
+        &mut self,
+        id: BlockId,
+        make_block: impl FnOnce() -> TirBlock,
+    ) -> &mut TirBlock {
+        self.blocks.entry(id).or_insert_with(|| {
+            let block = make_block();
+            assert_eq!(id, block.id);
+            block
+        })
+    }
+
     /// Number of operations the backend walks, including one terminator per block.
     pub fn operation_count(&self) -> usize {
         self.blocks.values().map(|block| block.ops.len() + 1).sum()
@@ -173,7 +276,6 @@ impl TirFunction {
         return_abi: FunctionReturnAbi,
     ) -> Self {
         use super::blocks::Terminator;
-        use super::values::TirValue;
 
         let entry_id = BlockId(0);
         let mut next_value = 0u32;
@@ -195,34 +297,71 @@ impl TirFunction {
             terminator: Terminator::Unreachable,
         };
 
-        let mut value_types = HashMap::default();
-        for arg in &entry.args {
-            value_types.insert(arg.id, arg.ty.clone());
-        }
+        let param_names = (0..param_types.len())
+            .map(|idx| format!("p{idx}"))
+            .collect();
+        let mut function = Self::empty(name, param_names, param_types, return_type, return_abi);
+        function
+            .value_types
+            .extend(entry.args.iter().map(|arg| (arg.id, arg.ty.clone())));
+        function.insert_block(entry);
+        function.next_value = next_value;
+        function.next_block = 1;
+        function
+    }
 
-        let mut blocks = HashMap::default();
-        blocks.insert(entry_id, entry);
+    /// Assemble a lifted body with the signature and parameter labels from its source.
+    pub fn from_ssa(
+        source: &crate::FunctionIR,
+        ssa: super::ssa::SsaOutput,
+        entry: BlockId,
+        param_types: Vec<TirType>,
+    ) -> Self {
+        let mut function = Self::empty(
+            source.name.clone(),
+            source.params.clone(),
+            param_types,
+            TirType::DynBox,
+            source.return_abi,
+        );
+        function.execution_context = source.execution_context;
+        function.code_temperature = source.code_temperature;
+        function.execution_kind = source.execution_kind;
+        function.entry_block = entry;
+        function.next_value = ssa.next_value;
+        function.value_types = ssa.types;
+        function.has_exception_handling =
+            ssa.blocks.iter().flat_map(|block| &block.ops).any(|op| {
+                super::op_kinds_generated::opcode_sets_exception_handling_table(op.opcode)
+            });
+        function.replace_blocks(ssa.blocks);
+        function.next_block = function.block_count() as u32;
+        function
+    }
 
+    fn empty(
+        name: String,
+        param_names: Vec<String>,
+        param_types: Vec<TirType>,
+        return_type: TirType,
+        return_abi: FunctionReturnAbi,
+    ) -> Self {
         Self {
             name,
             return_abi,
             execution_context: ExecutionContextPolicy::None,
             code_temperature: Default::default(),
             execution_kind: Default::default(),
-            param_names: param_types
-                .iter()
-                .enumerate()
-                .map(|(idx, _)| format!("p{idx}"))
-                .collect(),
+            param_names,
             param_types,
             exact_param_types: Vec::new(),
             return_type,
-            blocks,
-            entry_block: entry_id,
-            next_value,
-            next_block: 1,
+            blocks: HashMap::default(),
+            entry_block: BlockId(0),
+            next_value: 0,
+            next_block: 0,
             attrs: AttrDict::default(),
-            value_types,
+            value_types: HashMap::default(),
             has_exception_handling: false,
             label_id_map: HashMap::default(),
             loop_roles: HashMap::default(),
