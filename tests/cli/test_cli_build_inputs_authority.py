@@ -199,8 +199,6 @@ def test_entry_search_root_is_cpython_sys_path_zero(tmp_path: Path, mode: str) -
 def test_script_link_root_follows_target_platform_not_host(
     tmp_path: Path, target_name: str, linked_root: bool, directory_alias: bool
 ) -> None:
-    from molt.cli.build_request import BuildRequest
-
     source_dir, link_dir = tmp_path / "source", tmp_path / "links"
     source_dir.mkdir()
     link_dir.mkdir()
@@ -218,13 +216,17 @@ def test_script_link_root_follows_target_platform_not_host(
         except OSError as exc:
             pytest.skip(f"host cannot create directory alias: {exc}")
         alias = parent_alias / "entry.py"
-    entry, error = build_inputs._resolve_request_entry(
-        request=BuildRequest(file_path=str(alias), target=admit_target(target_name)),
+    entry, error = build_inputs._resolve_build_entry(
+        file_path=str(alias),
+        module=None,
         project_root=source_dir,
+        cwd_root=tmp_path,
+        stdlib_root=tmp_path / "stdlib",
+        respect_pythonpath=False,
         json_output=False,
-        command="build",
         env={"MOLT_HERMETIC_MODULE_ROOTS": "1"},
         source_cwd=tmp_path,
+        target=admit_target(target_name),
     )
     assert error is None and entry is not None
     assert entry.module_roots == [alias.parent if linked_root else source_dir]
@@ -234,8 +236,6 @@ def test_script_link_root_follows_target_platform_not_host(
 
 @pytest.mark.parametrize("mode", ["script", "module"])
 def test_safe_path_omits_implicit_entry_search_root(tmp_path: Path, mode: str) -> None:
-    from molt.cli.build_request import BuildRequest
-
     source = tmp_path / "entry.py"
     source.write_text("import sys\nprint(sys.path)\n", encoding="utf-8")
     oracle_env = dict(os.environ)
@@ -244,15 +244,15 @@ def test_safe_path_omits_implicit_entry_search_root(tmp_path: Path, mode: str) -
     oracle = run_guarded_test_process(
         [sys.executable, "-P", "-B", *args], cwd=tmp_path, env=oracle_env
     )
-    entry, error = build_inputs._resolve_request_entry(
-        request=BuildRequest(
-            file_path=str(source) if mode == "script" else None,
-            module="entry" if mode == "module" else None,
-            safe_path=True,
-        ),
+    entry, error = build_inputs._resolve_build_entry(
+        file_path=str(source) if mode == "script" else None,
+        module="entry" if mode == "module" else None,
+        safe_path=True,
         project_root=tmp_path,
+        cwd_root=tmp_path,
+        stdlib_root=tmp_path / "stdlib",
+        respect_pythonpath=False,
         json_output=False,
-        command="build",
         env={"MOLT_HERMETIC_MODULE_ROOTS": "1"},
         source_cwd=tmp_path,
     )
@@ -403,7 +403,9 @@ def test_entry_alias_uses_explicit_environment_and_request_cwd(
         env={"MOLT_MODULE_ROOTS": "logical.vendor=selected"},
     )
     assert entry.source_path == selected / "__init__.py"
-    assert entry.entry_source == "VALUE = 1\n"
+    assert (
+        entry.entry_snapshot is not None and entry.entry_snapshot.text == "VALUE = 1\n"
+    )
     assert entry.module_root_aliases == (("logical.vendor", selected),)
     assert entry.entry_module == "logical.vendor"
     assert str(ambient) not in repr(entry.module_roots)

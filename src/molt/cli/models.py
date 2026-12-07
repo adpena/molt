@@ -1872,7 +1872,6 @@ class _ResolvedBuildEntry:
     source_path: Path
     entry_module: str
     module_roots: list[Path]
-    entry_source: str
     entry_tree: ast.Module
     target_python: TargetPythonVersion
     entry_snapshot: PythonSourceSnapshot | None = None

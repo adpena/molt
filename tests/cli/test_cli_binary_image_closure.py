@@ -254,7 +254,17 @@ def test_retained_graph_revalidates_rust_callable_publications(
     used = fresh.module_resolution_cache.import_publications
     assert {entry, peer} <= {path for path, _ in used}
     import_graph_record.publish_import_graph(fresh, context)
-    unchanged = import_graph_record.replay_import_graph(context)
+    capture = import_graph_record.PythonSourceSnapshot.capture
+
+    def capture_provider(path: Path) -> import_graph_record.PythonSourceSnapshot:
+        assert path != entry, "graph replay reopened the admitted entry source"
+        return capture(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            import_graph_record.PythonSourceSnapshot, "capture", capture_provider
+        )
+        unchanged = import_graph_record.replay_import_graph(context)
     assert unchanged is not None
     assert unchanged.scan_authority == fresh.scan_authority
 
@@ -587,6 +597,11 @@ def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
             tmp_path, entry, "app", image_scope=resolved.image_scope
         )
 
+    def current_context() -> import_graph_record.ImportGraphContext:
+        current, failure = _resolve_entry(tmp_path, file_path=str(entry))
+        assert failure is None and current is not None
+        return replace(context, entry=current)
+
     initial = fresh()
     assert ("late" in initial.module_graph) == (change == "owner_withdrawal")
     import_graph_record.publish_import_graph(initial, context)
@@ -609,7 +624,8 @@ def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
             original.replace("if __name__", inserted + "\n\nif __name__"),
             encoding="utf-8",
         )
-    replayed = import_graph_record.replay_import_graph(context)
+    edited_context = current_context()
+    replayed = import_graph_record.replay_import_graph(edited_context)
     current = fresh()
     if change in {"expression", "owner_padding"}:
         assert replayed is not None
@@ -618,11 +634,11 @@ def test_discovery_edit_validates_new_effects_and_withdraws_source_generation(
     else:
         assert replayed is None
         assert ("late" in current.module_graph) == (change != "owner_withdrawal")
-        import_graph_record.publish_import_graph(current, context)
+        import_graph_record.publish_import_graph(current, edited_context)
 
     entry.write_text(original, encoding="utf-8")
     provider.write_text(provider_source, encoding="utf-8")
-    restored = import_graph_record.replay_import_graph(context)
+    restored = import_graph_record.replay_import_graph(current_context())
     assert restored is not None
     assert restored.scan_authority == initial.scan_authority
     assert restored.closure_payload() == initial.closure_payload()

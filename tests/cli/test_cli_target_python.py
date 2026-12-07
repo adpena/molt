@@ -10,7 +10,6 @@ from molt.compilation_target import TargetKind
 from molt.cli.build_output_layout import _runtime_facts_target
 from molt.cli import backend_cache_setup as cli_backend_cache_setup
 from molt.cli import backend_ir as cli_backend_ir
-from molt.cli import build_inputs as cli_build_inputs
 from molt.cli import models as cli_models
 from molt.cli import output as cli_output
 from molt import target_python as molt_target_python
@@ -212,7 +211,7 @@ def test_target_python_rejects_unsupported_project_floor(tmp_path: Path) -> None
         )
 
 
-def test_build_entry_uses_python_version_build_arg(tmp_path: Path) -> None:
+def test_target_python_uses_python_version_build_arg(tmp_path: Path) -> None:
     from molt.cli.build_request_resolution import resolve_build_arguments
 
     source_path = tmp_path / "main.py"
@@ -224,15 +223,12 @@ def test_build_entry_uses_python_version_build_arg(tmp_path: Path) -> None:
         project_root=tmp_path,
         env={},
     )
-    entry, error = cli_build_inputs._resolve_request_entry(
-        request=request,
+    target = config_resolution._resolve_target_python_version(
+        explicit=request.python_version,
+        build_config=request.build_config,
         project_root=tmp_path,
-        json_output=True,
-        command="build",
     )
-    assert error is None
-    assert entry is not None
-    assert entry.target_python.short == "3.12"
+    assert target.short == "3.12"
 
 
 def test_wrapper_target_python_reads_build_arg_without_host_parse(

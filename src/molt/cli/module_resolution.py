@@ -1180,15 +1180,22 @@ class _ModuleResolutionCache:
         *,
         native_roots: tuple[str, ...],
         target_python: TargetPythonVersion,
+        snapshot: _module_source.PythonSourceSnapshot | None = None,
     ) -> str:
-        """The AST digest of ``path``'s current source, pruned to ``native_roots``.
+        """The AST digest of an admitted source, pruned to ``native_roots``.
 
         The digest is a function of the source text, the target and the roots,
         so it is memoized by those values: finalization asks once per round
         for every runtime-import owner, and a resident process asks again on
         every build.
         """
-        source = self.read_module_source(path, retain=False)
+        if snapshot is not None and snapshot.path != path:
+            raise ValueError(f"AST digest snapshot lost path custody: {path}")
+        source = (
+            self.read_module_source(path, retain=False)
+            if snapshot is None
+            else snapshot.text_for_filename(str(path))
+        )
         key = (
             hashlib.sha256(source.encode("utf-8", "surrogatepass")).digest(),
             target_python.tag,

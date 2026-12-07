@@ -868,6 +868,11 @@ capture even when the previous record remains available for reusable inputs.
 If a higher-priority provider appears during lowering, reject publication and
 preserve the previous product. A subsequent build resolves the new provider.
 
+While the public driver still assembles a Python graph, its retained graph
+reader reuses the admitted entry snapshot. Runtime-import custody recomputes
+relocated AST digests from the same snapshots that qualified graph replay.
+The final source fence rechecks the published program's input generations.
+
 The product record, settled source graph and completed lowering plan have
 separate admission checks. A verified product can skip compilation. When the
 executable is missing, eligible file and lookup observations still serve source

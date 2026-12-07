@@ -24977,7 +24977,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
         source_path=tmp_path / "main.py",
         entry_module="__main__",
         module_roots=[tmp_path],
-        entry_source="print('hi')\n",
         entry_tree=ast.parse("print('hi')\n"),
         target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
     )

@@ -1145,6 +1145,11 @@ def _replay(
     )
     if snapshots is None:
         snapshots = {}
+        snapshot = context.entry.entry_snapshot
+        if snapshot is not None:
+            if snapshot.path != context.entry.source_path:
+                return None
+            snapshots[snapshot.path] = snapshot
 
     def historical(candidate: str) -> _ImportPlan | None:
         prior = frontend_record_files().get(_KIND, candidate, max_bytes=_MAX_BYTES)
@@ -1161,8 +1166,11 @@ def _replay(
             and source.path == context.entry.source_path
             and source.module == context.entry.entry_module
         ):
-            entry_snapshot = PythonSourceSnapshot.capture(source.path)
-            snapshots[source.path] = entry_snapshot
+            entry_snapshot = snapshots.get(source.path)
+            if entry_snapshot is None:
+                entry_snapshot = snapshots[source.path] = PythonSourceSnapshot.capture(
+                    source.path
+                )
             if source.sha256 != entry_snapshot.sha256:
                 recovered = historical(
                     _entry_generation_key(key, entry_snapshot.sha256)
@@ -1408,7 +1416,10 @@ def _replay(
             if owner not in current_owner_digests:
                 (native_roots,) = roots
                 current_owner_digests[owner] = resolver.module_ast_digest(
-                    path, native_roots=native_roots, target_python=context.target_python
+                    path,
+                    native_roots=native_roots,
+                    target_python=context.target_python,
+                    snapshot=snapshots[path],
                 )
             digests[module] = current_owner_digests[owner]
         new = tuple(digests.items())

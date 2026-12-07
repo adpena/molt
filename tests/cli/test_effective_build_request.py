@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from molt.cli import build_inputs
 from molt.cli import build_request_resolution as selection
 from molt.cli.entrypoint_parser import _build_entrypoint_parser
 
@@ -592,15 +591,11 @@ def test_conflicts_reject_before_any_build(flags, config):
         )
 
 
-def test_entry_roots_receive_canonical_last_flag_and_config(monkeypatch, tmp_path):
-    captured = {}
+def test_build_request_resolves_entry_flags_and_config(monkeypatch, tmp_path):
     monkeypatch.setattr(
         selection,
         "_load_molt_config",
         lambda _: {"build": {"lib_paths": ["cfg"], "python_version": "3.14"}},
-    )
-    monkeypatch.setattr(
-        build_inputs, "_resolve_build_entry", lambda **kw: (captured.update(kw), None)
     )
     request = selection.resolve_build_arguments(
         [
@@ -618,15 +613,9 @@ def test_entry_roots_receive_canonical_last_flag_and_config(monkeypatch, tmp_pat
         project_root=tmp_path,
         env={},
     )
-    build_inputs._resolve_request_entry(
-        request=request,
-        project_root=tmp_path,
-        json_output=False,
-        command="build",
-    )
-    assert captured["respect_pythonpath"] is True
-    assert captured["lib_paths"] == ["a", "b", "cfg"]
-    assert captured["target_python"].short == "3.12"
+    assert request.respect_pythonpath is True
+    assert request.lib_paths == ["a", "b", "cfg"]
+    assert request.python_version == "3.12"
 
 
 @pytest.mark.parametrize(

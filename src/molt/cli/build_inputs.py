@@ -46,7 +46,7 @@ from molt.cli.cargo_profiles import (
 )
 from molt.cli.command_runtime import _resolve_timeout_env
 from molt.cli.lockfiles import _check_lockfiles
-from molt.cli.build_request import BuildProfile, BuildRequest, EmitMode
+from molt.cli.build_request import BuildProfile, EmitMode
 from molt.compilation_target import Target, TargetKind, native_target_spec
 from molt.native_target import NativeTargetSpec
 from molt.cli.models import (
@@ -543,7 +543,6 @@ def _resolve_build_entry(
         source_path=source_path,
         entry_module=entry_module,
         module_roots=module_roots,
-        entry_source=entry_source,
         entry_tree=entry_tree,
         entry_snapshot=entry_snapshot,
         import_topology=import_topology,
@@ -1059,43 +1058,6 @@ def _prepare_build_inputs(
         prepared_build_config,
         resolved_build_entry,
     ), None
-
-
-def _resolve_request_entry(
-    *,
-    request: BuildRequest,
-    project_root: Path,
-    json_output: bool,
-    command: str,
-    env: Mapping[str, str] | None = None,
-    source_cwd: Path | None = None,
-) -> tuple[_ResolvedBuildEntry | None, _CliFailure | None]:
-    try:
-        target_python = _resolve_target_python_version(
-            explicit=request.python_version,
-            build_config=request.build_config,
-            project_root=project_root,
-        )
-    except ValueError as exc:
-        return None, _fail(str(exc), json_output, command=command)
-    cwd_root = _find_project_root(Path.cwd() if source_cwd is None else source_cwd)
-    return _resolve_build_entry(
-        file_path=request.file_path,
-        module=request.module,
-        project_root=project_root,
-        cwd_root=cwd_root,
-        stdlib_root=_stdlib_root_path(),
-        respect_pythonpath=request.respect_pythonpath,
-        json_output=json_output,
-        command=command,
-        lib_paths=request.lib_paths,
-        target_python=target_python,
-        build_config=request.build_config,
-        env=env,
-        source_cwd=source_cwd,
-        target=request.target,
-        safe_path=request.safe_path,
-    )
 
 
 def _is_stdlib_path(path: Path, stdlib_root: Path) -> bool:
