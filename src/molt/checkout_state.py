@@ -1432,9 +1432,12 @@ def record_checkout_target_use(target: Path, *, checkout: Path) -> None:
     per stamp and one for the owner record.
 
     The enclosing Cargo target under an artifact root also has an artifact
-    record (``molt.artifact_index``): the use creates it on first use, leased
-    to ``checkout`` when the target carries the checkout's component name,
-    and touches its last use.
+    record (``molt.artifact_index``). The owner's use (the target carries the
+    checkout's component name) creates it, leased to ``checkout``; any use
+    touches an existing record's last use. Using another project's target,
+    such as an explicit ``CARGO_TARGET_DIR``, creates no record; neither does
+    a Cargo launch into it (``hold_artifact_use``). The collector adopts a
+    target nobody recorded.
     """
     targets = [target]
     # Explicit structural targets retain their use without adopting an owner.
@@ -1473,7 +1476,8 @@ def record_checkout_target_use(target: Path, *, checkout: Path) -> None:
         else None
     )
     now = time.time()
-    record_artifact(enclosing, root=artifact_root, lease=lease, used_at=now)
+    if lease is not None:
+        record_artifact(enclosing, root=artifact_root, lease=lease, used_at=now)
     touch_artifact(enclosing, root=artifact_root, at=now)
 
 

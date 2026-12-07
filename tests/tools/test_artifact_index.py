@@ -171,7 +171,7 @@ def test_a_launch_holds_its_target_until_exit_and_records_its_lease(
     assert time.time() - ai._last_use(record) < 600  # Touched at exit.
 
 
-def test_a_checkout_stamp_records_its_target_leased_to_the_checkout(
+def test_a_checkout_stamp_records_only_its_own_target(
     tmp_path: Path,
 ) -> None:
     from molt.checkout_state import record_checkout_target_use
@@ -187,4 +187,4 @@ def test_a_checkout_stamp_records_its_target_leased_to_the_checkout(
     index = ai.index_for(root)
     assert index is not None
     leases = {r.path: r.lease for r in ai.read_records(index)}
-    assert leases == {own: checkout.resolve(), other: None}
+    assert leases == {own: checkout.resolve()}

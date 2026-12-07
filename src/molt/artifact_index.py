@@ -291,7 +291,10 @@ def hold_artifact_use(cargo_target: Path, *, lease: Path | None) -> None:
     The canonical Cargo admission calls this before it admits capacity. The
     shared lock stays held until the process exits, so the collector cannot
     retire a target a launched job still uses; use is touched now and again
-    at exit. A path that is not an indexed coordinate holds nothing.
+    at exit. A path that is not an indexed coordinate holds nothing. Only
+    the owner's launch (``lease`` set) creates the record; a launch into
+    another project's target holds and touches, and the collector adopts a
+    target nobody recorded.
     """
     from molt.file_locks import _acquire_file_lock, lock_wait_s
 
@@ -317,7 +320,8 @@ def hold_artifact_use(cargo_target: Path, *, lease: Path | None) -> None:
             if not _HELD:
                 atexit.register(_touch_held)
             _HELD[(index.anchor, key)] = (handle, target, root)
-            _write_record(index, "cargo-target", relative, lease, time.time())
+            if lease is not None:
+                _write_record(index, "cargo-target", relative, lease, time.time())
     touch_artifact(target, root=root)
 
 
