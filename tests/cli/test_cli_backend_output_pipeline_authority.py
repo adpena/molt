@@ -209,7 +209,6 @@ def terminal_build(
     )
     candidate_output.write_bytes(b"backend output")
     layout = _BuildOutputLayout(
-        is_mlir_emit=False,
         is_wasm=False,
         is_wasm_freestanding=False,
         emit_mode="bin",

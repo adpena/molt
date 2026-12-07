@@ -30,7 +30,6 @@ updates:
       - "/"
       - "/deploy/browser/simd-ops-rs"
       - "/fuzz"
-      - "/runtime/molt-backend-mlir"
       - "/runtime/molt-backend/fuzz"
       - "/runtime/molt-runtime/fuzz"
       - "/tools/proof_supervisor"

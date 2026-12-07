@@ -288,8 +288,13 @@ mod tests {
         super::super::super::async_work_poll::run(&mut f, &mut am);
         assert!(super::super::super::async_work_poll::check_coverage(&f).is_ok());
         let mut synchronous = base.clone();
+        let mut no_poll_boundary = native.clone();
+        no_poll_boundary.supported_runtime_semantics =
+            no_poll_boundary.supported_runtime_semantics.difference(
+                molt_ir::tir::op_kinds_generated::SimpleIrRuntimeRequirements::PENDING_CALL_EVAL_BREAKER,
+            );
         assert_eq!(
-            super::super::run(&mut synchronous, &TargetInfo::mlir_release_fast()).ops_added,
+            super::super::run(&mut synchronous, &no_poll_boundary).ops_added,
             5
         );
         assert!(

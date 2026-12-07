@@ -65,8 +65,8 @@ from molt.wasm_artifact import (  # noqa: E402
 
 DEFAULT_PROBE_SOURCE = 'print("hello world")\n'
 SCHEMA_VERSION: Literal["3.0"] = "3.0"
-DEFAULT_TARGETS = ("native", "wasm", "mlir")
-ALL_TARGETS = ("native", "wasm", "wasm-freestanding", "mlir")
+DEFAULT_TARGETS = ("native", "wasm")
+ALL_TARGETS = ("native", "wasm", "wasm-freestanding")
 DEFAULT_BUILD_PROFILES = ("dev", "release")
 DEFAULT_NATIVE_BACKENDS = ("auto",)
 ALL_NATIVE_BACKENDS = ("auto", "llvm")
@@ -337,7 +337,6 @@ def _artifact_candidates_from_payload(payload: dict[str, Any] | None) -> list[Pa
             "linked_wasm",
             "wasm",
             "object",
-            "mlir",
             "app_wasm",
             "runtime_wasm",
         ):
@@ -387,8 +386,6 @@ def _fallback_artifact_candidates(
             out_dir / "output.wasm",
             *sorted(out_dir.glob("*.wasm")),
         ]
-    if case.target == "mlir":
-        return [*sorted(out_dir.glob("*.mlir"))]
     return [*sorted(path for path in out_dir.iterdir() if path.is_file())]
 
 
@@ -403,7 +400,6 @@ def _select_artifact(
         "native": ("",),
         "wasm": (".wasm",),
         "wasm-freestanding": (".wasm",),
-        "mlir": (".mlir",),
     }[case.target]
     existing = [path for path in candidates if path.exists() and path.is_file()]
     if case.target == "native":
@@ -823,11 +819,6 @@ def _measure_case_startup(
         return {
             "runner": None,
             "skipped": "freestanding wasm has no canonical local startup runner",
-        }
-    if case.target == "mlir":
-        return {
-            "runner": None,
-            "skipped": "MLIR text emission has no canonical local startup runner",
         }
     return {"runner": None, "skipped": f"unsupported startup target: {case.target}"}
 
@@ -1324,9 +1315,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--targets",
         default=",".join(DEFAULT_TARGETS),
-        help=(
-            "Comma-separated targets: native, wasm, wasm-freestanding, mlir, or all."
-        ),
+        help=("Comma-separated targets: native, wasm, wasm-freestanding, or all."),
     )
     parser.add_argument(
         "--build-profiles",

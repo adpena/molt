@@ -382,11 +382,7 @@ def runtime_fingerprint_features_for_profile(
 
 def runtime_normal_none_intrinsics(target: Target, profile: str) -> int:
     """Normal-result facts shared by every runtime this native build may link."""
-    if (
-        profile == AUTO_STDLIB_PROFILE
-        or target is TargetKind.MLIR
-        or is_wasm_target(target)
-    ):
+    if profile == AUTO_STDLIB_PROFILE or is_wasm_target(target):
         return 0
     # Source extensions are discovered later. Include every feature they
     # might add, even when this program ultimately needs none of them.

@@ -3333,10 +3333,7 @@ def test_execution_environment_authority_covers_path_rust_and_wrapper_family() -
         "MOLT_LLVM_PREFIX",
         "LLVM_CONFIG_PATH",
         "LLVM_SYS_221_PREFIX",
-        "MLIR_SYS_220_PREFIX",
-        "TABLEGEN_220_PREFIX",
-        "MLIR_SYS_350_PREFIX",
-        "TABLEGEN_350_PREFIX",
+        "LLVM_SYS_350_PREFIX",
     ],
 )
 def test_llvm_sdk_environment_is_admitted_retained_and_bound(name: str) -> None:
@@ -3367,17 +3364,15 @@ def test_llvm_sdk_environment_is_admitted_retained_and_bound(name: str) -> None:
 
 @pytest.mark.parametrize("major,minor", [(1, 0), (19, 0), (22, 1), (35, 9)])
 def test_llvm_sdk_environment_grammar_tracks_binding_constructors(major, minor):
-    for name in (
-        llvm_toolchain.llvm_sys_prefix_env_var(major, minor),
-        llvm_toolchain.mlir_sys_prefix_env_var(major),
-        llvm_toolchain.tablegen_prefix_env_var(major),
-    ):
-        assert llvm_toolchain.llvm_toolchain_environment_name(name)
+    name = llvm_toolchain.llvm_sys_prefix_env_var(major, minor)
+    assert llvm_toolchain.llvm_toolchain_environment_name(name)
 
 
 @pytest.mark.parametrize(
     "name",
     [
+        "MLIR_SYS_220_PREFIX",
+        "TABLEGEN_220_PREFIX",
         "MLIR_SYS_220_PREFIX_EXTRA",
         "MLIR_SYS_221_PREFIX",
         "MLIR_SYS_0220_PREFIX",
@@ -3396,14 +3391,14 @@ def test_llvm_sdk_environment_grammar_rejects_lookalikes(name: str) -> None:
     assert name not in command_identity.compile_environment_selection({name: "1"})
     if not name.startswith("LLVM_"):
         # Existing generic LLVM inputs retain their separate semantic-prefix
-        # policy; the new MLIR/TableGen grammar must not admit unrelated names.
+        # policy; the SDK grammar must not admit unrelated names.
         assert execution_environment.environment_override_policy_error({name: "1"})
 
 
 @pytest.mark.skipif(
     os.name == "nt", reason="POSIX environment names are case-sensitive"
 )
-@pytest.mark.parametrize("name", ["mlir_sys_220_prefix", "tablegen_220_prefix"])
+@pytest.mark.parametrize("name", ["llvm_sys_221_prefix", "molt_llvm_prefix"])
 def test_llvm_sdk_environment_does_not_admit_posix_case_aliases(name: str) -> None:
     assert execution_environment.environment_override_policy_error({name: "1"})
     selected, contract = execution_environment._deterministic_execution_environment(
@@ -3588,14 +3583,14 @@ def test_execution_environment_selects_and_fingerprints_names_by_rule(rule) -> N
 
 @pytest.mark.parametrize("rule", list(NameRule))
 def test_execution_environment_retains_only_rule_matching_sdk_names(rule) -> None:
-    env = ProcessEnvironment({"mlir_sys_220_prefix": "selected-sdk"}, rule=rule)
+    env = ProcessEnvironment({"llvm_sys_221_prefix": "selected-sdk"}, rule=rule)
     selected, contract = execution_environment._deterministic_execution_environment(
         env, override_names=[]
     )
     assert selected.rule is rule
     assert dict(selected) == ({} if rule is NameRule.EXACT else dict(env))
     assert contract["omitted_names"] == (
-        ["mlir_sys_220_prefix"] if rule is NameRule.EXACT else []
+        ["llvm_sys_221_prefix"] if rule is NameRule.EXACT else []
     )
 
 
@@ -20958,8 +20953,6 @@ def test_native_llvm_proof_projection_uses_compiler_source_and_request_cwd(
     assert resolved["MOLT_LLVM_PREFIX"] == str(selected)
     assert resolved["LLVM_CONFIG_PATH"] == str(config)
     assert resolved[pin.env_var] == str(config.parent.parent)
-    assert resolved[llvm_toolchain.mlir_sys_prefix_env_var(pin.major)] == str(selected)
-    assert resolved[llvm_toolchain.tablegen_prefix_env_var(pin.major)] == str(selected)
     link = json.loads(resolved[llvm_toolchain.LLVM_NATIVE_LINK_PLAN_ENV])
     assert link["llvm_config"] == str(config)
     assert link["driver"] == str(selected / "bin/clang++")
@@ -20976,8 +20969,6 @@ def test_native_llvm_proof_projection_uses_compiler_source_and_request_cwd(
         "MOLT_LLVM_PREFIX",
         "LLVM_CONFIG_PATH",
         pin.env_var,
-        llvm_toolchain.mlir_sys_prefix_env_var(pin.major),
-        llvm_toolchain.tablegen_prefix_env_var(pin.major),
         llvm_toolchain.LLVM_NATIVE_LINK_PLAN_ENV,
     ):
         assert captured[key] == resolved[key]
@@ -21165,8 +21156,6 @@ def test_wasi_clippy_driver_configured_selectors_keep_the_cargo_component_bounda
         "MOLT_LLVM_PREFIX",
         "LLVM_CONFIG_PATH",
         "LLVM_SYS_221_PREFIX",
-        "MLIR_SYS_220_PREFIX",
-        "TABLEGEN_220_PREFIX",
     ],
 )
 @pytest.mark.parametrize(

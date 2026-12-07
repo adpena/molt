@@ -73,7 +73,7 @@ fn function_op_count(func: &TirFunction) -> usize {
 /// generated `DETERMINISTIC_LIFETIME` runtime capability. The drop plane is
 /// also the one consumer of parameter and argument custody (design 20 §1.6),
 /// so custody moves references on exactly the targets that claim Python
-/// lifetimes. The `Rust` and `Mlir` source targets claim none either.
+/// lifetimes.
 const fn target_uses_tir_drop_insertion(target_info: &TargetInfo) -> bool {
     target_info
         .supported_runtime_semantics
@@ -571,15 +571,8 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         }),
         // A slice store of a reversed slice of the same list, over a range
         // the bounds prove equal, becomes one in-place reverse.
-        pass("slice_reverse", Cfg, |f, _am, tti| {
-            if tti.lowering.list_reverse_slice {
-                passes::slice_reverse::run(f)
-            } else {
-                PassStats {
-                    name: "slice_reverse",
-                    ..Default::default()
-                }
-            }
+        pass("slice_reverse", Cfg, |f, _am, _tti| {
+            passes::slice_reverse::run(f)
         }),
         pass("fast_math", OpsOnly, |f, _am, _tti| {
             passes::fast_math::run(f)
@@ -623,12 +616,8 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         // checked_int_loops versions accumulator loops after the value
         // optimizations have settled the loop body, and before copy_prop/dce
         // clean up the copies the split leaves.
-        pass("checked_int_loops", Cfg, |f, am, tti| {
-            passes::checked_int_loops::run(
-                f,
-                am,
-                tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir,
-            )
+        pass("checked_int_loops", Cfg, |f, am, _tti| {
+            passes::checked_int_loops::run(f, am)
         }),
         pass("copy_prop", OpsOnly, |f, _am, _tti| {
             passes::copy_prop::run(f)
@@ -649,9 +638,7 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
 /// backend lowers `GlobalSlotGet`, before the late lowering stage and drops.
 pub fn run_global_slot_sites(func: &mut TirFunction, target_info: &TargetInfo) -> bool {
     use Mutates::*;
-    if !target_info.lowering.module_global_slots
-        || passes::global_slot_sites::run(func).total_changes() == 0
-    {
+    if passes::global_slot_sites::run(func).total_changes() == 0 {
         return false;
     }
     let cleanup: Vec<Box<dyn TirPass>> = vec![
@@ -778,17 +765,10 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
         // fixes the mutation class. (The straight-line / edge-dying / suspension
         // insertions remain pure op additions that carry no exception edge.)
         // First: drop insertion places the moved poll's exception-edge releases
-        // and frame-home placement its home writes. Only a backend that
-        // consumes final TIR lowers the boundary block (`poll_strip_mining`).
-        pass("poll_strip_mining", Cfg, |f, am, tti| {
-            if tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir {
-                passes::poll_strip_mining::run(f, am)
-            } else {
-                PassStats {
-                    name: "poll_strip_mining",
-                    ..Default::default()
-                }
-            }
+        // and frame-home placement its home writes. Every backend consumes
+        // final TIR and lowers the boundary block (`poll_strip_mining`).
+        pass("poll_strip_mining", Cfg, |f, am, _tti| {
+            passes::poll_strip_mining::run(f, am)
         }),
         // Owned bindings are placed before drop insertion (design 79, part
         // 3): the module phase's release facts now prove the stores into
@@ -896,15 +876,8 @@ pub fn build_drop_pipeline(target_info: TargetInfo) -> PassManager {
         }),
         // Last: it sees final types and inserted releases. `OpsOnly`: it
         // deletes publications and adds check attrs, never edges.
-        pass("frame_location_placement", OpsOnly, |f, _am, tti| {
-            if tti.lowering.cold_origin_frame_location {
-                passes::frame_location_placement::run(f)
-            } else {
-                PassStats {
-                    name: "frame_location_placement",
-                    ..Default::default()
-                }
-            }
+        pass("frame_location_placement", OpsOnly, |f, _am, _tti| {
+            passes::frame_location_placement::run(f)
         }),
     ];
     // `poll_strip_mining` bounds a chunk loop's work instead of polling its
@@ -1653,7 +1626,6 @@ mod tests {
             (TargetInfo::native_release_fast(), 1),
             (TargetInfo::llvm_release_fast(), 1),
             (withdrawn, 0),
-            (TargetInfo::mlir_release_fast(), 0),
         ] {
             let plan = format!(
                 "{:?} claiming {:?}",

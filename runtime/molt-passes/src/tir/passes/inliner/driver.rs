@@ -207,7 +207,6 @@ pub fn run_inliner(
     if diagnostics.is_some() {
         report_inline_census(module, call_graph, summaries, tti, non_inlinable);
     }
-    let final_tir = tti.lowering.final_lowering == crate::tir::target_info::FinalLowering::FinalTir;
     let mut wrappers = HashMap::default();
     let mut pending_wrappers = HashSet::default();
     let mut scalars = HashMap::default();
@@ -238,16 +237,14 @@ pub fn run_inliner(
             !call_graph.callers(*id).is_empty() && !non_inlinable.contains(&body.name)
         })
         .filter_map(|(idx, (body, id))| {
-            if final_tir
-                && body.execution_context == molt_ir::ExecutionContextPolicy::Local
+            if body.execution_context == molt_ir::ExecutionContextPolicy::Local
                 && body.return_type == crate::tir::types::TirType::I64
                 && body.has_exception_handlers()
                 && !call_graph.in_static_cycle(id)
             {
                 pending_scalars.insert(id);
             }
-            if final_tir
-                && body.execution_context == molt_ir::ExecutionContextPolicy::Local
+            if body.execution_context == molt_ir::ExecutionContextPolicy::Local
                 && !call_graph.in_static_cycle(id)
                 && call_graph.callees(id).len() >= 2
                 && body
@@ -342,8 +339,7 @@ pub fn run_inliner(
             // Record the pre-splice leaf before a successful scalar projection
             // joins its hot and residual control. The exact original operation
             // positions and observation snapshots still describe that residual.
-            if final_tir
-                && !call_graph.callers(caller_id).is_empty()
+            if !call_graph.callers(caller_id).is_empty()
                 && caller.param_types.len() == 4
                 && caller
                     .exact_param_types

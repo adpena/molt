@@ -51,10 +51,13 @@ def test_compilation_controller_restores_current_receipts_once(tmp_path, orphan)
     from molt.default_paths import backend_cache_sync_receipt_path
     from molt.toolchain_identity import stable_regular_file_identity
 
+    from tests.native_artifact_fixtures import native_relocatable_object
+
+    triple = "x86_64-unknown-linux-gnu"
     source, destination = tmp_path / "seed", tmp_path / "restored"
     source.mkdir()
-    content = b'fn main() { println!("cache"); }\n'
-    emitted = tmp_path / "emitted.mlir"
+    content = native_relocatable_object(target_triple=triple, symbols=("molt_main",))
+    emitted = tmp_path / "emitted.o"
     emitted.write_bytes(content)
     origin = BackendEmissionOrigin(
         BackendEmissionProducer("one-shot", 101, "a" * 64),
@@ -63,11 +66,13 @@ def test_compilation_controller_restores_current_receipts_once(tmp_path, orphan)
         len(content),
         BackendCodegenOrigin(101, ()),
     )
-    artifact = source / ("a" * 64 + ".artifact-" + "b" * 64 + ".mlir")
+    artifact = source / ("a" * 64 + ".artifact-" + "b" * 64 + ".o")
     backend_cache._publish_immutable_backend_cache_artifact(
         emitted,
         artifact,
-        artifact_contract=BackendArtifactContract(BackendArtifactKind.MLIR),
+        artifact_contract=BackendArtifactContract(
+            BackendArtifactKind.NATIVE_OBJECT, triple
+        ),
         warnings=[],
         emission_origin=origin,
     )
@@ -93,7 +98,7 @@ def test_compilation_controller_restores_current_receipts_once(tmp_path, orphan)
         "config": {
             "compiler_source_root": str(Path(__file__).resolve().parents[2]),
             "environment": dict(os.environ),
-            "cache_contract": {"kind": "mlir", "target_triple": None},
+            "cache_contract": {"kind": "native-object", "target_triple": triple},
             "output_max_bytes": 1024**2,
         },
     }

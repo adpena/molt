@@ -16,13 +16,11 @@ from __future__ import annotations
 
 from molt.compilation_target import (
     Target,
-    TargetKind,
     is_wasm_target,
     native_target_spec,
     target_triple as project_target_triple,
 )
 
-import codecs
 from contextlib import nullcontext
 from dataclasses import InitVar, dataclass, field
 from enum import Enum
@@ -54,7 +52,6 @@ from molt.toolchain_identity import (
     StableRegularFileHandle,
     StableRegularFileIdentity,
     open_stable_regular_file,
-    iter_stable_regular_file_chunks,
 )
 
 
@@ -68,7 +65,6 @@ class BackendArtifactKind(str, Enum):
     # The shared stdlib archive of relocatable wasm32 objects that a
     # WASM_OBJECT application links with.
     WASM_ARCHIVE = "wasm-archive"
-    MLIR = "mlir"
 
 
 class BackendArtifactValidationError(OSError):
@@ -137,12 +133,6 @@ class BackendArtifactContract:
         return self.native_kind
 
     @property
-    def is_text(self) -> bool:
-        return self.kind in {
-            BackendArtifactKind.MLIR,
-        }
-
-    @property
     def native_kind(self) -> NativeArtifactKind | None:
         if self.kind is BackendArtifactKind.NATIVE_OBJECT:
             return NativeArtifactKind.OBJECT
@@ -163,7 +153,6 @@ class BackendArtifactContract:
         return {
             BackendArtifactKind.WASM_OBJECT: ".wasm",
             BackendArtifactKind.WASM_ARCHIVE: ".a",
-            BackendArtifactKind.MLIR: ".mlir",
         }[self.kind]
 
     @property
@@ -296,34 +285,16 @@ class BackendArtifactContract:
         if self.kind is BackendArtifactKind.WASM_ARCHIVE:
             self._validate_wasm_archive(path, opened=None)
             return
-        try:
-            if self.is_wasm:
-                # Keep the existing structural validator and its provisioning
-                # failure policy; magic bytes alone do not prove WASM reuse.
-                from molt.cli.runtime_wasm_validation import (
-                    _reusable_wasm_artifact_validation_error,
-                )
+        # Keep the existing structural validator and its provisioning failure
+        # policy; magic bytes alone do not prove WASM reuse.
+        from molt.cli.runtime_wasm_validation import (
+            _reusable_wasm_artifact_validation_error,
+        )
 
-                error = _reusable_wasm_artifact_validation_error(path)
-                if error is not None:
-                    raise ValueError(error)
-                return
-            decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
-            meaningful_text = False
-            with open_stable_regular_file(
-                path, label="backend textual output"
-            ) as opened:
-                for block in iter_stable_regular_file_chunks(
-                    opened, chunk_bytes=64 * 1024
-                ):
-                    text = decoder.decode(block)
-                    if "\0" in text:
-                        raise ValueError("textual output contains a NUL character")
-                    meaningful_text = meaningful_text or bool(text.strip())
-                tail = decoder.decode(b"", final=True)
-                meaningful_text = meaningful_text or bool(tail.strip())
-            if not meaningful_text:
-                raise ValueError("textual output is empty or whitespace-only")
+        try:
+            error = _reusable_wasm_artifact_validation_error(path)
+            if error is not None:
+                raise ValueError(error)
         except (OSError, ValueError) as error:
             raise BackendArtifactValidationError(
                 f"Invalid backend {self.kind.value} artifact {path}: {error}"
@@ -394,17 +365,6 @@ def resolve_backend_artifact_contract(
     *, target: Target, emit_mode: str, wasm_application_archive: bool = False
 ) -> BackendArtifactContract:
     """Project admitted compilation intent into the emitted-byte contract."""
-    match target:
-        case TargetKind.MLIR:
-            text_kind = BackendArtifactKind.MLIR
-        case _:
-            text_kind = None
-    if text_kind is not None:
-        if emit_mode != "bin":
-            raise ValueError(
-                f"Textual backend {text_kind.value} does not support emit mode {emit_mode!r}"
-            )
-        return BackendArtifactContract(text_kind)
     if is_wasm_target(target):
         if emit_mode != "wasm":
             raise ValueError(f"WASM output does not support emit mode {emit_mode!r}")

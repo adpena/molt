@@ -5763,12 +5763,12 @@ def test_scratch_rules_have_independent_mutation_oracles(tmp_path, monkeypatch, 
             test_scratch_live_custody_keeps_an_old_root(tmp_path, protection)
 
 
-@pytest.mark.parametrize("selector", ["MOLT_LLVM_PREFIX", "MLIR", "LLVM_SYS"])
+@pytest.mark.parametrize("selector", ["MOLT_LLVM_PREFIX", "LLVM_SYS"])
 def test_external_llvm_use_writes_only_admitted_control_files(
     tmp_path: Path, selector: str
 ) -> None:
     from molt.checkout_state import checkout_state_control_files, toolchain_state_use
-    from molt.llvm_toolchain import mlir_sys_prefix_env_var, required_llvm_backend_pin
+    from molt.llvm_toolchain import required_llvm_backend_pin
 
     owner = tmp_path / "sdk-owner"
     prefix = owner / "toolchains/llvm-sdk"
@@ -5777,7 +5777,6 @@ def test_external_llvm_use_writes_only_admitted_control_files(
     assert pin is not None
     name = {
         "MOLT_LLVM_PREFIX": "MOLT_LLVM_PREFIX",
-        "MLIR": mlir_sys_prefix_env_var(pin.major),
         "LLVM_SYS": pin.env_var,
     }[selector]
     environment = {name: str(prefix)}

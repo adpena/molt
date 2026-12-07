@@ -1428,7 +1428,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--projects",
         default=";".join(contract.required_projects),
-        help="LLVM subprojects required by Molt's native, linker, and MLIR backends.",
+        help="LLVM subprojects in Molt's pinned SDK composition.",
     )
     parser.add_argument("--build-type", default=canonical_llvm_build_type(ROOT))
     parser.add_argument("--jobs", type=int, default=None)
@@ -1557,8 +1557,6 @@ def main(argv: list[str] | None = None) -> int:
         for name in (
             "MOLT_LLVM_PREFIX",
             env_var,
-            f"MLIR_SYS_{major * 10}_PREFIX",
-            f"TABLEGEN_{major * 10}_PREFIX",
             "LLVM_CONFIG_PATH",
         ):
             print(f"{name}={projected[name]}")
@@ -1690,8 +1688,6 @@ def main(argv: list[str] | None = None) -> int:
     for name in (
         "MOLT_LLVM_PREFIX",
         env_var,
-        f"MLIR_SYS_{major * 10}_PREFIX",
-        f"TABLEGEN_{major * 10}_PREFIX",
         "LLVM_CONFIG_PATH",
     ):
         print(f"{name}={projected[name]}")

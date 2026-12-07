@@ -23,11 +23,8 @@
 //!    compile identically merge (by body digest), and a clone identical to
 //!    its origin folds into it.
 //!
-//! A target whose backend compares a guarded call's code with its target
-//! (`FinalLowering::BackendLanes`) gets no clones, since another entry of the
-//! same function would always miss there; its proven calls still get their
-//! callee's return type. Every resolved site that stays generic says why in
-//! the report (design 78, section 3.11).
+//! Every resolved site that stays generic says why in the report (design 78,
+//! section 3.11).
 //!
 //! A generic body that loses its last caller is left to dead-function
 //! elimination: a module-level `def` keeps its function object, which any
@@ -51,7 +48,7 @@ use molt_ir::FunctionId;
 
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::target_info::{FinalLowering, TargetInfo};
+use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -149,9 +146,8 @@ pub(in crate::tir) fn run_with_registry(
         );
         return outcome;
     }
-    let final_tir = tti.lowering.final_lowering == FinalLowering::FinalTir;
     let refusals: Vec<Result<(), Unspecializable>> = (0..module.functions.len())
-        .map(|index| sites::specializable(module, index, non_inlinable, final_tir))
+        .map(|index| sites::specializable(module, index, non_inlinable))
         .collect();
     let specializable: Vec<bool> = refusals.iter().map(Result::is_ok).collect();
     // An isolated body can still run through an unseen caller. Its generic

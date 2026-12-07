@@ -3995,16 +3995,6 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
-      "audience": "user",
-      "default": "",
-      "kind": "list",
-      "name": "MOLT_JIT_ARGS",
-      "output_neutral": false,
-      "owner": "runtime/molt-backend-mlir/src/bin/main.rs",
-      "summary": "Comma-separated i64 arguments passed to the function that molt-backend-mlir --jit executes; a value that does not parse fails the run, and unset or empty passes no arguments.",
-      "values": []
-    },
-    {
       "audience": "internal",
       "default": "",
       "kind": "path",
@@ -4219,7 +4209,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_LLVM_PREFIX",
       "output_neutral": false,
       "owner": "src/molt/llvm_toolchain.py",
-      "summary": "Explicit LLVM/MLIR SDK prefix for the pinned LLVM backend; it must agree with the MLIR_SYS and TABLEGEN prefix variables when those are set, the projected toolchain environment writes it from a verified llvm-config, and unset lets the toolchain search its llvm-config candidates.",
+      "summary": "Explicit LLVM SDK prefix for the pinned LLVM backend; the projected toolchain environment writes it from a verified llvm-config, and unset lets the toolchain search its llvm-config candidates.",
       "values": []
     },
     {
@@ -4390,55 +4380,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": true,
       "owner": "src/molt/pytest_memory_guard_bootstrap.py",
       "summary": "tools/memory_guard.py sets it to a random 32-character hex token for each guarded child; the pytest bootstrap requires at least 16 characters to accept an enclosing guard, molt.temporary_artifacts names the scratch generation with it, and persistent daemons never inherit it.",
-      "values": []
-    },
-    {
-      "audience": "user",
-      "default": "",
-      "kind": "path",
-      "name": "MOLT_MLIR_DUMP_DIR",
-      "output_neutral": false,
-      "owner": "runtime/molt-backend-mlir/src/tir_to_mlir.rs",
-      "summary": "Directory where the MLIR backend writes each function's pre-verification module as <sanitized name>.mlir, creating the directory as needed; a write failure fails the lowering, and unset writes no dumps.",
-      "values": []
-    },
-    {
-      "audience": "user",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_MLIR_ONLY_FUNCTION",
-      "output_neutral": false,
-      "owner": "runtime/molt-backend-mlir/src/bin/main.rs",
-      "summary": "Exact function name; when set, molt-backend-mlir lowers only that function and skips the rest of the input IR, and unset lowers every function.",
-      "values": []
-    },
-    {
-      "audience": "user",
-      "default": "O2",
-      "kind": "enum",
-      "name": "MOLT_MLIR_OPT_LEVEL",
-      "output_neutral": false,
-      "owner": "runtime/molt-backend-mlir/src/bin/main.rs",
-      "summary": "MLIR optimization level for molt-backend-mlir that overrides --opt-level; accepted spellings are O0, O1, O2, O3 or 0 to 3, any other value exits with code 2, and unset keeps O2 or the command-line level.",
-      "values": [
-        "O0",
-        "0",
-        "O1",
-        "1",
-        "O2",
-        "2",
-        "O3",
-        "3"
-      ]
-    },
-    {
-      "audience": "user",
-      "default": "0",
-      "kind": "bool",
-      "name": "MOLT_MLIR_TRACE_FUNCTIONS",
-      "output_neutral": false,
-      "owner": "runtime/molt-backend-mlir/src/bin/main.rs",
-      "summary": "Presence of any value makes molt-backend-mlir print a lowering line with the function name to stderr before each function it lowers; unset prints nothing.",
       "values": []
     },
     {

@@ -1,7 +1,7 @@
 """Artifact targets for tests that name a target by its spelling.
 
 Production resolves a build's target once, at its layout boundary
-(`build_output_layout._runtime_facts_target`). A test that asks a fact about
+(`compilation_target.resolve_artifact_target`). A test that asks a fact about
 one target admits that spelling here; None resolves the host now, so a test
 that replaces the host resolver sees its replacement.
 """

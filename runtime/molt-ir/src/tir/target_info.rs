@@ -8,7 +8,7 @@
 //! branchless-count rewrite (applied unconditionally). Each lived next to the
 //! pass that read it, so there was no single, target-aware, tunable source of
 //! truth — and no way to make a decision depend on the actual backend (native
-//! Cranelift / WASM / LLVM / MLIR) or build profile.
+//! Cranelift / WASM / LLVM) or build profile.
 //!
 //! [`TargetInfo`] is that single source of truth for both optimization policy
 //! and target-proven semantic support. It is consulted by every profitability
@@ -58,8 +58,6 @@ pub enum TargetKind {
     NativeCranelift,
     /// Native code via the LLVM backend.
     Llvm,
-    /// Progressive MLIR lowering without a Molt runtime provider.
-    Mlir,
 }
 
 impl TargetKind {
@@ -73,30 +71,6 @@ impl TargetKind {
 /// contract exists; neither heap fallback nor a naked machine alloca is valid.
 pub const BOXED_STACK_ALLOCATION_UNSUPPORTED: &str =
     "raw stack_alloc has no supported boxed frame allocation contract; use owned alloc";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NumericTargetCapabilities {
-    pub arbitrary_precision_integers: bool,
-    pub exact_integer_literal_max_magnitude: Option<u128>,
-    pub cpython_float_divmod: bool,
-    pub cpython_power: bool,
-}
-
-impl NumericTargetCapabilities {
-    pub const CPYTHON_EXACT: Self = Self {
-        arbitrary_precision_integers: true,
-        exact_integer_literal_max_magnitude: None,
-        cpython_float_divmod: true,
-        cpython_power: true,
-    };
-
-    pub const FIXED_WIDTH_FLOAT_ONLY: Self = Self {
-        arbitrary_precision_integers: false,
-        exact_integer_literal_max_magnitude: None,
-        cpython_float_divmod: false,
-        cpython_power: false,
-    };
-}
 
 /// The build profile (optimization aggressiveness). Mirrors the cargo profiles
 /// the project ships (`release-fast`, `dev-fast`, `debug-with-asserts`); a more
@@ -185,66 +159,18 @@ pub struct ProfileData {
     pub hot_functions: std::collections::BTreeSet<String>,
 }
 
-/// The unified target plan. One instance describes exact numeric/runtime
-/// semantics, linkage, latencies, vector widths, cache hierarchy, and
-/// profitability thresholds for a `(target, profile)` pair. Admission,
-/// lowering, and passes consult it instead of reconstructing target policy.
+/// The unified target plan. One instance describes exact runtime semantics,
+/// latencies, vector widths, cache hierarchy, and profitability thresholds for
+/// a `(target, profile)` pair. Admission, lowering, and passes consult it
+/// instead of reconstructing target policy.
 ///
 /// Cost fields document the legacy constants they subsume; the
 /// [`TargetInfo::native_release_fast`] constructor preserves those literals as
 /// a behavioral firewall while also carrying the target's semantic contract.
-/// SimpleIR shapes a target's backend lowers beyond the generated op contract.
 ///
-/// The generated runtime requirements say which semantics a target supports;
-/// they cannot say whether a backend implements an optimization shape that a
-/// pass produces. These are answered per target, as LLVM's
-/// `TargetTransformInfo` answers target queries, so no backend chooses passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SimpleIrLoweringFeatures {
-    /// Stores a check's `frame_location` into the frame's location word on its
-    /// taken Origin edge and at the start of a poll's service path, so the
-    /// frame-location placement pass may delete publications no reader sees
-    /// (call_anatomy.md, "Location publication cost").
-    pub cold_origin_frame_location: bool,
-    /// Whether the late lowering stage of TIR expands fast paths for this
-    /// target's backend (HF-821).
-    pub final_lowering: FinalLowering,
-    /// Whether stamped module global reads and stores become compiled slot
-    /// sites (call_anatomy.md 4.5): the backend lowers `GlobalSlotGet` by the
-    /// shared `molt_codegen_abi::global_slot` generator. A free-threaded
-    /// runtime hands every activation the all-unbound slot words, so its
-    /// sites keep the by-name path until reads take a try-retain protocol.
-    pub module_global_slots: bool,
-    /// Whether method loads and the calls that consume them become compiled
-    /// method sites (call_anatomy.md 4.5 "Methods"): the backend lowers each
-    /// by the shared `molt_codegen_abi::method_site` generators against a
-    /// record in the program's data.
-    pub method_sites: bool,
-    /// Whether a proven reversed slice store becomes the in-place reverse
-    /// `list_reverse_slice`, a shared boxed runtime call the backend lowers
-    /// from the generated `runtime_boxed_op_abi` table (HF-837).
-    pub list_reverse_slice: bool,
-}
-
-/// Whether a target's backend consumes final TIR, so the late lowering stage
-/// of TIR expands value-level fast paths for it once, or still writes them in
-/// its own lanes. Each backend moves to `FinalTir` in the change that deletes
-/// its lanes; the enum is deleted when the last one moves (HF-821).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FinalLowering {
-    BackendLanes,
-    FinalTir,
-}
-
-impl FinalLowering {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::BackendLanes => "backend_lanes",
-            Self::FinalTir => "final_tir",
-        }
-    }
-}
-
+/// Every shipped backend consumes final TIR and lowers the same SimpleIR
+/// shapes (global slot sites, method sites, `list_reverse_slice`, cold Origin
+/// frame locations), so those are not per-target choices (HF-821, HF-830).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetInfo {
     /// Backend this cost model targets.
@@ -252,14 +178,8 @@ pub struct TargetInfo {
     /// Build profile (optimization aggressiveness).
     pub profile: BuildProfile,
 
-    /// Whether the target has an external-function provider/linkage ABI.
-    pub extern_function_linkage: bool,
-    /// Numeric semantics the target proves exact before source generation.
-    pub supported_numeric_semantics: NumericTargetCapabilities,
     /// Generated runtime/object-model requirement bits the target proves exact.
     pub supported_runtime_semantics: crate::tir::op_kinds_generated::SimpleIrRuntimeRequirements,
-    /// SimpleIR optimization shapes the target's backend lowers.
-    pub lowering: SimpleIrLoweringFeatures,
 
     // -- Latency / overhead model (abstract cost units) --------------------
     /// Cost of an integer binary op (add/sub/and/…). The unit baseline `1`.
@@ -329,27 +249,6 @@ pub struct TargetInfo {
 }
 
 impl TargetInfo {
-    /// One exhaustive answer per target: a new target must decide each shape.
-    const fn lowering_for(target: TargetKind) -> SimpleIrLoweringFeatures {
-        match target {
-            TargetKind::NativeCranelift | TargetKind::Llvm => SimpleIrLoweringFeatures {
-                cold_origin_frame_location: true,
-                final_lowering: FinalLowering::FinalTir,
-                module_global_slots: true,
-                method_sites: true,
-                list_reverse_slice: true,
-            },
-            // MLIR has no runtime provider and captures no Origin.
-            TargetKind::Mlir => SimpleIrLoweringFeatures {
-                cold_origin_frame_location: false,
-                final_lowering: FinalLowering::BackendLanes,
-                module_global_slots: false,
-                method_sites: false,
-                list_reverse_slice: false,
-            },
-        }
-    }
-
     fn runtime_semantics_for(
         target: TargetKind,
     ) -> crate::tir::op_kinds_generated::SimpleIrRuntimeRequirements {
@@ -369,10 +268,7 @@ impl TargetInfo {
         TargetInfo {
             target: TargetKind::NativeCranelift,
             profile: BuildProfile::ReleaseFast,
-            extern_function_linkage: true,
-            supported_numeric_semantics: NumericTargetCapabilities::CPYTHON_EXACT,
             supported_runtime_semantics: Self::runtime_semantics_for(TargetKind::NativeCranelift),
-            lowering: Self::lowering_for(TargetKind::NativeCranelift),
 
             // Latency model. The branch-mispredict penalty being positive
             // makes `is_profitable_branchless_rewrite` return `true`, exactly
@@ -426,21 +322,6 @@ impl TargetInfo {
         TargetInfo {
             target: TargetKind::Llvm,
             supported_runtime_semantics: Self::runtime_semantics_for(TargetKind::Llvm),
-            lowering: Self::lowering_for(TargetKind::Llvm),
-            ..TargetInfo::native_release_fast()
-        }
-    }
-
-    /// Progressive MLIR lowering currently exposes no executable Molt runtime
-    /// boundary, so runtime-requiring ops remain fail-closed opaque gaps.
-    pub fn mlir_release_fast() -> TargetInfo {
-        TargetInfo {
-            target: TargetKind::Mlir,
-            extern_function_linkage: false,
-            supported_numeric_semantics: NumericTargetCapabilities::FIXED_WIDTH_FLOAT_ONLY,
-            supported_runtime_semantics: Self::runtime_semantics_for(TargetKind::Mlir),
-            lowering: Self::lowering_for(TargetKind::Mlir),
-            optimize_for_size: false,
             ..TargetInfo::native_release_fast()
         }
     }
@@ -461,7 +342,6 @@ impl TargetInfo {
         TargetInfo {
             target: TargetKind::Llvm,
             supported_runtime_semantics: Self::runtime_semantics_for(TargetKind::Llvm),
-            lowering: Self::lowering_for(TargetKind::Llvm),
             vector_width_i64: width,
             vector_width_f64: width,
             ..TargetInfo::native_release_fast()
@@ -662,7 +542,6 @@ mod tests {
     fn pending_call_eval_breaker_poll_capability_matches_runtime_boundaries() {
         assert!(TargetInfo::native_release_fast().supports_pending_call_eval_breaker_poll());
         assert!(TargetInfo::llvm_release_fast().supports_pending_call_eval_breaker_poll());
-        assert!(!TargetInfo::mlir_release_fast().supports_pending_call_eval_breaker_poll());
     }
 
     #[test]
@@ -676,7 +555,6 @@ mod tests {
         );
         assert_eq!(TargetKind::NativeCranelift.as_str(), "native");
         assert_eq!(TargetKind::Llvm.as_str(), "llvm");
-        assert_eq!(TargetKind::Mlir.as_str(), "mlir");
     }
 
     /// PGO hook: when (someday) populated, hot callees get the larger budget;

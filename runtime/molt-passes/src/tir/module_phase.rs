@@ -288,13 +288,8 @@ pub fn run_module_pipeline(
 
     // A body no observer can reach links no frame record (call_anatomy.md
     // 4.3): a clone the type flow made nothrow becomes an ordinary leaf the
-    // inliner may splice. A target whose drivers keep each row's SimpleIR
-    // execution context (`FinalLowering::BackendLanes`) keeps every record.
-    let elided = if tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir {
-        super::passes::frame_elision::run_module(module, tti)
-    } else {
-        Vec::new()
-    };
+    // inliner may splice.
+    let elided = super::passes::frame_elision::run_module(module, tti);
     emit_module_stage_audit(
         "after-frame-elision",
         module,
@@ -486,9 +481,7 @@ pub fn run_module_pipeline(
         Some(changed_functions.len()),
         audit_start.elapsed().as_millis(),
     );
-    if tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir {
-        changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
-    }
+    changed_functions.extend(super::passes::ready_await::run(module, non_inlinable));
     if let Some(cache) = finalization_cache.as_deref_mut() {
         cache.record_preterminal_writes(changed_functions.iter().map(String::as_str));
     }
@@ -838,25 +831,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_final_tir_target_elides_frame_records() {
-        for (tti, policy) in [
-            (
-                TargetInfo::from_llvm_feature_string(""),
-                molt_ir::ExecutionContextPolicy::None,
-            ),
-            (
-                TargetInfo::native_release_fast(),
-                molt_ir::ExecutionContextPolicy::None,
-            ),
-            (
-                TargetInfo::mlir_release_fast(),
-                molt_ir::ExecutionContextPolicy::Local,
-            ),
+    fn every_target_elides_unobserved_frame_records() {
+        for tti in [
+            TargetInfo::from_llvm_feature_string(""),
+            TargetInfo::native_release_fast(),
         ] {
             let leaf = crate::tir::passes::frame_elision::tests::framed_add("leaf", true);
             let mut module = TirModule::with_own_table("m", vec![leaf]);
             let _ = run_module_pipeline(&mut module, &tti, &Default::default(), None, None, None);
-            assert_eq!(module.functions[0].execution_context, policy);
+            assert_eq!(
+                module.functions[0].execution_context,
+                molt_ir::ExecutionContextPolicy::None
+            );
         }
     }
 }

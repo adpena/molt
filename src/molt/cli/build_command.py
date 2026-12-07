@@ -425,9 +425,7 @@ def build(request: BuildRequest) -> int:
             request.json_output,
             command="build",
         )
-    if request.bolt and (
-        is_wasm_target(request.target) or request.target is TargetKind.MLIR
-    ):
+    if request.bolt and is_wasm_target(request.target):
         return _fail(
             f"BOLT requires a native Linux ELF target, not {target_name(request.target)!r}.",
             request.json_output,

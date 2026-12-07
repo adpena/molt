@@ -96,10 +96,9 @@ pub(super) fn classify_with_wrapper(
     wrapper: Option<&PackedWrapper>,
 ) -> InlineEligibility {
     // A closure callee inlines where its environment is the callee's own
-    // closure tuple, which a final-TIR target reads from the proven call's
+    // closure tuple, which every backend reads from the proven call's
     // function object (design 78 5.10); the splice admits only those sites.
-    let closures = tti.lowering.final_lowering == crate::tir::target_info::FinalLowering::FinalTir;
-    if let Some(reason) = inline_safety_gate(callee_id, callee, call_graph, closures, wrapper) {
+    if let Some(reason) = inline_safety_gate(callee_id, callee, call_graph, true, wrapper) {
         return InlineEligibility::WhyNot(reason);
     }
     if callee_op_count(callee_id, callee, summaries) > tti.inline_budget(&callee.name) {

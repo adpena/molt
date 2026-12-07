@@ -24,7 +24,7 @@ from molt.compilation_target import (
     artifact_triple,
     TargetKind,
 )
-from molt.cli.build_output_layout import _runtime_facts_target
+from molt.compilation_target import resolve_artifact_target
 from tests.artifact_targets import artifact_target as _target
 from molt.cli import compiler_metadata as cli_compiler_metadata
 
@@ -271,7 +271,7 @@ def test_explicit_profile_refuses_reached_networking_at_build_time() -> None:
     message = BACKEND_IR._reachability_feature_refusal(
         FR.reached_intrinsic_symbols(_socket_module_reaching_socketpair()),
         stdlib_profile="micro",
-        facts_target=_runtime_facts_target(admit_target("native")),
+        facts_target=resolve_artifact_target(admit_target("native")),
     )
     assert message is not None
     assert "stdlib_net: reached intrinsic molt_socketpair" in message
@@ -539,7 +539,7 @@ def test_backend_refusal_combines_missing_target_and_profile_requirements(
             )
         ),
         stdlib_profile="micro",
-        facts_target=_runtime_facts_target(admit_target(target)),
+        facts_target=resolve_artifact_target(admit_target(target)),
     )
 
     assert message is not None

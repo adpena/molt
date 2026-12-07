@@ -44,7 +44,6 @@ from molt.backend_executable_names import CodegenBackend
 class _BuildOutputLayout:
     is_wasm: bool
     is_wasm_freestanding: bool
-    is_mlir_emit: bool
     split_runtime: bool
     linked: bool
     target_triple: str | None
@@ -410,7 +409,6 @@ def resolve_build_output_options(
     before executing any of them. This reads only the linked-output default.
     """
     is_wasm = is_wasm_target(target)
-    is_mlir_emit = target is TargetKind.MLIR
     if trusted and is_wasm:
         raise ValueError("Trusted mode is not supported for wasm targets")
     if require_linked and not is_wasm:
@@ -427,32 +425,19 @@ def resolve_build_output_options(
         wasm_linked_env = os.environ.get("MOLT_WASM_LINKED", "1").strip().lower()
         if wasm_linked_env not in {"0", "false", "no", "off"}:
             linked = True
-    emit_mode = "bin" if is_mlir_emit else (emit or ("wasm" if is_wasm else "bin"))
-    if not is_mlir_emit and emit_mode not in {"bin", "obj", "wasm", "jit"}:
+    emit_mode = emit or ("wasm" if is_wasm else "bin")
+    if emit_mode not in {"bin", "obj", "wasm", "jit"}:
         raise ValueError(f"Invalid emit mode: {emit_mode}")
     if is_wasm and emit_mode != "wasm":
         raise ValueError(f"Invalid emit mode for wasm target: {emit_mode}")
-    if not is_wasm and not is_mlir_emit and emit_mode == "wasm":
+    if not is_wasm and emit_mode == "wasm":
         raise ValueError("emit=wasm requires --target wasm")
-    if emit == "jit" and (is_wasm or is_mlir_emit):
+    if emit == "jit" and is_wasm:
         raise ValueError("emit=jit requires the native target")
     if emit_mode == "jit" and (linked or split_runtime):
         raise ValueError("emit=jit publishes no linked or split artifact")
 
     return linked, emit_mode
-
-
-def _runtime_facts_target(target: Target) -> ArtifactTarget:
-    """The artifact target whose runtime facts a build reads: its one host lookup.
-
-    MLIR emission links no Molt runtime; it reads the host's facts, as it did
-    while the triple was None.
-    """
-    match target:
-        case TargetKind.MLIR:
-            return resolve_artifact_target(TargetKind.NATIVE)
-        case _:
-            return resolve_artifact_target(target)
 
 
 def _resolve_build_output_layout(
@@ -486,8 +471,7 @@ def _resolve_build_output_layout(
     is_wasm_freestanding = (
         is_wasm and resolve_artifact_target(target) is TargetKind.WASM_UNKNOWN
     )
-    is_mlir_emit = target is TargetKind.MLIR
-    facts_target = _runtime_facts_target(target)
+    facts_target = resolve_artifact_target(target)
     target_triple = (
         target.triple
         if isinstance(target, NativeTargetSpec)
@@ -504,14 +488,7 @@ def _resolve_build_output_layout(
     )
     output_binary: Path | None = None
     linked_output_path: Path | None = None
-    if is_mlir_emit:
-        output_artifact = _resolve_output_path(
-            output,
-            output_root / f"{output_base}{artifact_suffix}",
-            out_dir=out_dir_path,
-            project_root=project_root,
-        )
-    elif is_wasm:
+    if is_wasm:
         output_wasm = _resolve_output_path(
             output,
             output_root / f"output{artifact_suffix}",
@@ -576,7 +553,6 @@ def _resolve_build_output_layout(
     return _BuildOutputLayout(
         is_wasm=is_wasm,
         is_wasm_freestanding=is_wasm_freestanding,
-        is_mlir_emit=is_mlir_emit,
         split_runtime=split_runtime,
         linked=linked,
         target_triple=target_triple,

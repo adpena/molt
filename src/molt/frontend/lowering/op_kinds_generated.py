@@ -5008,7 +5008,6 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
 
 SIMPLEIR_TARGET_RUNTIME_REQUIREMENTS: dict[str, int] = {
     "llvm": 262143,
-    "mlir": 0,
     "native": 262143,
 }
 

@@ -1206,24 +1206,12 @@ def default_llvm_release(
     return selected
 
 
-def mlir_sys_prefix_env_var(major: int) -> str:
-    """Return the environment authority consumed by ``mlir-sys``."""
-
-    return f"MLIR_SYS_{major * 10}_PREFIX"
-
-
-def tablegen_prefix_env_var(major: int) -> str:
-    """Return the environment authority consumed by ``tblgen``."""
-
-    return f"TABLEGEN_{major * 10}_PREFIX"
-
-
 def llvm_toolchain_environment_name(name: str) -> bool:
-    """Recognize SDK selectors, including the binding crates' versioned names.
+    """Recognize SDK selectors, including llvm-sys's versioned name.
 
-    LLVM encodes major/minor in its binding prefix; MLIR and TableGen encode
-    the major followed by zero. Keep that closed grammar alongside the naming
-    constructors so development capture and reuse preserve future SDK pins.
+    LLVM encodes major/minor in its binding prefix. Keep that closed grammar
+    alongside the naming constructors so development capture and reuse
+    preserve future SDK pins.
     Names are case-sensitive; callers with case-insensitive environments must
     normalize them before using this predicate.
     """
@@ -1425,7 +1413,7 @@ def discover_llvm_toolchain(
 ) -> LlvmToolchainDiscovery | None:
     """Discover one version-correct LLVM executable/prefix identity.
 
-    Molt/MLIR/TableGen prefixes identify the SDK. ``LLVM_SYS_*_PREFIX`` is the
+    ``MOLT_LLVM_PREFIX`` identifies the SDK. ``LLVM_SYS_*_PREFIX`` is the
     llvm-sys executable-search root (the directory containing ``bin``), which
     may differ for a package-manager split layout. Candidate executables are
     accepted only when their exact version and reported ``--prefix`` bind both
@@ -1438,23 +1426,11 @@ def discover_llvm_toolchain(
     if pin is None:
         return None
     env = ProcessEnvironment(os.environ if environ is None else environ)
-    sdk_authority_names = (
-        "MOLT_LLVM_PREFIX",
-        mlir_sys_prefix_env_var(pin.major),
-        tablegen_prefix_env_var(pin.major),
-    )
-    explicit = {
+    explicit_prefix = (
         resolve_environment_path(value, environ=env, cwd=cwd)
-        for name in sdk_authority_names
-        if (value := env.get(name, "").strip())
-    }
-    if len(explicit) > 1:
-        rendered = ", ".join(str(path) for path in sorted(explicit, key=str))
-        raise LlvmToolchainConfigError(
-            "LLVM/MLIR prefix authorities disagree; configure one toolchain family: "
-            f"{rendered}"
-        )
-    explicit_prefix = next(iter(explicit), None)
+        if (value := env.get("MOLT_LLVM_PREFIX", "").strip())
+        else None
+    )
     llvm_sys_search_prefix = (
         resolve_environment_path(value, environ=env, cwd=cwd)
         if (value := env.get(pin.env_var, "").strip())
@@ -3064,33 +3040,6 @@ def project_wasm_toolchain_environment(
     return ProcessEnvironment(result)
 
 
-def mlir_toolchain_environment(
-    root: Path,
-    *,
-    environ: Mapping[str, str] | None = None,
-    require: bool = True,
-) -> ProcessEnvironment:
-    """Verify one SDK identity and project each binding's required path shape."""
-
-    pin = required_llvm_backend_pin(root)
-    if pin is None:
-        if not require:
-            return ProcessEnvironment(os.environ if environ is None else environ)
-        raise LlvmToolchainConfigError(
-            f"could not resolve LLVM backend feature pin under {root}"
-        )
-    result = ProcessEnvironment(os.environ if environ is None else environ)
-    verification = verify_available_llvm_toolchain(root, environ=result)
-    if verification is None:
-        if require:
-            raise LlvmToolchainConfigError(
-                "LLVM/MLIR toolchain is unavailable; run "
-                f"{sys.executable} -m tools.bootstrap_llvm"
-            )
-        return result
-    return project_llvm_toolchain_environment(root, verification, environ=result)
-
-
 # The selected Xcode SDK that upstream clang and libclang need on macOS.
 DARWIN_SDK_ENV_KEYS = ("DEVELOPER_DIR", "SDKROOT")
 
@@ -3106,8 +3055,8 @@ def project_llvm_toolchain_environment(
 
     llvm-sys names its executable-search root ``PREFIX`` and searches only its
     ``bin`` child. Split package layouts therefore receive
-    ``llvm_config.parent.parent`` there, while MLIR/TableGen receive the actual
-    SDK prefix reported by ``llvm-config --prefix``.
+    ``llvm_config.parent.parent`` there, while ``MOLT_LLVM_PREFIX`` receives the
+    actual SDK prefix reported by ``llvm-config --prefix``.
     """
 
     pin = required_llvm_backend_pin(root)
@@ -3128,8 +3077,6 @@ def project_llvm_toolchain_environment(
     llvm_sys_search_prefix = llvm_config.parent.parent
     result["MOLT_LLVM_PREFIX"] = prefix_text
     result[pin.env_var] = str(llvm_sys_search_prefix)
-    result[mlir_sys_prefix_env_var(pin.major)] = prefix_text
-    result[tablegen_prefix_env_var(pin.major)] = prefix_text
     result["LLVM_CONFIG_PATH"] = str(llvm_config)
     try:
         selected_plan = (
@@ -3161,7 +3108,7 @@ def project_llvm_toolchain_environment(
     ]
     result["PATH"] = os.pathsep.join([bin_text, *path_parts])
     if sys.platform == "darwin":
-        # Upstream clang and libclang (bindgen in llvm-sys and mlir-sys) find
+        # Upstream clang and libclang (bindgen in llvm-sys) find
         # the macOS SDK only through SDKROOT, so project the selected Xcode SDK.
         # The deployment target stays a per-build policy and is not projected.
         # (platform_toolchain imports this module, so import here.)
@@ -3194,8 +3141,6 @@ def llvm_toolchain_environment_delta(
     keys = (
         "MOLT_LLVM_PREFIX",
         pin.env_var,
-        mlir_sys_prefix_env_var(pin.major),
-        tablegen_prefix_env_var(pin.major),
         "LLVM_CONFIG_PATH",
         LLVM_NATIVE_LINK_PLAN_ENV,
         "PATH",

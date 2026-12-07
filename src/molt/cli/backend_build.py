@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from molt.compilation_target import target_name
 
-from molt.compilation_target import Target, TargetKind, is_wasm_target
+from molt.compilation_target import Target, is_wasm_target
 
 import os
 import sys
@@ -185,13 +185,6 @@ def _prebuild_backend_binary(
     cargo_timeout: float | None,
     verbose: bool = False,
 ) -> int:
-    if target is TargetKind.MLIR:
-        # `build_pipeline` routes MLIR builds around the backend pipeline.
-        return _fail_prebuild(
-            "Target 'mlir' builds through molt-backend-mlir and never admits "
-            "the molt-backend compiler; there is no backend compiler to prewarm.",
-            json_output,
-        )
     # Same lane classification as `_resolve_build_output_layout`.
     is_wasm = is_wasm_target(target)
     try:

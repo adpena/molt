@@ -24,13 +24,12 @@ molt deploy cloudflare app.py --dry-run
 
 #### `molt build`
 
-Compile a Python file to a native binary, WASM module, or MLIR text.
+Compile a Python file to a native binary or WASM module.
 
 ```bash
 molt build app.py                        # Build with default settings
 molt build app.py --release              # Optimized release build
 molt build app.py --target wasm          # Build for WebAssembly
-molt build app.py --target mlir          # Emit MLIR text (requires LLVM 22)
 molt build app.py --python-version 3.14  # Compile with explicit target semantics
 molt build --module mypackage            # Build a package by module name
 molt build app.py --output dist/app      # Custom output path
@@ -43,7 +42,7 @@ from project configuration: `[tool.molt.build] entry-file = "app.py"` or
 
 | Flag | Description |
 |------|-------------|
-| `--target TARGET` | Build target: `native` (default), `wasm`, `mlir`, or a target triple (e.g. `aarch64-unknown-linux-gnu`). |
+| `--target TARGET` | Build target: `native` (default), `wasm`, or a target triple (e.g. `aarch64-unknown-linux-gnu`). |
 | `--release` | Optimized release build (alias for `--build-profile release`). |
 | `--module MODULE` | Entry module name. Uses `pkg.__main__` when present. |
 | `--python-version VERSION` | Target Python semantics: `3.12`, `3.13`, `3.14` or `3.15`. Defaults from `[tool.molt.build] python-version`, then the default target `3.15` when `project.requires-python` admits it (else the newest target it admits), then `3.15`. |
@@ -160,7 +159,7 @@ to reuse application objects and execute the app against a separate runtime.
 The resulting deployment includes both Wasm modules. The default release run
 builds a linked artifact with the release optimizer policy.
 
-Execute native programs directly or run Wasm with the bundled Node host. Selecting MLIR emits compiler IR for inspection.
+Execute native programs directly or run Wasm with the bundled Node host.
 
 `molt run` defaults to the fast `dev` profile while `molt build` defaults to the optimized `release` profile — the same convention as `cargo run` / `cargo build --release`. The verb does not lock the profile: pass `--profile dev|release` (or `--release`) to either command to override.
 
@@ -168,7 +167,6 @@ Execute native programs directly or run Wasm with the bundled Node host. Selecti
 molt run app.py                          # Build and run natively
 molt run app.py --release                # Optimized build and run
 molt run app.py --target wasm            # Build and run with the Node host shim
-molt run app.py --target mlir            # Build and emit MLIR text
 molt run app.py --tier jit               # Run with in-memory application code
 molt run app.py -- --arg1 val            # Pass args to your script
 molt run --module mypackage              # Run a package
@@ -183,7 +181,7 @@ uses its provisioned pinned Node when available, then Node on `PATH`.
 
 | Flag | Description |
 |------|-------------|
-| `--target TARGET` | Build target: `native`, `wasm`, `mlir`, or a target triple. |
+| `--target TARGET` | Build target: `native`, `wasm`, or a target triple. |
 | `--release` | Optimized release build. |
 | `--tier {aot,jit}` | How to run a native program. `aot` (default) builds an executable and runs it. `jit` builds a JIT image and runs it in the `molt-jit` runner, which compiles called application functions and specialized clones into memory and loads the same compiled stdlib as development AOT. The JIT tier runs only in a source checkout on aarch64 macOS (the verified cell), with the Cranelift code generator and no external native package artifacts; any other request fails before the frontend runs and never falls back to `aot`. `[tool.molt.run] tier` sets the default. |
 | `--module MODULE` | Entry module name. |

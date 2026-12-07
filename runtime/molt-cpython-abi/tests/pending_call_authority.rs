@@ -114,8 +114,6 @@ fn generated_eval_breaker_is_distinct_from_pure_exception_observation() {
         fs::read_to_string(root.join("runtime/molt-ir/src/tir/target_info.rs")).unwrap();
     let pass_manager =
         fs::read_to_string(root.join("runtime/molt-passes/src/tir/pass_manager.rs")).unwrap();
-    let mlir =
-        fs::read_to_string(root.join("runtime/molt-backend-mlir/src/tir_to_mlir.rs")).unwrap();
 
     let pure_start = exception_abi
         .find("fn molt_exception_pending_attached_body(")
@@ -151,12 +149,6 @@ fn generated_eval_breaker_is_distinct_from_pure_exception_observation() {
             "assert!(TargetInfo::{target}_release_fast().supports_pending_call_eval_breaker_poll())"
         )));
     }
-    assert!(target_info.contains(
-        "assert!(!TargetInfo::mlir_release_fast().supports_pending_call_eval_breaker_poll())"
-    ));
-    assert!(mlir.contains("op.is_async_work_poll()"));
-    assert!(mlir.contains("!target.supports_pending_call_eval_breaker_poll()"));
-    assert!(mlir.contains("PENDING_CALL_EVAL_BREAKER_REQUIREMENT_REASON"));
 }
 
 #[test]

@@ -954,7 +954,7 @@ def _prepare_build_inputs(
         return None, resolved_build_entry_error
     assert resolved_build_entry is not None
 
-    if requires_runtime and target is not TargetKind.MLIR and emit != "jit":
+    if requires_runtime and emit != "jit":
         from molt.cli.installed_runtime import admit_installed_runtime_coordinate
 
         try:
@@ -1043,12 +1043,8 @@ def _runtime_policy_flag_environment(
     return env
 
 
-def _target_sys_platform(target: Target) -> str | None:
+def _target_sys_platform(target: Target) -> str:
     """Use the runtime's platform value for the admitted compiler target."""
-    # Source backends have no selected runtime OS. Preserve that unknown fact
-    # instead of parsing a backend name as a native triple or using the host.
-    if target is TargetKind.MLIR:
-        return None
     if is_wasm_target(target):
         return "wasi"
     spec = native_target_spec(target)

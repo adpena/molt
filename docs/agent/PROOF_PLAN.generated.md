@@ -56,7 +56,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `native_integration` | pre-push, pr, main | yes | `github-job` | 63 min | 3600 s | 180 s | 0 s | `compiler-build-resource` | none | `native-integration` needs `classify-changes` | 41 |
 | `browser_simd` | pre-push, pr, main | yes | `github-job` | 10 min | 480 s | 120 s | 0 s | `compiler-build-resource` | none | `browser-simd` needs `classify-changes` | 13 |
 | `rust` | pre-push, pr, main | yes | `github-job` | 330 min | 19560 s | 240 s | 0 s | `compiler-build-resource` | none | `rust-build-unit-smoke` needs `classify-changes` | 23 |
-| `llvm` | pre-push, pr, main, scheduled | yes | `github-job` | 77 min | 4200 s | 120 s | 300 s | `compiler-build-resource` | none | `llvm-backend` needs `classify-changes` | 45 |
+| `llvm` | pre-push, pr, main, scheduled | yes | `github-job` | 77 min | 3900 s | 120 s | 600 s | `compiler-build-resource` | none | `llvm-backend` needs `classify-changes` | 44 |
 | `python_security` | pr, main, scheduled | yes | `github-job` | 20 min | 900 s | 60 s | 240 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 4 |
 | `rust_security` | pr, main, scheduled | yes | `github-job` | 21 min | 900 s | 360 s | 0 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 9 |
 | `formal` | pr, main, scheduled | yes | `github-workflow` | 45 min | n/a | n/a | n/a | `formal-tools` | none | `formal-verification` needs `classify-changes` | 12 |
@@ -100,7 +100,6 @@ Scheduled workflows and farm runs consume the same typed command DAG and receipt
 | `linux-x86_64-rust-wasi-dev` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `wasm32-wasip1` | `dev` |
 | `linux-x86_64-rust-aarch64-dev` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `aarch64-unknown-linux-gnu` | `dev` |
 | `linux-x86_64-py312-llvm-release-fast` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `llvm` | `x86_64-unknown-linux-gnu` | `release-fast` |
-| `linux-x86_64-py312-mlir-dev` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `mlir` | `x86_64-unknown-linux-gnu` | `dev` |
 | `linux-x86_64-py312-linker-release-fast` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `linker` | `elf-x86_64` | `release-fast` |
 | `linux-x86_64-py312-python-audit` | `ubuntu-latest` | `linux` | `x86_64` | `3.12` | `python` | `host` | `audit` |
 | `linux-x86_64-rust-audit` | `ubuntu-latest` | `linux` | `x86_64` | `none` | `rust` | `host` | `audit` |
@@ -148,7 +147,6 @@ Executable identities bind resolved path, version text, and the repository-relat
 | `ninja` | `executable` | — | `^1\.13\.2(?:\.git(?:\.kitware\.jobserver-pipe-1)?)?$` | `.` | `1.13.2` | 2 |
 | `wasi-clang` | `executable` | — | `clang version 23\.1\.0\b` | `.` | `23.1.0` | 1 |
 | `llvm-config` | `executable` | — | `^22\.1\.8$` | `.` | `22.1.8` | 1 |
-| `mlir-opt` | `executable` | — | `version 22\.1\.8\b` | `.` | `22.1.8` | 1 |
 | `llvm-sdk` | `executable` | `compiler:llvm-sdk` | `^22\.1\.8$` | `.` | `22.1.8` | 1 |
 | `ld.lld` | `executable` | — | `\bLLD 22\.1\.8\b` | `.` | `22.1.8` | 1 |
 | `ld64.lld` | `executable` | — | `\bLLD 22\.1\.8\b` | `.` | `22.1.8` | 1 |
@@ -330,7 +328,6 @@ The wrapper conflict was reconfirmed by native CI run `30211145633` job `8981749
 | `rust.clippy.runtime-edge` | `rust` | `linux-x86_64-rust-native-dev` | `cross-check` | 240 s | `compiler-build-resource` | 0 |
 | `rust.clippy.runtime-standard` | `rust` | `linux-x86_64-rust-native-dev` | `cross-check` | 240 s | `compiler-build-resource` | 0 |
 | `llvm.build.backend` | `llvm` | `linux-x86_64-py312-llvm-release-fast` | `cold` | 1200 s | `compiler-build-resource` | 0 |
-| `mlir.test.backend` | `llvm` | `linux-x86_64-py312-mlir-dev` | `warm` | 300 s | `compiler-build-resource` | 1 |
 | `llvm.test.lowering` | `llvm` | `linux-x86_64-py312-llvm-release-fast` | `warm` | 300 s | `compiler-build-resource` | 1 |
 | `linker.test.generated-object-admission` | `llvm` | `linux-x86_64-py312-linker-release-fast` | `warm` | 300 s | `compiler-build-resource` | 1 |
 | `llvm.clippy.backend` | `llvm` | `linux-x86_64-py312-llvm-release-fast` | `warm` | 300 s | `compiler-build-resource` | 1 |
@@ -444,7 +441,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `runtime-regex` | 13 | 2 |
 | `stringprep-leaf` | 2 | 1 |
 | `cpython-abi-authorities` | 2 | 1 |
-| `pending-call-source-authority` | 17 | 1 |
+| `pending-call-source-authority` | 16 | 1 |
 | `compression-stream-state` | 1 | 1 |
 | `release-work-state` | 5 | 0 |
 | `runtime-name-registry` | 4 | 0 |

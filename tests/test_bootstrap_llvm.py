@@ -123,8 +123,6 @@ def test_explicit_targets_parse_before_unknown_host_default(
         lambda *_args, **_kwargs: {
             "MOLT_LLVM_PREFIX": str(tmp_path),
             "LLVM_SYS_221_PREFIX": str(tmp_path),
-            "MLIR_SYS_220_PREFIX": str(tmp_path),
-            "TABLEGEN_220_PREFIX": str(tmp_path),
             "LLVM_CONFIG_PATH": str(tmp_path / "llvm-config"),
         },
     )

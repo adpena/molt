@@ -16,7 +16,6 @@ from molt.backend_protocol_generated import (
 )
 from molt.compilation_target import (
     Target,
-    TargetKind,
     artifact_triple,
     is_wasm_target,
     resolve_artifact_target,
@@ -922,7 +921,7 @@ def _prepare_frontend_stage_state(
             cache_root=_default_molt_cache(),
             daemon_target_triple=(
                 artifact_triple(resolve_artifact_target(target))
-                if target is not TargetKind.MLIR and emit not in {"jit", "obj"}
+                if emit not in {"jit", "obj"}
                 else None
             ),
         )

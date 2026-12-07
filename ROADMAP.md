@@ -107,12 +107,11 @@ closed types, so the compiler rejects a stale consumer. The order:
 | Tier | Backends | Rule |
 | --- | --- | --- |
 | P0 | Native (Cranelift by default, LLVM opt-in), WASM (LLVM's wasm32 target), LLVM, JIT | Release cells come from these backends. |
-| Experimental | MLIR | No release claim until admitted cells exist. |
-
 Every backend compiles against the same closed typed contract: it implements
-an op or returns a typed refusal before it produces an artifact. The
-experimental MLIR backend keeps contract parity, so a new op cannot silently
-skip it.
+an op or returns a typed refusal before it produces an artifact. The general
+MLIR backend retired on 2026-12-06 (HF-830); MLIR re-enters only for Lane 2
+buffer kernels, behind the gate in
+[spec 0513](docs/spec/areas/perf/0513_GPU_PARALLELISM_AND_MLIR.md#when-mlir-is-relevant-owner-question-2026-12-06).
 
 ### Guardrails
 

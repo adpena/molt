@@ -5851,7 +5851,6 @@ def test_target_runtime_profiles_are_complete_explicit_and_generated(
     assert {profile["target"]: profile["rust_variant"] for profile in profiles} == {
         "native": "NativeCranelift",
         "llvm": "Llvm",
-        "mlir": "Mlir",
     }
     rendered = gen.render_rs(data)
     for profile in profiles:
@@ -5864,14 +5863,14 @@ def test_target_runtime_profiles_are_complete_explicit_and_generated(
             'supported = ["IDENTITY",', 'supported = ["UNKNOWN_REQUIREMENT",', 1
         ),
         "duplicate variant": source.replace(
-            'target = "mlir", rust_variant = "Mlir"',
-            'target = "mlir", rust_variant = "Llvm"',
+            'target = "llvm", rust_variant = "Llvm"',
+            'target = "llvm", rust_variant = "NativeCranelift"',
             1,
         ),
-        "missing profile": source.replace(
-            '    { target = "mlir", rust_variant = "Mlir", supported = [] },\n',
-            "",
-            1,
+        "missing profile": "".join(
+            line
+            for line in source.splitlines(keepends=True)
+            if not line.startswith('    { target = "llvm", rust_variant = "Llvm",')
         ),
     }
     expected = {
@@ -7257,10 +7256,6 @@ def test_serialized_singletons_are_registered_without_broad_runtime_admission():
     }
     assert neutral <= registered
     assert neutral <= set(data["simpleir_runtime_neutral_semantics_kinds"])
-    mlir_profile = next(
-        p for p in data["simpleir_target_runtime_profiles"] if p["target"] == "mlir"
-    )
-    assert mlir_profile["supported"] == []
     rendered = _render_rs_unformatted(data)
     requirements = _enum_match_decisions(
         rendered, "simpleir_runtime_requirements_table"

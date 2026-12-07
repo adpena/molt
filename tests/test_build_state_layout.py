@@ -20,7 +20,7 @@ from molt.cli import runtime_paths
 from molt.cli.runtime_paths import _build_state_root_cached
 from tools.build_control_path import build_control_output
 from tools.harness_memory_guard import canonical_harness_env
-from tests.process_guard_common import install_module_view, run_guarded_test_process
+from tests.process_guard_common import run_guarded_test_process
 from tests.cargo_output_fixture import write_cargo_output
 
 
@@ -221,7 +221,6 @@ def test_every_consumer_reads_one_project_cargo_target(
         backend_execution,
         cargo_execution,
         lockfiles,
-        mlir_backend,
         runtime_paths,
     )
     from molt.cli.cargo_execution import _cargo_build_env
@@ -261,9 +260,6 @@ def test_every_consumer_reads_one_project_cargo_target(
     # toolchain root, which a plain clone would place in itself, in scratch.
     monkeypatch.setenv("MOLT_TARGET_ROOT", str(tmp_path / "toolchain-root"))
     monkeypatch.setattr(backend_execution, "installed_compiler", lambda _root: None)
-    install_module_view(
-        monkeypatch, "shutil", shutil, mlir_backend, which=lambda _: None
-    )
     monkeypatch.delenv("MOLT_WASM_HOST_BIN", raising=False)
 
     assert project_cargo_target_dir(project, os.environ) == expected
@@ -287,10 +283,6 @@ def test_every_consumer_reads_one_project_cargo_target(
         expected / "dev-fast" / molt_wasm_host_exe_name(), b"host"
     )
     assert resolve_molt_wasm_host_binary(project, cargo_profile="dev-fast") == str(host)
-    mlir = expected / "release" / mlir_backend._mlir_backend_executable_name()
-    mlir.parent.mkdir(parents=True)
-    mlir.write_bytes(b"mlir")
-    assert mlir_backend._find_mlir_backend_binary(project) == mlir
     if request_env.startswith("MOLT_"):
         # The CLI's Cargo builds use the same target: no per-process session.
         assert _cargo_build_env()["CARGO_TARGET_DIR"] == str(expected)

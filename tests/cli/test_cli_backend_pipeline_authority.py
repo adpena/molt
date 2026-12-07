@@ -35,7 +35,6 @@ def test_backend_requested_artifact_is_private_until_publication(tmp_path: Path,
     layout = _BuildOutputLayout(
         is_wasm=is_wasm,
         is_wasm_freestanding=False,
-        is_mlir_emit=False,
         split_runtime=False,
         linked=False,
         target_triple=None,

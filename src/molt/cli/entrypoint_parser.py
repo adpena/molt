@@ -86,14 +86,13 @@ def _add_build_parser(
     build_parser = subparsers.add_parser(
         "build",
         help="Build a Python program",
-        description="Compile a Python file to a native binary, WASM module, or MLIR text.",
+        description="Compile a Python file to a native binary or WASM module.",
         formatter_class=_BuildHelpFormatter,
         epilog=(
             "Examples:\n"
             "  molt build app.py                      Build with default settings\n"
             "  molt build app.py --release             Optimized release build\n"
             "  molt build app.py --target wasm         Build for WebAssembly\n"
-            "  molt build app.py --target mlir         Emit MLIR text (requires LLVM 22)\n"
             "  molt build --module mypackage           Build a package by module name\n"
         ),
     )
@@ -106,7 +105,7 @@ def _add_build_parser(
         "--target",
         default=None,
         help=(
-            "Build target: native (default), wasm, mlir, or a target triple "
+            "Build target: native (default), wasm, or a target triple "
             "(e.g., aarch64-unknown-linux-gnu, x86_64-unknown-linux-musl)."
         ),
     )
@@ -1203,7 +1202,7 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
         help="Build and run a Python program",
         description=(
             "Compile a Python file with Molt and execute it.\n"
-            "Executes native and WASM (via Node) targets. MLIR emits text for inspection."
+            "Executes native and WASM (via Node) targets."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -1211,7 +1210,6 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
             "  molt run app.py                       Build and run natively\n"
             "  molt run app.py --release              Optimized build and run\n"
             "  molt run app.py --target wasm          Build linked WASM and run with Node\n"
-            "  molt run app.py --target mlir          Emit MLIR text for inspection\n"
             "  molt run app.py --tier jit             Compile into memory and run (no link)\n"
             "  molt run app.py -- --arg1 val          Pass args to your script\n"
         ),
@@ -1224,10 +1222,7 @@ def _build_entrypoint_parser() -> argparse.ArgumentParser:
     run_parser.add_argument(
         "--target",
         default=None,
-        help=(
-            "Build target: native (default), wasm (Node host), "
-            "mlir (emit text), or a target triple."
-        ),
+        help=("Build target: native (default), wasm (Node host), or a target triple."),
     )
     _add_wasm_opt_level(run_parser)
     run_parser.add_argument(

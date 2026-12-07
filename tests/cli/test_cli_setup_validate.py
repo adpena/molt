@@ -1381,7 +1381,6 @@ def test_cli_update_check_does_not_execute_or_mutate_dependencies(monkeypatch, c
         ROOT,
         ROOT / "deploy/browser/simd-ops-rs",
         ROOT / "fuzz",
-        ROOT / "runtime/molt-backend-mlir",
         ROOT / "runtime/molt-backend/fuzz",
         ROOT / "runtime/molt-runtime/fuzz",
         ROOT / "tools/proof_supervisor",

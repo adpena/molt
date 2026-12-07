@@ -362,7 +362,6 @@ def test_split_browser_assets_are_admitted_before_frontend_or_build_launch(
         ("wasm-freestanding", False),
         ("native", False),
         ("native", True),
-        ("mlir", False),
     ],
 )
 def test_builds_without_browser_publication_do_not_require_browser_assets(

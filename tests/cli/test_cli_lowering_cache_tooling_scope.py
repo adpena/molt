@@ -603,7 +603,7 @@ def test_import_molt_cli_does_not_load_backend() -> None:
         "    or m.startswith('molt.cli.cargo')\n"
         "    or m in {\n"
         "        'molt.cli.link_pipeline', 'molt.cli.wasm',\n"
-        "        'molt.cli.mlir_backend', 'molt.cli.native_toolchain',\n"
+        "        'molt.cli.native_toolchain',\n"
         "        'molt.cli.native_binary', 'molt.cli.native_link_command',\n"
         "        'molt.cli.runtime_build', 'molt.cli.runtime_native_build',\n"
         "        'molt.cli.runtime_wasm_build', 'molt.cli.runtime_wasm_build_policy',\n"

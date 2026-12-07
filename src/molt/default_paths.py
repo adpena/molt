@@ -125,13 +125,11 @@ def explicit_wasi_sdk_prefix(
     return prefix.parent if prefix.name == SDK_DIRNAME else prefix
 
 
-_LLVM_PREFIX_ENV_NAME = re.compile(
-    r"(?:LLVM_SYS_[1-9][0-9]+|(?:MLIR_SYS|TABLEGEN)_[1-9][0-9]*0)_PREFIX"
-)
+_LLVM_PREFIX_ENV_NAME = re.compile(r"LLVM_SYS_[1-9][0-9]+_PREFIX")
 
 
 def llvm_prefix_environment_name(name: str) -> bool:
-    """Recognize a path selector for LLVM, MLIR, or TableGen."""
+    """Recognize a path selector for the LLVM SDK."""
     return (
         name == "MOLT_LLVM_PREFIX" or _LLVM_PREFIX_ENV_NAME.fullmatch(name) is not None
     )

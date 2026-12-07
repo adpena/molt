@@ -504,7 +504,7 @@ def test_runtime_protocol_bit_tracks_activation_and_inventory() -> None:
     ).uses_runtime_import_protocol
 
 
-@pytest.mark.parametrize("target", ["native", "wasm", "mlir"])
+@pytest.mark.parametrize("target", ["native", "wasm"])
 def test_late_native_root_refreshes_policy_and_catalog(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

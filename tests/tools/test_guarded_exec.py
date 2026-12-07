@@ -290,8 +290,6 @@ def test_guarded_exec_preserves_caller_toolchains_without_sdk_discovery(
         "MOLT_LLVM_PREFIX": "/selected SDK",
         pin.env_var: "/external config search root",
         "LLVM_CONFIG_PATH": "/external config search root/bin/llvm-config",
-        llvm_toolchain.mlir_sys_prefix_env_var(pin.major): "/selected SDK",
-        llvm_toolchain.tablegen_prefix_env_var(pin.major): "/selected SDK",
     }
     for name, value in sdk_environment.items():
         if selected:

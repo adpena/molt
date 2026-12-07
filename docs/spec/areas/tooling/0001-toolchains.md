@@ -2,7 +2,9 @@
 
 ## Recommended baseline
 - CMake + Ninja
-- LLVM/Clang/LLD/MLIR/Polly (for LLVM and MLIR backend development)
+- LLVM/Clang/LLD/MLIR/Polly (for LLVM backend development; the SDK keeps
+  MLIR for Lane 2 re-entry, see
+  [0513](../perf/0513_GPU_PARALLELISM_AND_MLIR.md#when-mlir-is-relevant))
 - A complete LLVM distribution with `llvm-config` matching the Rust
   `inkwell` feature pinned through `molt.llvm_toolchain` from
   `runtime/molt-backend-native/Cargo.toml`.
@@ -13,8 +15,7 @@
   only when its own `--prefix` result proves the same SDK identity, as in
   Debian/Ubuntu's versioned `/usr/bin/llvm-config-<major>` layout. In that
   layout `LLVM_SYS_<ver>_PREFIX=/usr` is the llvm-sys executable-search root,
-  while `MOLT_LLVM_PREFIX` and the MLIR/TableGen prefixes remain
-  `/usr/lib/llvm-<major>`.
+  while `MOLT_LLVM_PREFIX` remains `/usr/lib/llvm-<major>`.
 - Every companion executable must report the exact patch release owned by
   `config/llvm_toolchain_releases.toml`; matching only the major/minor is not
   sufficient for an accepted SDK.
@@ -534,8 +535,7 @@ Rust via rustup:
   `python tools/bootstrap_llvm.py`; the exact patch release, URL, size, checksum,
   and provenance come from `config/llvm_toolchain_releases.toml`).
   The bootstrap command prints `MOLT_LLVM_PREFIX`, `LLVM_SYS_<ver>_PREFIX`,
-  `MLIR_SYS_<ver>_PREFIX`, `TABLEGEN_<ver>_PREFIX`, and `LLVM_CONFIG_PATH`; all
-  name the same verified prefix.
+  and `LLVM_CONFIG_PATH`; all name the same verified prefix.
   Release source archives are accepted only when their SHA-256 matches
   `config/llvm_toolchain_releases.toml`; that manifest also owns the exact
   canonical build type. Extraction is archive-bound and rehashes the extracted
@@ -724,32 +724,13 @@ bytes still invalidates their captured custody.
 
 ## Distribution boundary
 
-LLVM/MLIR is a developer and source-build dependency. Shipped Molt binaries
-must package the optional MLIR backend executable and the redistributable
-runtime libraries it needs, with platform/architecture gating at package build
-time. Binary-only end users must not need Cargo, CMake, Ninja, TableGen, or an
-LLVM SDK. A source checkout builds the standalone backend once on first MLIR
-use through the same manifest-pinned toolchain authority.
+The LLVM SDK is a developer and source-build dependency. Shipped Molt binaries
+package the redistributable runtime libraries they need, with
+platform/architecture gating at package build time. Binary-only end users must
+not need Cargo, CMake, Ninja, TableGen, or an LLVM SDK.
 The manifest-owned wasi-sdk follows the same boundary: developers and source
 builders need its verified tools and sysroot when producing WASM artifacts;
 end users running shipped native or WASM binaries do not.
-
-## MLIR diagnostics
-
-The standalone backend exposes bounded, opt-in developer telemetry without
-changing release artifacts or the binary-user dependency boundary:
-
-- `MOLT_MLIR_TRACE_FUNCTIONS=1` reports each function as lowering begins.
-- `MOLT_MLIR_ONLY_FUNCTION=<name>` isolates one function from a captured
-  SimpleIR module for diagnosis.
-- `MOLT_MLIR_OPT_LEVEL=O0|O1|O2|O3` selects the progressive-lowering pipeline
-  level for a diagnostic run.
-- `MOLT_MLIR_DUMP_DIR=<path>` writes each function's MLIR before verification,
-  so a verifier failure retains the exact input that produced it.
-
-These controls are diagnostic projections of the same backend and pass
-pipeline. They do not authorize a second compiler path, partial artifact
-publication, or a relaxed verifier.
 
 WASM targets:
 - `rustup target add wasm32-wasip1 wasm32-unknown-unknown`
@@ -786,7 +767,7 @@ The canonical Rust truth runner separates network custody from execution. Root
 including the dependency resolution used by trybuild's offline child. The runner
 performs one locked fetch, one locked package-metadata query, and one locked
 `--workspace --tests --no-fail-fast` traversal, all with the root manifest.
-Intentionally isolated MLIR, fuzz, bootstrap, and probe workspaces are not added
+Intentionally isolated fuzz, bootstrap, and probe workspaces are not added
 to this traversal. A host target-runner hook gives each
 `resource_enforcement` test a fresh process so process-global address-space
 limits cannot poison sibling tests or convert an exact failure into an
@@ -1292,8 +1273,7 @@ triples share one archiver and resource inventory while retaining every declared
 role and the union of their languages. Host-only C++ selects no unused C driver.
 Runtime-only WASI builds use their managed SDK closure and do not acquire a
 native build obligation. Native runtime commands that accept the full stdlib
-profile carry both languages because full builds compile simdutf; the MLIR
-TableGen proc macro requires host C++. Pure Rust, C-only LLVM wrappers and
+profile carry both languages because full builds compile simdutf. Pure Rust, C-only LLVM wrappers and
 native micro-runtime operations retain their narrower requirements.
 
 The existing Cargo selector owns CC/CXX/AR precedence: target spelling,

@@ -254,8 +254,6 @@ def test_reuse_key_binds_resolution_environment_and_probe_cwd(
         "MOLT_LLVM_PREFIX",
         "LLVM_CONFIG_PATH",
         "LLVM_SYS_221_PREFIX",
-        "MLIR_SYS_220_PREFIX",
-        "TABLEGEN_220_PREFIX",
     ],
 )
 def test_llvm_sdk_environment_changes_invalidate_actual_tool_probe_reuse(

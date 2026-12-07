@@ -24,11 +24,8 @@ from molt.process_environment import (
 from molt.llvm_toolchain import (
     LlvmToolchainConfigError,
     llvm_sys_prefix_env_var,
-    mlir_sys_prefix_env_var,
-    mlir_toolchain_environment,
+    project_llvm_toolchain_environment,
     required_llvm_backend_pin,
-    resolve_llvm_toolchain_prefix,
-    tablegen_prefix_env_var,
     verify_llvm_toolchain_prefix,
     write_llvm_toolchain_attestation,
 )
@@ -229,11 +226,9 @@ def test_required_llvm_backend_pin_matches_current_manifest() -> None:
 def test_llvm_sys_prefix_env_var_uses_major_and_minor() -> None:
     assert llvm_sys_prefix_env_var(22, 1) == "LLVM_SYS_221_PREFIX"
     assert llvm_sys_prefix_env_var(19, 0) == "LLVM_SYS_190_PREFIX"
-    assert mlir_sys_prefix_env_var(22) == "MLIR_SYS_220_PREFIX"
-    assert tablegen_prefix_env_var(22) == "TABLEGEN_220_PREFIX"
 
 
-def test_mlir_environment_projects_one_prefix_to_every_binding(
+def test_llvm_environment_projects_one_prefix_to_every_binding(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -253,95 +248,22 @@ def test_mlir_environment_projects_one_prefix_to_every_binding(
     prefix = tmp_path / "llvm 22"
     llvm_config = prefix / "bin" / "llvm-config.exe"
     _write(llvm_config, "")
-    monkeypatch.setattr(
-        "molt.llvm_toolchain.discover_llvm_toolchain",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            llvm_config=llvm_config.resolve(),
-            prefix=prefix.resolve(),
-            version="22.1.8",
-        ),
-    )
-    monkeypatch.setattr(
-        "molt.llvm_toolchain.verify_llvm_toolchain_prefix",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            llvm_config=llvm_config,
-            prefix=prefix.resolve(),
-            version="22.1.8",
-        ),
-    )
-    monkeypatch.setattr(
-        "molt.llvm_toolchain.required_llvm_targets_for_host",
-        lambda _root: ("X86", "WebAssembly"),
+    verification = SimpleNamespace(
+        llvm_config=llvm_config.resolve(),
+        prefix=prefix.resolve(),
+        version="22.1.8",
     )
 
-    env = mlir_toolchain_environment(
+    env = project_llvm_toolchain_environment(
         tmp_path,
+        verification,
         environ={"MOLT_LLVM_PREFIX": str(prefix), "PATH": "system-bin"},
     )
 
     assert env["MOLT_LLVM_PREFIX"] == str(prefix.resolve())
     assert env["LLVM_SYS_221_PREFIX"] == str(prefix.resolve())
-    assert env["MLIR_SYS_220_PREFIX"] == str(prefix.resolve())
-    assert env["TABLEGEN_220_PREFIX"] == str(prefix.resolve())
     assert env["LLVM_CONFIG_PATH"] == str(llvm_config.resolve())
     assert env["PATH"].split(os.pathsep)[0] == str((prefix / "bin").resolve())
-
-
-def test_mlir_environment_rejects_wrong_llvm_version(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    _write_facade(tmp_path, '"molt-backend-native/llvm"')
-    _write_native(tmp_path, '"llvm22-1"', "221.0.1")
-    _write(
-        tmp_path / "config/llvm_toolchain_releases.toml",
-        (ROOT / "config/llvm_toolchain_releases.toml").read_text(encoding="utf-8"),
-    )
-    prefix = tmp_path / "llvm 21"
-    llvm_config = prefix / "bin" / "llvm-config.exe"
-    _write(llvm_config, "")
-    monkeypatch.setattr(
-        "molt.llvm_toolchain.discover_llvm_toolchain",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            llvm_config=llvm_config.resolve(),
-            prefix=prefix.resolve(),
-            version="21.1.8",
-        ),
-    )
-
-    def reject_version(*_args, **_kwargs):
-        raise LlvmToolchainConfigError("does not match")
-
-    monkeypatch.setattr(
-        "molt.llvm_toolchain.verify_llvm_toolchain_prefix",
-        reject_version,
-    )
-    monkeypatch.setattr(
-        "molt.llvm_toolchain.required_llvm_targets_for_host",
-        lambda _root: ("X86", "WebAssembly"),
-    )
-
-    with pytest.raises(LlvmToolchainConfigError, match="does not match"):
-        mlir_toolchain_environment(
-            tmp_path,
-            environ={"MOLT_LLVM_PREFIX": str(prefix)},
-        )
-
-
-def test_llvm_prefix_resolution_rejects_split_binding_families(
-    tmp_path: Path,
-) -> None:
-    _write_facade(tmp_path, '"molt-backend-native/llvm"')
-    _write_native(tmp_path, '"llvm22-1"', "221.0.1")
-
-    with pytest.raises(LlvmToolchainConfigError, match="prefix authorities disagree"):
-        resolve_llvm_toolchain_prefix(
-            tmp_path,
-            environ={
-                "MOLT_LLVM_PREFIX": str(tmp_path / "llvm-a"),
-                "MLIR_SYS_220_PREFIX": str(tmp_path / "llvm-b"),
-            },
-        )
 
 
 @pytest.mark.parametrize("name_rule", [NameRule.EXACT, NameRule.WINDOWS])
@@ -829,7 +751,7 @@ def test_prefix_verifier_preserves_external_llvm_config_identity(
         native_link_plan=_projection_plan(verification),
     )
     assert projected["LLVM_SYS_221_PREFIX"] == str(llvm_config.parent.parent)
-    assert projected["MLIR_SYS_220_PREFIX"] == str(prefix)
+    assert projected["MOLT_LLVM_PREFIX"] == str(prefix)
     # A decoy earlier on PATH (Homebrew's LLD) must not keep precedence over
     # the verified prefix's bin, even when PATH already lists that bin.
     decoy = str(tmp_path / "homebrew" / "bin")

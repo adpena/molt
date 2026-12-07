@@ -794,23 +794,6 @@ def test_prewarm_rejects_targets_the_build_layout_rejects(
     assert admissions == []
 
 
-def test_prewarm_rejects_mlir_which_never_admits_the_backend_compiler(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    root = _isolated_molt_root(tmp_path, monkeypatch)
-    admissions = _record_backend_admission(monkeypatch)
-    # The build routes MLIR layouts to molt-backend-mlir before backend setup.
-    assert _build_layout(TargetKind.MLIR, tmp_path, root).is_mlir_emit
-
-    assert _dispatch(["internal-backend-build", "--target", "mlir", "--json"]) == 2
-
-    payload = json.loads(capsys.readouterr().out)
-    assert "molt-backend-mlir" in payload["errors"][0]
-    assert admissions == []
-
-
 def test_prewarm_receipts_let_the_next_build_skip_cargo_until_removed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

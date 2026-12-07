@@ -655,7 +655,6 @@ def test_requests_for_additional_results_still_do_not_cut_off(
         ),
         ("wasm", {"emit": "obj"}, "Invalid emit mode for wasm target: obj"),
         ("native", {"emit": "wasm"}, "emit=wasm requires --target wasm"),
-        ("mlir", {"emit": "jit"}, "emit=jit requires the native target"),
         (
             "native",
             {"emit": "jit", "split_runtime": True},
@@ -702,7 +701,6 @@ def test_invalid_output_options_refuse_before_build_scope(
         ("wasm32-wasip1", {"split_runtime": True}, False, "wasm"),
         ("wasm32-wasip1", {"split_runtime": True, "linked": True}, True, "wasm"),
         ("wasm32-unknown-unknown", {}, False, "wasm"),
-        ("mlir", {}, False, "bin"),
     ],
 )
 def test_preflight_preserves_target_output_layout(

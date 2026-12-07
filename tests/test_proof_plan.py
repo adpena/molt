@@ -3614,7 +3614,6 @@ def test_compiler_build_commands_use_shared_timeout_budgets() -> None:
             "rust.clippy.wasi32",
             "rust.test.default-truth",
             "llvm.build.backend",
-            "mlir.test.backend",
         }
     } == {
         "wasm.build.host": ("cold", 1200),
@@ -3623,7 +3622,6 @@ def test_compiler_build_commands_use_shared_timeout_budgets() -> None:
         "rust.clippy.wasi32": ("cold", 1200),
         "rust.test.default-truth": ("suite", 1800),
         "llvm.build.backend": ("cold", 1200),
-        "mlir.test.backend": ("warm", 300),
     }
     for command in compiler_commands:
         environment, _applied = proof_plan._command_environment(
@@ -4853,7 +4851,6 @@ def _receipt_for(
         "ld.lld": "LLD {} (compatible with GNU linkers)",
         "llvm-config": "{}",
         "llvm-sdk": "{}",
-        "mlir-opt": "LLVM version {}",
         "llvm-strip": "LLVM version {}",
         "wasm-opt": "wasm-opt version {0} (version_{0})",
         "lean": "Lean (version {})",
@@ -9285,46 +9282,20 @@ def test_native_import_collection_fixtures_declare_compilers_for_each_execution_
         assert {"hosted-clang", "rustc"} <= set(PLAN.required_toolchains(command))
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "runtime/molt-backend-mlir/src/tir_to_mlir.rs",
-        "runtime/molt-backend-mlir/Cargo.toml",
-    ],
-)
-def test_experimental_backend_changes_select_no_experimental_gate(path: str) -> None:
-    # Owner decision 2026-11-05: MLIR runs in no presubmit or postsubmit cell
-    # (the Luau and Rust emitters were deleted 2026-11-12). A change to their sources may still select
-    # shared authority gates, but none of those gates runs an excluded backend.
-    from tools import molt_dev_policy
-
-    config = molt_dev_policy.GateConfig.load(PLAN.path)
-    gates, _matched = config.select([path])
-    excluded = proof_plan.excluded_backends()
-    assert excluded == frozenset({"mlir"})
-    for gate in gates:
-        argv = (
-            shlex.split(gate.command)
-            if isinstance(gate.command, str)
-            else list(gate.command)
-        )
-        selection = proof_plan.experimental_backend_selection(argv, None, excluded)
-        assert selection is None, (gate.command, selection)
-
-
 def test_experimental_backend_selection_names_each_selection_form() -> None:
-    excluded = frozenset({"mlir"})
+    # A synthetic excluded backend: the live table excludes none (HF-830).
+    excluded = frozenset({"probe"})
     select = proof_plan.experimental_backend_selection
     assert (
         select(
-            ["python3", "-m", "molt.cli", "build", "a.py", "--target", "mlir"],
+            ["python3", "-m", "molt.cli", "build", "a.py", "--target", "probe"],
             None,
             excluded,
         )
-        == "--target mlir"
+        == "--target probe"
     )
-    assert select(["cargo", "test", "-p", "molt-backend-mlir"], None, excluded) == (
-        "-p molt-backend-mlir"
+    assert select(["cargo", "test", "-p", "molt-backend-probe"], None, excluded) == (
+        "-p molt-backend-probe"
     )
     assert (
         select(
@@ -9332,16 +9303,16 @@ def test_experimental_backend_selection_names_each_selection_form() -> None:
                 "cargo",
                 "test",
                 "--features",
-                "molt-backend/native-backend,molt-backend/mlir-backend",
+                "molt-backend/native-backend,molt-backend/probe-backend",
             ],
             None,
             excluded,
         )
-        == "--features molt-backend/native-backend,molt-backend/mlir-backend"
+        == "--features molt-backend/native-backend,molt-backend/probe-backend"
     )
     assert select(
-        ["cargo", "test", "--all-targets"], "runtime/molt-backend-mlir", excluded
-    ) == ("cwd runtime/molt-backend-mlir")
+        ["cargo", "test", "--all-targets"], "runtime/molt-backend-probe", excluded
+    ) == ("cwd runtime/molt-backend-probe")
     # A Cargo target triple, a supported backend and a whole-workspace lint are
     # not selections of an experimental backend.
     assert (
@@ -9628,7 +9599,6 @@ def test_native_c_obligation_is_declared_only_for_confirmed_c_builders():
             }
         }
     )
-    expected["mlir.test.backend"] = {"host": ["c++"]}  # TableGen
     # libFuzzer is C++; the runtime fuzz workspace also builds the runtime's C.
     expected["rust.check.fuzz"] = {"target": ["c++"]}
     expected["rust.check.fuzz-backend"] = {"target": ["c++"]}

@@ -21,12 +21,11 @@ lane = [
   { backend = "wasm", guest_profile = "release", runtime_profile = "wasm-release", compiler_profile = "release", authority = "src/molt/cli/runtime_wasm_build_policy.py" },
 ]
 
-# These exclusions describe advertised applicability; they do not certify the
-# experimental emitter. Any change to their support tier requires this authority
-# and the full acceptance projection to change together.
-excluded_backend = [
-  { backend = "mlir", reason = "Advertised text emission, not an executable CPython runtime comparison", authority = "src/molt/cli/entrypoint_parser.py" },
-]
+# These exclusions describe advertised applicability; they do not certify an
+# experimental emitter. No backend is excluded since the MLIR emitter retired
+# (HF-830). Any change to a support tier requires this authority and the full
+# acceptance projection to change together.
+excluded_backend = []
 
 # Runtime confidence intervals cannot stand in for these separate requirements.
 # Until source-bound budgets and measurement producers exist they stay blockers.

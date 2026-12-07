@@ -1080,9 +1080,7 @@ fn finalize_with_guarded_targets(
     assert_before_terminal_drops(func);
     let mut lowering_changed = prepare_final_backend_lowering(func, tti);
     lowering_changed |= super::pass_manager::run_global_slot_sites(func, tti);
-    if tti.lowering.method_sites {
-        lowering_changed |= super::passes::method_sites::run(func).total_changes() > 0;
-    }
+    lowering_changed |= super::passes::method_sites::run(func).total_changes() > 0;
     let audit_start = Instant::now();
     let had_drop_inserted = matches!(
         func.attrs.get(DROP_INSERTED_ATTR),
@@ -1126,13 +1124,11 @@ fn finalize_with_guarded_targets(
     // before the refinement, the expansion's arms (a boxed sum, a runtime
     // call) would re-derive the original result's type as DynBox and widen
     // every value downstream of it, such as a loop-carried int (HF-821).
-    if tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir {
-        lowering_changed |= super::pass_manager::run_late_lowering_with_targets(func, tti, targets);
-        // After expansion the generic arm of an operation is a cold block, so
-        // a handler's observers sit off its hot path (call_anatomy.md stage 5).
-        lowering_changed |=
-            super::passes::local_raise_transfer::virtualize_local_raises(func).total_changes() > 0;
-    }
+    lowering_changed |= super::pass_manager::run_late_lowering_with_targets(func, tti, targets);
+    // After expansion the generic arm of an operation is a cold block, so
+    // a handler's observers sit off its hot path (call_anatomy.md stage 5).
+    lowering_changed |=
+        super::passes::local_raise_transfer::virtualize_local_raises(func).total_changes() > 0;
     emit_drop_function_audit(
         "before-drop-pass",
         func,
@@ -1155,10 +1151,8 @@ fn finalize_with_guarded_targets(
             op.exact_result_proof().is_some()
         });
     }
-    if tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir {
-        lowering_changed |= super::type_refine::bind_checked_invocations(func);
-        lowering_changed |= super::passes::packed_region::run(func);
-    }
+    lowering_changed |= super::type_refine::bind_checked_invocations(func);
+    lowering_changed |= super::passes::packed_region::run(func);
     emit_drop_function_audit(
         "after-drop-pass",
         func,
@@ -1225,7 +1219,6 @@ pub fn finalize_document_drops<'a>(
     table: &molt_ir::FunctionTable,
     mut cache: Option<&mut FinalizationCache<'_>>,
 ) -> Vec<String> {
-    let final_tir = tti.lowering.final_lowering == super::target_info::FinalLowering::FinalTir;
     // A wire-decode projection, built once after module clones have their rows.
     // It carries no analysis facts and lives only through this document phase.
     let symbol_ids = cache.as_ref().map(|_| {
@@ -1239,15 +1232,13 @@ pub fn finalize_document_drops<'a>(
         .map(|(id, f)| {
             let mut direct = BTreeSet::new();
             let mut guarded = BTreeSet::new();
-            if final_tir {
-                for op in f.blocks().flat_map(|block| &block.ops) {
-                    if let Some(target) = super::call_targets::direct_callee(op) {
-                        direct.insert(target);
-                        targets.insert(target);
-                    } else if let Some(target) = fast_path_expansion::guarded_target(op) {
-                        guarded.insert(target);
-                        targets.insert(target);
-                    }
+            for op in f.blocks().flat_map(|block| &block.ops) {
+                if let Some(target) = super::call_targets::direct_callee(op) {
+                    direct.insert(target);
+                    targets.insert(target);
+                } else if let Some(target) = fast_path_expansion::guarded_target(op) {
+                    guarded.insert(target);
+                    targets.insert(target);
                 }
             }
             let caller = !direct.is_empty() || !guarded.is_empty();

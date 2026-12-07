@@ -1,4 +1,3 @@
-pub mod mlir_compat;
 pub mod pipeline_cache;
 pub mod tests_roundtrip;
 pub use molt_ir::tir::{
@@ -31,9 +30,7 @@ pub use self::fact_graph::{
 pub use self::function::{TirFunction, TirModule};
 pub use self::numeric_facts::{IntRange, ScevExpr, TripCount};
 pub use self::ops::{AttrDict, Dialect, OpCode, TirOp};
-pub use self::target_info::{
-    BuildProfile, NumericTargetCapabilities, ProfileData, SimdCaps, TargetInfo, TargetKind,
-};
+pub use self::target_info::{BuildProfile, ProfileData, SimdCaps, TargetInfo, TargetKind};
 pub use self::types::{FuncSignature, TirType};
 pub use self::value_range::ValueRangeResult;
 pub use self::values::{TirValue, ValueId};

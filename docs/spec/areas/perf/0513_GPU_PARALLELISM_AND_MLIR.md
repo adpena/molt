@@ -205,7 +205,8 @@ Key rule: `poll()` must never block.
 
 - **Cranelift**: the primary development and JIT backend.
 - **LLVM**: the primary release backend; it also emits WASM.
-- **MLIR**: Lane 2 only, behind the gate above:
+- **MLIR**: Lane 2 only, behind the gate in
+  [When MLIR is relevant](#when-mlir-is-relevant-owner-question-2026-12-06):
   TIR kernel region → linalg/affine → gpu dialect → nvvm/rocdl → PTX/GCN.
 
 ## When MLIR is relevant (owner question, 2026-12-06)
@@ -247,11 +248,13 @@ What Molt takes from MLIR now, with no dependency: structured regions kept
 until late lowering, table-driven rewrite patterns whose legality the
 generator checks, and one verified legalization step per backend.
 
-Existing general path (HF-830): `runtime/molt-backend-mlir` lowers general
-TIR through the standard dialects to LLVM. It is outside the Cargo
-workspace, no proof cell builds it, and it does not compile against current
-TIR. It is a second general lowering path, which this section rules out.
-The owner decided on 2026-12-06 to retire it (HF-830).
+Retired general path (HF-830): `runtime/molt-backend-mlir` lowered general
+TIR through the standard dialects to LLVM. It sat outside the Cargo
+workspace, no proof cell built it, and it did not compile against current
+TIR. It was a second general lowering path, which this section rules out.
+The owner retired it on 2026-12-06, with the vendored `melior` bindings, the
+`--target mlir` CLI target and its proof cell. Lane 2 re-enters only through
+the gate above, as a new region-class lowering, not by restoring that crate.
 
 ## Staged Execution Plan
 
@@ -319,7 +322,7 @@ attention-state storage.
   host-interface contract
 - **MLIR lane**: good long-term fit for representing
   `rotate -> quantize -> residual sketch` as explicit lowering stages, but
-  premature before the current MLIR bridge grows into a real optimization path
+  premature until the Lane 2 gate above opens
 - **Falcon-OCR-style workloads**: relevant as an external model-serving
   strategy, not as a direct fix for current compiler/link/runtime blockers
 

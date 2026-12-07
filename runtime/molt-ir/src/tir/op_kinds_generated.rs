@@ -16180,7 +16180,6 @@ pub const SIMPLEIR_RUNTIME_REQUIREMENT_DESCRIPTORS: &[SimpleIrRuntimeRequirement
 pub const fn simpleir_target_name(target: super::target_info::TargetKind) -> &'static str {
     match target {
         super::target_info::TargetKind::Llvm => "llvm",
-        super::target_info::TargetKind::Mlir => "mlir",
         super::target_info::TargetKind::NativeCranelift => "native",
     }
 }
@@ -16193,7 +16192,6 @@ pub fn simpleir_target_runtime_requirements(
 ) -> SimpleIrRuntimeRequirements {
     match target {
         super::target_info::TargetKind::Llvm => SimpleIrRuntimeRequirements(262143),
-        super::target_info::TargetKind::Mlir => SimpleIrRuntimeRequirements(0),
         super::target_info::TargetKind::NativeCranelift => SimpleIrRuntimeRequirements(262143),
     }
 }
@@ -50159,10 +50157,8 @@ pub mod runtime_calls {
             match (self, target) {
                 (Self::DictSet, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::DictSet, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
-                (Self::DictSet, TargetKind::Mlir) => RuntimeCallRealization::Unsupported,
                 (Self::Iter, TargetKind::NativeCranelift) => RuntimeCallRealization::Runtime,
                 (Self::Iter, TargetKind::Llvm) => RuntimeCallRealization::Runtime,
-                (Self::Iter, TargetKind::Mlir) => RuntimeCallRealization::Unsupported,
             }
         }
         /// Whether the generic entrypoint realizes every staged call on `target`.

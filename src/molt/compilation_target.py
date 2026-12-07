@@ -19,7 +19,6 @@ class TargetKind(Enum):
     WASM_FREESTANDING = "wasm-freestanding"
     WASI = "wasm32-wasip1"
     WASM_UNKNOWN = "wasm32-unknown-unknown"
-    MLIR = "mlir"
 
 
 type Target = TargetKind | NativeTargetSpec
@@ -82,7 +81,7 @@ def is_wasm_target(target: Target) -> bool:
             | TargetKind.WASM_UNKNOWN
         ):
             return True
-        case TargetKind.NATIVE | TargetKind.MLIR:
+        case TargetKind.NATIVE:
             return False
         case NativeTargetSpec():
             return False
@@ -94,7 +93,7 @@ def target_triple(target: Target) -> str | None:
     """Project toolchain selection, preserving symbolic host and WASM intent."""
     validate_target(target)
     match target:
-        case TargetKind.NATIVE | TargetKind.MLIR:
+        case TargetKind.NATIVE:
             return None
         case TargetKind.WASM | TargetKind.WASI:
             return "wasm32-wasip1"
@@ -118,8 +117,6 @@ def resolve_artifact_target(target: Target) -> ArtifactTarget:
             return TargetKind.WASI
         case TargetKind.WASM_FREESTANDING | TargetKind.WASM_UNKNOWN:
             return TargetKind.WASM_UNKNOWN
-        case TargetKind.MLIR:
-            raise ValueError(f"Target {target.value!r} has no artifact target")
         case _:
             assert_never(target)
 
@@ -149,7 +146,6 @@ def native_target_spec(target: Target) -> NativeTargetSpec:
             | TargetKind.WASM_FREESTANDING
             | TargetKind.WASI
             | TargetKind.WASM_UNKNOWN
-            | TargetKind.MLIR
         ):
             raise ValueError(f"Target {target.value!r} is not native")
         case _:
@@ -165,12 +161,7 @@ def target_is_wasm(target_triple: str) -> bool:
             return True
         case NativeTargetSpec():
             return False
-        case (
-            TargetKind.NATIVE
-            | TargetKind.WASM
-            | TargetKind.WASM_FREESTANDING
-            | TargetKind.MLIR
-        ):
+        case TargetKind.NATIVE | TargetKind.WASM | TargetKind.WASM_FREESTANDING:
             raise ValueError(
                 f"Expected an explicit artifact target triple: {target_triple!r}"
             )
@@ -195,12 +186,7 @@ def resolve_link_dialect(
             return LinkDialect.WASM
         case NativeTargetSpec():
             return target.link_dialect
-        case (
-            TargetKind.NATIVE
-            | TargetKind.WASM
-            | TargetKind.WASM_FREESTANDING
-            | TargetKind.MLIR
-        ):
+        case TargetKind.NATIVE | TargetKind.WASM | TargetKind.WASM_FREESTANDING:
             raise ValueError(
                 f"Expected an explicit artifact target triple: {target_triple!r}"
             )

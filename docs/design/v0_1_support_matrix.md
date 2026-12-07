@@ -213,7 +213,8 @@ The CI changes in this lane:
   in those crates). The exclusions are read from `config/release_acceptance_matrix.toml`. The
   proof-plan backend value `rust` (the Cargo workspace) is a different axis and stays.
   2026-11-12: the Luau and Rust source emitters were deleted outright (crates, targets, tests,
-  formal models); MLIR is the one excluded backend left.
+  formal models); MLIR is the one excluded backend left. 2026-12-06: the MLIR backend
+  retired too (HF-830), so no backend is excluded and `mlir.test.backend` is gone.
 
 ### 4.6 Public claim
 

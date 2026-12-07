@@ -2790,11 +2790,7 @@ def _external_native_artifact_output_custody_error(
 ) -> str | None:
     if not native_artifact_plan.artifacts:
         return None
-    if (
-        not output_layout.is_wasm
-        and not output_layout.is_mlir_emit
-        and output_layout.emit_mode == "bin"
-    ):
+    if not output_layout.is_wasm and output_layout.emit_mode == "bin":
         expected_target = (output_layout.target_triple or _host_target_triple()).lower()
         mismatches = [
             f"{artifact.module}={artifact.target_triple}"

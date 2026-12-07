@@ -326,8 +326,6 @@ def test_llvm_family_lanes_project_the_complete_declared_sdk(
     assert actual["MOLT_LLVM_PREFIX"] == str(prefix)
     assert actual["LLVM_CONFIG_PATH"] == str(config)
     assert actual[pin.env_var] == str(config.parent.parent)
-    assert actual[llvm_toolchain.mlir_sys_prefix_env_var(pin.major)] == str(prefix)
-    assert actual[llvm_toolchain.tablegen_prefix_env_var(pin.major)] == str(prefix)
     import json
 
     link = json.loads(actual[llvm_toolchain.LLVM_NATIVE_LINK_PLAN_ENV])

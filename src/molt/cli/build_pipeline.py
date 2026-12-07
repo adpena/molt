@@ -11,7 +11,6 @@ from molt.cli.build_diagnostics import (
 )
 from molt.cli.config_resolution import DEFAULT_STDLIB_PROFILE
 from molt.cli import backend_ir as _backend_ir
-from molt.cli import backend_ir_analysis_cache as _backend_ir_analysis_cache
 from molt.cli import backend_pipeline as _backend_pipeline
 from molt.cli import frontend_pipeline as _frontend_pipeline
 from molt.cli import jit_pipeline as _jit_pipeline
@@ -44,9 +43,6 @@ from molt.cli.build_output_layout import _BuildOutputLayout
 from molt.target_python import (
     _SUPPORTED_TARGET_PYTHON_BY_SHORT as _SUPPORTED_TARGET_PYTHON_BY_SHORT,
     _SUPPORTED_TARGET_PYTHON_VERSIONS as _SUPPORTED_TARGET_PYTHON_VERSIONS,
-)
-from molt.cli.mlir_backend import (
-    _run_mlir_backend_pipeline,
 )
 
 
@@ -94,7 +90,6 @@ def _run_build_pipeline(
     if capture_link_inputs and (
         fact_graph_request is not None
         or output_layout.emit_mode in {"jit", "obj"}
-        or output_layout.is_mlir_emit
         or output_layout.is_wasm
         and not output_layout.linked
     ):
@@ -135,7 +130,6 @@ def _run_build_pipeline(
         and not compilation_diagnostics_requested()
         and not capture_link_inputs
         and fact_graph_request is None
-        and not output_layout.is_mlir_emit
         and output_layout.emit_mode in {"bin", "wasm"}
         and output_layout.emit_ir_path is None
         and (not output_layout.is_wasm or output_layout.linked)
@@ -207,47 +201,6 @@ def _run_build_pipeline(
                     cache=cache,
                     cache_dir=cache_dir,
                 )
-            )
-        # MLIR target: run the frontend to produce TIR, then shell out to the
-        # standalone molt-backend-mlir binary. This bypasses the standard backend
-        # pipeline entirely because the MLIR crate is out-of-workspace.
-        if fact_graph_request is not None and output_layout.is_mlir_emit:
-            return return_after_build_diagnostics(
-                _fail(
-                    "factgraph does not support the MLIR backend",
-                    json_output,
-                    command="factgraph",
-                )
-            )
-        if output_layout.is_mlir_emit:
-            record_binary_image_analysis = (
-                prepared_frontend_pipeline_bundle.record_binary_image_analysis
-            )
-            if prepared_build_preamble.diagnostics_enabled:
-                backend_ir_analysis = _backend_ir_analysis_cache._cached_backend_ir_binary_image_analysis_payload(
-                    project_root=prepared_build_roots.project_root,
-                    ir=prepared_backend_ir.ir,
-                    function_digests=prepared_backend_ir.take_function_digests(),
-                )
-                record_binary_image_analysis(
-                    "backend_ir",
-                    backend_ir_analysis.payload,
-                )
-                prepared_frontend_run_ticket.frontend_parallel_details[
-                    "backend_ir_binary_image_analysis_cache"
-                ] = {
-                    "hit": backend_ir_analysis.cache_hit,
-                    "key": backend_ir_analysis.cache_key[:16],
-                    "path": str(backend_ir_analysis.cache_path),
-                }
-            return _run_mlir_backend_pipeline(
-                ir=prepared_backend_ir.ir,
-                output_artifact=output_layout.output_artifact,
-                project_root=prepared_build_roots.project_root,
-                molt_root=prepared_build_roots.molt_root,
-                json_output=json_output,
-                verbose=verbose,
-                validate_inputs=prepared_frontend_pipeline_bundle.module_source_catalog.validate,
             )
 
         return _backend_pipeline._run_backend_pipeline(

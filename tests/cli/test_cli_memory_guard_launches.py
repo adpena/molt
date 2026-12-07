@@ -20,7 +20,6 @@ BACKEND_EXECUTION = importlib.import_module("molt.cli.backend_execution")
 COMMAND_RUNTIME = importlib.import_module("molt.cli.command_runtime")
 COMPILER_METADATA = importlib.import_module("molt.cli.compiler_metadata")
 LOCKFILES = importlib.import_module("molt.cli.lockfiles")
-MLIR_BACKEND = importlib.import_module("molt.cli.mlir_backend")
 SETUP_READINESS = importlib.import_module("molt.cli.setup_readiness")
 WASM_TOOLCHAIN = importlib.import_module("molt.cli.wasm_toolchain")
 
@@ -268,54 +267,6 @@ def test_rust_target_readiness_reports_failed_inspection(
     assert "Cannot inspect Rust target wasm32-wasip1" in error
     assert str(failure) in error
     assert "No toolchains were installed or changed" in error
-
-
-def test_mlir_backend_pipeline_uses_tempfile_memory_guard(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, Any] = {}
-    output = tmp_path / "out.mlir"
-    backend = tmp_path / "molt-backend-mlir"
-
-    def fake_tempfiles(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[bytes]:
-        captured["cmd"] = cmd
-        captured["kwargs"] = kwargs
-        Path(cmd[cmd.index("--output") + 1]).write_text("module {}\n", encoding="utf-8")
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
-
-    monkeypatch.setattr(
-        MLIR_BACKEND,
-        "_find_mlir_backend_binary",
-        lambda root: backend,
-    )
-    monkeypatch.setattr(
-        MLIR_BACKEND,
-        "_run_subprocess_captured_to_tempfiles",
-        fake_tempfiles,
-    )
-
-    rc = MLIR_BACKEND._run_mlir_backend_pipeline(
-        ir={"functions": []},
-        validate_inputs=lambda: None,
-        output_artifact=output,
-        project_root=tmp_path,
-        molt_root=tmp_path,
-        json_output=False,
-        verbose=False,
-    )
-
-    assert rc == 0
-    command = captured["cmd"]
-    assert command[:2] == [str(backend), "--output"]
-    assert Path(command[2]) != output
-    assert not Path(command[2]).exists()
-    assert output.read_text(encoding="utf-8") == "module {}\n"
-    assert captured["kwargs"]["cwd"] == tmp_path
-    assert captured["kwargs"]["timeout"] == 120
-    assert captured["kwargs"]["progress_label"] == "MLIR backend"
 
 
 def test_ty_check_uses_cli_memory_guard(monkeypatch, tmp_path: Path) -> None:

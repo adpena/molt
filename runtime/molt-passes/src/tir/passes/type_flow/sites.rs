@@ -101,9 +101,6 @@ pub(super) enum Unspecializable {
     ExecutionContext,
     /// A physical partition of a larger function.
     CodegenPartition,
-    /// The target's backend checks a guarded call's code against its
-    /// target, so another entry of the same function would always miss.
-    TargetChecksGuardedCode,
 }
 
 impl Unspecializable {
@@ -113,9 +110,6 @@ impl Unspecializable {
             Self::StateMachine => "the callee is a generator or coroutine body",
             Self::ExecutionContext => "the callee runs in its caller's frame (a module chunk)",
             Self::CodegenPartition => "the callee is a codegen partition",
-            Self::TargetChecksGuardedCode => {
-                "this target's backend compares a guarded call's code with its target"
-            }
         }
     }
 }
@@ -125,7 +119,6 @@ pub(super) fn specializable(
     module: &TirModule,
     index: usize,
     non_inlinable: &molt_ir::deterministic_hash::HashSet<String>,
-    final_tir: bool,
 ) -> Result<(), Unspecializable> {
     let func = &module.functions[index];
     if non_inlinable.contains(&func.name) {
@@ -142,9 +135,6 @@ pub(super) fn specializable(
     }
     if func.is_codegen_partition() {
         return Err(Unspecializable::CodegenPartition);
-    }
-    if !final_tir {
-        return Err(Unspecializable::TargetChecksGuardedCode);
     }
     Ok(())
 }

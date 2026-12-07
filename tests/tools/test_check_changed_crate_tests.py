@@ -220,13 +220,20 @@ def test_a_change_reaching_the_runtime_only_by_dependency_keeps_its_runner(
 
 def test_an_experimental_backend_crate_runs_in_no_presubmit_cell(plan, libs) -> None:
     # An excluded backend's crate has no presubmit source; without the exclusion
-    # it would fall to its default-truth unit.
-    assert "molt-backend-mlir" in EXPERIMENTAL
-    selection = _select(plan, libs, "molt-backend-mlir", "molt-backend-native")
-    assert not _cells_for(selection, "molt-backend-mlir")
-    assert _cells_for(selection, "molt-backend-native")
+    # it would fall to its default-truth unit. The live table excludes no
+    # backend since the MLIR emitter retired (HF-830), so this exclusion is
+    # synthetic.
+    selection = gate.select(
+        gate.plan_sources(plan, host=HOST),
+        _reach("molt-backend-native", "molt-ir"),
+        libs,
+        gate.runtime_gate(plan),
+        experimental=frozenset({"molt-backend-native"}),
+    )
+    assert not _cells_for(selection, "molt-backend-native")
+    assert _cells_for(selection, "molt-ir")
     assert any(
-        note.startswith("molt-backend-mlir: experimental backend")
+        note.startswith("molt-backend-native: experimental backend")
         for note in selection.unverified
     )
 

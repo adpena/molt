@@ -13,7 +13,7 @@ from molt.source_callable_bodies import (
 )
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind
 
-from molt.compilation_target import ArtifactTarget, Target, TargetKind
+from molt.compilation_target import ArtifactTarget, Target
 
 from dataclasses import dataclass, field, replace
 
@@ -72,8 +72,6 @@ from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.compiler_analysis.python_body_materialization import BodyMaterializationMode
 from molt.cli.closed_world_bindings import ModuleNamespaceFacts, bind_closed_world_calls
 from molt.cli.static_module_cells import (
-    FunctionCells,
-    StaticCellPlan,
     apply_function_cells,
     plan_module_cells,
     propagate_init_once_values,
@@ -182,19 +180,6 @@ def _guard_initialization_ops(
 
 
 _MODULE_ENSURE_SYMBOL = "molt_module_ensure"
-
-
-def _module_registry_target_enabled(target: Target) -> bool:
-    """Select the binary representation of the shared finite import catalog.
-
-    Native projects it as a relocated init table; WASM projects the same rows
-    as its app-owned import export. Source emitters do not yet ship the Molt
-    runtime/catalog ABI and retain their textual dispatch shape. This is not
-    source-scan custody or admission of runtime import semantics.
-    """
-    if target is TargetKind.MLIR:
-        return False
-    return True
 
 
 def _build_module_registry(
@@ -719,15 +704,6 @@ def lower_import_names(
 _STATIC_NATIVE_PYINIT_EXPORT_PREFIX = "__molt_static_pyinit__."
 
 
-def _parent_module_parts(module_name: str) -> tuple[str, str] | None:
-    if "." not in module_name:
-        return None
-    parent_name, attr_name = module_name.rsplit(".", 1)
-    if not parent_name or not attr_name:
-        return None
-    return parent_name, attr_name
-
-
 def _append_static_native_module_metadata_ops(
     ops: list[SimpleIROp],
     *,
@@ -754,49 +730,6 @@ def _append_static_native_module_metadata_ops(
                 "args": [module_var, package_attr_var, package_name_var],
                 "out": package_set_var,
             },
-        ]
-    )
-    return next_var
-
-
-def _append_static_native_parent_binding_ops(
-    ops: list[SimpleIROp],
-    *,
-    module_var: str,
-    module_name: str,
-    next_var: int,
-) -> int:
-    parent_parts = _parent_module_parts(module_name)
-    if parent_parts is None:
-        return next_var
-    parent_name, attr_name = parent_parts
-    parent_name_var = f"v{next_var}"
-    next_var += 1
-    parent_var = f"v{next_var}"
-    next_var += 1
-    none_var = f"v{next_var}"
-    next_var += 1
-    parent_missing_var = f"v{next_var}"
-    next_var += 1
-    attr_name_var = f"v{next_var}"
-    next_var += 1
-    parent_set_var = f"v{next_var}"
-    next_var += 1
-    ops.extend(
-        [
-            {"kind": "const_str", "s_value": parent_name, "out": parent_name_var},
-            {"kind": "module_cache_get", "args": [parent_name_var], "out": parent_var},
-            {"kind": "const_none", "out": none_var},
-            {"kind": "is", "args": [parent_var, none_var], "out": parent_missing_var},
-            {"kind": "if", "args": [parent_missing_var]},
-            {"kind": "else"},
-            {"kind": "const_str", "s_value": attr_name, "out": attr_name_var},
-            {
-                "kind": "module_set_attr",
-                "args": [parent_var, attr_name_var, module_var],
-                "out": parent_set_var,
-            },
-            {"kind": "end_if"},
         ]
     )
     return next_var
@@ -1348,151 +1281,6 @@ def _build_registry_native_module_init_ops(
     )
 
 
-def _build_static_native_module_init_ops(
-    spec: _ExternalNativeModuleInitSpec,
-    *,
-    register_global_code_id: Callable[[str], int],
-) -> list[SimpleIROp]:
-    next_var = 0
-    module_name_var = f"v{next_var}"
-    next_var += 1
-    ops: list[SimpleIROp] = [
-        {"kind": "const_str", "s_value": spec.module, "out": module_name_var},
-    ]
-    # The init function owns the init-exactly-once invariant: every call
-    # path (isolate-import dispatch, capsule alias providers) re-enters
-    # here, and re-running a static extension PyInit trips CPython-side
-    # reload guards ("cannot load module more than once per process")
-    # while re-running a plain init would replace the cached module
-    # object and break module identity.
-    cached_var = f"v{next_var}"
-    next_var += 1
-    none_var = f"v{next_var}"
-    next_var += 1
-    is_missing_var = f"v{next_var}"
-    next_var += 1
-    ops.extend(
-        [
-            {
-                "kind": "module_cache_get",
-                "args": [module_name_var],
-                "out": cached_var,
-            },
-            {"kind": "const_none", "out": none_var},
-            {"kind": "is", "args": [cached_var, none_var], "out": is_missing_var},
-            {"kind": "if", "args": [is_missing_var]},
-        ]
-    )
-    module_var: str
-    if spec.is_alias:
-        provider_init = compiled_symbols.module_init_symbol(spec.alias_of)
-        provider_init_var = f"v{next_var}"
-        next_var += 1
-        provider_name_var = f"v{next_var}"
-        next_var += 1
-        module_var = f"v{next_var}"
-        next_var += 1
-        ops.extend(
-            [
-                {
-                    "kind": "call",
-                    "s_value": provider_init,
-                    "args": [],
-                    "out": provider_init_var,
-                },
-                {
-                    "kind": "check_exception",
-                    "exception_edge": ExceptionEdgeKind.ORIGIN,
-                    "value": 1,
-                },
-                {
-                    "kind": "const_str",
-                    "s_value": spec.alias_of,
-                    "out": provider_name_var,
-                },
-                {
-                    "kind": "module_cache_get",
-                    "args": [provider_name_var],
-                    "out": module_var,
-                },
-            ]
-        )
-    elif spec.is_extension:
-        module_var = f"v{next_var}"
-        next_var += 1
-        ops.extend(
-            [
-                _static_extension_invoke_op(
-                    spec,
-                    name_value=module_name_var,
-                    spec_value=none_var,
-                    module_value=none_var,
-                    output=module_var,
-                ),
-                {
-                    "kind": "check_exception",
-                    "exception_edge": ExceptionEdgeKind.ORIGIN,
-                    "value": 1,
-                },
-            ]
-        )
-    else:
-        module_var = f"v{next_var}"
-        next_var += 1
-        ops.append({"kind": "module_new", "args": [module_name_var], "out": module_var})
-    before_publication = ops
-    ops: list[SimpleIROp] = []
-    if not spec.is_extension:
-        cache_set_var = f"v{next_var}"
-        next_var += 1
-        ops.append(
-            {
-                "kind": "module_cache_set",
-                "args": [module_name_var, module_var],
-                "out": cache_set_var,
-            }
-        )
-    if not spec.is_alias:
-        next_var = _append_static_native_module_metadata_ops(
-            ops,
-            module_var=module_var,
-            module_name=spec.module,
-            is_extension=spec.is_extension,
-            next_var=next_var,
-        )
-    next_var = _append_static_native_callable_publication_ops(
-        ops,
-        module_var=module_var,
-        spec=spec,
-        register_global_code_id=register_global_code_id,
-        next_var=next_var,
-        failure_label=2,
-    )
-    # Providers may have replaced the cache entry. Bind the parent to the
-    # canonical result, but only while this invocation owns initialization.
-    # A cached import preserves any subsequent user attribute rebinding.
-    canonical_module_var = f"v{next_var}"
-    next_var += 1
-    ops.append(
-        {
-            "kind": "module_cache_get",
-            "args": [module_name_var],
-            "out": canonical_module_var,
-        }
-    )
-    next_var = _append_static_native_parent_binding_ops(
-        ops,
-        module_var=canonical_module_var,
-        module_name=spec.module,
-        next_var=next_var,
-    )
-    ops.append({"kind": "end_if"})
-    ops.append({"kind": "ret_void"})
-    return _guard_generated_native_module_init_ops(
-        before_publication, ops, module_name_var=module_name_var
-    )
-
-
 def _attach_static_native_publication_to_source_init(
     function: dict[str, Any],
     *,
@@ -1599,15 +1387,14 @@ def _append_static_native_module_init_functions(
     function_metadata: Mapping[str, FunctionAssemblyMetadata],
     specs: Sequence[_ExternalNativeModuleInitSpec],
     register_global_code_id: Callable[[str], int],
-    registry_lane: bool,
 ) -> tuple[str, ...]:
     """Append generated static-native init bodies.
 
-    Returns the module names this call owns in the registry (generated init
-    bodies plus, on the registry lane, alias rows that own no body at all).
-    On the registry lane (native), alias specs generate NO function — the
-    ``kind=Alias`` registry row resolves inside ``molt_module_ensure`` — and
-    init bodies are pure body executors without cache-guard preambles.
+    Returns the module names this call owns in the registry: generated init
+    bodies plus alias rows that own no body at all. Alias specs generate NO
+    function — the ``kind=Alias`` registry row resolves inside
+    ``molt_module_ensure`` — and init bodies are pure body executors without
+    cache-guard preambles.
     """
     existing: dict[str, list[dict[str, Any]]] = {}
     function_indices: dict[str, int] = {}
@@ -1681,7 +1468,7 @@ def _append_static_native_module_init_functions(
                     f"{authority} module authority for {spec.module!r}"
                 )
             continue
-        if registry_lane and spec.is_alias:
+        if spec.is_alias:
             continue
         owner = body_owners.get(symbol)
         if owner is not None:
@@ -1710,22 +1497,17 @@ def _append_static_native_module_init_functions(
                 register_global_code_id=register_global_code_id,
             )
             continue
-        if registry_lane and spec.is_alias:
+        if spec.is_alias:
             owned_modules.append(spec.module)
             continue
         register_global_code_id(init_symbol)
-        build_ops = (
-            _build_registry_native_module_init_ops
-            if registry_lane
-            else _build_static_native_module_init_ops
-        )
-        extension_entry = registry_lane and spec.is_extension
+        extension_entry = spec.is_extension
         function = {
             "name": init_symbol,
             "module": spec.module,
             "params": ["p0", "p1"] if extension_entry else [],
             "return_abi": "value" if extension_entry else "void",
-            "ops": build_ops(
+            "ops": _build_registry_native_module_init_ops(
                 spec,
                 register_global_code_id=register_global_code_id,
             ),
@@ -2253,7 +2035,6 @@ def _run_tir_materialization(
             validate_inputs=frontend.module_source_catalog.validate,
             target_python=target_python,
             stdlib_profile=stdlib_profile,
-            target=target,
             facts_target=frontend.output_layout.facts_target,
             native_artifact_plan=frontend.native_artifact_plan,
             defer_link_policy=defer_link_policy,
@@ -2294,7 +2075,6 @@ def _prepare_backend_ir(
     validate_inputs: Callable[[], None],
     target_python: TargetPythonVersion,
     stdlib_profile: str | None = DEFAULT_STDLIB_PROFILE,
-    target: Target = TargetKind.NATIVE,
     facts_target: ArtifactTarget,
     native_artifact_plan: _ExternalPackageNativeArtifactPlan = (
         _EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN
@@ -2306,30 +2086,28 @@ def _prepare_backend_ir(
     hold_application_entries: bool = False,
     lower_frontend: Callable[[ModuleRegistry | None], _CliFailure | None] | None = None,
 ) -> tuple[_PreparedBackendIR | None, _CliFailure | None]:
-    catalog_lane = _module_registry_target_enabled(target)
     # Source membership, global layout and native specs have already been
     # admitted. Registry planning reads those facts before body lowering.
     native_module_init_specs = native_artifact_plan.native_module_init_specs()
     module_registry: ModuleRegistry | None = None
     registry_failure: ValueError | None = None
-    if catalog_lane:
-        try:
-            module_registry = _build_module_registry(
-                entry_module=entry_module,
-                module_graph=module_graph,
-                logical_source_path_by_module=logical_source_path_by_module,
-                namespace_portions_by_module=namespace_portions_by_module,
-                module_source_role_by_module=module_source_role_by_module,
-                module_order=module_order,
-                runtime_import_dispatch_roots=runtime_import_dispatch_roots,
-                native_module_init_specs=native_module_init_specs,
-                spawn_enabled=spawn_enabled,
-                global_layouts=integration_state.global_layouts,
-                module_namespace_facts=integration_state.module_namespace_facts,
-                import_redirects=integration_state.import_redirects,
-            )
-        except ValueError as exc:
-            registry_failure = exc
+    try:
+        module_registry = _build_module_registry(
+            entry_module=entry_module,
+            module_graph=module_graph,
+            logical_source_path_by_module=logical_source_path_by_module,
+            namespace_portions_by_module=namespace_portions_by_module,
+            module_source_role_by_module=module_source_role_by_module,
+            module_order=module_order,
+            runtime_import_dispatch_roots=runtime_import_dispatch_roots,
+            native_module_init_specs=native_module_init_specs,
+            spawn_enabled=spawn_enabled,
+            global_layouts=integration_state.global_layouts,
+            module_namespace_facts=integration_state.module_namespace_facts,
+            import_redirects=integration_state.import_redirects,
+        )
+    except ValueError as exc:
+        registry_failure = exc
     if lower_frontend is not None:
         if (issue := lower_frontend(module_registry)) is not None:
             return None, issue
@@ -2350,7 +2128,6 @@ def _prepare_backend_ir(
         )
 
     functions = integration_state.functions
-    source_end = len(functions)
     global_code_ids = integration_state.global_code_ids
     class_definition_issue = _validate_class_definition_references_with_state(
         integration_state
@@ -2382,7 +2159,6 @@ def _prepare_backend_ir(
             function_metadata=integration_state.function_metadata,
             specs=native_module_init_specs,
             register_global_code_id=register_global_code_id,
-            registry_lane=catalog_lane,
         )
         _append_static_native_callable_wrapper_functions(
             functions,
@@ -2400,18 +2176,6 @@ def _prepare_backend_ir(
             f"module registry construction failed: {registry_failure}",
             json_output,
             command="build",
-        )
-    imports = None
-    if not catalog_lane:
-        native_dispatch = {spec.module for spec in native_module_init_specs}
-        imports = tuple(
-            ProgramApplicationImport(
-                module=name, symbol=compiled_symbols.module_init_symbol(name)
-            )
-            for name in dict.fromkeys(
-                (*module_order, *(spec.module for spec in native_module_init_specs))
-            )
-            if name in runtime_import_dispatch_roots or name in native_dispatch
         )
     entry_symbol = compiled_symbols.module_init_symbol("__main__")
     sys_initializer = (
@@ -2437,9 +2201,7 @@ def _prepare_backend_ir(
         version_serial=target_python.serial,
         code_slots=len(global_code_ids),
         entry_symbol=entry_symbol,
-        trampoline_target=compiled_symbols.module_init_symbol(entry_module)
-        if not catalog_lane and entry_module != "__main__"
-        else None,
+        trampoline_target=None,
         sys_initializer=sys_initializer,
         spawn_initializer=spawn_initializer,
         registry_imports=tuple(
@@ -2447,7 +2209,7 @@ def _prepare_backend_ir(
             for symbol in (entry_symbol, sys_initializer, spawn_initializer)
             if symbol is not None and symbol in rewrite_map
         ),
-        source_imports=imports,
+        source_imports=None,
     )
     from molt.cli.source_body_publication import SourceBodyPublicationError
     from molt.cli.syntax_facts import SyntaxFactsError
@@ -2457,9 +2219,6 @@ def _prepare_backend_ir(
     except (SyntaxFactsError, SourceBodyPublicationError) as error:
         return None, fail(str(error), json_output, command="build")
     entries = [seed.function for seed in entry_seeds]
-    if plan.trampoline_target is not None:
-        functions.insert(source_end, entries.pop(0))
-    dispatcher = entries.pop() if imports is not None else None
     functions.extend(entries)
     # Closed-world bindings (call_anatomy.md 4.5): proven module attribute
     # calls become direct intrinsic calls; every frontend module guess is
@@ -2479,58 +2238,49 @@ def _prepare_backend_ir(
     # Class calls the frontend could not allocate inline name their refused
     # fact here, beside the other closed-world fallbacks.
     binding_diagnostics.extend(integration_state.constructor_fallbacks)
-    static_cells = StaticCellPlan()
-    function_cells = FunctionCells()
-    if catalog_lane:
-        # Import bedrock (design doc 69, PR1): the ModuleRegistry replaces the
-        # molt_isolate_import string_eq dispatch chain.  Cold dispatch is the
-        # MODULE_INIT_TABLE relocation column of the registry blob; literal
-        # import sites retain symbolic module_slot owners until final emission.
-        assert module_registry is not None
-        # Compiled global slot sites (call_anatomy.md 4.5): the registry row
-        # carries each module's layout, so only registered modules are stamped.
-        # Cell-eligible modules keep their globals in static cells (4.5a).
-        registered = {row.name for row in module_registry.rows if row.init_symbol}
-        static_cells, function_cells = plan_module_cells(
-            integration_state.module_functions,
-            integration_state.module_namespace_facts,
-            integration_state.global_layouts,
-            registered,
-            integration_state.import_redirects,
-            {row.name for row in module_registry.rows if row.kind == "extension"},
-            entry_module=entry_module,
-            dep_closures=integration_state.module_dep_closures,
-            program_functions=functions,
-            initializers=initializers,
+    # Import bedrock (design doc 69, PR1): the ModuleRegistry replaces the
+    # molt_isolate_import string_eq dispatch chain.  Cold dispatch is the
+    # MODULE_INIT_TABLE relocation column of the registry blob; literal
+    # import sites retain symbolic module_slot owners until final emission.
+    assert module_registry is not None
+    # Compiled global slot sites (call_anatomy.md 4.5): the registry row
+    # carries each module's layout, so only registered modules are stamped.
+    # Cell-eligible modules keep their globals in static cells (4.5a).
+    registered = {row.name for row in module_registry.rows if row.init_symbol}
+    static_cells, function_cells = plan_module_cells(
+        integration_state.module_functions,
+        integration_state.module_namespace_facts,
+        integration_state.global_layouts,
+        registered,
+        integration_state.import_redirects,
+        {row.name for row in module_registry.rows if row.kind == "extension"},
+        entry_module=entry_module,
+        dep_closures=integration_state.module_dep_closures,
+        program_functions=functions,
+        initializers=initializers,
+    )
+    binding_diagnostics.extend(function_cells.diagnostics)
+    stamp_global_slots(
+        functions,
+        integration_state.module_functions,
+        integration_state.global_layouts,
+        {row.name for row in module_registry.rows},
+        static_cells.modules,
+        static_cells.guard_masks,
+        static_cells.init_dominated,
+        function_cells.counts(),
+    )
+    apply_function_cells(functions, function_cells)
+    rewrite_issue = _rewrite_native_import_lanes(
+        functions, module_registry, rewrite_map=rewrite_map
+    )
+    if rewrite_issue is not None:
+        return None, fail(rewrite_issue, json_output, command="build")
+    binding_diagnostics.extend(
+        lower_import_names(
+            functions, module_registry, integration_state.import_redirects
         )
-        binding_diagnostics.extend(function_cells.diagnostics)
-        stamp_global_slots(
-            functions,
-            integration_state.module_functions,
-            integration_state.global_layouts,
-            {row.name for row in module_registry.rows},
-            static_cells.modules,
-            static_cells.guard_masks,
-            static_cells.init_dominated,
-            function_cells.counts(),
-        )
-        apply_function_cells(functions, function_cells)
-        rewrite_issue = _rewrite_native_import_lanes(
-            functions, module_registry, rewrite_map=rewrite_map
-        )
-        if rewrite_issue is not None:
-            return None, fail(rewrite_issue, json_output, command="build")
-        binding_diagnostics.extend(
-            lower_import_names(
-                functions, module_registry, integration_state.import_redirects
-            )
-        )
-    else:
-        binding_diagnostics.extend(
-            lower_import_names(functions, None, integration_state.import_redirects)
-        )
-        assert dispatcher is not None
-        functions.append(dispatcher)
+    )
     # Proven foreign globals (HF-845): `m.f` reads M's InitOnce cell when M
     # keeps one; every lane consumes the binder's foreign_global records here.
     binding_diagnostics.extend(

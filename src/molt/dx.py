@@ -2351,8 +2351,8 @@ def project_cargo_target_dir(
     """Return the Cargo target a Molt command builds ``project_root`` into.
 
     This is the CLI's default target, and every consumer of it (the runtime
-    build, build control, the backend daemon, the WASM host, the lock-check
-    cache and the MLIR backend) reads it here.
+    build, build control, the backend daemon, the WASM host and the lock-check
+    cache) reads it here.
 
     An explicit ``CARGO_TARGET_DIR`` wins; a relative value is relative to the
     working directory, as Cargo reads it. Without

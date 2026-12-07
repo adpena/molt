@@ -72,7 +72,6 @@ from molt.cli.run_tier import (
 from molt.cli.output import emit_json as _emit_json
 from molt.cli.output import fail as _fail
 from molt.cli.output import json_payload as _json_payload
-from molt.cli.output import success as _success
 from molt.cli.progress import notice as _notice
 from molt.cli.project_roots import (
     _find_project_root,
@@ -237,7 +236,7 @@ def _run_script_cross(
     audit_log: str | None = None,
     io_mode: str | None = None,
 ) -> int:
-    """Build with a cross target (wasm or mlir) and run it with the matching runtime."""
+    """Build with a WASM target and run it with the matching runtime."""
     if file_path and module:
         return _fail(
             "Use a file path or --module, not both.", json_output, command="run"
@@ -315,10 +314,7 @@ def _run_script_cross(
             build_args.extend(["--capabilities", cap_arg])
 
         if not json_output:
-            target_label = (
-                "WASM" if target in {TargetKind.WASM, TargetKind.WASI} else "MLIR"
-            )
-            _notice(f"Building for {target_label}...")
+            _notice("Building for WASM...")
         build_contract, t_build, build_error = _run_wrapper_build(
             file_path=file_path,
             module=module,
@@ -382,28 +378,6 @@ def _run_script_cross(
             str(manifest),
             *script_args,
         ]
-    elif target is TargetKind.MLIR:
-        # MLIR target: the build phase produces .mlir text. There is no
-        # separate run phase -- the MLIR output is the artifact.
-        mlir_artifact = build_contract.consumer_output
-        if not mlir_artifact.exists():
-            return _fail(
-                f"MLIR artifact not found: {mlir_artifact}\n"
-                "Hint: the build may have succeeded but placed output elsewhere. "
-                "Try `molt build --target mlir --verbose` to see the output path.",
-                json_output,
-                command="run",
-            )
-        if json_output:
-            data: dict[str, Any] = {"output": str(mlir_artifact), "executed": False}
-            if timing:
-                data["timing"] = {"build_s": t_build, "total_s": t_build}
-            _emit_json(_json_payload("run", "ok", data=data), json_output=True)
-        else:
-            _success(f"MLIR output: {mlir_artifact}", file=sys.stderr)
-            if timing:
-                print(f"\n--- timing: build {t_build:.3f}s ---", file=sys.stderr)
-        return 0
     else:
         return _fail(
             f"Unsupported cross target: {target_name(target)}",

@@ -32,7 +32,6 @@ from molt.cli.rust_cpu_policy import RustCpuPolicy, resolve_rust_cpu_policy
             "wasm32-unknown-unknown",
             True,
         ),
-        ("mlir", TargetKind.MLIR, None, False),
     ],
 )
 def test_closed_target_identity(text, kind, triple, wasm):
@@ -392,11 +391,3 @@ def test_artifact_target_resolves_the_symbolic_host_once(monkeypatch):
     assert artifact_triple(target) == "riscv64gc-unknown-linux-gnu"
     assert artifact_triple(target) == "riscv64gc-unknown-linux-gnu"
     assert calls == [1]
-
-
-@pytest.mark.parametrize("kind", [TargetKind.MLIR])
-def test_source_backends_have_no_artifact_target(kind):
-    from molt.compilation_target import resolve_artifact_target
-
-    with pytest.raises(ValueError, match="has no artifact target"):
-        resolve_artifact_target(kind)

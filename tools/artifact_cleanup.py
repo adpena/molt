@@ -44,7 +44,6 @@ DEFAULT_PATHS: tuple[str, ...] = (
     "output_linked.wasm",
     "output_optimized.wasm",
     "output_treeshaken.wasm",
-    "runtime/molt-backend-mlir/target/",
     "runtime/molt-backend/fuzz/target/",
     "runtime/molt-backend/tmp/",
     "runtime/molt-runtime/fuzz/target/",

@@ -44,7 +44,7 @@ from .git_source_snapshot import (
 )
 
 # Harvested from the preserved release-source lane; current config consumers
-# additionally require differential suite paths and MLIR's vendored dependency.
+# additionally require differential suite paths.
 SOURCE_PATHS = (
     ".cargo",
     "config",

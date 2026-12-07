@@ -621,7 +621,6 @@ def test_cli_update_check_json() -> None:
             "deploy/browser/simd-ops-rs/Cargo.toml",
             "fuzz/Cargo.toml",
             "runtime/molt-backend/fuzz/Cargo.toml",
-            "runtime/molt-backend-mlir/Cargo.toml",
             "runtime/molt-runtime/fuzz/Cargo.toml",
             "tools/proof_supervisor/Cargo.toml",
         ]

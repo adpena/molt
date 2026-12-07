@@ -469,7 +469,6 @@ simpleir_runtime_requirement_roles = [
 simpleir_target_runtime_profiles = [
     { target = "native", rust_variant = "NativeCranelift", supported = ["IDENTITY", "TUPLE", "EXCEPTION", "DETERMINISTIC_LIFETIME", "FORMAT_PROTOCOL", "ITERABLE_PROTOCOL", "OBJECT_MODEL", "TRUTHINESS", "COMPARISON", "FALLIBLE_PROTOCOL", "ASYNC_RUNTIME", "UNSTRUCTURED_CONTROL", "HOST_CAPABILITY", "EXECUTION_FRAME", "FRAME_INTROSPECTION", "PENDING_CALL_EVAL_BREAKER", "IMPORT_PROTOCOL", "LEXICAL_CELLS"] },
     { target = "llvm", rust_variant = "Llvm", supported = ["IDENTITY", "TUPLE", "EXCEPTION", "DETERMINISTIC_LIFETIME", "FORMAT_PROTOCOL", "ITERABLE_PROTOCOL", "OBJECT_MODEL", "TRUTHINESS", "COMPARISON", "FALLIBLE_PROTOCOL", "ASYNC_RUNTIME", "UNSTRUCTURED_CONTROL", "HOST_CAPABILITY", "EXECUTION_FRAME", "FRAME_INTROSPECTION", "PENDING_CALL_EVAL_BREAKER", "IMPORT_PROTOCOL", "LEXICAL_CELLS"] },
-    { target = "mlir", rust_variant = "Mlir", supported = [] },
 ]
 
 # Runtime-call requirements live on the semantic role rows above, alongside
@@ -7116,7 +7115,6 @@ tir_opcode = "GetIter"
 exception_protocol = "pending_exception"
 native = "runtime"
 llvm = "runtime"
-mlir = "unsupported"
 
 [[runtime_call]]
 kind = "dict_set"
@@ -7125,7 +7123,6 @@ effects_from = "StoreIndex"
 exception_protocol = "pending_exception"
 native = "runtime"
 llvm = "runtime"
-mlir = "unsupported"
 
 # CPython error versus exception_unwind event, carried by exceptional checks.
 [[exception_edge_kind]]

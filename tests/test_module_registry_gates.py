@@ -23,7 +23,7 @@ from tests.application_entry_support import fixture_application_entries
 from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 from molt import compiled_symbols
 
-from molt.cli.build_output_layout import _runtime_facts_target
+from molt.compilation_target import resolve_artifact_target
 from molt.cli.config_resolution import _select_codegen_backend
 
 from tests.process_guard_common import run_guarded_test_process
@@ -759,8 +759,7 @@ def _prepare_binary_ir(
         emit_ir_path=None,
         target_python=_DEFAULT_TARGET_PYTHON_VERSION,
         stdlib_profile="full",
-        target=_select_codegen_backend(target, "auto", build_profile="release")[0],
-        facts_target=_runtime_facts_target(
+        facts_target=resolve_artifact_target(
             _select_codegen_backend(target, "auto", build_profile="release")[0]
         ),
         lower_frontend=lower_frontend,

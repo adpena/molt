@@ -561,27 +561,6 @@ def _dispatch_entrypoint_command(
                 audit_log=getattr(args, "audit_log", None),
                 io_mode=getattr(args, "io_mode", None),
             )
-        if run_target is TargetKind.MLIR:
-            # MLIR target: build to get MLIR text (no JIT in run mode yet).
-            if not any(a.startswith("--target") for a in build_args):
-                build_args.extend(["--target", "mlir"])
-            return run_cross(
-                run_target,
-                args.file,
-                args.module,
-                _strip_leading_double_dash(args.script_args),
-                args.json,
-                args.verbose,
-                args.timing,
-                trusted,
-                capabilities,
-                getattr(args, "capability_manifest", None),
-                getattr(args, "require_signed_manifest", False),
-                build_args,
-                cast("BuildProfile | None", run_profile),
-                audit_log=getattr(args, "audit_log", None),
-                io_mode=getattr(args, "io_mode", None),
-            )
         return run_script(
             args.file,
             args.module,

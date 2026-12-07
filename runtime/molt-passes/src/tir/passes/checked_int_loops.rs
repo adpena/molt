@@ -49,7 +49,7 @@
 //! The outermost qualifying loop of a nest is versioned whole, so an
 //! accumulator carried across an inner loop stays raw in both.
 //!
-//! For a target whose backend consumes final TIR, the fast loop also reads
+//! The fast loop also reads
 //! each loop-invariant boxed exact int that a numeric op of the loop takes
 //! (the bound `n` of `while i < n`) as its inline payload. The loop's only
 //! entry tests each one once:
@@ -134,10 +134,10 @@ enum Refusal {
     Repair(RepairRefusal),
 }
 
-/// `final_tir`: the target's backend consumes final TIR, so the fast loop may
-/// test and unbox an inline int (`IsInlineInt`, `UnboxInlineInt`) and carry an
-/// op whose exact result is proven in i64 as a plain machine op.
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, final_tir: bool) -> PassStats {
+/// Every backend consumes final TIR, so the fast loop may test and unbox an
+/// inline int (`IsInlineInt`, `UnboxInlineInt`) and carry an op whose exact
+/// result is proven in i64 as a plain machine op.
+pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     let mut stats = PassStats {
         name: "checked_int_loops",
         ..PassStats::default()
@@ -175,15 +175,11 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, final_tir: bool) ->
                             super::value_range::compute_in_with_scalar_facts(&facts.scalar, am);
                         am.prepopulate::<ValueRange>(ranges);
                     }
-                    let entry = if final_tir {
-                        am.get::<ExecReachable>(func);
-                        am.get::<PredMap>(func);
-                        facts.guarded_entry(header, body, am)
-                    } else {
-                        None
-                    };
+                    am.get::<ExecReachable>(func);
+                    am.get::<PredMap>(func);
+                    let entry = facts.guarded_entry(header, body, am);
                     let ranges = am.cached::<ValueRange>().expect("value ranges cached");
-                    plan_version(&facts, header, body, ranges, final_tir, entry)
+                    plan_version(&facts, header, body, ranges, entry)
                 });
                 match result {
                     Ok(rewrite) => Some((header, body, rewrite)),
@@ -288,7 +284,6 @@ fn plan_version(
     header: BlockId,
     body: &HashSet<BlockId>,
     vr: &crate::tir::ValueRangeResult,
-    final_tir: bool,
     entry: Option<GuardedEntry<'_>>,
 ) -> Result<LoopRewrite, Refusal> {
     let func = facts.scalar.body();
@@ -313,7 +308,7 @@ fn plan_version(
         let fast_facts = LoopFacts::new(&candidate);
         let fast_vr =
             crate::tir::passes::value_range::compute_with_scalar_facts(&fast_facts.scalar);
-        let selection = select(header, body, &fast_vr, &fast_facts, final_tir)?;
+        let selection = select(header, body, &fast_vr, &fast_facts)?;
         // The unboxes used by analysis become real definitions only after
         // the entry tests. Keep the proved operands and their reserved IDs.
         candidate
@@ -328,7 +323,7 @@ fn plan_version(
             selection,
         });
     }
-    let selection = select(header, body, vr, facts, final_tir)?;
+    let selection = select(header, body, vr, facts)?;
     if selection.is_empty() {
         return Err(Refusal::NoProfitableRewrite);
     }
@@ -833,7 +828,6 @@ fn select(
     body: &HashSet<BlockId>,
     vr: &crate::tir::ValueRangeResult,
     facts: &LoopFacts<'_>,
-    final_tir: bool,
 ) -> Result<Selection, Refusal> {
     let func = facts.scalar.body();
     let exact = facts.scalar.types();
@@ -877,7 +871,7 @@ fn select(
                 && !inline_safe.contains(&result)
                 // An op with no checked form is raw only with the proof.
                 && (rule != CheckedIntLoopRule::ExactSub
-                    || final_tir && vr.range_of(result).is_bounded())
+                    || vr.range_of(result).is_bounded())
             {
                 arithmetic.push((bid, index, result, [lhs, rhs]));
             } else if is_checked(op.opcode)
@@ -886,15 +880,12 @@ fn select(
                 // A loop versioned before (a type-flow clone of a versioned
                 // body) already checks this op; its result is a raw carrier.
                 checked_before.push((bid, index, *result, [*lhs, *rhs]));
-            } else if final_tir
-                && packed_access(op) == Some(PackedAccess::Write)
+            } else if packed_access(op) == Some(PackedAccess::Write)
                 && has_packed_observer(func, facts, &block.ops, index)
             {
                 stores.push((bid, index));
-            } else if final_tir
-                && (matches!(op.opcode, OpCode::Call | OpCode::CallRuntime)
-                    || op.opcode == OpCode::LoadAttr
-                        && op.exact_result_proof() == Some(TirType::I64))
+            } else if (matches!(op.opcode, OpCode::Call | OpCode::CallRuntime)
+                || op.opcode == OpCode::LoadAttr && op.exact_result_proof() == Some(TirType::I64))
                 && let [result] = op.results[..]
                 && is_int(&result)
                 && !inline_safe.contains(&result)
@@ -974,7 +965,7 @@ fn select(
         if !call_results.is_empty() {
             numeric_inputs.extend(operands);
         }
-        if final_tir && vr.range_of(result).is_bounded() {
+        if vr.range_of(result).is_bounded() {
             selection.exact.push((block, index));
         } else {
             selection.checked.push((block, index));
@@ -983,10 +974,7 @@ fn select(
     // A checked op whose operands are raw and whose exact result the ranges
     // place inside i64 loses its check.
     for &(block, index, result, operands) in &checked_before {
-        if final_tir
-            && vr.range_of(result).is_bounded()
-            && operands.iter().all(|v| raw(v, &capable))
-        {
+        if vr.range_of(result).is_bounded() && operands.iter().all(|v| raw(v, &capable)) {
             selection.unchecked.push((block, index));
             if !call_results.is_empty() {
                 numeric_inputs.extend(operands);

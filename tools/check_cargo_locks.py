@@ -2,9 +2,8 @@
 """Check that every committed Cargo.lock satisfies its manifest and our patches.
 
 Cargo's --locked refuses a lockfile its manifest has outgrown, but only when
-something builds that workspace. The MLIR backend and the fuzz workspaces sit
-outside the main workspace, so their lockfiles went stale unnoticed until a
-build met them. This check resolves every tracked Cargo.lock with
+something builds that workspace. The fuzz workspaces sit outside the main
+workspace, so their lockfiles went stale unnoticed until a build met them. This check resolves every tracked Cargo.lock with
 `cargo metadata --locked`, which fails without writing when a lock is stale.
 
 Cargo applies `[patch]` only in the workspace it resolves, so each standalone

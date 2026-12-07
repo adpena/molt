@@ -24,14 +24,13 @@ fn target_lift_exposes_only_initialized_immutable_cells() {
     for target in [
         TargetInfo::native_release_fast(),
         TargetInfo::from_llvm_feature_string(""),
-        TargetInfo::mlir_release_fast(),
     ] {
         let tir = lower_to_tir_for_target(&input, &target);
         for op in tir.blocks().flat_map(|block| &block.ops) {
             let Some(slot) = op.global_slot() else {
                 continue;
             };
-            if slot.index == 0 && target.lowering.module_global_slots {
+            if slot.index == 0 {
                 assert_eq!(op.opcode, OpCode::StaticCellLoad);
                 assert!(op.operands.is_empty());
             } else {

@@ -38,10 +38,6 @@ fn runtime_call_contract_preserves_python_meaning_and_result_custody() {
         for target in [TargetKind::NativeCranelift, TargetKind::Llvm] {
             assert_eq!(call.realization(target), RuntimeCallRealization::Runtime);
         }
-        assert_eq!(
-            call.realization(TargetKind::Mlir),
-            RuntimeCallRealization::Unsupported
-        );
     }
     use crate::tir::ops::OpCode;
     assert_eq!(

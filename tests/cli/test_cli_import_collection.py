@@ -14,7 +14,7 @@ from molt import compiled_symbols
 
 from molt._wasm_abi_generated import compiled_execution_symbol
 
-from molt.cli.build_output_layout import _runtime_facts_target
+from molt.compilation_target import resolve_artifact_target
 from molt.compilation_target import TargetKind
 from molt.compiler_analysis.python_import_scan import SourceImportPurpose
 from molt.compiler_analysis.python_namespace_writes import PythonNamespaceWrite
@@ -4207,7 +4207,7 @@ def test_backend_ir_isolate_import_is_bounded_by_runtime_dispatch_roots(
         target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
         validate_inputs=lambda: None,
         module_source_role_by_module={name: "user" for name in module_graph},
-        facts_target=_runtime_facts_target(TargetKind.NATIVE),
+        facts_target=resolve_artifact_target(TargetKind.NATIVE),
     )
 
     assert error is None
@@ -4293,7 +4293,7 @@ def test_backend_ir_isolate_import_roots_runtime_support_closure(
         target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
         validate_inputs=lambda: None,
         module_source_role_by_module={name: "user" for name in module_graph},
-        facts_target=_runtime_facts_target(TargetKind.NATIVE),
+        facts_target=resolve_artifact_target(TargetKind.NATIVE),
     )
 
     assert error is None
@@ -4412,11 +4412,10 @@ def test_backend_ir_isolate_import_initializes_static_native_artifacts(
         runtime_feedback_summary=None,
         emit_ir_path=None,
         target_python=TARGET_PYTHON._DEFAULT_TARGET_PYTHON_VERSION,
-        target=admit_target("wasm"),
         native_artifact_plan=native_artifact_plan,
         validate_inputs=lambda: None,
         module_source_role_by_module={name: "user" for name in module_graph},
-        facts_target=_runtime_facts_target(admit_target("wasm")),
+        facts_target=resolve_artifact_target(admit_target("wasm")),
     )
 
     assert error is None
@@ -9683,7 +9682,7 @@ def test_direct_native_callable_wrapper_owns_ffi_and_publication_metadata() -> N
 
     wrapper = BACKEND_IR._native_callable_wrapper_function(export)
     wrapper_ops = wrapper["ops"]
-    init_ops = BACKEND_IR._build_static_native_module_init_ops(
+    init_ops = BACKEND_IR._build_registry_native_module_init_ops(
         _ExternalNativeModuleInitSpec(
             module="nativepkg",
             direct_symbol_exports=(export,),
@@ -9823,10 +9822,8 @@ def _source_publication_metadata(module_name: str = "nativepkg") -> dict[str, An
     }
 
 
-@pytest.mark.parametrize("registry_lane", [False, True])
 @pytest.mark.parametrize("existing_prologue_check", [False, True])
 def test_native_callable_publication_augments_existing_source_init_once(
-    registry_lane: bool,
     existing_prologue_check: bool,
 ) -> None:
     direct_exports = (
@@ -9886,7 +9883,6 @@ def test_native_callable_publication_augments_existing_source_init_once(
         function_metadata=function_metadata,
         specs=(spec,),
         register_global_code_id=register,
-        registry_lane=registry_lane,
     )
 
     assert generated == ()
@@ -10083,7 +10079,6 @@ def test_compiled_source_init_publishes_before_capture_and_rebinding(
         function_metadata=function_metadata,
         specs=(spec,),
         register_global_code_id=register,
-        registry_lane=True,
     )
 
     assert generated == ()
@@ -10232,7 +10227,6 @@ def test_native_callable_publication_fails_closed_on_unstructured_init_collision
                 ),
             ),
             register_global_code_id=lambda _symbol: 1,
-            registry_lane=True,
         )
 
     assert len(functions) == 1
@@ -10276,7 +10270,6 @@ def test_native_callable_publication_rejects_invalid_source_metadata(
                 ),
             ),
             register_global_code_id=lambda _symbol: 1,
-            registry_lane=True,
         )
 
 
@@ -10315,7 +10308,6 @@ def test_source_publication_envelope_is_preflighted_without_native_specs(
             function_metadata=function_metadata,
             specs=(),
             register_global_code_id=lambda symbol: registered.append(symbol) or 1,
-            registry_lane=True,
         )
     assert functions == before
     assert function_metadata == metadata_before
@@ -10323,10 +10315,8 @@ def test_source_publication_envelope_is_preflighted_without_native_specs(
 
 
 @pytest.mark.parametrize("authority", ["extension", "alias"])
-@pytest.mark.parametrize("registry_lane", [False, True])
 def test_native_extension_init_collision_with_source_init_fails_closed(
     authority: str,
-    registry_lane: bool,
 ) -> None:
     functions = [_source_init_for_native_callable_publication()]
     function_metadata = _source_publication_metadata()
@@ -10346,20 +10336,17 @@ def test_native_extension_init_collision_with_source_init_fails_closed(
                 ),
             ),
             register_global_code_id=lambda _symbol: 1,
-            registry_lane=registry_lane,
         )
 
     assert len(functions) == 1
 
 
-@pytest.mark.parametrize("registry_lane", [False, True])
 @pytest.mark.parametrize(
     "owners",
     ["duplicate-source", "source-identity-mismatch", "native-native"],
 )
 def test_native_publication_preflights_complete_body_identity_without_mutation(
     owners: str,
-    registry_lane: bool,
 ) -> None:
     # Distinct modules never share an init symbol (`molt.compiled_symbols` is
     # injective), so every collision here is two owners of one module.
@@ -10422,7 +10409,6 @@ def test_native_publication_preflights_complete_body_identity_without_mutation(
             function_metadata=function_metadata,
             specs=specs,
             register_global_code_id=register,
-            registry_lane=registry_lane,
         )
     assert functions == before
     assert registered == []
@@ -10451,7 +10437,6 @@ def test_registry_alias_has_no_body_symbol_to_collide_with(
         function_metadata=function_metadata,
         specs=tuple(specs),
         register_global_code_id=lambda _symbol: 1,
-        registry_lane=True,
     )
     assert set(generated) == ({alias_name} if source_owner else {alias_name, body_name})
     assert len(functions) == 1
@@ -10485,7 +10470,6 @@ def test_native_publication_rejects_export_for_a_different_containing_module(
                 ),
             ),
             register_global_code_id=lambda _symbol: 1,
-            registry_lane=True,
         )
     assert functions == before
 
@@ -10520,7 +10504,6 @@ def test_entry_source_identity_survives_json_and_explicit_main_registry_alias() 
             function_metadata=function_metadata,
             specs=(),
             register_global_code_id=lambda _symbol: 1,
-            registry_lane=True,
         )
         == ()
     )
@@ -10559,10 +10542,8 @@ def test_entry_source_identity_survives_json_and_explicit_main_registry_alias() 
     assert rows["__main__"].origin == rows["application"].origin
 
 
-@pytest.mark.parametrize("registry_lane", [False, True])
 @pytest.mark.parametrize("module_name", ["nativepkg", "nativepkg.child"])
 def test_generated_native_publication_is_direct_first_once_and_rollback_owned(
-    registry_lane: bool,
     module_name: str,
 ) -> None:
     export = _ExternalNativeCallableExport(
@@ -10583,12 +10564,9 @@ def test_generated_native_publication_is_direct_first_once_and_rollback_owned(
             ),
         ),
     )
-    build = (
-        BACKEND_IR._build_registry_native_module_init_ops
-        if registry_lane
-        else BACKEND_IR._build_static_native_module_init_ops
+    ops = BACKEND_IR._build_registry_native_module_init_ops(
+        spec, register_global_code_id=lambda _symbol: 1
     )
-    ops = build(spec, register_global_code_id=lambda _symbol: 1)
     strings = {op["out"]: op["s_value"] for op in ops if op["kind"] == "const_str"}
     publication = {
         name: [
@@ -10631,71 +10609,10 @@ def test_generated_native_publication_is_direct_first_once_and_rollback_owned(
         assert not any(
             op["kind"] == "module_cache_del" for op in failure_handler(index)
         )
-    if not registry_lane:
-        miss_if = next(i for i, op in enumerate(ops) if op["kind"] == "if")
-        depth = 1
-        miss_end = None
-        for index in range(miss_if + 1, len(ops)):
-            depth += int(ops[index]["kind"] == "if")
-            depth -= int(ops[index]["kind"] == "end_if")
-            if depth == 0:
-                miss_end = index
-                break
-        assert miss_end is not None
-        assert (
-            miss_if
-            < publication["run"][0]
-            < provider_call
-            < publication["provided"][0]
-            < miss_end
-        )
-        initial_probe = next(
-            i for i, op in enumerate(ops) if op["kind"] == "module_cache_get"
-        )
-        assert initial_probe < miss_if
-        assert not any(
-            op["kind"] == "module_cache_del" for op in failure_handler(initial_probe)
-        )
-        canonical_reload = next(
-            i
-            for i in range(publication["provided"][0] + 1, miss_end)
-            if ops[i]["kind"] == "module_cache_get"
-            and ops[i].get("args") == [module_name_value]
-        )
-        assert any(
-            op["kind"] == "module_cache_del" for op in failure_handler(canonical_reload)
-        )
-        cached_return = next(
-            i for i in range(miss_end + 1, len(ops)) if ops[i]["kind"] == "ret_void"
-        )
-        assert all(
-            op["kind"] in BACKEND_IR.SIMPLEIR_STRUCTURAL_KINDS
-            for op in ops[miss_end + 1 : cached_return]
-        )
-        if "." in module_name:
-            parent_publication = next(
-                i
-                for i, op in enumerate(ops)
-                if op["kind"] == "module_set_attr"
-                and strings.get(op["args"][1]) == module_name.rsplit(".", 1)[1]
-            )
-            assert canonical_reload < parent_publication < miss_end
-            assert any(
-                op["kind"] == "module_cache_del"
-                for op in failure_handler(parent_publication)
-            )
 
 
-@pytest.mark.parametrize("registry_lane", [False, True])
-def test_static_extension_pyinit_is_the_single_publication_owner(
-    registry_lane: bool,
-) -> None:
-    build = (
-        BACKEND_IR._build_registry_native_module_init_ops
-        if registry_lane
-        else BACKEND_IR._build_static_native_module_init_ops
-    )
-    ops = build(
+def test_static_extension_pyinit_is_the_single_publication_owner() -> None:
+    ops = BACKEND_IR._build_registry_native_module_init_ops(
         _ExternalNativeModuleInitSpec(
             module="nativepkg._native",
             init_symbol="PyInit__native",
@@ -10710,16 +10627,10 @@ def test_static_extension_pyinit_is_the_single_publication_owner(
     pyinit_ops = [op for op in ops if op["kind"] == "invoke_ffi"]
     assert len(pyinit_ops) == 1
     pyinit = pyinit_ops[0]
-    if registry_lane:
-        assert pyinit["args"] == [module_name, "p0", "p1"]
-        assert [op for op in ops if op.get("unwind")] == [
-            {"kind": "ret_void", "unwind": True}
-        ]
-    else:
-        name, spec, module = pyinit["args"]
-        assert name == module_name
-        assert spec == module
-        assert {"kind": "const_none", "out": spec} in ops
+    assert pyinit["args"] == [module_name, "p0", "p1"]
+    assert [op for op in ops if op.get("unwind")] == [
+        {"kind": "ret_void", "unwind": True}
+    ]
     assert (
         pyinit["native_callable_export"] == "__molt_static_pyinit__.nativepkg._native"
     )
@@ -10744,10 +10655,8 @@ def test_static_extension_pyinit_is_the_single_publication_owner(
     )
     assert not any(op["kind"] == "module_cache_set" for op in ops)
     # Registry extension thunks also service direct exec_module calls. Their
-    # consumers own error cleanup. A legacy initializer owns its publication.
-    assert [op["args"] for op in ops if op["kind"] == "module_cache_del"] == (
-        [] if registry_lane else [[module_name]]
-    )
+    # consumers own error cleanup.
+    assert not any(op["kind"] == "module_cache_del" for op in ops)
 
 
 @_source_tree_fingerprint_transaction()
@@ -11757,7 +11666,6 @@ def test_external_native_artifact_output_custody_accepts_native_binary(
     output_layout = cli_build_output_layout._BuildOutputLayout(
         is_wasm=False,
         is_wasm_freestanding=False,
-        is_mlir_emit=False,
         split_runtime=False,
         linked=False,
         target_triple=None,
@@ -11802,7 +11710,6 @@ def test_external_native_artifact_output_custody_rejects_unpublished_outputs(
             cli_build_output_layout._BuildOutputLayout(
                 is_wasm=False,
                 is_wasm_freestanding=False,
-                is_mlir_emit=False,
                 split_runtime=False,
                 linked=False,
                 target_triple=None,
@@ -11822,7 +11729,6 @@ def test_external_native_artifact_output_custody_rejects_unpublished_outputs(
             cli_build_output_layout._BuildOutputLayout(
                 is_wasm=True,
                 is_wasm_freestanding=False,
-                is_mlir_emit=False,
                 split_runtime=False,
                 linked=True,
                 target_triple=None,
@@ -11839,26 +11745,6 @@ def test_external_native_artifact_output_custody_rejects_unpublished_outputs(
                 f"{native_target._host_target_triple()}"
             ),
             None,
-        ),
-        (
-            "mlir",
-            cli_build_output_layout._BuildOutputLayout(
-                is_wasm=False,
-                is_wasm_freestanding=False,
-                is_mlir_emit=True,
-                split_runtime=False,
-                linked=False,
-                target_triple=None,
-                emit_mode="bin",
-                output_artifact=tmp_path / "output.mlir",
-                output_binary=None,
-                linked_output_path=None,
-                emit_ir_path=None,
-                facts_target=_target(None),
-            ),
-            "External static packages require native binary output",
-            "target=mlir",
-            "packages=nativepkg",
         ),
     ]
 
@@ -24986,7 +24872,6 @@ def test_run_backend_pipeline_defers_native_runtime_readiness_until_after_codege
     output_layout = cli_build_output_layout._BuildOutputLayout(
         is_wasm=False,
         is_wasm_freestanding=False,
-        is_mlir_emit=False,
         split_runtime=False,
         linked=False,
         target_triple=None,
@@ -26105,85 +25990,6 @@ def test_run_script_surfaces_nested_build_error_detail_in_non_json_mode(
     assert "backend retry log" in captured.err
 
 
-def test_run_script_cross_respects_pythonpath_for_module_artifact_resolution(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    out_dir = tmp_path / "out"
-    out_dir.mkdir()
-    pythonpath_root = tmp_path / "pythonpath"
-    pkg_dir = pythonpath_root / "demo"
-    pkg_dir.mkdir(parents=True)
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
-    )
-    (pkg_dir / "__main__.py").write_text("print('ok')\n", encoding="utf-8")
-    artifact = out_dir / "demo.mlir"
-    artifact.write_text("// compiled\n", encoding="utf-8")
-    payload = cli_output.json_payload(
-        "build",
-        "ok",
-        data={
-            "output": str(artifact),
-            "consumer_output": str(artifact),
-            "artifacts": {"mlir": str(artifact)},
-        },
-    )
-
-    seen_cmds: list[list[str]] = []
-
-    def fake_run_completed_command(
-        cmd: list[str], **kwargs: object
-    ) -> subprocess.CompletedProcess[str]:
-        seen_cmds.append(list(cmd))
-        if cmd[:4] == [sys.executable, "-m", "molt.cli", "build"]:
-            env = cast(ProcessEnvironment, kwargs["env"])
-            assert env["PYTHONPATH"].split(os.pathsep) == [
-                str(pythonpath_root),
-                str(ROOT / "src"),
-            ]
-            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
-    monkeypatch.setattr(cli_commands, "compiler_source_root", lambda: ROOT)
-    _fix_wrapper_build_driver(monkeypatch)
-    monkeypatch.setattr(
-        cli_wrapper_build, "_run_completed_command", fake_run_completed_command
-    )
-    monkeypatch.setattr(
-        cli_process_execution, "_run_completed_command", fake_run_completed_command
-    )
-    monkeypatch.setenv("PYTHONPATH", str(pythonpath_root))
-
-    rc = cli_commands._run_script_cross(
-        admit_target("mlir"),
-        None,
-        "demo",
-        [],
-        build_args=["--respect-pythonpath", "--out-dir", str(out_dir)],
-        json_output=False,
-    )
-
-    assert rc == 0
-    assert seen_cmds[0] == [
-        sys.executable,
-        "-m",
-        "molt.cli",
-        "build",
-        "--json",
-        "--respect-pythonpath",
-        "--out-dir",
-        str(out_dir),
-        "--module",
-        "demo",
-    ]
-    # MLIR has no run phase: the build artifact is the product.
-    assert len(seen_cmds) == 1
-
-
 @pytest.mark.parametrize("split_runtime", [False, True])
 def test_run_script_cross_wasm_honors_build_json_output(
     tmp_path: Path,
@@ -26242,13 +26048,19 @@ def test_run_script_cross_wasm_honors_build_json_output(
         },
     )
     seen_cmds: list[list[str]] = []
+    pythonpath_root = tmp_path / "pythonpath"
+    pythonpath_root.mkdir()
 
     def fake_run_completed_command(
         cmd: list[str], **kwargs: object
     ) -> subprocess.CompletedProcess[str]:
-        del kwargs
         seen_cmds.append(list(cmd))
         if cmd[:4] == [sys.executable, "-m", "molt.cli", "build"]:
+            env = cast(ProcessEnvironment, kwargs["env"])
+            assert env["PYTHONPATH"].split(os.pathsep) == [
+                str(pythonpath_root),
+                str(ROOT / "src"),
+            ]
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         # The Node process itself is outside this wrapper contract. Check
         # that its input is the same byte-bound manifest returned by the build.
@@ -26280,6 +26092,7 @@ def test_run_script_cross_wasm_honors_build_json_output(
         "resolve_node_runtime",
         lambda **kwargs: NodeRuntime(node_path, "24.0.0", 24),
     )
+    monkeypatch.setenv("PYTHONPATH", str(pythonpath_root))
 
     selection = ["--split-runtime"] if split_runtime else []
     rc = cli_commands._run_script_cross(
@@ -26287,7 +26100,7 @@ def test_run_script_cross_wasm_honors_build_json_output(
         str(entry),
         None,
         ["--sample", "value"],
-        build_args=["--out-dir", str(out_dir), *selection],
+        build_args=["--respect-pythonpath", "--out-dir", str(out_dir), *selection],
         json_output=False,
     )
 
@@ -26305,6 +26118,7 @@ def test_run_script_cross_wasm_honors_build_json_output(
         "--json",
         "--target",
         "wasm",
+        "--respect-pythonpath",
         "--out-dir",
         str(out_dir),
         *selection,
@@ -26504,7 +26318,7 @@ def test_run_script_cross_reports_run_command_on_resolution_failure_json(
     monkeypatch.setattr(cli_commands, "_find_project_root", lambda start: project)
 
     rc = cli_commands._run_script_cross(
-        admit_target("mlir"),
+        admit_target("wasm"),
         None,
         "missing_module",
         [],

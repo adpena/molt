@@ -117,7 +117,7 @@ def test_consumers_share_exact_root_membership() -> None:
     assert not (root / "runtime" / "Cargo.lock").exists()
     members = {manifest.parent.name for manifest in manifests}
     assert {"molt-runtime-core", "molt-cext-discovery", "molt-wasm-facts"} <= members
-    assert not members & {"molt-backend-mlir", "molt-cpython-abi-test-support"}
+    assert "molt-cpython-abi-test-support" not in members
 
 
 def test_independent_lock_roots_have_explicit_workspace_boundaries() -> None:

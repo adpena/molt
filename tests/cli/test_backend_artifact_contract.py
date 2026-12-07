@@ -37,7 +37,6 @@ from tests.native_artifact_fixtures import elf_header, native_relocatable_object
         ("wasm", "wasm", "WASM_OBJECT", ".wasm"),
         ("wasm-freestanding", "wasm", "WASM_OBJECT", ".wasm"),
         ("wasm32-wasip1", "wasm", "WASM_OBJECT", ".wasm"),
-        ("mlir", "bin", "MLIR", ".mlir"),
     ],
 )
 def test_contract_resolves_requested_kind_suffix_and_flags(target, emit, kind, suffix):
@@ -46,7 +45,7 @@ def test_contract_resolves_requested_kind_suffix_and_flags(target, emit, kind, s
     )
     assert contract.kind is contracts.BackendArtifactKind[kind]
     assert contract.suffix == suffix
-    assert sum((contract.is_native, contract.is_wasm, contract.is_text)) == 1
+    assert contract.is_native != contract.is_wasm
     assert contract.is_native == kind.startswith("NATIVE_")
     assert contract.is_wasm == (kind == "WASM_OBJECT")
     if contract.is_native:
@@ -61,7 +60,6 @@ def test_cache_identity_distinguishes_all_requested_output_families_and_targets(
     requests = (
         ("native", "obj"),
         ("native", "bin"),
-        ("mlir", "bin"),
         ("wasm", "wasm"),
         ("wasm-freestanding", "wasm"),
     )
@@ -103,7 +101,6 @@ def test_cache_identity_distinguishes_all_requested_output_families_and_targets(
         ("native", "wasm"),
         ("wasm", "bin"),
         ("wasm", "obj"),
-        ("mlir", "obj"),
         ("", "bin"),
         ("wasm32-wasip1", "obj"),
         ("unrecognized-target", "bin"),
@@ -275,41 +272,6 @@ def test_shared_archive_visitor_resolves_metadata_and_exact_payload_extent(
     ).validate(path)
 
 
-@pytest.mark.parametrize("target", ["mlir"])
-def test_text_admission_is_incremental_utf8_and_never_native(
-    tmp_path, monkeypatch, target
-):
-    contract = contracts.resolve_backend_artifact_contract(
-        target=admit_target(target), emit_mode="bin"
-    )
-
-    def native_reader_forbidden(*args, **kwargs):
-        pytest.fail("text output must not invoke native admission")
-
-    monkeypatch.setattr(
-        contracts.BackendArtifactContract,
-        "validate_native_shape",
-        native_reader_forbidden,
-    )
-    path = tmp_path / "text_with_native_suffix.a"
-    path.write_bytes(b" " * 65535 + "π\n".encode("utf-8"))
-    contract.validate(path)
-
-
-@pytest.mark.parametrize("target", ["mlir"])
-@pytest.mark.parametrize(
-    "data", [b"", b" \r\n\t", b"\xff", b"text\xe2\x82", b"text\0tail"]
-)
-def test_text_admission_rejects_empty_binary_or_truncated_utf8(tmp_path, target, data):
-    contract = contracts.resolve_backend_artifact_contract(
-        target=admit_target(target), emit_mode="bin"
-    )
-    path = tmp_path / "output"
-    path.write_bytes(data)
-    with pytest.raises(contracts.BackendArtifactValidationError):
-        contract.validate(path)
-
-
 @pytest.mark.parametrize("target", ["wasm", "wasm-freestanding"])
 @pytest.mark.parametrize(
     "validation_error", [None, "WASM structural validator unavailable"]
@@ -341,9 +303,7 @@ def test_wasm_contract_uses_existing_structural_validation(
     assert seen == [path]
 
 
-@pytest.mark.parametrize(
-    "target,emit", [("native", "obj"), ("native", "bin"), ("mlir", "bin")]
-)
+@pytest.mark.parametrize("target,emit", [("native", "obj"), ("native", "bin")])
 def test_missing_output_fails_with_artifact_context(tmp_path, target, emit):
     contract = contracts.resolve_backend_artifact_contract(
         target=admit_target(target), emit_mode=emit

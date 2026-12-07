@@ -770,8 +770,6 @@ def test_cargo_content_inputs_exclude_transport_but_bind_compile_environment(tmp
                 "MOLT_LLVM_PREFIX",
                 "LLVM_CONFIG_PATH",
                 "LLVM_SYS_221_PREFIX",
-                "MLIR_SYS_220_PREFIX",
-                "TABLEGEN_220_PREFIX",
             )
         ),
     ):

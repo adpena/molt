@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from molt.compilation_target import admit_target
 
 import hashlib
 import os
@@ -1269,13 +1268,13 @@ def test_retained_handle_hash_growth_has_a_total_read_bound(tmp_path, allowance)
 
 
 @pytest.mark.parametrize(
-    "consumer", ["chunks", "raw-artifact", "text", "runtime-stage", "observed-copy"]
+    "consumer", ["chunks", "raw-artifact", "runtime-stage", "observed-copy"]
 )
 def test_retained_file_consumers_bound_growth_before_acceptance(
     tmp_path, monkeypatch, consumer
 ):
     from molt import artifact_publication
-    from molt.cli import backend_artifact_contract, runtime_wasm_generation
+    from molt.cli import runtime_wasm_generation
     from molt.cli import static_archive_identity
     from tests.runtime_build_identity_helper import (
         runtime_build_identity,
@@ -1290,7 +1289,6 @@ def test_retained_file_consumers_bound_growth_before_acceptance(
     owners = {
         "chunks": identity,
         "raw-artifact": static_archive_identity,
-        "text": backend_artifact_contract,
         "runtime-stage": runtime_wasm_generation,
         "observed-copy": artifact_publication,
     }
@@ -1308,11 +1306,6 @@ def test_retained_file_consumers_bound_growth_before_acceptance(
                 )
         if consumer == "raw-artifact":
             return static_archive_identity.artifact_content_identity(source)
-        if consumer == "text":
-            contract = backend_artifact_contract.resolve_backend_artifact_contract(
-                target=admit_target("mlir"), emit_mode="bin"
-            )
-            return contract.validate(source)
         if consumer == "runtime-stage":
             return runtime_wasm_generation.publish_runtime_wasm_product(
                 output_root / "molt_runtime.wasm",
@@ -1380,12 +1373,7 @@ def test_retained_file_consumers_bound_growth_before_acceptance(
         "open_stable_regular_file",
         current_thread_only(growing_open, original_open),
     )
-    error_type = (
-        backend_artifact_contract.BackendArtifactValidationError
-        if consumer == "text"
-        else ValueError
-    )
-    with pytest.raises(error_type) as failure:
+    with pytest.raises(ValueError) as failure:
         consume(tmp_path / "rejected")
     assert attempts == [source]
     # Raw artifact admission probes eight magic bytes before rewinding to the

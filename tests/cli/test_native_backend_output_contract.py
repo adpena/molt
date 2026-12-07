@@ -399,48 +399,6 @@ def test_daemon_client_ships_only_the_bodies_the_daemon_lacks(
     assert not list((tmp_path).rglob("*.msgpack")), "every lease is released"
 
 
-@pytest.mark.parametrize("target", ["mlir"])
-def test_daemon_rejects_text_contract_before_ir_lease_or_transport(
-    tmp_path, monkeypatch, target
-):
-    contract = resolve_backend_artifact_contract(
-        target=admit_target(target), emit_mode="bin"
-    )
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("text output must not reach daemon lease creation or transport")
-
-    monkeypatch.setattr(backend_execution, "_write_backend_ir_lease", forbidden)
-    monkeypatch.setattr(backend_execution, "_backend_daemon_request_bytes", forbidden)
-    payload, error = backend_execution._backend_daemon_compile_request_bytes(
-        ir_path=Path("backend-ir.msgpack"),
-        backend_output=tmp_path / "output",
-        artifact_contract=contract,
-        cache_key="same-key",
-        function_cache_key=None,
-        config_digest=None,
-        skip_module_output_if_synced=False,
-        skip_function_output_if_synced=False,
-        request_environment=os.environ,
-    )
-    assert payload is None
-    assert error is not None and "supports only native or WASM" in error
-    result = backend_execution._compile_with_backend_daemon(
-        tmp_path / "daemon.sock",
-        project_root=tmp_path,
-        program=_program([]),
-        backend_output=tmp_path / "output",
-        artifact_contract=contract,
-        cache_key="same-key",
-        function_cache_key=None,
-        config_digest=None,
-        timeout=None,
-        request_environment=os.environ,
-    )
-    assert not result.ok
-    assert result.error == error
-
-
 @pytest.mark.parametrize("kind", list(NativeArtifactKind))
 def test_native_subprocess_uses_same_explicit_kind(kind):
     command = factgraph.backend_command_prefix(
@@ -459,7 +417,6 @@ def test_native_subprocess_uses_same_explicit_kind(kind):
         ("aarch64-apple-darwin", "bin", ".a"),
         ("aarch64-apple-darwin", "obj", ".o"),
         ("x86_64-unknown-linux-gnu", "bin", ".a"),
-        ("mlir", "bin", ".mlir"),
         ("wasm", "wasm", ".wasm"),
         ("wasm-freestanding", "wasm", ".wasm"),
     ],

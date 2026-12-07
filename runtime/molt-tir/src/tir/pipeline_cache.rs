@@ -294,10 +294,7 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
     let TargetInfo {
         target,
         profile,
-        extern_function_linkage,
-        supported_numeric_semantics,
         supported_runtime_semantics,
-        lowering,
         int_binop_cost,
         branch_mispredict_cost,
         call_overhead,
@@ -315,19 +312,6 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
         optimize_for_size,
         profile_data,
     } = target_info;
-    let super::target_info::NumericTargetCapabilities {
-        arbitrary_precision_integers,
-        exact_integer_literal_max_magnitude,
-        cpython_float_divmod,
-        cpython_power,
-    } = supported_numeric_semantics;
-    let super::target_info::SimpleIrLoweringFeatures {
-        cold_origin_frame_location,
-        final_lowering,
-        module_global_slots,
-        method_sites,
-        list_reverse_slice,
-    } = lowering;
     let hot_functions = profile_data.as_ref().map_or_else(
         || "none".to_string(),
         |super::target_info::ProfileData { hot_functions }| {
@@ -341,9 +325,8 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
     let platform = target_platform_fingerprint(*target);
     format!(
         concat!(
-            "target={};profile={:?};extern={};",
-            "numeric_bigint={};numeric_literal={:?};numeric_divmod={};numeric_power={};",
-            "runtime_requirements={};lowering_cold_origin_location={};lowering_final={};lowering_global_slots={};lowering_method_sites={};lowering_list_reverse_slice={};",
+            "target={};profile={:?};",
+            "runtime_requirements={};",
             "pgo_hot_functions={};",
             "int_binop={};branch_mispredict={};call_overhead={};",
             "inline={};inline_hot={};pgo_hot={};",
@@ -354,17 +337,7 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
         ),
         target.as_str(),
         profile,
-        extern_function_linkage,
-        arbitrary_precision_integers,
-        exact_integer_literal_max_magnitude,
-        cpython_float_divmod,
-        cpython_power,
         supported_runtime_semantics.bits(),
-        cold_origin_frame_location,
-        final_lowering.as_str(),
-        module_global_slots,
-        method_sites,
-        list_reverse_slice,
         hot_functions,
         int_binop_cost,
         branch_mispredict_cost,
@@ -401,7 +374,6 @@ fn target_platform_fingerprint(target: super::target_info::TargetKind) -> String
                 "big"
             },
         ),
-        TargetKind::Mlir => "portable-mlir".to_string(),
     }
 }
 
@@ -2453,28 +2425,9 @@ mod tests {
         let native_fingerprint = tir_pipeline_target_fingerprint(&native);
         let mut semantic_mutations = Vec::new();
         let mut changed = native.clone();
-        changed.extern_function_linkage = !changed.extern_function_linkage;
-        semantic_mutations.push(changed);
-        let mut changed = native.clone();
         changed = changed.with_profile_data(super::super::target_info::ProfileData {
             hot_functions: std::collections::BTreeSet::from(["hot".to_string()]),
         });
-        semantic_mutations.push(changed);
-        let mut changed = native.clone();
-        changed
-            .supported_numeric_semantics
-            .arbitrary_precision_integers = false;
-        semantic_mutations.push(changed);
-        let mut changed = native.clone();
-        changed
-            .supported_numeric_semantics
-            .exact_integer_literal_max_magnitude = Some(1 << 53);
-        semantic_mutations.push(changed);
-        let mut changed = native.clone();
-        changed.supported_numeric_semantics.cpython_float_divmod = false;
-        semantic_mutations.push(changed);
-        let mut changed = native.clone();
-        changed.supported_numeric_semantics.cpython_power = false;
         semantic_mutations.push(changed);
         let mut changed = native.clone();
         changed.supported_runtime_semantics = changed.supported_runtime_semantics.difference(

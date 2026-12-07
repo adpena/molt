@@ -209,7 +209,7 @@ and a metric-correction or retirement plan.
   of assuming the executable is under the prefix.
 - **Windows**: install Visual Studio Build Tools (MSVC), CMake, Ninja, and
   LLVM/Clang (see [spec/areas/tooling/0001-toolchains.md](spec/areas/tooling/0001-toolchains.md)).
-  The LLVM and MLIR backends require one matching SDK with `llvm-config`, LLVM,
+  The LLVM backend requires one matching SDK with `llvm-config`, LLVM,
   Clang, LLD, MLIR, Polly, and TableGen, not just `clang`; use
   `python -m tools.bootstrap_llvm` (the direct-script form
   `python tools/bootstrap_llvm.py` is equivalent)
@@ -237,8 +237,7 @@ molt update --check
 
 - `molt setup` is the canonical bootstrap/readiness command. It reports exact
   toolchain actions plus the canonical Molt env layout. The SDK prefix is
-  projected to `MOLT_LLVM_PREFIX`, `MLIR_SYS_<ver>_PREFIX`, and
-  `TABLEGEN_<ver>_PREFIX`. `LLVM_CONFIG_PATH` preserves the verified executable
+  projected to `MOLT_LLVM_PREFIX`. `LLVM_CONFIG_PATH` preserves the verified executable
   identity when a package manager installs it outside that prefix, and
   `LLVM_SYS_<ver>_PREFIX` receives the executable-search root required by
   llvm-sys (`<value>/bin/llvm-config*`). The executable's own `--prefix` binds
@@ -257,7 +256,7 @@ molt update --check
   tool-owned marker fail closed even at the canonical path. The command then
   prints the complete environment projection.
 - Developers and source-install users need this toolchain to build the optional
-  LLVM-dependent native or MLIR paths. End users of a shipped Molt distribution
+  LLVM-dependent native paths. End users of a shipped Molt distribution
   do not: release
   packaging owns the backend executable and its redistributable runtime
   libraries. Molt never asks a binary-only installation to fetch a compiler

@@ -1158,7 +1158,7 @@
       ],
       "admission_workflow": ".github/workflows/ci.yml",
       "dependencies": [],
-      "description": "LLVM, MLIR, and linker executable build/lowering/link/differential proof.",
+      "description": "LLVM and linker executable build/lowering/link/differential proof.",
       "executor": "github-job",
       "inputs": [
         ".github/workflows/ci.yml",
@@ -1181,7 +1181,6 @@
         "tools/bootstrap_llvm.py",
         "runtime/molt-backend/**",
         "runtime/molt-artifact-publish/**",
-        "runtime/molt-backend-mlir/**",
         "runtime/molt-backend-native/**",
         "runtime/molt-llvm-link/**",
         "src/molt/llvm_link_plan.py",
@@ -5848,7 +5847,6 @@
         "tests/cli/test_cli_lowering_context_class_identity.py",
         "tests/cli/test_cli_lowering_context_encoder_fixed_point.py",
         "tests/cli/test_cli_memory_guard_launches.py",
-        "tests/cli/test_cli_mlir_backend_authority.py",
         "tests/cli/test_cli_module_cache_authority.py",
         "tests/cli/test_cli_module_dependencies_authority.py",
         "tests/cli/test_cli_module_frontend_shared_cache.py",
@@ -6018,7 +6016,6 @@
         "tests/cli/test_cli_lowering_context_class_identity.py",
         "tests/cli/test_cli_lowering_context_encoder_fixed_point.py",
         "tests/cli/test_cli_memory_guard_launches.py",
-        "tests/cli/test_cli_mlir_backend_authority.py",
         "tests/cli/test_cli_module_cache_authority.py",
         "tests/cli/test_cli_module_dependencies_authority.py",
         "tests/cli/test_cli_module_frontend_shared_cache.py",
@@ -8467,41 +8464,6 @@
         "cargo",
         "test",
         "--locked",
-        "--all-targets",
-        "--no-fail-fast"
-      ],
-      "cache_domain": "mlir-cargo",
-      "cargo_native_units": {
-        "host": [
-          "c++"
-        ]
-      },
-      "cell": "linux-x86_64-py312-mlir-dev",
-      "cwd": "runtime/molt-backend-mlir",
-      "dependencies": [
-        "llvm.build.backend"
-      ],
-      "family": "llvm",
-      "id": "mlir.test.backend",
-      "resource_class": "compiler-build-resource",
-      "tiers": [
-        "scheduled"
-      ],
-      "timeout_budget": "warm",
-      "timeout_seconds": 300,
-      "toolchains": [
-        "rustc",
-        "cargo",
-        "clang",
-        "llvm-config",
-        "mlir-opt"
-      ]
-    },
-    {
-      "argv": [
-        "cargo",
-        "test",
-        "--locked",
         "--profile",
         "release-fast",
         "-p",
@@ -9278,12 +9240,12 @@
       "llvm": {
         "budget_seconds": 4620,
         "critical_path_seconds": 3300,
-        "headroom_seconds": 300,
+        "headroom_seconds": 600,
         "job_reserve_seconds": 120,
-        "projected_makespan_seconds": 4200,
-        "required_job_seconds": 4320,
+        "projected_makespan_seconds": 3900,
+        "required_job_seconds": 4020,
         "resource_capacity_floor_seconds": {
-          "compiler-build-resource": 4200,
+          "compiler-build-resource": 3900,
           "python-tests": 60
         }
       },
@@ -13192,7 +13154,6 @@
         ],
         "globs": [
           "include/molt/Python.h",
-          "runtime/molt-backend-mlir/src/tir_to_mlir.rs",
           "runtime/molt-backend-native/src/llvm_backend/lowering.rs",
           "runtime/molt-backend-native/src/codegen_ssa/pending.rs",
           "runtime/molt-backend-native/src/codegen_ssa/walk.rs",
@@ -14324,16 +14285,6 @@
     },
     {
       "arch": "x86_64",
-      "backend": "mlir",
-      "id": "linux-x86_64-py312-mlir-dev",
-      "os": "linux",
-      "profile": "dev",
-      "python": "3.12",
-      "runner": "ubuntu-latest",
-      "target": "x86_64-unknown-linux-gnu"
-    },
-    {
-      "arch": "x86_64",
       "backend": "linker",
       "id": "linux-x86_64-py312-linker-release-fast",
       "os": "linux",
@@ -15063,19 +15014,6 @@
         "--version"
       ],
       "version_pattern": "^22\\.1\\.8$"
-    },
-    {
-      "executable": "mlir-opt",
-      "name": "mlir-opt",
-      "projection": "llvm-sdk",
-      "setup_evidence": [
-        "config/llvm_toolchain_releases.toml::default_release = \"22.1.8\""
-      ],
-      "setup_value": "22.1.8",
-      "version_args": [
-        "--version"
-      ],
-      "version_pattern": "version 22\\.1\\.8\\b"
     },
     {
       "compiler_tool_selector": "llvm-sdk",

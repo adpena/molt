@@ -176,12 +176,11 @@ fn a_closure_callee_requires_final_tir() {
         &sm,
         &TargetInfo::native_release_fast()
     ));
-    assert!(!is_inlineable(
+    // Over budget, the conservative policy still refuses a closure callee.
+    assert!(!super::super::eligibility::is_inline_safe(
         m.ids[0],
         &m.functions[0],
-        &cg,
-        &sm,
-        &TargetInfo::mlir_release_fast()
+        &cg
     ));
 }
 

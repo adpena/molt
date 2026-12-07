@@ -224,7 +224,7 @@ fn count(func: &TirFunction, opcode: OpCode) -> usize {
 fn a_branching_accumulator_loop_is_versioned() {
     let Fixture { mut func, exit } = branching_loop(false);
     verify_function(&func).expect("fixture verifies");
-    let stats = run(&mut func, &mut AnalysisManager::new(), false);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert!(stats.ops_added > 0, "the accumulator loop is versioned");
     verify_function(&func).expect("versioned function verifies");
     // The fast loop checks the accumulator; the slow loop and the transfer
@@ -271,7 +271,7 @@ fn the_inline_result_guard_resumes_after_the_call_and_its_exception_check() {
         crate::tir::type_refine::extract_exact_scalar_map(&func).get(&result),
         Some(&TirType::I64)
     );
-    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert!(stats.ops_added > 0);
     verify_function(&func).expect("checked call and arithmetic preserve SSA");
     assert_eq!(count(&func, OpCode::Call), 2, "one call in each loop");
@@ -338,7 +338,7 @@ fn packed_buffer_load_enters_before_the_original_call_on_miss() {
         check.mark_async_work_poll();
         body.ops.splice(0..0, [call, check]);
         verify_function(&func).unwrap();
-        run(&mut func, &mut AnalysisManager::new(), true);
+        run(&mut func, &mut AnalysisManager::new());
         verify_function(&func).unwrap();
         let probe = func.blocks().find(|block| {
             block
@@ -409,7 +409,7 @@ fn packed_buffer_store_commits_once_before_the_original_observation() {
     body.ops.splice(1..1, [call, check]);
 
     verify_function(&func).unwrap();
-    run(&mut func, &mut AnalysisManager::new(), true);
+    run(&mut func, &mut AnalysisManager::new());
     verify_function(&func).unwrap();
 
     let probe = func
@@ -513,7 +513,7 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
             body.ops = vec![call, check, copy];
             func.insert_block(block(continuation, vec![arg(merged)], rest, terminator));
             verify_function(&func).unwrap();
-            run(&mut func, &mut AnalysisManager::new(), true);
+            run(&mut func, &mut AnalysisManager::new());
             verify_function(&func).unwrap();
             assert_eq!(
                 count(&func, OpCode::TryBuffer2dLoadI64),
@@ -527,7 +527,7 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
 #[test]
 fn the_overflow_path_reads_the_exact_result() {
     let Fixture { mut func, .. } = branching_loop(false);
-    run(&mut func, &mut AnalysisManager::new(), false);
+    run(&mut func, &mut AnalysisManager::new());
     let checked = func
         .blocks()
         .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::CheckedAdd))
@@ -582,7 +582,7 @@ fn the_overflow_path_reads_the_exact_result() {
 fn an_accumulator_seeded_by_a_parameter_is_refused() {
     let Fixture { mut func, .. } = branching_loop(true);
     let before = func.block_count();
-    let stats = run(&mut func, &mut AnalysisManager::new(), false);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert_eq!(stats.ops_added, 0);
     assert_eq!(func.block_count(), before);
     assert_eq!(count(&func, OpCode::CheckedAdd), 0);
@@ -600,7 +600,7 @@ fn a_loop_with_a_handler_region_is_refused() {
     try_start.attrs.insert("value".into(), AttrValue::Int(99));
     func.block_mut(body).ops.insert(0, try_start);
     let before = func.block_count();
-    let stats = run(&mut func, &mut AnalysisManager::new(), false);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert_eq!(stats.ops_added, 0);
     assert_eq!(func.block_count(), before);
 }
@@ -716,22 +716,10 @@ fn bounded_loop() -> BoundedFixture {
 }
 
 #[test]
-fn a_backend_lane_target_checks_a_bounded_accumulator() {
-    let BoundedFixture { mut func, .. } = bounded_loop();
-    let stats = run(&mut func, &mut AnalysisManager::new(), false);
-    assert!(stats.ops_added > 0);
-    verify_function(&func).expect("versioned function verifies");
-    // Without final TIR there is no inline-payload guard: the bound stays a
-    // word and both adds keep their overflow checks.
-    assert_eq!(count(&func, OpCode::IsInlineInt), 0);
-    assert_eq!(count(&func, OpCode::CheckedAdd), 2);
-}
-
-#[test]
 fn an_inline_bound_guards_the_fast_loop_and_drops_its_checks() {
     let BoundedFixture { mut func, n } = bounded_loop();
     let entry = func.entry_block;
-    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert!(stats.ops_added > 0);
     verify_function(&func).expect("versioned function verifies");
     // One tag test on the entry path, one payload for the fast loop.
@@ -791,7 +779,7 @@ fn an_unproven_bound_is_tested_by_its_tag() {
     // called the runtime on every iteration.
     let BoundedFixture { mut func, n } = bounded_loop();
     func.exact_param_types.clear();
-    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert!(stats.ops_added > 0);
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);
@@ -819,7 +807,7 @@ fn a_float_bound_keeps_its_word() {
     // only fail.
     let BoundedFixture { mut func, .. } = bounded_loop();
     func.exact_param_types = vec![TirType::F64];
-    run(&mut func, &mut AnalysisManager::new(), true);
+    run(&mut func, &mut AnalysisManager::new());
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 0);
 }
@@ -831,13 +819,13 @@ fn a_specialized_clone_of_a_versioned_loop_drops_the_discharged_checks() {
     // and optimizes the clone again, as the module phase does.
     let BoundedFixture { mut func, n } = bounded_loop();
     func.exact_param_types = vec![TirType::F64];
-    run(&mut func, &mut AnalysisManager::new(), true);
+    run(&mut func, &mut AnalysisManager::new());
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 0);
     assert_eq!(count(&func, OpCode::CheckedAdd), 2);
 
     func.exact_param_types = vec![TirType::I64];
-    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert!(stats.ops_added > 0);
     verify_function(&func).expect("re-versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);
@@ -913,7 +901,7 @@ fn a_bound_the_header_carries_unchanged_is_tested_once() {
         }
     }
     verify_function(&func).expect("fixture verifies");
-    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert!(stats.ops_added > 0);
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);
@@ -954,7 +942,7 @@ fn an_invariant_only_shifted_keeps_its_word() {
             }
         }
     }
-    run(&mut func, &mut AnalysisManager::new(), true);
+    run(&mut func, &mut AnalysisManager::new());
     verify_function(&func).expect("function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 0);
     assert_eq!(count(&func, OpCode::UnboxInlineInt), 0);
@@ -982,7 +970,7 @@ fn a_bounded_subtraction_takes_the_exact_form() {
             .ops
             .insert(at + 1, op(OpCode::Sub, vec![tripled, one], vec![masked]));
     }
-    run(&mut func, &mut AnalysisManager::new(), true);
+    run(&mut func, &mut AnalysisManager::new());
     verify_function(&func).expect("versioned function verifies");
     let proven: Vec<OpCode> = func
         .blocks()
@@ -1003,7 +991,7 @@ fn a_range_stop_of_any_magnitude_takes_the_guard() {
     let BoundedFixture { mut func, n } = bounded_loop();
     func.exact_param_types = vec![TirType::BigInt];
     let _ = n;
-    run(&mut func, &mut AnalysisManager::new(), true);
+    run(&mut func, &mut AnalysisManager::new());
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);
     assert_eq!(count(&func, OpCode::UnboxInlineInt), 1);
@@ -1125,7 +1113,7 @@ fn an_accumulator_entering_as_a_boxed_exact_int_takes_the_guard() {
     func.exact_param_types = vec![TirType::I64];
     let param = func.block(func.entry_block).args[0].id;
     verify_function(&func).expect("fixture verifies");
-    let stats = run(&mut func, &mut AnalysisManager::new(), true);
+    let stats = run(&mut func, &mut AnalysisManager::new());
     assert!(stats.ops_added > 0, "the accumulator loop is versioned");
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);

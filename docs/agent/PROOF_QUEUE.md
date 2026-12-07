@@ -1743,12 +1743,13 @@ input journal rejects incidental bytecode writes too; do not ignore those
 events or promote the rejected receipt because the tests passed.
 
 LLVM SDK environment names come from the same authority as their exporters.
-The exact SDK selectors and versioned llvm-sys, mlir-sys and TableGen prefixes
+The exact SDK selectors and the versioned llvm-sys prefix
 remain classified inputs through command admission, supervisor compilation,
 Cargo workspace selection and tool-probe reuse. Changing a selected prefix
 changes those compile identities. Cargo configuration cannot replace a
-captured selector through an unbound `[env]` default or forced value. Unrelated
-MLIR/TableGen names remain unclassified; no broad prefix exception is implied.
+captured selector through an unbound `[env]` default or forced value. MLIR and
+TableGen prefix names are unclassified since the MLIR backend retired (HF-830);
+no broad prefix exception is implied.
 This is development input custody and adds no emitted-program work.
 
 Receipts bind run ID, a fresh execution nonce, row and effective cwd, Git root,

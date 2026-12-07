@@ -9,7 +9,7 @@ from tests.application_entry_support import (
 )
 from molt import compiled_symbols
 
-from molt.cli.build_output_layout import _runtime_facts_target
+from molt.compilation_target import resolve_artifact_target
 from molt.cli.config_resolution import _select_codegen_backend
 
 
@@ -199,7 +199,7 @@ def test_materialization_requests_completed_application_bodies_once(
         runtime_import_dispatch_roots=set(),
         spawn_enabled=False,
         output_layout=SimpleNamespace(
-            emit_ir_path=None, facts_target=_runtime_facts_target(TargetKind.NATIVE)
+            emit_ir_path=None, facts_target=resolve_artifact_target(TargetKind.NATIVE)
         ),
         module_source_catalog=SimpleNamespace(
             initializer_sources={}, validate=lambda: None
@@ -292,7 +292,7 @@ def test_startup_control_projection_uses_exact_registry_wire_kinds() -> None:
     assert "exception_new_builtin" not in SIMPLEIR_STRUCTURAL_KINDS
 
 
-@pytest.mark.parametrize("target", ["native", "wasm", "llvm", "mlir"])
+@pytest.mark.parametrize("target", ["native", "wasm", "llvm"])
 @pytest.mark.parametrize("target_python", ["3.12", "3.13", "3.14"])
 @pytest.mark.parametrize(
     "entry_module,chunked,stdlib_profile",
@@ -376,9 +376,8 @@ def test_module_initializers_solely_own_code_and_globals_publication(
         emit_ir_path=None,
         target_python=version,
         stdlib_profile=stdlib_profile,
-        target=_select_codegen_backend(target, "auto", build_profile="release")[0],
         module_source_role_by_module={name: "user" for name in module_graph},
-        facts_target=_runtime_facts_target(
+        facts_target=resolve_artifact_target(
             _select_codegen_backend(target, "auto", build_profile="release")[0]
         ),
     )
