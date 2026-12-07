@@ -38840,13 +38840,14 @@ pub fn opcode_generator_fusion_poll_role_table(opcode: OpCode) -> GeneratorFusio
 }
 
 /// Generator-fusion iterator-use scanner role by opcode. This table owns
-/// only IterNext/Is role membership; generator_fusion.rs owns operand
+/// only IterNext/Is/DecRef role membership; generator_fusion owns operand
 /// position and terminator-use checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeneratorFusionIterUseRole {
     None,
     NextUse,
     NoneGuard,
+    ExitRelease,
 }
 
 /// Iterator-use scanner role by opcode. EXHAUSTIVE over OpCode so new
@@ -38947,7 +38948,7 @@ pub fn opcode_generator_fusion_iter_use_role_table(opcode: OpCode) -> GeneratorF
         OpCode::NativeSymbolAddr => GeneratorFusionIterUseRole::None,
         OpCode::CallNative => GeneratorFusionIterUseRole::None,
         OpCode::IncRef => GeneratorFusionIterUseRole::None,
-        OpCode::DecRef => GeneratorFusionIterUseRole::None,
+        OpCode::DecRef => GeneratorFusionIterUseRole::ExitRelease,
         OpCode::DelBoundary => GeneratorFusionIterUseRole::None,
         OpCode::BuildList => GeneratorFusionIterUseRole::None,
         OpCode::BuildDict => GeneratorFusionIterUseRole::None,

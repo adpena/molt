@@ -94,6 +94,20 @@ pub enum PollRefusal {
     /// The body already holds a spliced frame state (an inlined observable
     /// callee); fusing it would nest frame states.
     NestedSplice,
+    /// The consumer uses the generator's iterator through an op whose role
+    /// in `generator_fusion_iter_use_roles` does not accept it: an escape, a
+    /// method dispatch, a store, a second next or a non-None identity test.
+    IteratorUse(OpCode),
+    /// A terminator passes the generator's iterator to another block.
+    IteratorTerminatorUse,
+}
+
+/// An allocation whose splice the recognizer refuses, with the reason.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::tir::passes::generator_fusion) struct DeclinedSite {
+    pub alloc_val: ValueId,
+    pub poll: molt_ir::FunctionId,
+    pub refusal: PollRefusal,
 }
 
 /// The refusal an operation of a poll body earns because it touches the
@@ -126,6 +140,13 @@ impl std::fmt::Display for PollRefusal {
                 f.write_str("an inner iterator step still publishes its frame on every iteration")
             }
             Self::NestedSplice => f.write_str("the body holds a spliced frame state"),
+            Self::IteratorUse(opcode) => {
+                write!(
+                    f,
+                    "the consumer's {opcode:?} use of the iterator has no accepting role"
+                )
+            }
+            Self::IteratorTerminatorUse => f.write_str("a terminator passes the iterator on"),
         }
     }
 }
@@ -233,8 +254,8 @@ fn build_use_counts(func: &TirFunction) -> HashMap<ValueId, usize> {
 /// * the poll body is not in `poll_bodies` (not fusable, or external).
 /// * the frame value has any use other than the single `GetIter` (a `.send`/
 ///   `.throw`/`.close` method call, an escape into a container, a store).
-/// * the `GetIter` result has any use other than the single `IterNextUnboxed`
-///   and the not-iterable guard.
+/// * the `GetIter` result has a use with no accepting role in
+///   `generator_fusion_iter_use_roles` (returned as a `DeclinedSite`).
 /// * the `IterNextUnboxed` is not followed by its iteration's Origin check, or
 ///   its done result does not drive the loop's `CondBranch` (through empty
 ///   blocks only).
@@ -242,7 +263,7 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
     caller: &TirFunction,
     poll_bodies: &HashMap<molt_ir::FunctionId, TirFunction>,
     declined: &HashSet<ValueId>,
-) -> Option<FusionCandidate> {
+) -> Option<Result<FusionCandidate, DeclinedSite>> {
     let use_counts = build_use_counts(caller);
 
     // An Is use is an identity observation unless its other value is None.
@@ -289,14 +310,17 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
                 continue;
             };
 
-            // The iterator value's uses must be exactly: the `IterNextUnboxed`,
-            // plus (optionally) the consumer's `is(iter, None)` not-iterable
-            // guard (the frontend emits `if iter is None: raise TypeError`
-            // around `for x in <expr>`; that `Is` use is benign — fusion
-            // replaces the iterator with a non-None sentinel so the guard
-            // folds False).
-            if !iter_uses_are_next_and_optional_none_guard(caller, iter_val, &none_values) {
-                continue;
+            // Every use of the iterator value needs an accepting role.
+            match accepted_iter_uses(caller, iter_val, &none_values) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(refusal) => {
+                    return Some(Err(DeclinedSite {
+                        alloc_val,
+                        poll,
+                        refusal,
+                    }));
+                }
             }
             let Some(next) = recognize_iteration(caller, iter_val) else {
                 continue;
@@ -323,7 +347,7 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
                     .is_some_and(|cond| *cond == next.block || next.chain.contains(cond))
             });
 
-            return Some(FusionCandidate {
+            return Some(Ok(FusionCandidate {
                 alloc_block,
                 alloc_idx,
                 alloc_val,
@@ -340,7 +364,7 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
                 exit_block: next.exit_block,
                 body_block: next.body_block,
                 loop_header,
-            });
+            }));
         }
     }
 
@@ -366,15 +390,18 @@ fn find_single_get_iter_use(
     None
 }
 
-/// True if every use of `iter_val` (in ops + terminators) is either the
-/// `IterNextUnboxed`, an `Is(iter, None)` not-iterable guard, or a
-/// `GetIter`/`iter` op that produced it. Any other use (an escape, a
-/// `.send`/`.throw`/`.close` method dispatch, a store) disqualifies fusion.
-fn iter_uses_are_next_and_optional_none_guard(
+/// Check each use of `iter_val` against its role in
+/// `generator_fusion_iter_use_roles`. Accepted uses: the one
+/// `IterNextUnboxed` (`NextUse`), an `Is(iter, None)` not-iterable guard
+/// (`NoneGuard`, which folds False on the splice's non-None sentinel), and the
+/// loop exit's `DecRef(iter)` (`ExitRelease`, deleted with the frame).
+/// `Ok(false)` means no next use: not a `for` consumer. Any use no role
+/// accepts is `Err`, naming the op.
+fn accepted_iter_uses(
     caller: &TirFunction,
     iter_val: ValueId,
     none_values: &HashSet<ValueId>,
-) -> bool {
+) -> Result<bool, PollRefusal> {
     let mut saw_next = false;
     for block in caller.blocks.values() {
         for op in &block.ops {
@@ -396,15 +423,16 @@ fn iter_uses_are_next_and_optional_none_guard(
                     if matches!(op.operands.as_slice(), [a, b]
                         if (*a == iter_val && none_values.contains(b))
                             || (*b == iter_val && none_values.contains(a))) => {}
-                _ => return false,
+                GeneratorFusionIterUseRole::ExitRelease if op.operands.as_slice() == [iter_val] => {
+                }
+                _ => return Err(PollRefusal::IteratorUse(op.opcode)),
             }
         }
-        // No terminator should consume the raw iterator value.
         if terminator_uses(&block.terminator, iter_val) {
-            return false;
+            return Err(PollRefusal::IteratorTerminatorUse);
         }
     }
-    saw_next
+    Ok(saw_next)
 }
 
 /// True if a terminator references `v` in any of its value slots.

@@ -1329,11 +1329,16 @@ generator_fusion_poll_reject_opcodes = [
 
 # generator_fusion_iter_use_roles: allowed uses of the raw iterator value while
 # proving a generator poll can be fused. IterNextUnboxed is the required consuming next
-# use; Is is the tolerated not-iterable/None guard. generator_fusion.rs still
-# verifies operand position and terminator non-use live.
+# use; Is is the tolerated not-iterable/None guard; DecRef is the loop exit's
+# release of its iterator (CPython's END_FOR/POP_TOP, HF-492), which the splice
+# deletes because the elided frame has no object and its promoted slots are
+# released by their own SSA lifetimes. Any other use is a recorded refusal
+# (PollRefusal::IteratorUse). generator_fusion still verifies operand position
+# and terminator non-use.
 generator_fusion_iter_use_roles = [
     { opcode = "IterNextUnboxed", role = "next_use" },
     { opcode = "Is", role = "none_guard" },
+    { opcode = "DecRef", role = "exit_release" },
 ]
 
 # state_machine_opcodes: generator/async/coroutine suspension machinery that

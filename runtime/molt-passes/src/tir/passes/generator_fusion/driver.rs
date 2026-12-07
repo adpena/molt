@@ -86,7 +86,17 @@ pub fn run_generator_fusion(
                 let caller = &module.functions[caller_idx];
                 next_fusion_candidate(caller, &poll_bodies, &declined)
             };
-            let Some(candidate) = candidate else { break };
+            let candidate = match candidate {
+                None => break,
+                Some(Ok(candidate)) => candidate,
+                Some(Err(site)) => {
+                    if let Some(poll) = poll_bodies.get(&site.poll) {
+                        stats.refused_polls.push((poll.name.clone(), site.refusal));
+                    }
+                    declined.insert(site.alloc_val);
+                    continue;
+                }
+            };
             if std::mem::take(&mut check_original)
                 && let Err(site) =
                     super::super::async_work_poll::check_coverage(&module.functions[caller_idx])
