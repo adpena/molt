@@ -1197,7 +1197,7 @@ mod tests {
                 ..OpIR::new(molt_ir::OpKind::Cast)
             }
             .with_cold(|cold| {
-                cold.task_kind = Some("coro".into());
+                cold.task_kind = Some("coroutine".into());
                 cold.container_type = Some("list".into());
             }),
             op_args(molt_ir::OpKind::Ret, &["t"]),
@@ -1208,7 +1208,7 @@ mod tests {
         let a = asp.unwrap();
         assert_eq!(
             a.cold().task_kind.as_deref(),
-            Some("coro"),
+            Some("coroutine"),
             "task_kind must be preserved"
         );
         assert_eq!(
