@@ -577,7 +577,9 @@ def test_pytest_startup_reexecs_direct_pytest_under_memory_guard(monkeypatch) ->
     assert argv[-5:] == [sys.executable, "-m", "pytest", "tests/test_one.py", "-q"]
     env = captured["env"]
     assert isinstance(env, dict)
-    assert env["MOLT_PYTEST_OUTER_GUARD_REEXEC"] == "1"
+    assert env["MOLT_PYTEST_OUTER_GUARD_REEXEC"] == str(
+        pytest_memory_guard_bootstrap.ROOT
+    )
     current_test_file = Path(env["MOLT_PYTEST_CURRENT_TEST_FILE"])
     assert (
         current_test_file.parent
@@ -653,7 +655,9 @@ def test_pytest_startup_windows_handoff_waits_for_guard_child(monkeypatch) -> No
     assert argv[-5:] == [sys.executable, "-m", "pytest", "tests/test_one.py", "-q"]
     env = captured["env"]
     assert isinstance(env, dict)
-    assert env["MOLT_PYTEST_OUTER_GUARD_REEXEC"] == "1"
+    assert env["MOLT_PYTEST_OUTER_GUARD_REEXEC"] == str(
+        pytest_memory_guard_bootstrap.ROOT
+    )
     assert captured["check"] is False
     assert captured["creationflags"] & getattr(
         pytest_memory_guard_bootstrap.subprocess,
@@ -741,7 +745,9 @@ def test_repo_test_script_startup_reexecs_under_memory_guard(monkeypatch) -> Non
     assert argv[-3:] == [sys.executable, str(script), "--flag"]
     env = captured["env"]
     assert isinstance(env, dict)
-    assert env["MOLT_TEST_SCRIPT_OUTER_GUARD_REEXEC"] == "1"
+    assert env["MOLT_TEST_SCRIPT_OUTER_GUARD_REEXEC"] == str(
+        pytest_memory_guard_bootstrap.ROOT
+    )
 
 
 def test_repo_test_module_startup_reexecs_under_memory_guard(monkeypatch) -> None:
@@ -800,7 +806,9 @@ def test_repo_test_module_startup_reexecs_under_memory_guard(monkeypatch) -> Non
     ]
     env = captured["env"]
     assert isinstance(env, dict)
-    assert env["MOLT_TEST_SCRIPT_OUTER_GUARD_REEXEC"] == "1"
+    assert env["MOLT_TEST_SCRIPT_OUTER_GUARD_REEXEC"] == str(
+        pytest_memory_guard_bootstrap.ROOT
+    )
 
 
 def test_current_file_test_script_startup_uses_resolved_file(monkeypatch) -> None:
@@ -1305,7 +1313,9 @@ def test_pytest_initial_conftest_hook_reexecs_from_pytest_args(monkeypatch) -> N
     assert argv[-5:] == [sys.executable, "-m", "pytest", "tests/test_one.py", "-q"]
     env = captured["env"]
     assert isinstance(env, dict)
-    assert env["MOLT_PYTEST_OUTER_GUARD_REEXEC"] == "1"
+    assert env["MOLT_PYTEST_OUTER_GUARD_REEXEC"] == str(
+        pytest_memory_guard_bootstrap.ROOT
+    )
 
 
 def test_windows_pytest_tempdir_patch_keeps_numbered_dirs_readable(

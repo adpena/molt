@@ -287,7 +287,10 @@ def _below_a_test_session(deleting: bool) -> bool:
         AncestryEvidence,
         pytest_ancestor_command,
     )
-    from molt.pytest_memory_guard_bootstrap import PYTEST_OUTER_GUARD_REEXEC_ENV
+    from molt.pytest_memory_guard_bootstrap import (
+        PYTEST_OUTER_GUARD_REEXEC_ENV,
+        reexeced_here,
+    )
 
     match ANCESTRY_EVIDENCE:
         case AncestryEvidence.KERNEL_ENVIRONMENT:
@@ -295,7 +298,7 @@ def _below_a_test_session(deleting: bool) -> bool:
         case AncestryEvidence.COMMAND_LINES:
             # Windows spawns the hosting guard from the pytest launcher
             # (``handoff_to_outer_guard``); that guard is not in the tree.
-            hosting_guard = bool(os.environ.get(PYTEST_OUTER_GUARD_REEXEC_ENV))
+            hosting_guard = reexeced_here(os.environ, PYTEST_OUTER_GUARD_REEXEC_ENV)
             return (
                 deleting
                 and not hosting_guard

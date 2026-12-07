@@ -4905,12 +4905,12 @@ _REGISTRY_JSON = r"""{
     },
     {
       "audience": "internal",
-      "default": "0",
-      "kind": "bool",
+      "default": "",
+      "kind": "path",
       "name": "MOLT_PYTEST_OUTER_GUARD_REEXEC",
       "output_neutral": false,
       "owner": "src/molt/pytest_memory_guard_bootstrap.py",
-      "summary": "The pytest guard bootstrap sets it to 1 when it re-executes pytest under tools/memory_guard.py; the child raises if it sees the flag without a live guard ancestor, and dx treats any non-empty value as a pytest context.",
+      "summary": "The checkout root whose pytest guard bootstrap re-executed pytest under tools/memory_guard.py; the child raises only when it names its own checkout and no live guard ancestor is verified, so a pytest in another checkout starts its own guard; dx treats any non-empty value as a pytest context.",
       "values": []
     },
     {
@@ -5834,12 +5834,12 @@ _REGISTRY_JSON = r"""{
     },
     {
       "audience": "internal",
-      "default": "0",
-      "kind": "bool",
+      "default": "",
+      "kind": "path",
       "name": "MOLT_TEST_SCRIPT_OUTER_GUARD_REEXEC",
       "output_neutral": false,
       "owner": "src/molt/pytest_memory_guard_bootstrap.py",
-      "summary": "src/molt/pytest_memory_guard_bootstrap.py sets it to 1 in the environment of a repo test module or script it re-executes under tools/memory_guard.py, and the re-executed child reads it (any non-empty value) to raise when no live ancestor guard can be verified; a person never sets it.",
+      "summary": "src/molt/pytest_memory_guard_bootstrap.py sets it to its checkout root in the environment of a repo test module or script it re-executes under tools/memory_guard.py; the re-executed child raises only when it names its own checkout and no live ancestor guard can be verified; a person never sets it.",
       "values": []
     },
     {

@@ -71,6 +71,11 @@ def _bind_confirmed_test_repository() -> None:
         sys.path.insert(0, root)
 
 
+def reexeced_here(environ: Mapping[str, str], name: str) -> bool:
+    """Whether this checkout's bootstrap set the re-exec marker ``name``."""
+    return environ.get(name) == str(ROOT)
+
+
 def _is_windows_process_model() -> bool:
     return os.name == "nt"
 
@@ -1057,7 +1062,7 @@ def ensure_repo_test_module_memory_guard(
     source = os.environ if environ is None else environ
     if outer_memory_guard_active(source):
         return True
-    if source.get(TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV):
+    if reexeced_here(source, TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV):
         raise RuntimeError(
             "repo test module was re-execed for memory custody but no live "
             "ancestor tools/memory_guard.py process could be verified"
@@ -1075,7 +1080,7 @@ def ensure_repo_test_module_memory_guard(
             outer_guard_summary_dir(env), prefix="module-guardian-bytecode-"
         ),
     )
-    env[TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV] = "1"
+    env[TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV] = str(ROOT)
     handoff_to_outer_guard(argv, ProcessEnvironment(env))
     raise RuntimeError("failed to re-exec repo test module under tools/memory_guard.py")
 
@@ -1129,7 +1134,7 @@ def ensure_repo_test_script_memory_guard(
     source = os.environ if environ is None else environ
     if outer_memory_guard_active(source):
         return True
-    if source.get(TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV):
+    if reexeced_here(source, TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV):
         raise RuntimeError(
             "repo test script was re-execed for memory custody but no live "
             "ancestor tools/memory_guard.py process could be verified"
@@ -1147,7 +1152,7 @@ def ensure_repo_test_script_memory_guard(
             outer_guard_summary_dir(env), prefix="script-guardian-bytecode-"
         ),
     )
-    env[TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV] = "1"
+    env[TEST_SCRIPT_OUTER_GUARD_REEXEC_ENV] = str(ROOT)
     handoff_to_outer_guard(argv, ProcessEnvironment(env))
     raise RuntimeError("failed to re-exec repo test script under tools/memory_guard.py")
 
@@ -1252,7 +1257,7 @@ def ensure_pytest_memory_guard(
             outer_guard_summary_dir(source).mkdir(parents=True, exist_ok=True)
             install_pytest_current_test_file_env()
         return True
-    if source.get(PYTEST_OUTER_GUARD_REEXEC_ENV):
+    if reexeced_here(source, PYTEST_OUTER_GUARD_REEXEC_ENV):
         raise RuntimeError(
             "pytest was re-execed for memory custody but no live ancestor "
             "tools/memory_guard.py process could be verified"
@@ -1270,7 +1275,7 @@ def ensure_pytest_memory_guard(
             outer_guard_summary_dir(env), prefix="pytest-guardian-bytecode-"
         ),
     )
-    env[PYTEST_OUTER_GUARD_REEXEC_ENV] = "1"
+    env[PYTEST_OUTER_GUARD_REEXEC_ENV] = str(ROOT)
     env[PYTEST_CURRENT_TEST_FILE_ENV] = str(
         canonical_pytest_current_test_file_path(
             ROOT,
