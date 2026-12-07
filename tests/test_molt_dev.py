@@ -9806,10 +9806,17 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
             gate_seconds: list[tuple[float, str]],
             *,
             host_limit: Callable[[], int] = molt_dev_gates.concurrent_gate_limit,
+            keep_going: bool = False,
         ) -> None:
             if runtime.cancel_reason is molt_dev_gates.CancelReason.PRECHECK_BUDGET:
                 full()
-            run(gates, runtime, gate_seconds, host_limit=host_limit)
+            run(
+                gates,
+                runtime,
+                gate_seconds,
+                host_limit=host_limit,
+                keep_going=keep_going,
+            )
 
         monkeypatch.setattr(molt_dev_precheck, "run_selected_gates", exhaust_at_launch)
     else:

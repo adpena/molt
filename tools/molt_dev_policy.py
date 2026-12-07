@@ -316,6 +316,9 @@ class GateConfig:
     # Presubmit only: reuse of content-keyed whole-file passes
     # (tools/test_result_cache.py). Postsubmit never sets it.
     result_cache: "PresubmitResultCache | None" = None
+    # Presubmit graph cohorts stop at their first failure; `land --fast
+    # --keep-going` runs every test instead.
+    fail_fast: bool = True
     # The revision the change applies to; with it, presubmit refines a touched
     # module to the definitions the change touches (``direct_readers``).
     change_base: str | None = None
@@ -1063,7 +1066,7 @@ class GateConfig:
                 case LandingMode.PRESUBMIT:
                     # tests/conftest.py skips `slow` tests under --skip-slow; a
                     # skip, unlike -m "not slow", never empties the session.
-                    options = cohort_options(select, skip_slow)
+                    options = cohort_options(select, skip_slow, self.fail_fast)
                 case LandingMode.POSTSUBMIT:
                     options = select
                 case _:
@@ -1373,9 +1376,15 @@ def left_to_postsubmit(
 DIFFERENTIAL_TOOLCHAINS: Final = ("python", "uv", "rustc", "cargo")
 
 
-def cohort_options(select: Sequence[str], skip_slow: bool) -> tuple[str, ...]:
+def cohort_options(
+    select: Sequence[str], skip_slow: bool, fail_fast: bool = True
+) -> tuple[str, ...]:
     """The pytest options a presubmit graph cohort runs with: its result-cache key part."""
-    return (*select, "--maxfail=1", *(("--skip-slow",) if skip_slow else ()))
+    return (
+        *select,
+        *(("--maxfail=1",) if fail_fast else ()),
+        *(("--skip-slow",) if skip_slow else ()),
+    )
 
 
 def changed_differential_programs(
@@ -1570,6 +1579,7 @@ def select_landing_gates(
     diff_base: str | None = None,
     trigger_paths: list[str] | None = None,
     reuse_local_results: bool = True,
+    fail_fast: bool = True,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
     """The policy, touched paths and bound gates of ``commit`` over ``upstream``.
 
@@ -1627,6 +1637,7 @@ def select_landing_gates(
                 if path.startswith("tests/")
             ),
         )
+    config.fail_fast = fail_fast
     # Postsubmit (no upstream) selects every tracked input; nothing to refine.
     config.change_base = upstream
 

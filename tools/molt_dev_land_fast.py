@@ -493,7 +493,11 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     from tools.molt_dev_controller import integration_controller
     from tools.molt_dev_lanes import validate_lane_handoff
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
-    from tools.molt_dev_precheck import precheck_landing, repair_landing
+    from tools.molt_dev_precheck import (
+        keep_going_report,
+        precheck_landing,
+        repair_landing,
+    )
     from tools.molt_dev_change_ids import resolve_change_references
     from tools.molt_dev_gates import CancelReason, GateCancellation
 
@@ -506,6 +510,8 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     if lane is None:
         raise DriverError("land --fast merges into a branch; this checkout is detached")
     subject = (args.subject or "").strip()
+    if args.keep_going and not args.no_push:
+        raise DriverError("--keep-going reports and never lands: add --no-push")
     if not (args.no_push or args.dry_run) and not subject:
         raise DriverError(
             "land --fast needs --subject: the landing commit's first line"
@@ -556,7 +562,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         )
         tree = git.rev_parse(f"{head}^{{tree}}")
         receipt = landing_receipt.read_receipt(common_dir, tree=tree, base=base)
-        if receipt is not None and head in receipt["commits"]:
+        if receipt is not None and head in receipt["commits"] and not args.keep_going:
             _ok(
                 f"receipt for tree {tree[:12]} on base {base[:12]} lists {git.short(head)}; not testing it again"
             )
@@ -607,6 +613,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                         budget=FAST_LANDING_BUDGET,
                         carry_prior=carry_proven,
                         upstream_advanced=advanced.is_set,
+                        keep_going=args.keep_going,
                     )
             except GateCancellation as exc:
                 if exc.reason is not CancelReason.UPSTREAM_ADVANCED or exc.unresolved:
@@ -619,6 +626,13 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 )
                 head = git.head_sha()
                 continue
+            if args.keep_going:
+                # A report, never a landing: no receipt, no push.
+                table, failed = keep_going_report(precheck)
+                _say(table)
+                if not precheck.complete:
+                    _warn(precheck.report())
+                return EXIT_FAIL if failed or not precheck.complete else EXIT_OK
             if not precheck.complete:
                 _fail(
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed"

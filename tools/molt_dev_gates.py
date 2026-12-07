@@ -392,6 +392,11 @@ class GateRuntime:
     # The stdout log of the run that passed, by shown command: after a rerun,
     # the rerun's log, never the failed first attempt's (landing receipt counts).
     passed_logs: dict[str, Path] = field(default_factory=dict)
+    # Each gate's last exit code, by shown command.
+    exit_codes: dict[str, int | None] = field(default_factory=dict)
+    # A failed heavy gate reruns its failed tests or itself alone before it
+    # counts; `land --fast --keep-going` reports first attempts instead.
+    retry_failures: bool = True
     capacity_recovery_lock: LockType = field(default_factory=threading.Lock)
     failed_capacity_roots: set[Path] = field(default_factory=set)
 
@@ -1157,6 +1162,8 @@ def _run_heavy_gates(
             )
             return
         except (GateFailure, GateMemoryPressure) as failure:
+            if not runtime.retry_failures:
+                raise
             # A gate this block's stop cancelled mid-compile leaves an
             # unresolved Cargo cleanup (batch 04f8f19ff9 lost a flake's rerun
             # this way); that permits only a test-level rerun of the failed
@@ -1688,6 +1695,7 @@ def _run_serial_gate(
     # is no gate's result.
     if not collection and classified["status"] != "cancelled":
         gate_seconds.append((elapsed, shown))
+        runtime.exit_codes[shown] = rc
     runtime.check_source()
     if classified["cancellation_cleanup"] is not None:
         if runtime.cancelled():
@@ -2019,6 +2027,7 @@ def _run_executor_block(
         record["duration_seconds"] = round(time.monotonic() - started, 6)
         record["peak_rss_bytes"] = outcome.peak_rss_bytes
         record["returncode"] = outcome.returncode
+        runtime.exit_codes[display(command.gate.command)] = outcome.returncode
         outcomes[command.id] = outcome
         return {**record, **classified}
 

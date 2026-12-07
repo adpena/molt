@@ -1880,8 +1880,10 @@ def cmd_land(args: argparse.Namespace) -> int:
         from tools.molt_dev_land_fast import cmd_land_fast
 
         return cmd_land_fast(args)
-    if args.subject is not None or args.no_push or args.dry_run:
-        raise DriverError("--subject, --no-push and --dry-run belong to land --fast")
+    if args.subject is not None or args.no_push or args.dry_run or args.keep_going:
+        raise DriverError(
+            "--subject, --no-push, --keep-going and --dry-run belong to land --fast"
+        )
     drv = _driver()
     repo = Path(args.repo).resolve()
     git = drv.Git(repo)
@@ -2626,6 +2628,13 @@ def add_queue_arguments(
         "--no-push",
         action="store_true",
         help="land --fast: stop after the receipt; a later land --fast pushes it",
+    )
+    p_land.add_argument(
+        "--keep-going",
+        action="store_true",
+        help="land --fast --no-push: run every selected gate and test without "
+        "stopping, retrying or reusing results, then print one table of the "
+        "failures; writes no receipt",
     )
     p_land.add_argument(
         "--dry-run",

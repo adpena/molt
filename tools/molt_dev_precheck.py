@@ -38,7 +38,7 @@ from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
 
-from tools.driver_errors import CandidateFailure, DriverError
+from tools.driver_errors import CandidateFailure, DriverError, GateFailure
 from tools.git_identity import merge_base
 from tools.molt_dev_common import _ok, _say, _step, _warn
 from tools import molt_dev_policy
@@ -52,6 +52,7 @@ from tools.molt_dev_policy import (
 from tools.molt_dev_gates import (
     CancelReason,
     GateCancellation,
+    GateRuntime,
     TryRunClock,
     admit_selected_output_capacity,
     concurrent_gate_limit,
@@ -282,6 +283,7 @@ class GateRun:
     output_dir: Path
     gates: tuple[SelectedGate, ...]
     passed_logs: dict[str, Path] = field(default_factory=dict)
+    exit_codes: dict[str, int | None] = field(default_factory=dict)
 
     def log(self, gate: SelectedGate) -> Path:
         if path := self.passed_logs.get(display(gate.command)):
@@ -329,6 +331,46 @@ class PrecheckResult:
         )
 
 
+def keep_going_report(result: PrecheckResult) -> tuple[str, bool]:
+    """One row per gate run: exit code, failed tests, and the failed node ids
+    grouped by the first line of their error, each class once with its count;
+    and whether any gate did not pass."""
+    from molt.pytest_junit import PytestOutcome, junit_results
+    from tools.molt_dev_gates import gate_evidence_directories
+
+    lines = ["gate | exit | failed tests | command"]
+    failed = False
+    for run in result.runs:
+        directories = gate_evidence_directories(run.output_dir)
+        for ordinal, gate in enumerate(run.gates, start=1):
+            shown = display(gate.command)
+            errors: dict[str, dict[str, int]] = {}
+            nodes = {
+                node: test.failure
+                for directory in directories
+                if (report := directory / f"gate-{ordinal:03d}.junit.xml").is_file()
+                for node, test in junit_results(report).items()
+                if test.outcome is PytestOutcome.FAILED
+            }
+            for node, failure in sorted(nodes.items()):
+                first = (failure.message if failure else "").strip().splitlines()
+                owner = node.rpartition("::")[0] or node
+                group = errors.setdefault(first[0] if first else "(no message)", {})
+                group[owner] = group.get(owner, 0) + 1
+            failed = failed or gate not in result.passed
+            code = run.exit_codes.get(shown)
+            lines.append(
+                f"{run.phase} {ordinal} | {'-' if code is None else code} | "
+                f"{len(nodes)} | {shown[:120]}"
+            )
+            lines += [
+                f"    {count} x {owner}: {error[:160]}"
+                for error, owners in errors.items()
+                for owner, count in owners.items()
+            ]
+    return "\n".join(lines), failed
+
+
 def _write_refused_record(
     git: molt_dev.Git,
     repo: Path,
@@ -369,6 +411,7 @@ def precheck_landing(
     ) = None,
     proven: Callable[[SelectedGate], bool] | None = None,
     upstream_advanced: Callable[[], bool] = lambda: False,
+    keep_going: bool = False,
 ) -> PrecheckResult:
     """Run ``head``'s static gates, then its try run within ``budget``.
 
@@ -381,6 +424,11 @@ def precheck_landing(
     reuse. Static gates always run unless ``proven`` accepts them:
     ``proven`` names the gates the consumer gate's receipt already ran on
     this exact tree, static or try-run, and the precheck skips them.
+
+    ``keep_going`` (``land --fast --keep-going``) runs every selected gate
+    here: pytest cohorts without ``--maxfail=1``, no result cache, no
+    isolate-and-retry, and a failure returns instead of raising; the gates
+    that did not pass are the run's gates missing from ``passed``.
 
     The gates, their toolchains and their environment come from the same
     authorities ``integrate`` uses (``select_landing_gates``, ``prepare``,
@@ -395,7 +443,7 @@ def precheck_landing(
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
     from tools.trunk_landing import gate_host
 
-    farm_host = None if static_only else gate_host(repo)
+    farm_host = None if static_only or keep_going else gate_host(repo)
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
     recent = recent_postsubmit_failures(queue_paths(repo))
@@ -406,7 +454,8 @@ def precheck_landing(
         base,
         extra=[],
         recent_failures=recent,
-        reuse_local_results=not farm_host,
+        reuse_local_results=not (farm_host or keep_going),
+        fail_fast=not keep_going,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).
     postsubmit_only = molt_dev_policy.left_to_postsubmit(
@@ -484,20 +533,40 @@ def precheck_landing(
             **options,
         )
 
+    def run(gates: list[SelectedGate], gate_runtime: GateRuntime) -> None:
+        try:
+            run_selected_gates(
+                gates,
+                gate_runtime,
+                gate_seconds,
+                host_limit=lambda: concurrent_gate_limit(),
+                keep_going=keep_going,
+            )
+        except CandidateFailure as failure:
+            if not keep_going or (
+                isinstance(failure, GateFailure) and not failure.clean_closure
+            ):
+                raise
+
     gate_seconds: list[tuple[float, str]] = []
-    checked = runtime(
-        "precheck",
-        cargo_outputs={},
-        capacity_requirements={},
-        cancelled=upstream_advanced,
-        cancel_reason=CancelReason.UPSTREAM_ADVANCED,
+    checked = replace(
+        runtime(
+            "precheck",
+            cargo_outputs={},
+            capacity_requirements={},
+            cancelled=upstream_advanced,
+            cancel_reason=CancelReason.UPSTREAM_ADVANCED,
+        ),
+        retry_failures=not keep_going,
     )
     if static:
-        run_selected_gates(
-            static, checked, gate_seconds, host_limit=lambda: concurrent_gate_limit()
-        )
+        run(static, checked)
     passed = tuple(checked.passed)
-    runs = [GateRun("static", checked.output_dir, tuple(static))] if static else []
+    runs = (
+        [GateRun("static", checked.output_dir, tuple(static), {}, checked.exit_codes)]
+        if static
+        else []
+    )
 
     def seconds() -> tuple[tuple[str, float], ...]:
         return tuple((shown, elapsed) for elapsed, shown in gate_seconds)
@@ -579,15 +648,11 @@ def precheck_landing(
             cancel_reason=CancelReason.PRECHECK_BUDGET,
         ),
         try_run=clock,
+        retry_failures=not keep_going,
     )
     refusal = None
     try:
-        run_selected_gates(
-            trial,
-            tried_runtime,
-            gate_seconds,
-            host_limit=lambda: concurrent_gate_limit(),
-        )
+        run(trial, tried_runtime)
     except DiskCapacityError as exc:
         refused = tuple(gate for gate in trial if gate not in tried_runtime.passed)
         refusal = TryRunRefusal(
@@ -623,7 +688,11 @@ def precheck_landing(
     _say(gate_time_summary(gate_seconds))
     runs.append(
         GateRun(
-            "try-run", tried_runtime.output_dir, tuple(trial), tried_runtime.passed_logs
+            "try-run",
+            tried_runtime.output_dir,
+            tuple(trial),
+            tried_runtime.passed_logs,
+            tried_runtime.exit_codes,
         )
     )
     result = PrecheckResult(
