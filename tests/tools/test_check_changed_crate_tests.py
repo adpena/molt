@@ -7,6 +7,7 @@ so these tests read both; synthetic sources pin the edge cases.
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -533,7 +534,15 @@ def test_build_failure_stops_queued_cells_by_default(
 
     expected = [first.label, second.label] if keep_going else [first.label]
     assert ran == expected
-    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    out = capsys.readouterr().out.splitlines()
+    result = json.loads(out[-1])
+    # Each cell's lines carry its start offset and its wall time.
+    assert re.search(
+        rf"running \[{re.escape(first.label)}\] at \d+ s$", "\n".join(out), re.M
+    )
+    assert re.search(
+        rf"output \[{re.escape(first.label)}\] after \d+\.\d s$", "\n".join(out), re.M
+    )
     assert result["status"] == "failed"
     assert len(result["cells"]) == len(expected)
     assert len(result["unverified"]) == int(not keep_going)

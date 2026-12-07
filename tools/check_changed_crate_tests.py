@@ -56,6 +56,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Iterable, Mapping, Sequence
@@ -1029,13 +1030,19 @@ def main(argv: list[str] | None = None) -> int:
     results: dict[str, CellResult] = {}
     printing = threading.Lock()
     hard_failure = threading.Event()
+    gate_started = time.monotonic()
 
     def run(cell: Cell) -> CellResult | None:
         if hard_failure.is_set() and not args.keep_going:
             return None
         echo: list[str] = []
+        cell_started = time.monotonic()
         with printing:
-            print(f"changed-crate-tests: running [{cell.label}]", flush=True)
+            print(
+                f"changed-crate-tests: running [{cell.label}] at "
+                f"{cell_started - gate_started:.0f} s",
+                flush=True,
+            )
         try:
             result = run_cell(cell, root=ROOT, plan=proof_plan, echo=echo)
             if result.problems and failed_tests((cell,), {cell.label: result}) is None:
@@ -1046,7 +1053,10 @@ def main(argv: list[str] | None = None) -> int:
             raise
         finally:
             with printing:
-                print(f"changed-crate-tests: output [{cell.label}]")
+                print(
+                    f"changed-crate-tests: output [{cell.label}] after "
+                    f"{time.monotonic() - cell_started:.1f} s"
+                )
                 sys.stdout.writelines(echo)
                 sys.stdout.flush()
 
