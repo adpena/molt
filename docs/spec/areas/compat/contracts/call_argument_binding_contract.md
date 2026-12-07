@@ -346,7 +346,10 @@ Molt must preserve Python’s evaluation order for:
 2. All positional arguments (including `*expr`) left-to-right
 3. All keyword arguments (including `**expr`) left-to-right
 
-Side effects from argument expressions must occur before binding errors are raised (except for errors that can be proven at compile time without evaluating expressions).
+The call schedule interleaves expression evaluation with positional expansion
+and keyword merges as described below. A failure during argument preparation
+can stop later operands from evaluating. A binding error remains catchable
+at runtime even when the compiler knows the call will fail.
 
 ### 4.2 `*args` expansion semantics
 - `*expr` must evaluate to an **iterable**.
