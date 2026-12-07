@@ -974,6 +974,9 @@ def _bind_test_storage_root(config: pytest.Config) -> None:
     for name in ("MOLT_DIFF_TMPDIR", "TMPDIR", "TMP", "TEMP"):
         os.environ[name] = str(scratch)
     os.environ["MOLT_DIFF_ROOT"] = str(scratch / "diff")
+    if "MOLT_GUARD_PROFILE_LOG" in os.environ:
+        # A gate names its own profile; commands that tests run are not its rows.
+        os.environ["MOLT_GUARD_PROFILE_LOG"] = str(scratch / "guard-profile.jsonl")
     tempfile.tempdir = str(scratch)
 
 
