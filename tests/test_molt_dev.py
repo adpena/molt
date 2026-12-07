@@ -11755,6 +11755,12 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
     trunk_landing.admit_result(
         {**base, "toolchains": admitted}, request, config=_gate_config()
     )
+    # A stopped executor never reached a clean tree; its own error surfaces.
+    stopped = {**base, "status": "infrastructure", "source_tree_state": "unknown"}
+    with pytest.raises(DriverError, match="infrastructure stopped: refused"):
+        trunk_landing.admit_result(
+            {**stopped, "error": "refused"}, request, config=_gate_config()
+        )
     missing = {name: {} for name in request["toolchains"] if name != "git"}
     with pytest.raises(DriverError, match="omits admitted toolchains"):
         trunk_landing.admit_result(

@@ -2526,9 +2526,19 @@ def worker(record_path: Path) -> int:
             receipt = json.loads(
                 (directory / "receipt.json").read_text(encoding="utf-8")
             )
+            # A landing executor that stopped before a clean run writes an
+            # INFRASTRUCTURE receipt whose tree state stays unknown; its
+            # error, not a binding failure, is what the caller must see.
+            stopped = (
+                "landing" in record
+                and receipt.get("status") == TerminalStatus.INFRASTRUCTURE
+            )
             if (
                 receipt.get("source_commit") != record["commit"]
-                or receipt.get("source_tree_state") != SourceTreeState.CLEAN
+                or (
+                    not stopped
+                    and receipt.get("source_tree_state") != SourceTreeState.CLEAN
+                )
                 or (
                     "landing" not in record
                     and cell not in {c.get("id") for c in receipt.get("commands", [])}

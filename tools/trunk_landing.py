@@ -186,7 +186,6 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
         "schema": SCHEMA,
         "source_commit": request["commit"],
         "source_tree": request["tree"],
-        "source_tree_state": SourceTreeState.CLEAN,
         "request_sha256": request_digest(request),
     }
     if any(receipt.get(key) != value for key, value in expected.items()):
@@ -201,6 +200,12 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
         raise DriverError(
             f"remote landing receipt has an unknown status: {receipt.get('status')!r}"
         ) from exc
+    if status is TerminalStatus.INFRASTRUCTURE:
+        raise DriverError(
+            f"remote landing infrastructure stopped: {receipt.get('error')}"
+        )
+    if receipt.get("source_tree_state") != SourceTreeState.CLEAN:
+        raise DriverError("remote landing receipt does not bind a clean source tree")
     if status is TerminalStatus.FAILURE and not request["keep_going"]:
         raise CandidateFailure(f"remote landing gate failed: {receipt.get('error')}")
     if status not in (TerminalStatus.SUCCESS, TerminalStatus.FAILURE):
@@ -520,6 +525,16 @@ def exec_remote(argv: Sequence[str]) -> int:
         parser.error("give the command after --")
     repo = args.repo.resolve()
     commit = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", "HEAD^{commit}"])
+    from tools.proof_command_argv import pytest_arguments
+
+    try:
+        # The executor classifies every gate this way; refuse here, not remotely.
+        pytest_arguments(command, root=repo)
+    except ValueError as exc:
+        parser.error(
+            f"{exc}; spell the command as the plan's gates are (`python ...` with "
+            "--toolchain python), not through a uv launcher"
+        )
     gate = SelectedGate(shlex.join(command), tuple(args.toolchain))
     config = GateConfig.load(repo / "tools/proof_plan.toml")
     try:
