@@ -2081,6 +2081,15 @@ def _storage_write_admitted(check: _StorageWriteCheck, path: Path) -> bool:
     )
 
 
+def _is_bytecode_cache(target: Path) -> bool:
+    """Import machinery and pytest's assertion rewriter write compiled modules
+    under the interpreter's cache prefix, or beside the source without one."""
+    prefix = sys.pycache_prefix
+    if prefix is None:
+        return "__pycache__" in target.parts
+    return host_path_is_within(target, Path(prefix))
+
+
 def _storage_write_audit(event: str, args: tuple[object, ...]) -> None:
     if not _STORAGE_WRITE_CHECKS:
         return
@@ -2161,6 +2170,8 @@ def _storage_write_audit(event: str, args: tuple[object, ...]) -> None:
         if not named.is_absolute() and isinstance(directory, int) and directory >= 0:
             named = _descriptor_directory(directory) / named
         target = _storage_write_target(event, named.absolute())
+        if _is_bytecode_cache(target):
+            continue  # The interpreter's own cache; it stores no Molt state.
         others: list[Path] | None = None
         for check in checks:
             if _storage_write_admitted(check, target):
