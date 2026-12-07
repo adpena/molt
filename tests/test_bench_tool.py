@@ -1774,7 +1774,7 @@ def test_native_batch_incidents_use_the_sentinel_that_owns_the_suite(
             drain_on_exit=False,
         )
         sentinel_paths.append(sentinel.events_path)
-        monkeypatch.setattr(sentinel, "_run", lambda: None)
+        execution.setattr(sentinel, "_run", lambda: None)
 
         def adopted_groups() -> list[process_sentinel.ProcessGroup]:
             observed_at = time.monotonic_ns()
@@ -1797,7 +1797,7 @@ def test_native_batch_incidents_use_the_sentinel_that_owns_the_suite(
             sentinel._suite_adopted_pids = {adopted.pid}
             return [process_sentinel.ProcessGroup(adopted.pid, (adopted,), True)]
 
-        monkeypatch.setattr(sentinel, "_current_groups", adopted_groups)
+        execution.setattr(sentinel, "_current_groups", adopted_groups)
         return sentinel
 
     def start_lane_sentinel(
@@ -1870,20 +1870,6 @@ def test_native_batch_incidents_use_the_sentinel_that_owns_the_suite(
         launches.append(client)
         return client
 
-    monkeypatch.setattr(
-        guard.HarnessExecutionContext, "start_repo_sentinel", start_lane_sentinel
-    )
-    monkeypatch.setattr(guard, "repo_process_sentinel", controlled_sentinel)
-    monkeypatch.setattr(guard, "_claim_terminated_pgid", lambda _: True)
-    monkeypatch.setattr(process_sentinel, "terminate_group", stop_test_daemon)
-    monkeypatch.setattr(bench_tool, "BatchCompileServerClient", launch)
-    monkeypatch.setattr(bench_tool, "_canonical_bench_env", lambda _: env)
-    monkeypatch.setattr(bench_tool, "_prune_backend_daemons", lambda _: None)
-    install_module_view(
-        monkeypatch, "time", time, bench_tool, sleep=lambda seconds: None
-    )
-    install_module_view(monkeypatch, "time", time, guard, monotonic_ns=claim_clock_ns)
-
     def build(
         *_args: object,
         batch_server: bench_tool._BenchBatchBuildServer,
@@ -1895,15 +1881,36 @@ def test_native_batch_incidents_use_the_sentinel_that_owns_the_suite(
             )
         }
 
-    if route == "lane":
-        batch = bench_tool._BenchBatchBuildServer(env)
-        try:
-            failure = build(batch_server=batch)["build"]
-        finally:
-            batch.close(force=True)
-    else:
-        monkeypatch.setattr(bench_tool, "_bench_one", build)
-        with _admitted_workloads([str(source)]) as workloads:
+    admission = (
+        contextlib.nullcontext(None)
+        if route == "lane"
+        else _admitted_workloads([str(source)])
+    )
+    # Source admission owns compiler and SDK probes. Install incident fixtures
+    # only while the batch or benchmark suite owns the running processes.
+    with admission as workloads, monkeypatch.context() as execution:
+        execution.setattr(
+            guard.HarnessExecutionContext, "start_repo_sentinel", start_lane_sentinel
+        )
+        execution.setattr(guard, "repo_process_sentinel", controlled_sentinel)
+        execution.setattr(guard, "_claim_terminated_pgid", lambda _: True)
+        execution.setattr(process_sentinel, "terminate_group", stop_test_daemon)
+        execution.setattr(bench_tool, "BatchCompileServerClient", launch)
+        execution.setattr(bench_tool, "_canonical_bench_env", lambda _: env)
+        execution.setattr(bench_tool, "_prune_backend_daemons", lambda _: None)
+        install_module_view(
+            execution, "time", time, bench_tool, sleep=lambda seconds: None
+        )
+        install_module_view(execution, "time", time, guard, monotonic_ns=claim_clock_ns)
+
+        if workloads is None:
+            batch = bench_tool._BenchBatchBuildServer(env)
+            try:
+                failure = build(batch_server=batch)["build"]
+            finally:
+                batch.close(force=True)
+        else:
+            execution.setattr(bench_tool, "_bench_one", build)
             data = bench_tool.bench_results(
                 [str(source)],
                 1,
@@ -1922,7 +1929,7 @@ def test_native_batch_incidents_use_the_sentinel_that_owns_the_suite(
                 pyodide_cmd=None,
                 artifact_root=tmp_path,
             )
-        failure = data["build"]
+            failure = data["build"]
 
     assert len(sentinel_paths) == 1
     event = json.loads(sentinel_paths[0].read_text(encoding="utf-8").splitlines()[0])
