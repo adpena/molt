@@ -58,6 +58,19 @@ def test_unrelated_entries_during_a_probe_change_no_import_fact(
     topology.validate()
 
 
+def test_a_bytecode_cache_born_after_every_name_query_changes_no_import_fact(
+    tmp_path: Path,
+) -> None:
+    # An importer writes __pycache__ beside the sources mid-build.
+    (tmp_path / "mod.py").write_text("", encoding="utf-8")
+    topology = PythonImportTopology()
+    assert topology.package_child_names(tmp_path) == {"mod"}
+    assert topology.source_child_names(tmp_path) == {"mod"}
+    assert topology.directory_names(tmp_path) == frozenset()
+    (tmp_path / "__pycache__").mkdir()
+    topology.validate()
+
+
 def test_a_queried_name_that_appears_ends_the_operation(tmp_path: Path) -> None:
     topology = PythonImportTopology()
     assert not topology.contains_exact(tmp_path, "late.py", "file")

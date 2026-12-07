@@ -161,6 +161,10 @@ def _holds_exact(
 def _names(entries: tuple[os.DirEntry[str], ...], query: _NameQuery) -> frozenset[str]:
     names: set[str] = set()
     for entry in entries:
+        # Bytecode caches and dot-names are never import candidates, so their
+        # birth or removal must not change any name query.
+        if entry.name == "__pycache__" or entry.name.startswith("."):
+            continue
         if query == "directories":
             if entry.is_dir():
                 names.add(entry.name)
@@ -172,7 +176,7 @@ def _names(entries: tuple[os.DirEntry[str], ...], query: _NameQuery) -> frozense
             name = entry.name
             if entry.is_file() and name.endswith(".py"):
                 name = name[:-3]
-            elif not entry.is_dir() or name == "__pycache__":
+            elif not entry.is_dir():
                 continue
             if name and "." not in name:
                 names.add(name)
