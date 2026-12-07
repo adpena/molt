@@ -1219,9 +1219,10 @@ def test_required_backend_output_survives_eviction_after_each_cache_publication(
         BackendArtifactKind,
     )
 
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
-    source = tmp_path / "private.mlir"
-    payload = b'fn main() { println!("required output"); }\n'
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
+    source = tmp_path / "private.wasm"
+    # A valid WASM object with one custom section.
+    payload = b"\0asm\x01\0\0\0\0\x02\x01a"
     source.write_bytes(payload)
     cache = tmp_path / "cache"
     module = backend_cache._backend_cache_artifact_path(
@@ -1246,7 +1247,7 @@ def test_required_backend_output_survives_eviction_after_each_cache_publication(
     monkeypatch.setattr(
         backend_cache, "_publish_immutable_backend_cache_artifact", publish_then_evict
     )
-    output = tmp_path / "output.mlir"
+    output = tmp_path / "output.wasm"
     staged = backend_cache._stage_backend_output_and_caches(
         tmp_path,
         source,

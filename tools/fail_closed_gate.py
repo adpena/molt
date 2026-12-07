@@ -47,9 +47,8 @@ behavior — in favour of a shortcut that silently ships a wrong or degraded ans
     of ``fail_open_stub``. The end-state backend records the unsupported op into
     a fail-closed accumulator that ``compile_checked`` rejects; a catch-all that
     emits a placeholder is the poison. (Backends whose catch-all ``panic!``s /
-    ``bail!``s, or whose catch-all is a REAL generic lowering — e.g. MLIR's
-    ``emit_opaque_molt_op`` that emits a properly-named opaque op — are fail-CLOSED
-    and are NOT this class.)
+    ``bail!``s, or whose catch-all is a REAL generic lowering that emits a
+    properly-named opaque op, are fail-CLOSED and are NOT this class.)
 
   * duplicate_authority — two live copies of the SAME authority (e.g. two
     ``Python.h`` files, two copies of a CPython header) that must be kept in sync

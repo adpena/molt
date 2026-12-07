@@ -32,7 +32,7 @@ def test_compile_and_probe_environment_names_follow_child_rule(rule):
             "Path": "mixed-tools",
             "PATH": "tools",
             "Rustflags": "-Copt-level=2",
-            "mlir_sys_220_prefix": "sdk",
+            "llvm_sys_221_prefix": "sdk",
             "cargo_build_jobs": "8",
             "SELECTED": "custom",
         },
@@ -48,13 +48,13 @@ def test_compile_and_probe_environment_names_follow_child_rule(rule):
     else:
         assert selected == {
             "Rustflags": command_identity.canonical_json_sha256("-Copt-level=2"),
-            "mlir_sys_220_prefix": command_identity.canonical_json_sha256("sdk"),
+            "llvm_sys_221_prefix": command_identity.canonical_json_sha256("sdk"),
             "SELECTED": command_identity.canonical_json_sha256("custom"),
         }
         assert probe == {
             "Path": command_identity.canonical_json_sha256("tools"),
             "Rustflags": command_identity.canonical_json_sha256("-Copt-level=2"),
-            "mlir_sys_220_prefix": command_identity.canonical_json_sha256("sdk"),
+            "llvm_sys_221_prefix": command_identity.canonical_json_sha256("sdk"),
         }
 
 

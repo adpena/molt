@@ -2920,7 +2920,7 @@ def verify_wasm_ci_toolchain(
     """Verify one provisioned wasi-sdk as the complete WebAssembly tool family.
 
     The complete LLVM/MLIR SDK verifier remains the authority for native and
-    MLIR jobs at its own release. WebAssembly linking and symbol inspection use
+    LLVM jobs at its own release. WebAssembly linking and symbol inspection use
     the SDK's linker, llvm-nm, and sysroot, all at the SDK's LLVM producer
     release, after the whole tree matches its provision receipt.
     """

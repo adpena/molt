@@ -10,8 +10,8 @@ Cargo applies `[patch]` only in the workspace it resolves, so each standalone
 workspace must patch the crates we vendor itself. The root `Cargo.toml`
 `[patch.crates-io]` table names the vendored crates; a lockfile that resolves
 a version Cargo would patch from anywhere else, or patches it to another
-directory, fails (HF-378: the MLIR and fuzz workspaces built crates.io
-`object` without the ARM64 COFF addend fix).
+directory, fails (HF-378: standalone workspaces, the fuzz crate among them,
+built crates.io `object` without the ARM64 COFF addend fix).
 """
 
 from __future__ import annotations

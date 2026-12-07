@@ -30,6 +30,11 @@ from tests.native_artifact_fixtures import native_relocatable_object
 from tests.process_guard_common import install_module_view, run_guarded_test_process
 
 
+# Two valid empty WASM modules with different equal-size custom sections.
+_WASM_ONE = b"\0asm\x01\0\0\0\0\x02\x01a"
+_WASM_TWO = b"\0asm\x01\0\0\0\0\x02\x01b"
+
+
 def _receipt_payload(source_key: str) -> dict[str, object]:
     # Literal wire shape is independent of the writer under test.
     return {
@@ -77,13 +82,7 @@ _CONTRACTS = [
     BackendArtifactContract(kind, target)
     for kind in (BackendArtifactKind.NATIVE_OBJECT, BackendArtifactKind.NATIVE_ARCHIVE)
     for target in _NATIVE_TARGETS
-] + [
-    BackendArtifactContract(kind)
-    for kind in (
-        BackendArtifactKind.WASM_OBJECT,
-        BackendArtifactKind.MLIR,
-    )
-]
+] + [BackendArtifactContract(kind) for kind in (BackendArtifactKind.WASM_OBJECT,)]
 
 
 def _artifact_pair(contract: BackendArtifactContract) -> tuple[bytes, bytes]:
@@ -98,10 +97,8 @@ def _artifact_pair(contract: BackendArtifactContract) -> tuple[bytes, bytes]:
         if contract.kind is BackendArtifactKind.NATIVE_ARCHIVE:
             pair = tuple(static_archive_bytes(data) for data in pair)
         return pair[0], pair[1]
-    if contract.is_wasm:
-        # Two valid empty WASM modules with different equal-size custom sections.
-        return b"\0asm\x01\0\0\0\0\x02\x01a", b"\0asm\x01\0\0\0\0\x02\x01b"
-    return b"return 1\n", b"return 2\n"
+    assert contract.is_wasm
+    return _WASM_ONE, _WASM_TWO
 
 
 def _replace_restoring_mtime(path: Path, data: bytes, *, in_place: bool) -> None:
@@ -190,8 +187,8 @@ def test_publishing_payload_does_not_bind_callers_dict_to_a_peer_generation(
     tmp_path, monkeypatch
 ):
     receipt = tmp_path / "receipt.json"
-    artifact = tmp_path / "output.mlir"
-    artifact.write_bytes(b"return 1\n")
+    artifact = tmp_path / "output.wasm"
+    artifact.write_bytes(_WASM_ONE)
     original_write = sync._atomic_write_json
 
     def publish_then_peer_replace(path, payload, **kwargs):
@@ -209,8 +206,8 @@ def test_publishing_payload_does_not_bind_callers_dict_to_a_peer_generation(
 
 
 def test_legacy_stat_receipt_is_a_miss_even_for_identical_bytes(tmp_path):
-    artifact = tmp_path / "artifact.mlir"
-    artifact.write_bytes(b"return 1\n")
+    artifact = tmp_path / "artifact.wasm"
+    artifact.write_bytes(_WASM_ONE)
     stat = artifact.stat()
     state = {
         "version": 1,
@@ -227,8 +224,8 @@ def test_legacy_stat_receipt_is_a_miss_even_for_identical_bytes(tmp_path):
 def test_receipt_validates_path_bound_identity_against_current_content(
     tmp_path,
 ):
-    artifact = tmp_path / "artifact.mlir"
-    artifact.write_bytes(b"return 1\n")
+    artifact = tmp_path / "artifact.wasm"
+    artifact.write_bytes(_WASM_ONE)
     identity = stable_regular_file_identity(artifact, label="test output")
     receipt = tmp_path / "receipt.json"
 
@@ -239,12 +236,12 @@ def test_receipt_validates_path_bound_identity_against_current_content(
     assert sync._artifact_sync_state_matches(
         state, source_key="key", tier="module", artifact=artifact, identity=identity
     )
-    other = tmp_path / "other.mlir"
+    other = tmp_path / "other.wasm"
     other.write_bytes(artifact.read_bytes())
     assert not sync._artifact_sync_state_matches(
         state, source_key="key", tier="module", artifact=other, identity=identity
     )
-    _replace_restoring_mtime(artifact, b"return 2\n", in_place=True)
+    _replace_restoring_mtime(artifact, _WASM_TWO, in_place=True)
     current = stable_regular_file_identity(artifact, label="current output")
     # The old digest must be rejected even if all detached metadata agrees.
     identity = replace(current, sha256=identity.sha256)
@@ -284,17 +281,17 @@ def test_publication_projects_one_structural_proof_after_actual_byte_checks(
     monkeypatch: pytest.MonkeyPatch,
     winner: Literal["absent", "equal", "invalid", "conflict"],
 ) -> None:
-    # Real UTF-8/NUL validation supplies the structural oracle. Counting its
+    # Real WASM object validation supplies the structural oracle. Counting its
     # public contract boundary observes repeated work independently of the
     # publication helper's control flow; no successful validator is mocked.
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
-    source = tmp_path / "source.mlir"
-    content = b"return 1\n"
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
+    source = tmp_path / "source.wasm"
+    content = _WASM_ONE
     source.write_bytes(content)
-    module = tmp_path / "module.mlir"
-    function = tmp_path / "function.mlir"
-    output = tmp_path / "output.mlir"
-    winners = {"equal": content, "invalid": b"\x00", "conflict": b"return 2\n"}
+    module = tmp_path / "module.wasm"
+    function = tmp_path / "function.wasm"
+    output = tmp_path / "output.wasm"
+    winners = {"equal": content, "invalid": b"\x00", "conflict": _WASM_TWO}
     if winner in winners:
         module.write_bytes(winners[winner])
     validations: list[Path] = []
@@ -321,7 +318,7 @@ def test_publication_projects_one_structural_proof_after_actual_byte_checks(
     if winner == "conflict":
         assert result.error is not None and "conflicting content" in result.error
         assert not output.exists() and not function.exists()
-        assert module.read_bytes() == b"return 2\n"
+        assert module.read_bytes() == _WASM_TWO
     else:
         assert result.error is None
         assert output.read_bytes() == function.read_bytes() == content
@@ -333,9 +330,9 @@ def test_publication_projects_one_structural_proof_after_actual_byte_checks(
 def test_structural_projection_rejects_a_different_contract(
     tmp_path: Path,
 ) -> None:
-    source = tmp_path / "source.mlir"
-    source.write_bytes(b"return 1\n")
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
+    source = tmp_path / "source.wasm"
+    source.write_bytes(_WASM_ONE)
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
     identity = cache._validate_backend_cache_artifact(
         source, artifact_contract=contract
     )
@@ -345,7 +342,7 @@ def test_structural_projection_rejects_a_different_contract(
     ):
         cache._validate_backend_cache_artifact(
             source,
-            artifact_contract=BackendArtifactContract(BackendArtifactKind.WASM_OBJECT),
+            artifact_contract=BackendArtifactContract(BackendArtifactKind.WASM_ARCHIVE),
             validation=proof,
         )
 
@@ -483,9 +480,9 @@ def test_all_backend_sync_consumers_reject_replacement_and_materialize_requested
 def test_backend_receipt_decision_validates_shape_once_and_readmits_content(
     tmp_path, monkeypatch
 ):
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
-    artifact = tmp_path / "artifact.mlir"
-    artifact.write_bytes(b"return 1\n")
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
+    artifact = tmp_path / "artifact.wasm"
+    artifact.write_bytes(_WASM_ONE)
     source_key = cache._backend_artifact_source_key(
         "key", stdlib_object_cache_key=None, artifact_contract=contract
     )
@@ -578,8 +575,8 @@ def test_daemon_sync_reuses_validation_identity_for_module_chunk_closure(
 
 
 def test_disabled_cache_never_admits_empty_key_receipt(tmp_path, monkeypatch):
-    artifact = tmp_path / "artifact.mlir"
-    artifact.write_bytes(b"return 1\n")
+    artifact = tmp_path / "artifact.wasm"
+    artifact.write_bytes(_WASM_ONE)
     receipt = sync._artifact_sync_state_path(tmp_path, artifact)
     sync._write_artifact_sync_state(
         receipt, source_key="", tier="module", artifact=artifact
@@ -598,7 +595,7 @@ def test_disabled_cache_never_admits_empty_key_receipt(tmp_path, monkeypatch):
             artifact,
             cache_key=None,
             function_cache_key=None,
-            artifact_contract=BackendArtifactContract(BackendArtifactKind.MLIR),
+            artifact_contract=BackendArtifactContract(BackendArtifactKind.WASM_OBJECT),
             state_path=receipt,
             state=state,
         )
@@ -764,8 +761,8 @@ def test_origin_observation_rehashes_after_recency_refresh_but_refuses_replaceme
     )
     import time
 
-    artifact, receipt = tmp_path / "artifact.mlir", tmp_path / "receipt.json"
-    content = b"fn original() {}\n"
+    artifact, receipt = tmp_path / "artifact.wasm", tmp_path / "receipt.json"
+    content = _WASM_ONE
     artifact.write_bytes(content)
     old = time.time_ns() - int(2 * AUTOMATIC_PRUNE_INTERVAL_SECONDS * 1e9)
     os.utime(artifact, ns=(old, old))
@@ -804,16 +801,16 @@ def test_origin_observation_rehashes_after_recency_refresh_but_refuses_replaceme
 def test_original_emitter_survives_publication_winner_promotion_and_output_reuse(
     tmp_path, tier
 ):
-    content = b"fn original() {}\n"
+    content = _WASM_ONE
     expected = _original_emission_payload(content, process_id=101, scope="a" * 64)
     later = _original_emission_payload(content, process_id=202, scope="b" * 64)
     original = BackendEmissionOrigin.from_payload(expected)
     next_origin = BackendEmissionOrigin.from_payload(later)
-    source = tmp_path / "emitted.mlir"
+    source = tmp_path / "emitted.wasm"
     source.write_bytes(content)
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
-    module = tmp_path / "cache" / "module.mlir"
-    candidate = module if tier == "module" else module.with_name("function.mlir")
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
+    module = tmp_path / "cache" / "module.wasm"
+    candidate = module if tier == "module" else module.with_name("function.wasm")
     first = cache._publish_immutable_backend_cache_artifact(
         source,
         candidate,
@@ -838,7 +835,7 @@ def test_original_emitter_survives_publication_winner_promotion_and_output_reuse
     assert receipt.read_bytes() == sealed_receipt
     source.unlink()
     sync._ARTIFACT_SYNC_STATE_CACHE.clear()
-    output = tmp_path / "build" / "output.mlir"
+    output = tmp_path / "build" / "output.wasm"
     hit = cache._try_cached_backend_candidates(
         project_root=tmp_path,
         cache_candidates=[(tier, candidate)],
@@ -890,7 +887,7 @@ def test_original_emitter_survives_publication_winner_promotion_and_output_reuse
     assert not source.exists()
     # The immutable winner also owns a newly materialized, unsynchronized output.
     source.write_bytes(content)
-    fresh_output = tmp_path / "build" / "second.mlir"
+    fresh_output = tmp_path / "build" / "second.wasm"
     staged = cache._stage_backend_output_and_caches(
         tmp_path,
         source,
@@ -940,11 +937,11 @@ def test_original_emitter_survives_publication_winner_promotion_and_output_reuse
 def test_bytes_only_or_stale_origin_refuses_capture_but_preserves_ordinary_reuse(
     tmp_path, receipt_fault
 ):
-    content = b"fn original() {}\n"
-    source = tmp_path / "source.mlir"
+    content = _WASM_ONE
+    source = tmp_path / "source.wasm"
     source.write_bytes(content)
-    candidate = tmp_path / "cache" / "module.mlir"
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
+    candidate = tmp_path / "cache" / "module.wasm"
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
     expected = _original_emission_payload(content, process_id=101, scope="a" * 64)
     cache._publish_immutable_backend_cache_artifact(
         source,
@@ -967,7 +964,7 @@ def test_bytes_only_or_stale_origin_refuses_capture_but_preserves_ordinary_reuse
         else:
             payload["version"] = 2
         receipt.write_text(json.dumps(payload), encoding="utf-8")
-    output = tmp_path / "build" / "out.mlir"
+    output = tmp_path / "build" / "out.wasm"
     arguments = dict(
         project_root=tmp_path,
         cache_candidates=[("module", candidate)],
@@ -999,10 +996,10 @@ def test_bytes_only_or_stale_origin_refuses_capture_but_preserves_ordinary_reuse
 def test_new_cache_generation_never_inherits_an_orphaned_receipt(
     tmp_path, has_new_origin
 ):
-    content = b"fn original() {}\n"
-    source = tmp_path / "source.mlir"
+    content = _WASM_ONE
+    source = tmp_path / "source.wasm"
     source.write_bytes(content)
-    candidate = tmp_path / "cache.mlir"
+    candidate = tmp_path / "cache.wasm"
     receipt = backend_cache_sync_receipt_path(candidate)
     old = _original_emission_payload(content, process_id=101, scope="a" * 64)
     new = _original_emission_payload(content, process_id=202, scope="b" * 64)
@@ -1016,7 +1013,7 @@ def test_new_cache_generation_never_inherits_an_orphaned_receipt(
     published = cache._publish_immutable_backend_cache_artifact(
         source,
         candidate,
-        artifact_contract=BackendArtifactContract(BackendArtifactKind.MLIR),
+        artifact_contract=BackendArtifactContract(BackendArtifactKind.WASM_OBJECT),
         warnings=[],
         emission_origin=BackendEmissionOrigin.from_payload(new)
         if has_new_origin
@@ -1035,12 +1032,12 @@ def test_new_cache_generation_never_inherits_an_orphaned_receipt(
 def test_interrupted_origin_publication_leaves_only_uncapturable_bytes(
     tmp_path, monkeypatch
 ):
-    content = b"fn original() {}\n"
-    source = tmp_path / "source.mlir"
+    content = _WASM_ONE
+    source = tmp_path / "source.wasm"
     source.write_bytes(content)
-    candidate = tmp_path / "cache.mlir"
+    candidate = tmp_path / "cache.wasm"
     expected = _original_emission_payload(content, process_id=101, scope="a" * 64)
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
 
     def interrupt_receipt(*args, **kwargs):
         raise OSError("injected receipt publication failure")
@@ -1057,7 +1054,7 @@ def test_interrupted_origin_publication_leaves_only_uncapturable_bytes(
             )
     assert source.read_bytes() == candidate.read_bytes() == content
     assert not backend_cache_sync_receipt_path(candidate).exists()
-    output = tmp_path / "out.mlir"
+    output = tmp_path / "out.wasm"
     with pytest.raises(
         BackendArtifactValidationError, match="requires original emission origin"
     ):
@@ -1089,12 +1086,12 @@ def test_interrupted_origin_publication_leaves_only_uncapturable_bytes(
 
 
 def test_competing_namespace_winner_keeps_its_origin_and_receipt(tmp_path, monkeypatch):
-    content = b"fn original() {}\n"
+    content = _WASM_ONE
     expected = _original_emission_payload(content, process_id=101, scope="a" * 64)
     later = _original_emission_payload(content, process_id=202, scope="b" * 64)
-    source = tmp_path / "source.mlir"
+    source = tmp_path / "source.wasm"
     source.write_bytes(content)
-    destination = tmp_path / "cache.mlir"
+    destination = tmp_path / "cache.wasm"
     receipt = backend_cache_sync_receipt_path(destination)
     winning_receipts = []
 
@@ -1117,7 +1114,7 @@ def test_competing_namespace_winner_keeps_its_origin_and_receipt(tmp_path, monke
     winner = cache._publish_immutable_backend_cache_artifact(
         source,
         destination,
-        artifact_contract=BackendArtifactContract(BackendArtifactKind.MLIR),
+        artifact_contract=BackendArtifactContract(BackendArtifactKind.WASM_OBJECT),
         warnings=[],
         emission_origin=BackendEmissionOrigin.from_payload(later),
     )
@@ -1133,9 +1130,9 @@ def test_competing_namespace_winner_keeps_its_origin_and_receipt(tmp_path, monke
 def test_sealed_cache_transfer_republishes_generation_without_retagging(
     tmp_path, defect
 ):
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
-    content = b"fn original() {}\n"
-    name = "a" * 64 + ".artifact-" + contract.cache_identity + ".mlir"
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
+    content = _WASM_ONE
+    name = "a" * 64 + ".artifact-" + contract.cache_identity + ".wasm"
     source = tmp_path / "sealed" / name
     source.parent.mkdir()
     source.write_bytes(content)
@@ -1156,7 +1153,7 @@ def test_sealed_cache_transfer_republishes_generation_without_retagging(
         json.dumps(receipt), encoding="utf-8"
     )
     if defect == "output":
-        source.write_bytes(b"fn replaced() {}\n")
+        source.write_bytes(_WASM_TWO)
     destination = tmp_path / "live" / name
     if defect == "existing-unknown":
         destination.parent.mkdir()
@@ -1194,9 +1191,9 @@ def test_admission_cache_export_keeps_only_consumed_original_scope(
 ):
     root = tmp_path / "cache"
     root.mkdir()
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
-    content = b"fn original() {}\n"
-    source = tmp_path / "emitted.mlir"
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
+    content = _WASM_ONE
+    source = tmp_path / "emitted.wasm"
     source.write_bytes(content)
     original = BackendEmissionOrigin.from_payload(
         _original_emission_payload(content, process_id=101, scope="a" * 64)
@@ -1207,7 +1204,7 @@ def test_admission_cache_export_keeps_only_consumed_original_scope(
     paths = []
     for index, origin in enumerate((original, other)):
         destination = root / (
-            str(index) * 64 + ".artifact-" + contract.cache_identity + ".mlir"
+            str(index) * 64 + ".artifact-" + contract.cache_identity + ".wasm"
         )
         cache._publish_immutable_backend_cache_artifact(
             source,
@@ -1225,7 +1222,7 @@ def test_admission_cache_export_keeps_only_consumed_original_scope(
         selected_path = paths[1]
     elif defect == "symlink":
         selected_path = root / (
-            "d" * 64 + ".artifact-" + contract.cache_identity + ".mlir"
+            "d" * 64 + ".artifact-" + contract.cache_identity + ".wasm"
         )
         selected_path.symlink_to(paths[0])
     # The producer already supplied its coordinate; unrelated directory contents

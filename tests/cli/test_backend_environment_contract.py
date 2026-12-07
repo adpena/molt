@@ -252,7 +252,9 @@ def test_diagnostics_do_not_bypass_backend_transport_validation(
             project_root=tmp_path,
             cache_candidates=[],
             output_artifact=tmp_path / "output.wasm",
-            artifact_contract=BackendArtifactContract(BackendArtifactKind.MLIR),
+            artifact_contract=BackendArtifactContract(
+                BackendArtifactKind.NATIVE_OBJECT
+            ),
             cache_key=None,
             function_cache_key=None,
             cache_path=None,

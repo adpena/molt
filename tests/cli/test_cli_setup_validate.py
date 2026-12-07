@@ -837,7 +837,7 @@ def test_cli_compare_uses_diff_memory_guard_for_children(
     ]
 
 
-@pytest.mark.parametrize("target", [TargetKind.WASM, TargetKind.WASI, TargetKind.MLIR])
+@pytest.mark.parametrize("target", [TargetKind.WASM, TargetKind.WASI])
 @pytest.mark.parametrize(
     "json_output,timing,returncode",
     [
@@ -864,7 +864,7 @@ def test_cli_cross_run_uses_cross_memory_guard(
     project.mkdir()
     entry = project / "main.py"
     entry.write_text("print('ok')\n", encoding="utf-8")
-    artifact = project / ("out.mlir" if target is TargetKind.MLIR else "out.wasm")
+    artifact = project / "out.wasm"
     artifact.write_text("", encoding="utf-8")
     manifest = project / "manifest.json"
     manifest.write_text("{}", encoding="utf-8")
@@ -944,49 +944,34 @@ def test_cli_cross_run_uses_cross_memory_guard(
         verbose=True,
     )
 
-    assert rc == (0 if target is TargetKind.MLIR else returncode)
-    expected_build_args = ["--target", target.value]
-    if target in {TargetKind.WASM, TargetKind.WASI}:
-        expected_build_args += ["--linked", "--require-linked"]
+    assert rc == returncode
+    expected_build_args = ["--target", target.value, "--linked", "--require-linked"]
     assert build_calls[0]["build_args"] == expected_build_args
     assert build_calls[0]["memory_guard_prefix"] == "MOLT_CROSS"
     captured = capsys.readouterr()
-    if target is TargetKind.MLIR:
-        assert run_calls == []
-    else:
-        assert len(run_calls) == 1
-        assert run_calls[0]["memory_guard_prefix"] == "MOLT_CROSS"
-        assert run_calls[0]["capture_output"] is json_output
+    assert len(run_calls) == 1
+    assert run_calls[0]["memory_guard_prefix"] == "MOLT_CROSS"
+    assert run_calls[0]["capture_output"] is json_output
     if json_output:
         assert captured.err == ""
         payload = json.loads(captured.out)
         assert payload["command"] == "run"
         assert payload["status"] == ("ok" if rc == 0 else "error")
-        if target is TargetKind.MLIR:
-            expected: dict[str, object] = {"output": str(artifact), "executed": False}
-            if timing:
-                expected["timing"] = {"build_s": 0.01, "total_s": 0.01}
-        else:
-            expected = {
-                "returncode": returncode,
-                "stdout": "guest output ☃\n",
-                "stderr": "guest stderr\n",
-            }
-            if target in {TargetKind.WASM, TargetKind.WASI}:
-                expected["host_stderr"] = "ExperimentalWarning: host\n"
-                command = run_calls[0]["cmd"]
-                assert not Path(
-                    command[command.index("--guest-stderr") + 1]
-                ).parent.exists()
-            if timing:
-                expected["timing"] = {"build_s": 0.01, "run_s": 0.02, "total_s": 0.03}
+        expected: dict[str, object] = {
+            "returncode": returncode,
+            "stdout": "guest output ☃\n",
+            "stderr": "guest stderr\n",
+            "host_stderr": "ExperimentalWarning: host\n",
+        }
+        command = run_calls[0]["cmd"]
+        assert not Path(command[command.index("--guest-stderr") + 1]).parent.exists()
+        if timing:
+            expected["timing"] = {"build_s": 0.01, "run_s": 0.02, "total_s": 0.03}
         assert payload["data"] == expected
     else:
         assert captured.out == ""
         if timing:
-            assert (
-                "timing: build" if target is TargetKind.MLIR else "Timing (compiled):"
-            ) in captured.err
+            assert "Timing (compiled):" in captured.err
 
 
 def test_cli_bench_outer_process_uses_bench_memory_guard(

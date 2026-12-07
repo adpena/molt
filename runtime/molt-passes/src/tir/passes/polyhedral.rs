@@ -1,6 +1,6 @@
 //! Polyhedral optimization hooks for loop tiling, fusion, and interchange.
-//! These require MLIR's affine dialect for full implementation.
-//! This module provides the analysis + annotation infrastructure.
+//! The transforms themselves are not implemented; this module provides the
+//! analysis + annotation infrastructure.
 
 use molt_ir::deterministic_hash::HashSet;
 

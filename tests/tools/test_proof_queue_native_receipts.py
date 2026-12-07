@@ -73,7 +73,7 @@ def test_rust_link_capture_owns_workspace_inside_owner_selected_scratch(
     command_id, requirements = {
         "rust": (None, {}),
         "c": ("wasm.build.host", {"target": ["c"]}),
-        "c++": ("mlir.test.backend", {"host": ["c++"]}),
+        "c++": ("rust.check.fuzz", {"target": ["c++"]}),
         "both": ("rust.test.default-truth", {"target": ["c", "c++"]}),
     }[operation]
     command = (
@@ -139,7 +139,7 @@ def test_rust_link_capture_owns_workspace_inside_owner_selected_scratch(
 
     if operation == "c++" and sys.platform == "linux":
         native = telemetry["native_build"][0]
-        assert native["selection"]["units"] == {"host": ["c++"]}
+        assert native["selection"]["units"] == {"target": ["c++"]}
         compiler = native["selection"]["compilers"]["c++"]
         frontend = next(
             Path(helper["path"])

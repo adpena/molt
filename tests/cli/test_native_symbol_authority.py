@@ -1468,19 +1468,24 @@ def test_native_cache_admission_hashes_once_and_returns_reusable_generation(
         )
 
 
+# Two valid empty WASM objects that differ in one custom-section byte.
+_WASM_ALPHA = b"\0asm\x01\0\0\0\0\x02\x01a"
+_WASM_BRAVO = b"\0asm\x01\0\0\0\0\x02\x01b"
+
+
 @pytest.mark.parametrize("stage", ["publish", "materialize", "stage"])
 def test_backend_publication_rejects_swapped_source_before_copy(
     tmp_path, monkeypatch, stage
 ):
-    source = tmp_path / "source.mlir"
-    source.write_text("fn alpha() {}\n", encoding="utf-8")
-    destination = tmp_path / "out.mlir"
+    source = tmp_path / "source.wasm"
+    source.write_bytes(_WASM_ALPHA)
+    destination = tmp_path / "out.wasm"
     destination.write_text("prior output", encoding="utf-8")
     original_copy = cache._atomic_copy_file
-    contract = BackendArtifactContract(BackendArtifactKind.MLIR)
+    contract = BackendArtifactContract(BackendArtifactKind.WASM_OBJECT)
 
     def replace_before_copy(src, dst, **kwargs):
-        src.write_text("fn bravo() {}\n", encoding="utf-8")
+        src.write_bytes(_WASM_BRAVO)
         return original_copy(src, dst, **kwargs)
 
     monkeypatch.setattr(cache, "_atomic_copy_file", replace_before_copy)
@@ -1491,11 +1496,11 @@ def test_backend_publication_rejects_swapped_source_before_copy(
         ):
             cache._publish_immutable_backend_cache_artifact(
                 source,
-                tmp_path / "cache.mlir",
+                tmp_path / "cache.wasm",
                 artifact_contract=contract,
                 warnings=warnings,
             )
-        assert not (tmp_path / "cache.mlir").exists()
+        assert not (tmp_path / "cache.wasm").exists()
     elif stage == "materialize":
         assert not cache._materialize_cached_backend_artifact(
             tmp_path,
@@ -1526,39 +1531,39 @@ def test_backend_publication_rejects_swapped_source_before_copy(
 
 
 def test_immutable_cache_publication_rejects_conflicting_valid_peer(tmp_path):
-    source = tmp_path / "source.mlir"
-    destination = tmp_path / "cache.mlir"
-    source.write_text("fn alpha() {}\n", encoding="utf-8")
-    destination.write_text("fn bravo() {}\n", encoding="utf-8")
+    source = tmp_path / "source.wasm"
+    destination = tmp_path / "cache.wasm"
+    source.write_bytes(_WASM_ALPHA)
+    destination.write_bytes(_WASM_BRAVO)
     with pytest.raises(
         cache.BackendArtifactValidationError, match="conflicting content"
     ):
         cache._publish_immutable_backend_cache_artifact(
             source,
             destination,
-            artifact_contract=BackendArtifactContract(BackendArtifactKind.MLIR),
+            artifact_contract=BackendArtifactContract(BackendArtifactKind.WASM_OBJECT),
             warnings=[],
         )
-    assert destination.read_text(encoding="utf-8") == "fn bravo() {}\n"
+    assert destination.read_bytes() == _WASM_BRAVO
 
 
 def test_immutable_publication_returns_admitted_identity_without_source_alias(tmp_path):
-    source = tmp_path / "source.mlir"
-    destination = tmp_path / "cache.mlir"
-    payload = "fn alpha() {}\n"
-    source.write_bytes(payload.encode())
+    source = tmp_path / "source.wasm"
+    destination = tmp_path / "cache.wasm"
+    payload = _WASM_ALPHA
+    source.write_bytes(payload)
     identity = cache._publish_immutable_backend_cache_artifact(
         source,
         destination,
-        artifact_contract=BackendArtifactContract(BackendArtifactKind.MLIR),
+        artifact_contract=BackendArtifactContract(BackendArtifactKind.WASM_OBJECT),
         warnings=[],
     ).identity
     assert identity.path == destination
-    assert identity.sha256 == hashlib.sha256(payload.encode()).hexdigest()
+    assert identity.sha256 == hashlib.sha256(payload).hexdigest()
     cache.verify_stable_regular_file_identity(identity, label="published cache")
     assert not source.samefile(destination)
-    source.write_text("fn bravo() {}\n", encoding="utf-8")
-    assert destination.read_text(encoding="utf-8") == payload
+    source.write_bytes(_WASM_BRAVO)
+    assert destination.read_bytes() == payload
 
 
 def test_typed_callable_requirement_admits_facts_and_partitions_cache(

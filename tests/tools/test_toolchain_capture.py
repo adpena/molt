@@ -2511,22 +2511,40 @@ def _native_build_capture_fixture(
     monkeypatch.setattr(toolchain_capture, "_COMMANDS", SimpleNamespace(run=run))
     command_id, requirements = {
         "c": ("wasm.build.host", {"target": ["c"]}),
-        "c++": ("mlir.test.backend", {"host": ["c++"]}),
+        "c++": (None, {"host": ["c++"]}),
         "both": ("rust.test.runtime-extension-admission", {"target": ["c", "c++"]}),
     }[operation]
     if not required:
         requirements = {}
-    command = (
-        list(
+    if command_id is None and required:
+        # No plan command builds host C++ today, but the host role is Cargo's
+        # build-script compile kind and stays modelled. Admit one linking
+        # Cargo test command that declares it.
+        from tools.proof_queue_pkg import command_admission
+
+        command = ["cargo", "test", "--locked", "--all-targets", "--no-fail-fast"]
+        registry = dict(command_admission._proof_command_registry())
+        registry["exact"] = {
+            **registry["exact"],
+            tuple(command): {
+                "ids": ["fixture.host-cxx"],
+                "toolchains": ("rustc", "cargo"),
+                "cargo_native_units": {"host": ["c++"]},
+            },
+        }
+        monkeypatch.setattr(
+            command_admission, "_proof_command_registry", lambda: registry
+        )
+    elif required:
+        command = list(
             next(
                 row.argv
                 for row in proof_plan.ProofPlan.load().commands
                 if row.id == command_id
             )
         )
-        if required
-        else ["cargo", "build"]
-    )
+    else:
+        command = ["cargo", "build"]
     admitted_command = command
     if registered_command is not None:
         from tools.proof_queue_pkg import command_admission
