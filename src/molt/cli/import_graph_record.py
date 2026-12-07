@@ -787,7 +787,9 @@ def _publish_import_graph(
         )
         if sha not in source_lines:
             if snapshot is None:
-                snapshot = PythonSourceSnapshot.capture(source.path)
+                snapshot = resolver.source_cache.get(source.path)
+                if snapshot is None or snapshot.sha256 != sha:
+                    snapshot = PythonSourceSnapshot.capture(source.path)
             if snapshot.sha256 != sha:
                 raise PythonSourceChangedError(
                     f"source changed before graph publication: {source.path}"

@@ -871,7 +871,9 @@ preserve the previous product. A subsequent build resolves the new provider.
 While the public driver still assembles a Python graph, its retained graph
 reader reuses the admitted entry snapshot. Runtime-import custody recomputes
 relocated AST digests from the same snapshots that qualified graph replay.
-The final source fence rechecks the published program's input generations.
+Graph record publication uses captured source bytes still held by discovery.
+The final product publication checks those input generations against the
+live filesystem.
 
 The product record, settled source graph and completed lowering plan have
 separate admission checks. A verified product can skip compilation. When the

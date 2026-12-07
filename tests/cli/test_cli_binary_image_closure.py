@@ -253,8 +253,35 @@ def test_retained_graph_revalidates_rust_callable_publications(
     fresh = _materialize_plan(tmp_path, entry, "app", image_scope=resolved.image_scope)
     used = fresh.module_resolution_cache.import_publications
     assert {entry, peer} <= {path for path, _ in used}
-    import_graph_record.publish_import_graph(fresh, context)
+    held = frozenset(fresh.module_resolution_cache.source_cache)
+    assert {entry, peer} <= held
     capture = import_graph_record.PythonSourceSnapshot.capture
+
+    def capture_unheld(path: Path) -> import_graph_record.PythonSourceSnapshot:
+        assert path not in held, "graph publication reopened an admitted source"
+        return capture(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            import_graph_record.PythonSourceSnapshot, "capture", capture_unheld
+        )
+        import_graph_record.publish_import_graph(fresh, context)
+
+    def capture_invalidated(path: Path) -> import_graph_record.PythonSourceSnapshot:
+        if path != peer:
+            return capture_unheld(path)
+        return capture(path)
+
+    with monkeypatch.context() as patch:
+        patch.setitem(
+            fresh.module_resolution_cache.source_cache,
+            peer,
+            import_graph_record.PythonSourceSnapshot(peer, b"value = 0\n"),
+        )
+        patch.setattr(
+            import_graph_record.PythonSourceSnapshot, "capture", capture_invalidated
+        )
+        import_graph_record.publish_import_graph(fresh, context)
 
     def capture_provider(path: Path) -> import_graph_record.PythonSourceSnapshot:
         assert path != entry, "graph replay reopened the admitted entry source"
