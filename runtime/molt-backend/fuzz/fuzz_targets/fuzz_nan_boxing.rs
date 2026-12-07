@@ -25,7 +25,7 @@ fn nan_unbox_int(bits: u64) -> Option<i64> {
     // Mirror the WASM codegen's approach: (val << 17) >> 17 (arithmetic shift)
     // This correctly sign-extends from bit 46 and discards any stray upper bits.
     let value = unbox_inline_int_bits(bits);
-    if value < INT_MIN_INLINE || value > INT_MAX_INLINE {
+    if !(INT_MIN_INLINE..=INT_MAX_INLINE).contains(&value) {
         return None; // invalid payload — bits above the 47-bit field are set
     }
     Some(value)
@@ -85,7 +85,7 @@ fuzz_target!(|data: &[u8]| {
     if let Some(unboxed) = nan_unbox_int(bits) {
         // Value must be in the inline range.
         assert!(
-            unboxed >= INT_MIN_INLINE && unboxed <= INT_MAX_INLINE,
+            (INT_MIN_INLINE..=INT_MAX_INLINE).contains(&unboxed),
             "unboxed int {unboxed} outside inline range for {bits:#018x}"
         );
         let reboxed = nan_box_int(unboxed).expect("in-range int must box");
@@ -104,14 +104,14 @@ fuzz_target!(|data: &[u8]| {
     }
 
     // --- Test 3: ptr roundtrip ---
-    if let Some(addr) = nan_unbox_ptr(bits) {
-        if let Some(reboxed) = nan_box_ptr(addr) {
-            let re_addr = nan_unbox_ptr(reboxed).expect("reboxed ptr must unbox");
-            assert_eq!(
-                addr, re_addr,
-                "ptr roundtrip failed: {addr:#x} -> {reboxed:#018x} -> {re_addr:#x}"
-            );
-        }
+    if let Some(addr) = nan_unbox_ptr(bits)
+        && let Some(reboxed) = nan_box_ptr(addr)
+    {
+        let re_addr = nan_unbox_ptr(reboxed).expect("reboxed ptr must unbox");
+        assert_eq!(
+            addr, re_addr,
+            "ptr roundtrip failed: {addr:#x} -> {reboxed:#018x} -> {re_addr:#x}"
+        );
     }
 
     // --- Test 4: tag exclusivity ---

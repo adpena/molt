@@ -107,13 +107,13 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
             ops: Vec::new(),
             terminator: Terminator::Unreachable,
         };
-        func.blocks.insert(bid, block);
+        func.insert_block(block);
         block_ids.push(bid);
     }
 
     // Collect all defined ValueIds so ops can reference them.
     let mut all_values: Vec<ValueId> = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for arg in &block.args {
             all_values.push(arg.id);
         }
@@ -155,7 +155,7 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
             ops.push(TirOp::new(opcode, operands, results).with_attrs(attrs));
         }
 
-        if let Some(block) = func.blocks.get_mut(&bid) {
+        if let Some(block) = func.get_block_mut(bid) {
             block.ops = ops;
         }
     }
@@ -193,7 +193,7 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
             Terminator::Return { values: vec![] }
         };
 
-        if let Some(block) = func.blocks.get_mut(&bid) {
+        if let Some(block) = func.get_block_mut(bid) {
             block.terminator = terminator;
         }
     }
