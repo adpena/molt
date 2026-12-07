@@ -357,6 +357,7 @@ class ExecStateHandoff:
         its current canonical command resources before exec closes these old
         descriptions. Closing or unlocking here would weaken current use.
         """
+        from .artifact_index import is_record_lock_file
         from .checkout_state import is_checkout_state_lock_file
         from .file_locks import _file_lock_descriptor_action, _file_lock_owned_operation
 
@@ -373,6 +374,7 @@ class ExecStateHandoff:
                 if item.fd == source_handle.file.fileno() or (
                     item.path != source_path
                     and not is_checkout_state_lock_file(item.path)
+                    and not is_record_lock_file(item.path)
                 ):
                     raise ValueError("exec descriptor is not a handed-off shared lock")
                 opened = os.fstat(item.fd)

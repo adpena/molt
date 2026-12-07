@@ -438,6 +438,7 @@ def python_capture_authority_paths(
         "windows_process_api",
         "dx",
         "checkout_state",
+        "artifact_index",
         "checkout_provisioning",
         "build_state_layout",
         "backend_daemon_paths",
