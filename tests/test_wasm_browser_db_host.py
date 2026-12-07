@@ -1785,6 +1785,7 @@ def test_browser_direct_run_wasm_try_except_clears_typeerror(tmp_path: Path) -> 
     assert [line.strip() for line in run.stdout.splitlines() if line.strip()] == ["ok"]
 
 
+@pytest.mark.slow
 def test_browser_direct_run_wasm_try_bare_except_clears_typeerror(
     tmp_path: Path,
 ) -> None:
