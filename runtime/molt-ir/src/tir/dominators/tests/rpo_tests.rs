@@ -12,7 +12,7 @@ use crate::tir::dominators::{
     reverse_postorder_with,
 };
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 
 /// Build a function with `num_blocks` empty blocks (terminators initialized
@@ -360,17 +360,11 @@ fn rpo_self_loop_is_not_revisited() {
 fn push_check_exception(func: &mut TirFunction, block: BlockId, handler_label: i64) {
     let mut attrs = crate::deterministic_hash::HashMap::default();
     attrs.insert("value".to_string(), AttrValue::Int(handler_label));
-    func.blocks.get_mut(&block).unwrap().ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CheckException,
-        operands: vec![],
-        results: vec![],
-        attrs,
-        source_span: None,
-    });
+    func.blocks
+        .get_mut(&block)
+        .unwrap()
+        .ops
+        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs));
 }
 
 #[test]

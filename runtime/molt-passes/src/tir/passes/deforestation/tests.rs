@@ -150,10 +150,8 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
         );
     }
 }
-fn make_unpack_sequence(source: ValueId, results: Vec<ValueId>, count: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(count));
-    TirOp::new(OpCode::UnpackSequence, vec![source], results).with_attrs(attrs)
+fn make_unpack_sequence(source: ValueId, results: Vec<ValueId>) -> TirOp {
+    TirOp::new(OpCode::UnpackSequence, vec![source], results)
 }
 
 /// Build a minimal function representing `a, b = b, a + b`:
@@ -189,7 +187,7 @@ fn build_fib_swap_function() -> TirFunction {
     // (%3, %4) = unpack_sequence(%2)
     entry
         .ops
-        .push(make_unpack_sequence(tuple_val, vec![new_a, new_b], 2));
+        .push(make_unpack_sequence(tuple_val, vec![new_a, new_b]));
 
     entry.terminator = Terminator::Return {
         values: vec![new_a, new_b],
@@ -254,7 +252,7 @@ fn tuple_scalarize_escaping_tuple_is_kept_and_its_unpack_reads_its_items() {
     ));
     entry
         .ops
-        .push(make_unpack_sequence(tuple_val, vec![new_a, new_b], 2));
+        .push(make_unpack_sequence(tuple_val, vec![new_a, new_b]));
     // A second use: the tuple escapes to a call.
     entry
         .ops
@@ -326,11 +324,9 @@ fn tuple_scalarize_count_mismatch_not_eliminated() {
     ));
 
     // Unpack expecting 3 elements (mismatch!)
-    entry.ops.push(make_unpack_sequence(
-        tuple_val,
-        vec![out_a, out_b, out_c],
-        3,
-    ));
+    entry
+        .ops
+        .push(make_unpack_sequence(tuple_val, vec![out_a, out_b, out_c]));
 
     entry.terminator = Terminator::Return {
         values: vec![out_a],
@@ -398,11 +394,9 @@ fn tuple_scalarize_three_elements() {
     ));
 
     // (%4, %5, %6) = unpack_sequence(%3, 3)
-    entry.ops.push(make_unpack_sequence(
-        tuple_val,
-        vec![out_a, out_b, out_c],
-        3,
-    ));
+    entry
+        .ops
+        .push(make_unpack_sequence(tuple_val, vec![out_a, out_b, out_c]));
 
     entry.terminator = Terminator::Return {
         values: vec![out_a, out_b, out_c],
@@ -457,7 +451,7 @@ fn tuple_scalarize_multiple_in_same_block() {
     ));
     entry
         .ops
-        .push(make_unpack_sequence(tuple1, vec![out1_a, out1_b], 2));
+        .push(make_unpack_sequence(tuple1, vec![out1_a, out1_b]));
 
     // Second swap (using outputs of first)
     entry.ops.push(make_op(
@@ -467,7 +461,7 @@ fn tuple_scalarize_multiple_in_same_block() {
     ));
     entry
         .ops
-        .push(make_unpack_sequence(tuple2, vec![out2_a, out2_b], 2));
+        .push(make_unpack_sequence(tuple2, vec![out2_a, out2_b]));
 
     entry.terminator = Terminator::Return {
         values: vec![out2_a, out2_b],
@@ -518,10 +512,10 @@ fn tuple_scalarize_interleaved_pairs_are_reconstructed_from_original_indices() {
     ));
     entry
         .ops
-        .push(make_unpack_sequence(tuple1, vec![out1_a, out1_b], 2));
+        .push(make_unpack_sequence(tuple1, vec![out1_a, out1_b]));
     entry
         .ops
-        .push(make_unpack_sequence(tuple2, vec![out2_a, out2_b], 2));
+        .push(make_unpack_sequence(tuple2, vec![out2_a, out2_b]));
     entry.terminator = Terminator::Return {
         values: vec![out1_a, out1_b, out2_a, out2_b],
     };
@@ -564,7 +558,7 @@ fn tuple_scalarize_empty_pair_reconstructs_without_capacity_underflow() {
     entry
         .ops
         .push(make_op(OpCode::BuildTuple, vec![], vec![tuple]));
-    entry.ops.push(make_unpack_sequence(tuple, vec![], 0));
+    entry.ops.push(make_unpack_sequence(tuple, vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
 
     let stats = run_tuple_scalarize(&mut func);
@@ -633,9 +627,7 @@ fn tuple_scalarize_single_element() {
         vec![tuple_val],
     ));
 
-    entry
-        .ops
-        .push(make_unpack_sequence(tuple_val, vec![out_a], 1));
+    entry.ops.push(make_unpack_sequence(tuple_val, vec![out_a]));
 
     entry.terminator = Terminator::Return {
         values: vec![out_a],

@@ -519,7 +519,6 @@ mod tests {
     use crate::tir::op_kinds_generated::{
         ALL_OPCODES, OPCODE_EFFECTS_PURE_MAY_THROW, opcode_fixed_result_count_table,
     };
-    use crate::tir::ops::{AttrDict, Dialect};
 
     fn boxed(ty: &TirType, depth: usize) -> TirType {
         (0..depth).fold(ty.clone(), |inner, _| TirType::Box(Box::new(inner)))
@@ -640,17 +639,11 @@ mod tests {
             (OpCode::CheckedMul, OpCode::Mul),
         ] {
             assert_eq!(opcode_fixed_result_count_table(checked), Some(2));
-            let op = TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: checked,
-                operands: vec![ValueId(0), ValueId(1)],
-                results: vec![ValueId(2), ValueId(3)],
-                attrs: AttrDict::default(),
-                source_span: None,
-            };
+            let op = TirOp::new(
+                checked,
+                vec![ValueId(0), ValueId(1)],
+                vec![ValueId(2), ValueId(3)],
+            );
             for left in &types {
                 for right in &types {
                     for depth_left in 0..=2 {
@@ -823,17 +816,7 @@ mod tests {
             }
         }
 
-        let malformed = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![ValueId(0), ValueId(1)],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let malformed = TirOp::new(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![]);
         let exact = HashMap::from_iter([(ValueId(0), TirType::I64), (ValueId(1), TirType::I64)]);
         let malformed_facts = op_instance_facts_for_op(&malformed, &exact).unwrap();
         assert_eq!(malformed_facts.result_type, None);
@@ -850,19 +833,13 @@ mod tests {
                     ) {
                         continue;
                     }
-                    let op = TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
+                    let op = TirOp::new(
                         opcode,
-                        operands: (0..operands).map(|index| ValueId(index as u32)).collect(),
-                        results: (0..results)
+                        (0..operands).map(|index| ValueId(index as u32)).collect(),
+                        (0..results)
                             .map(|index| ValueId(10 + index as u32))
                             .collect(),
-                        attrs: AttrDict::default(),
-                        source_span: None,
-                    };
+                    );
                     let exact = op
                         .operands
                         .iter()

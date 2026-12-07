@@ -275,11 +275,18 @@ pub enum OpCode {
     ///
     /// Operands: `[iterable]`. Results: one `DynBox` value per assignment
     /// target, including zero results for Python's empty unpack targets. The
-    /// integer `value` attribute is the expected/result count and must equal
-    /// `results.len()`. The runtime ABI initializes every output slot to `None`,
-    /// then transactionally publishes one owned `+1` value per slot only after
-    /// exact-arity success.
+    /// result count is the arity; no attribute restates it. The runtime ABI
+    /// initializes every output slot to `None`, then transactionally
+    /// publishes one owned `+1` value per slot only after exact-arity
+    /// success.
     UnpackSequence,
+    /// CPython `UNPACK_EX`, the starred-target unpack (`a, *b, c = it`).
+    ///
+    /// Operands: `[iterable]`. Payload: [`OpPayload::Star`] with the count of
+    /// targets before the star. Results: those items, a new list holding the
+    /// middle, then the remaining items. Same transaction as
+    /// `UnpackSequence`: every result is owned on success, none on failure.
+    UnpackStar,
     ForIter,
     // Generator
     AllocTask,
@@ -592,11 +599,50 @@ pub struct TirOp {
     pub operands: Vec<ValueId>,
     /// SSA value results (outputs).
     pub results: Vec<ValueId>,
+    /// The typed payload the opcode needs, if any (HF-1068). New payloads
+    /// go here, never into `attrs`.
+    #[serde(default, skip_serializing_if = "OpPayload::is_none")]
+    pub payload: OpPayload,
     /// Metadata / immediate attributes.
     #[serde(deserialize_with = "deserialize_op_attrs")]
     pub attrs: AttrDict,
     /// Source location for diagnostics (byte offset range).
     pub source_span: Option<(u32, u32)>,
+}
+
+/// The typed payload of an op (HF-1068): one closed variant per opcode
+/// family that needs data beyond its operands and results. The verifier
+/// checks that each opcode carries exactly the variant it requires.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
+)]
+pub enum OpPayload {
+    #[default]
+    None,
+    /// `UnpackStar`: where the starred target sits.
+    Star(StarShape),
+}
+
+impl OpPayload {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
+/// The shape of a starred unpack (CPython `UNPACK_EX`): `before` targets
+/// precede the starred list. The results are the `before` items, the list,
+/// then the remaining items, so `after` derives from the result count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct StarShape {
+    pub before: u32,
+}
+
+impl StarShape {
+    /// The targets after the starred list for an op with `results` results,
+    /// or `None` when the shape does not fit.
+    pub fn after(self, results: usize) -> Option<usize> {
+        results.checked_sub(self.before as usize + 1)
+    }
 }
 
 /// Legacy identity metadata is rejected, never interpreted as a second kind channel.
@@ -802,6 +848,7 @@ impl TirOp {
             opcode,
             operands,
             results,
+            payload: OpPayload::None,
             attrs: AttrDict::default(),
             source_span: None,
         }
@@ -832,6 +879,13 @@ impl TirOp {
     #[must_use]
     pub fn with_results(mut self, results: Vec<ValueId>) -> Self {
         self.results = results;
+        self
+    }
+
+    /// The op with this typed payload.
+    #[must_use]
+    pub fn with_payload(mut self, payload: OpPayload) -> Self {
+        self.payload = payload;
         self
     }
 
@@ -1478,17 +1532,7 @@ pub fn dead_placeholder_const_for_type(ty: &TirType, result: ValueId) -> TirOp {
         }
         _ => (OpCode::ConstNone, AttrDict::default()),
     };
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: Vec::new(),
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(opcode, Vec::new(), vec![result]).with_attrs(attrs)
 }
 
 #[cfg(test)]
@@ -1612,15 +1656,8 @@ mod tests {
 
     #[test]
     fn retiring_poll_role_preserves_exception_payload_and_source() {
-        let original = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![ValueId(7), ValueId(8)],
-            results: vec![],
-            attrs: AttrDict::from_iter([
+        let original = TirOp::new(OpCode::CheckException, vec![ValueId(7), ValueId(8)], vec![])
+            .with_attrs(AttrDict::from_iter([
                 ("value".into(), AttrValue::Int(90)),
                 (
                     "exception_edge".into(),
@@ -1628,9 +1665,8 @@ mod tests {
                         super::super::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
                     ),
                 ),
-            ]),
-            source_span: Some((10, 20)),
-        };
+            ]))
+            .with_span((10, 20));
         let mut observation = original.clone();
         assert!(observation.mark_async_work_poll());
         assert!(observation.clear_async_work_poll());

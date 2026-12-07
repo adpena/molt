@@ -47,7 +47,7 @@ pub(super) fn emit_opaque_molt_op<'c, 'a>(
         .collect();
     let operands = operands?;
     let result_types: Vec<Type<'c>> = op.results.iter().map(|_| i64_type).collect();
-    let attributes = mlir_attributes(ctx, &op.attrs);
+    let attributes = mlir_attributes(ctx, &op.attrs, op.payload);
 
     let mlir_op = block.append_operation(
         OperationBuilder::new(&full_name, location)

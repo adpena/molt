@@ -9,7 +9,7 @@ use melior::{
 };
 use molt_backend::tir::{
     function::TirFunction,
-    ops::{AttrValue, Dialect as TirDialect, OpCode, TirOp},
+    ops::{Dialect as TirDialect, OpCode, TirOp},
 };
 
 use super::{
@@ -30,19 +30,6 @@ pub(super) fn emit_tir_op<'c, 'a>(
     i1_type: Type<'c>,
     location: Location<'c>,
 ) -> Result<(), String> {
-    if op.opcode == OpCode::UnpackSequence {
-        let expected = match op.attrs.get("value") {
-            Some(AttrValue::Int(value)) => usize::try_from(*value).ok(),
-            _ => None,
-        };
-        if op.operands.len() != 1 || expected != Some(op.results.len()) {
-            return Err(
-                "UnpackSequence requires one source and a value equal to its exact result count"
-                    .to_string(),
-            );
-        }
-    }
-
     match (&op.dialect, &op.opcode) {
         // ---- Constants ----
         (_, OpCode::ConstInt) => {
@@ -419,6 +406,7 @@ pub(super) fn emit_tir_op<'c, 'a>(
             | OpCode::IterNextUnboxed
             | OpCode::IterNextUnpack2
             | OpCode::UnpackSequence
+            | OpCode::UnpackStar
             | OpCode::ForIter,
         ) => {
             emit_opaque_molt_op(ctx, block, op, value_map, i64_type, location)?;

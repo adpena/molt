@@ -178,17 +178,7 @@ impl<'a> SsaContext<'a> {
                 // is the non-fall-through successor.
                 if succs.len() >= 2 {
                     let cond = self.fresh_value_typed();
-                    block_ops.push(TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::ExceptionPending,
-                        operands: vec![],
-                        results: vec![cond],
-                        attrs: AttrDict::default(),
-                        source_span: None,
-                    });
+                    block_ops.push(TirOp::new(OpCode::ExceptionPending, vec![], vec![cond]));
                     let fall_through = bid + 1;
                     // TRUE = break target (non-fall-through), FALSE = continue.
                     let (then_bid, else_bid) = if succs[0] == fall_through {

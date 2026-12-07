@@ -18,7 +18,7 @@ use crate::ir::OpIR;
 use super::blocks::{BlockId, Terminator, TirBlock};
 use super::cfg::CFG;
 use super::cfg_liveness::{SimpleNameSet, SimpleNameTable, solve_name_liveness};
-use super::ops::{AttrDict, AttrValue, Dialect, OpCode, SourceSite, TirOp};
+use super::ops::{AttrValue, OpCode, SourceSite, TirOp};
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 
@@ -389,17 +389,10 @@ impl<'a> SsaContext<'a> {
                     // STORE_FAST: the previous binding dies after the new one
                     // is bound. The drop phase turns this boundary into the
                     // release, or deletes it for a value it does not own.
-                    tir_blocks[bid].ops.push(TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::DelBoundary,
-                        operands: vec![previous],
-                        results: vec![],
-                        attrs: AttrDict::default(),
-                        source_span,
-                    });
+                    tir_blocks[bid].ops.push(
+                        TirOp::new(OpCode::DelBoundary, vec![previous], vec![])
+                            .with_span(source_span),
+                    );
                 }
             }
 
@@ -523,17 +516,7 @@ impl<'a> SsaContext<'a> {
             });
             block.ops.insert(
                 insert_at,
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstNone,
-                    operands: vec![],
-                    results: vec![value],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                },
+                TirOp::new(OpCode::ConstNone, vec![], vec![value]),
             );
         }
     }

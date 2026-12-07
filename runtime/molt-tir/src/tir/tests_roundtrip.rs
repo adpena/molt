@@ -611,7 +611,6 @@ mod tests {
             OpIR {
                 kind: molt_ir::OpKind::UnpackSequence,
                 args: Some(vec!["seq".to_string(), "a".to_string(), "b".to_string()]),
-                value: Some(2),
                 ..OpIR::new(molt_ir::OpKind::UnpackSequence)
             },
             op_args(molt_ir::OpKind::Ret, &["a"]),

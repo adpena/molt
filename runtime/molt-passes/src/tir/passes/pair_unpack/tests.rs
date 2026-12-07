@@ -107,12 +107,8 @@ fn fixture(shape: Shape) -> Fixture {
         bound.operands.push(iterator);
         body_ops.push(bound);
     }
-    let mut unpack = op(OpCode::UnpackSequence, vec![item], targets.clone());
-    unpack
-        .attrs
-        .insert("value".into(), AttrValue::Int(arity as i64));
     let unpack_ops = vec![
-        unpack,
+        op(OpCode::UnpackSequence, vec![item], targets.clone()),
         check(if shape.other_label { LABEL + 1 } else { LABEL }),
     ];
     let blocks = [

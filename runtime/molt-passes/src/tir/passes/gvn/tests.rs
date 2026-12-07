@@ -210,13 +210,11 @@ fn zero_result_unpack_remains_ordering_visible() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(0));
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     for _ in 0..2 {
-        entry.ops.push(
-            TirOp::new(OpCode::UnpackSequence, vec![ValueId(0)], vec![]).with_attrs(attrs.clone()),
-        );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::UnpackSequence, vec![ValueId(0)], vec![]));
     }
     entry.terminator = Terminator::Return { values: vec![] };
 

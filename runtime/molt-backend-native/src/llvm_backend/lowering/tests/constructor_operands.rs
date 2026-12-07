@@ -356,8 +356,7 @@ fn constructor_ranges_and_out_parameter_slots_are_static_entry_block_allocas() {
     }
     ops.push(
         TirOp::new(OpCode::Copy, vec![constructed[0]], vec![unpacked])
-            .with_origin(OpKind::UnpackSequence)
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(1))])),
+            .with_origin(OpKind::UnpackSequence),
     );
     func.blocks.insert(
         body,

@@ -192,7 +192,7 @@ mod tests {
     use super::*;
     use crate::tir::blocks::{Terminator, TirBlock};
     use crate::tir::dominators::exception_label_to_block;
-    use crate::tir::ops::{AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
 
     #[test]
@@ -207,20 +207,15 @@ mod tests {
         let continuation = func.fresh_block();
         let disconnected = func.fresh_block();
         func.label_id_map.insert(handler.0, 7);
-        let operation = |opcode, label: Option<i64>| TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![],
-            attrs: label.map_or_else(Default::default, |label| {
-                [("value".into(), AttrValue::Int(label))]
-                    .into_iter()
-                    .collect()
-            }),
-            source_span: None,
+        let operation = |opcode, label: Option<i64>| {
+            TirOp::new(opcode, vec![], vec![]).with_attrs(label.map_or_else(
+                Default::default,
+                |label| {
+                    [("value".into(), AttrValue::Int(label))]
+                        .into_iter()
+                        .collect()
+                },
+            ))
         };
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops = vec![
@@ -262,21 +257,14 @@ mod tests {
     }
 
     fn point_op(opcode: OpCode, label: Option<i64>) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![],
-            attrs: label.map_or_else(Default::default, |label| {
+        TirOp::new(opcode, vec![], vec![]).with_attrs(label.map_or_else(
+            Default::default,
+            |label| {
                 [("value".into(), AttrValue::Int(label))]
                     .into_iter()
                     .collect()
-            }),
-            source_span: None,
-        }
+            },
+        ))
     }
 
     /// The program points `(block, position)` of a function as an explicit

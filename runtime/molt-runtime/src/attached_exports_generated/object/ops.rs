@@ -90,6 +90,20 @@ pub unsafe extern "C" fn molt_unpack_sequence(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     unsafe { molt_unpack_sequence_attached_body(_py, seq_bits, expected_count, output_ptr_bits) }
 }
+#[unsafe(export_name = "molt_unpack_star__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_unpack_star(
+    __context: u64,
+    seq_bits: u64,
+    before: u64,
+    after: u64,
+    output_ptr_bits: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_unpack_star);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    unsafe { molt_unpack_star_attached_body(_py, seq_bits, before, after, output_ptr_bits) }
+}
 #[unsafe(export_name = "molt_guarded_class_def__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_guarded_class_def(

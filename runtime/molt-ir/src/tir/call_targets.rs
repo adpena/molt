@@ -340,23 +340,15 @@ pub fn gpu_runtime_result_type_for_op(op: &TirOp) -> Option<TirType> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::ops::{AttrDict, Dialect};
+    use crate::tir::ops::AttrDict;
     use crate::tir::values::ValueId;
 
     fn call(symbol: &str, original: Option<crate::OpKind>) -> TirOp {
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
-        TirOp {
-            origin: original,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![],
-            results: vec![ValueId(0)],
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(OpCode::Call, vec![], vec![ValueId(0)])
+            .with_origin(original)
+            .with_attrs(attrs)
     }
 
     #[test]

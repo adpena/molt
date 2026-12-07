@@ -866,6 +866,7 @@ fn integer_operand_use(op: &TirOp, value_types: &HashMap<ValueId, TirType>) -> I
         | OpCode::IterNextUnboxed
         | OpCode::IterNextUnpack2
         | OpCode::UnpackSequence
+        | OpCode::UnpackStar
         | OpCode::ForIter
         | OpCode::AllocTask
         | OpCode::StateSwitch

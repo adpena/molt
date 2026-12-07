@@ -2,6 +2,7 @@ use super::*;
 use crate::deterministic_hash::HashSet;
 use crate::ir::OpIR;
 use crate::tir::cfg::CFG;
+use crate::tir::ops::AttrDict;
 
 /// Helper to create an `OpIR` with just a `kind`.
 pub(super) fn op(kind: crate::OpKind) -> OpIR {
@@ -128,50 +129,16 @@ mod iter_next_fusion {
                 id: BlockId(0),
                 args: vec![],
                 ops: vec![
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::ConstInt,
-                        operands: vec![],
-                        results: vec![ValueId(1)],
-                        attrs: idx1_attrs,
-                        source_span: None,
-                    },
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::ConstInt,
-                        operands: vec![],
-                        results: vec![ValueId(2)],
-                        attrs: idx0_attrs,
-                        source_span: None,
-                    },
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::IterNext,
-                        operands: vec![ValueId(0)],
-                        results: vec![ValueId(3)],
-                        attrs: pair_attrs,
-                        source_span: None,
-                    },
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::Index,
-                        operands: vec![ValueId(3), ValueId(1)],
-                        results: vec![ValueId(4)],
-                        attrs: done_attrs,
-                        source_span: None,
-                    },
+                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(1)]).with_attrs(idx1_attrs),
+                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(2)]).with_attrs(idx0_attrs),
+                    TirOp::new(OpCode::IterNext, vec![ValueId(0)], vec![ValueId(3)])
+                        .with_attrs(pair_attrs),
+                    TirOp::new(
+                        OpCode::Index,
+                        vec![ValueId(3), ValueId(1)],
+                        vec![ValueId(4)],
+                    )
+                    .with_attrs(done_attrs),
                 ],
                 terminator: Terminator::CondBranch {
                     cond: ValueId(4),
@@ -184,17 +151,14 @@ mod iter_next_fusion {
             TirBlock {
                 id: BlockId(1),
                 args: vec![],
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Index,
-                    operands: vec![ValueId(3), ValueId(2)],
-                    results: vec![ValueId(5)],
-                    attrs: value_attrs,
-                    source_span: None,
-                }],
+                ops: vec![
+                    TirOp::new(
+                        OpCode::Index,
+                        vec![ValueId(3), ValueId(2)],
+                        vec![ValueId(5)],
+                    )
+                    .with_attrs(value_attrs),
+                ],
                 terminator: Terminator::Return { values: vec![] },
             },
             TirBlock {
@@ -543,61 +507,22 @@ mod iter_next_fusion {
                 id: BlockId(0),
                 args: vec![],
                 ops: vec![
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::ConstInt,
-                        operands: vec![],
-                        results: vec![ValueId(1)],
-                        attrs: idx1_attrs,
-                        source_span: None,
-                    },
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::ConstInt,
-                        operands: vec![],
-                        results: vec![ValueId(2)],
-                        attrs: idx0_attrs,
-                        source_span: None,
-                    },
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::IterNext,
-                        operands: vec![ValueId(0)],
-                        results: vec![ValueId(3)],
-                        attrs: iter_attrs,
-                        source_span: None,
-                    },
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::Index,
-                        operands: vec![ValueId(3), ValueId(1)],
-                        results: vec![ValueId(4)],
-                        attrs: done_attrs,
-                        source_span: None,
-                    },
-                    TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::Index,
-                        operands: vec![ValueId(3), ValueId(2)],
-                        results: vec![ValueId(5)],
-                        attrs: value_attrs,
-                        source_span: None,
-                    },
+                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(1)]).with_attrs(idx1_attrs),
+                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(2)]).with_attrs(idx0_attrs),
+                    TirOp::new(OpCode::IterNext, vec![ValueId(0)], vec![ValueId(3)])
+                        .with_attrs(iter_attrs),
+                    TirOp::new(
+                        OpCode::Index,
+                        vec![ValueId(3), ValueId(1)],
+                        vec![ValueId(4)],
+                    )
+                    .with_attrs(done_attrs),
+                    TirOp::new(
+                        OpCode::Index,
+                        vec![ValueId(3), ValueId(2)],
+                        vec![ValueId(5)],
+                    )
+                    .with_attrs(value_attrs),
                 ],
                 terminator: Terminator::CondBranch {
                     cond: ValueId(0),
@@ -619,17 +544,7 @@ mod iter_next_fusion {
             TirBlock {
                 id: BlockId(2),
                 args: vec![],
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstNone,
-                    operands: vec![],
-                    results: vec![ValueId(6)],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                }],
+                ops: vec![TirOp::new(OpCode::ConstNone, vec![], vec![ValueId(6)])],
                 terminator: Terminator::Branch {
                     target: BlockId(3),
                     args: vec![ValueId(6)],

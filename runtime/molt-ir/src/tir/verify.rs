@@ -20,7 +20,7 @@ use super::op_kinds_generated::{
     opcode_is_late_compiled_function_reference_table, opcode_method_lookup_rule_table,
     opcode_method_pair_use_table, opcode_tir_verify_attr_rule_table,
 };
-use super::ops::{AttrValue, OpCode, TirOp};
+use super::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use super::types::TirType;
 use super::values::ValueId;
 
@@ -476,6 +476,21 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     "exception producer requires a typed source kind separate from check edge kind",
                 ));
             }
+            // Each payload variant belongs to its opcodes alone.
+            let payload_admitted = match op.payload {
+                OpPayload::None => true,
+                OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
+            };
+            if !payload_admitted {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_idx,
+                    format!(
+                        "{:?} op carries a payload it does not take: {:?}",
+                        op.opcode, op.payload
+                    ),
+                ));
+            }
             // Check required attributes per opcode.
             // String, bytes and bigint payloads are admitted by the shared
             // literal authority in verify_operation_shapes. Numeric constant
@@ -511,19 +526,26 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         format!("{:?} op has no attribute name", op.opcode),
                     ));
                 }
-                TirVerifyAttrRule::UnpackSequenceShape => {
-                    let expected = match op.attrs.get("value") {
-                        Some(AttrValue::Int(value)) => usize::try_from(*value).ok(),
-                        _ => None,
+                TirVerifyAttrRule::UnpackShape => {
+                    // The results are the arity: one authority, no attr.
+                    // UnpackStar also needs a star that fits the results.
+                    let star_fits = match (op.opcode, op.payload) {
+                        (OpCode::UnpackStar, OpPayload::Star(shape)) => {
+                            shape.after(op.results.len()).is_some()
+                        }
+                        (OpCode::UnpackStar, _) => false,
+                        _ => true,
                     };
-                    if op.operands.len() != 1 || expected != Some(op.results.len()) {
+                    if op.operands.len() != 1 || !star_fits {
                         errors.push(VerifyError::op(
                             *bid,
                             op_idx,
                             format!(
-                                "UnpackSequence requires one operand and value == result count (operands={}, results={}, value={expected:?})",
+                                "{:?} requires one operand and a star that fits its results (operands={}, results={}, payload={:?})",
+                                op.opcode,
                                 op.operands.len(),
                                 op.results.len(),
+                                op.payload,
                             ),
                         ));
                     }
@@ -1495,7 +1517,7 @@ mod tests {
     #[test]
     fn loaded_method_self_or_null_reaches_only_its_call() {
         use super::super::blocks::TirBlock;
-        use super::super::ops::{AttrDict, Dialect, OpCode, TirOp};
+        use super::super::ops::{AttrDict, OpCode, TirOp};
         use super::super::types::TirType;
         use super::super::values::TirValue;
 
@@ -1525,17 +1547,7 @@ mod tests {
             if let Some(name) = name {
                 attrs.insert("name".into(), AttrValue::Str(name.into()));
             }
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands,
-                results,
-                attrs,
-                source_span: None,
-            }
+            TirOp::new(opcode, operands, results).with_attrs(attrs)
         };
         let build = |shape: &Shape| {
             let mut func = TirFunction::new(
@@ -1895,7 +1907,7 @@ mod tests {
     /// symbol on an opaque spelling cannot replace its callable operand.
     #[test]
     fn call_target_roles_require_transportable_identity() {
-        use super::super::ops::{AttrDict, Dialect, OpCode, TirOp};
+        use super::super::ops::{AttrDict, OpCode, TirOp};
         use super::super::types::TirType;
 
         let check = |opcode,
@@ -1914,17 +1926,15 @@ mod tests {
                 attrs.insert(key.into(), value);
             }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
-            block.ops.push(TirOp {
-                origin: original,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: if operands { vec![ValueId(0)] } else { vec![] },
-                results: vec![],
-                attrs,
-                source_span: None,
-            });
+            block.ops.push(
+                TirOp::new(
+                    opcode,
+                    if operands { vec![ValueId(0)] } else { vec![] },
+                    vec![],
+                )
+                .with_origin(original)
+                .with_attrs(attrs),
+            );
             block.terminator = Terminator::Return { values: vec![] };
             let result = verify_function(&func);
             if valid {
@@ -2055,7 +2065,7 @@ mod tests {
     /// zero-argument calls and the specialized range/print wire spellings.
     #[test]
     fn builtin_call_admission_uses_canonical_dispatch_contract() {
-        use super::super::ops::{AttrDict, Dialect, OpCode, TirOp};
+        use super::super::ops::{AttrDict, OpCode, TirOp};
         use super::super::types::TirType;
 
         let check = |origin: Option<crate::OpKind>,
@@ -2071,17 +2081,15 @@ mod tests {
             );
             let results = (0..results).map(|_| func.fresh_value()).collect();
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
-            block.ops.push(TirOp {
-                origin,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CallBuiltin,
-                operands: (0..operands).map(|index| ValueId(index as u32)).collect(),
-                results,
-                attrs,
-                source_span: None,
-            });
+            block.ops.push(
+                TirOp::new(
+                    OpCode::CallBuiltin,
+                    (0..operands).map(|index| ValueId(index as u32)).collect(),
+                    results,
+                )
+                .with_origin(origin)
+                .with_attrs(attrs),
+            );
             block.terminator = Terminator::Return { values: vec![] };
             let result = verify_function(&func);
             if valid {
@@ -2187,7 +2195,7 @@ mod tests {
     #[test]
     fn generated_preserved_shapes_fail_before_target_lowering() {
         use super::super::op_kinds_generated::{SIMPLEIR_OP_SHAPES, SimpleIrOpValueRule};
-        use super::super::ops::{AttrDict, Dialect, OpCode, TirOp};
+        use super::super::ops::{AttrDict, OpCode, TirOp};
         use super::super::types::TirType;
         for shape in SIMPLEIR_OP_SHAPES {
             let mut func = TirFunction::new(
@@ -2218,22 +2226,15 @@ mod tests {
                     AttrValue::Str("class:fixture:Owner".into()),
                 );
             }
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .push(TirOp {
-                    origin,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: match shape.kind {
+            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                TirOp::new(
+                    match shape.kind {
                         crate::OpKind::ModuleSlot => OpCode::ModuleSlot,
                         crate::OpKind::StaticCellBase => OpCode::StaticCellBase,
                         _ => OpCode::Copy,
                     },
-                    operands: (0..shape.operands).map(|i| ValueId(i as u32)).collect(),
-                    results: if matches!(
+                    (0..shape.operands).map(|i| ValueId(i as u32)).collect(),
+                    if matches!(
                         shape.kind,
                         crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
                     ) {
@@ -2241,9 +2242,10 @@ mod tests {
                     } else {
                         vec![]
                     },
-                    attrs,
-                    source_span: None,
-                });
+                )
+                .with_origin(origin)
+                .with_attrs(attrs),
+            );
             assert!(verify_operation_shapes(&func).is_ok(), "{}", shape.kind);
             func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
                 .operands
@@ -2308,21 +2310,15 @@ mod tests {
                     attrs.insert("class_definition".into(), symbol);
                 }
                 let operands = if opcode == OpCode::LoadAttr { 2 } else { 1 };
-                func.blocks
-                    .get_mut(&func.entry_block)
-                    .unwrap()
-                    .ops
-                    .push(TirOp {
-                        origin,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
+                func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                    TirOp::new(
                         opcode,
-                        operands: (0..operands).map(ValueId).collect(),
-                        results: vec![ValueId(100)],
-                        attrs,
-                        source_span: None,
-                    });
+                        (0..operands).map(ValueId).collect(),
+                        vec![ValueId(100)],
+                    )
+                    .with_origin(origin)
+                    .with_attrs(attrs),
+                );
                 verify_operation_shapes(&func).map_err(|errors| errors[0].message.clone())
             };
         let symbol = || Some(AttrValue::Str("class:m:P".into()));
@@ -2355,17 +2351,7 @@ mod tests {
                 .get_mut(&func.entry_block)
                 .unwrap()
                 .ops
-                .push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Scf,
-                    opcode,
-                    operands: vec![],
-                    results: vec![],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                });
+                .push(TirOp::new(opcode, vec![], vec![]).with_dialect(Dialect::Scf));
             assert!(verify_operation_shapes(&func).is_ok());
             let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
             op.attrs.insert(
@@ -2421,17 +2407,11 @@ mod tests {
         func.next_value += 1;
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![ValueId(0), ValueId(1)],
-            results: vec![result],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry.ops.push(TirOp::new(
+            OpCode::Add,
+            vec![ValueId(0), ValueId(1)],
+            vec![result],
+        ));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -2495,17 +2475,15 @@ mod tests {
         let origin = Some(crate::OpKind::InvokeFfi);
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![ValueId(0), ValueId(1), ValueId(2)],
-            results: vec![result],
-            attrs,
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(
+                OpCode::Call,
+                vec![ValueId(0), ValueId(1), ValueId(2)],
+                vec![result],
+            )
+            .with_origin(origin)
+            .with_attrs(attrs),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -2542,17 +2520,11 @@ mod tests {
         let origin = Some(crate::OpKind::InvokeFfi);
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![ValueId(0), ValueId(1)],
-            results: vec![result],
-            attrs,
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::Call, vec![ValueId(0), ValueId(1)], vec![result])
+                .with_origin(origin)
+                .with_attrs(attrs),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -2589,17 +2561,11 @@ mod tests {
         let origin = Some(crate::OpKind::InvokeFfi);
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![ValueId(0), ValueId(1)],
-            results: vec![result],
-            attrs,
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::Call, vec![ValueId(0), ValueId(1)], vec![result])
+                .with_origin(origin)
+                .with_attrs(attrs),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -2636,17 +2602,9 @@ mod tests {
         );
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![],
-            results: vec![result],
-            attrs,
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Call, vec![], vec![result]).with_attrs(attrs));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -2661,7 +2619,12 @@ mod tests {
         );
     }
 
-    fn unpack_function(operand_count: usize, result_count: usize, expected: i64) -> TirFunction {
+    fn unpack_function(
+        opcode: OpCode,
+        operand_count: usize,
+        result_count: usize,
+        payload: OpPayload,
+    ) -> TirFunction {
         let mut func = TirFunction::new(
             "unpack".into(),
             vec![TirType::DynBox; operand_count],
@@ -2669,43 +2632,46 @@ mod tests {
             crate::FunctionReturnAbi::Void,
         );
         let results: Vec<ValueId> = (0..result_count).map(|_| func.fresh_value()).collect();
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(expected));
+        let operands = (0..operand_count).map(|idx| ValueId(idx as u32)).collect();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::UnpackSequence,
-            operands: (0..operand_count).map(|idx| ValueId(idx as u32)).collect(),
-            results,
-            attrs,
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(opcode, operands, results).with_payload(payload));
         entry.terminator = Terminator::Return { values: vec![] };
         func
     }
 
     #[test]
-    fn unpack_sequence_shape_is_verified() {
-        assert!(verify_function(&unpack_function(1, 2, 2)).is_ok());
-        assert!(verify_function(&unpack_function(1, 0, 0)).is_ok());
+    fn unpack_shape_is_verified() {
+        use OpCode::{UnpackSequence as Seq, UnpackStar as Star};
+        let star = |before| OpPayload::Star(super::super::ops::StarShape { before });
+        assert!(verify_function(&unpack_function(Seq, 1, 2, OpPayload::None)).is_ok());
+        assert!(verify_function(&unpack_function(Seq, 1, 0, OpPayload::None)).is_ok());
+        assert!(verify_function(&unpack_function(Star, 1, 1, star(0))).is_ok());
+        assert!(verify_function(&unpack_function(Star, 1, 3, star(2))).is_ok());
         for malformed in [
-            unpack_function(0, 0, 0),
-            unpack_function(2, 2, 2),
-            unpack_function(1, 2, 1),
-            unpack_function(1, 1, 2),
-            unpack_function(1, 0, -1),
+            unpack_function(Seq, 0, 0, OpPayload::None),
+            unpack_function(Seq, 2, 2, OpPayload::None),
+            unpack_function(Star, 1, 2, OpPayload::None),
+            unpack_function(Star, 1, 2, star(2)),
+            unpack_function(Star, 1, 0, star(0)),
         ] {
             let errors = verify_function(&malformed).expect_err("malformed unpack must fail");
             assert!(
-                errors.iter().any(|error| error
-                    .message
-                    .contains("UnpackSequence requires one operand")),
+                errors
+                    .iter()
+                    .any(|error| error.message.contains("requires one operand and a star")),
                 "unexpected errors: {errors:?}"
             );
         }
+        let errors = verify_function(&unpack_function(Seq, 1, 1, star(0)))
+            .expect_err("a payload on an opcode that takes none must fail");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("carries a payload")),
+            "unexpected errors: {errors:?}"
+        );
     }
 
     #[test]
@@ -2767,17 +2733,9 @@ mod tests {
         let bb1 = func.fresh_block();
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![v0],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(OpCode::ConstNone, vec![], vec![v0]));
         entry.terminator = Terminator::Branch {
             target: bb1,
             args: vec![v0], // passing 1 arg
@@ -2826,17 +2784,9 @@ mod tests {
                 attrs.insert("value".into(), value);
             }
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CheckException,
-                operands: vec![],
-                results: vec![],
-                attrs,
-                source_span: None,
-            });
+            entry
+                .ops
+                .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs));
             entry.terminator = Terminator::Return { values: vec![] };
             let errors = verify_function(&func).expect_err("observation must name its target");
             assert_eq!(errors.len(), 1, "{errors:?}");
@@ -2871,17 +2821,9 @@ mod tests {
                         );
                     }
                     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-                    entry.ops.push(TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode,
-                        operands: vec![],
-                        results: vec![],
-                        attrs,
-                        source_span: None,
-                    });
+                    entry
+                        .ops
+                        .push(TirOp::new(opcode, vec![], vec![]).with_attrs(attrs));
                     entry.terminator = Terminator::Return { values: vec![] };
                     let errors =
                         verify_function(&func).expect_err("invalid handler must be diagnosed");
@@ -2942,17 +2884,7 @@ mod tests {
                 .get_mut(&func.entry_block)
                 .unwrap()
                 .ops
-                .push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode,
-                    operands: vec![],
-                    results: vec![],
-                    attrs,
-                    source_span: None,
-                });
+                .push(TirOp::new(opcode, vec![], vec![]).with_attrs(attrs));
             func.blocks.get_mut(&func.entry_block).unwrap().terminator =
                 Terminator::Return { values: vec![] };
 
@@ -2984,28 +2916,13 @@ mod tests {
         let v0 = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         // Define v0 twice.
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![v0],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![v0], // duplicate!
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(OpCode::ConstNone, vec![], vec![v0]));
+        // The duplicate definition.
+        entry
+            .ops
+            .push(TirOp::new(OpCode::ConstNone, vec![], vec![v0]));
         entry.terminator = Terminator::Return { values: vec![] };
 
         let result = verify_function(&func);
@@ -3049,17 +2966,10 @@ mod tests {
         );
         let undefined = ValueId(999);
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Neg,
-            operands: vec![undefined], // never defined
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        // `undefined` is never defined.
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Neg, vec![undefined], vec![]));
         entry.terminator = Terminator::Return { values: vec![] };
 
         let result = verify_function(&func);
@@ -3114,17 +3024,7 @@ mod tests {
             TirBlock {
                 id: bb1,
                 args: vec![],
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstInt,
-                    operands: vec![],
-                    results: vec![v1],
-                    attrs: attrs1,
-                    source_span: None,
-                }],
+                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1)],
                 terminator: Terminator::Return { values: vec![v1] },
             },
         );
@@ -3137,17 +3037,7 @@ mod tests {
             TirBlock {
                 id: bb2,
                 args: vec![],
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstInt,
-                    operands: vec![],
-                    results: vec![v2],
-                    attrs: attrs2,
-                    source_span: None,
-                }],
+                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(attrs2)],
                 terminator: Terminator::Return { values: vec![v2] },
             },
         );
@@ -3160,17 +3050,7 @@ mod tests {
     }
 
     fn capture_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results,
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+        TirOp::new(opcode, operands, results)
     }
 
     fn capture_transfer(opcode: OpCode, label: i64, operands: Vec<ValueId>) -> TirOp {

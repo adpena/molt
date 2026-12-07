@@ -126,9 +126,10 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                     self.bind(op.results[0], admitted, HeldCarrier::RawBool);
                 }
             }
-            OpCode::UnpackSequence => assert!(
-                self.unpack_sequence_op(b, op),
-                "verified UnpackSequence must lower through the canonical runtime ABI"
+            OpCode::UnpackSequence | OpCode::UnpackStar => assert!(
+                self.unpack_op(b, op),
+                "verified {:?} must lower through the canonical runtime ABI",
+                op.opcode
             ),
             OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned => {
                 let Some(&class) = op.operands.first() else {

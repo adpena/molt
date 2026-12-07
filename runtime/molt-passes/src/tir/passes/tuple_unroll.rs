@@ -311,10 +311,6 @@ fn unpack_items(func: &mut TirFunction, iterator: ValueId, items: &[ValueId]) ->
         })
         .collect();
     let mut unpack = TirOp::new(OpCode::UnpackSequence, vec![tuple], results.clone());
-    unpack.attrs.insert(
-        "value".into(),
-        AttrValue::Int(i64::try_from(items.len()).expect("a bounded tuple")),
-    );
     unpack.mark_proof(ProofKind::Nothrow);
     let ops = &mut func.blocks.get_mut(&block).expect("constructor block").ops;
     let mut at = index + 1;

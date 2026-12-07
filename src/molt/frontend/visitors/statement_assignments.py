@@ -13,7 +13,6 @@ from molt.frontend.lowering.op_kinds_generated import (
 )
 
 import ast
-from typing import cast
 
 from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
 from molt.compiler_analysis.python_namespace_writes import (
@@ -591,135 +590,47 @@ class AssignmentStatementVisitorMixin(GeneratorMixinBase):
                         "Multiple starred assignment is not supported",
                     )
                 star_index = idx
-        seq_val: MoltValue | None = None
-        length: MoltValue | None = None
-
-        def emit_unpack_error(
-            prefix: str, expected: MoltValue, got: MoltValue | None
-        ) -> None:
-            parts: list[MoltValue] = []
-            head = MoltValue(self.next_var(), type_hint="str")
-            self.emit(MoltOp(kind="CONST_STR", args=[prefix], result=head))
-            parts.append(head)
-            parts.append(self._emit_str_from_obj(expected))
-            if got is not None:
-                mid = MoltValue(self.next_var(), type_hint="str")
-                self.emit(MoltOp(kind="CONST_STR", args=[", got "], result=mid))
-                parts.append(mid)
-                parts.append(self._emit_str_from_obj(got))
-            tail = MoltValue(self.next_var(), type_hint="str")
-            self.emit(MoltOp(kind="CONST_STR", args=[")"], result=tail))
-            parts.append(tail)
-            msg_val = self._emit_string_join(parts)
-            exc_val = self._emit_exception_new("ValueError", msg_val)
-            self._emit_raise(exc_val, origin=True)
-
-        # For the no-star case without an indexable hint, we used to inline
-        # a materialization loop that appended elements to a LIST_NEW list.
-        # That caused heap corruption when the same list was reused across
-        # outer-loop iterations.  Now we always pass value_node directly to
-        # UNPACK_SEQUENCE and let the runtime handle validation + extraction.
-        if star_index is None and not self._iterable_is_indexable(value_node):
-            pass  # seq_val stays None → handled below
-        if star_index is not None:
-            if seq_val is None:
-                seq_val = self._emit_list_from_iter(value_node)
-            if length is None:
-                length = MoltValue(self.next_var(), type_hint="int")
-                self.emit(MoltOp(kind="LEN", args=[seq_val], result=length))
+        # One runtime op validates the count and extracts every target:
+        # UNPACK_SEQUENCE for exact arity, UNPACK_STAR (CPython UNPACK_EX)
+        # around one starred list. Targets bind left to right afterwards.
+        item_vals = [MoltValue(self.next_var(), type_hint="Any") for _ in target.elts]
         if star_index is None:
-            if seq_val is None:
-                seq_val = value_node
-            # Emit a single outlined unpack_sequence op that validates the
-            # length and extracts all elements in one runtime call.
-            item_vals: list[MoltValue] = []
-            for _ in target.elts:
-                item_vals.append(MoltValue(self.next_var(), type_hint="Any"))
             self.emit(
                 MoltOp(
                     kind="UNPACK_SEQUENCE",
-                    args=[seq_val] + item_vals,
+                    args=[value_node] + item_vals,
                     result=MoltValue("none"),
                     metadata={"expected_count": len(target.elts)},
                 )
             )
-            source_elts = (
-                source_expr.elts
-                if isinstance(source_expr, (ast.Tuple, ast.List))
-                and len(source_expr.elts) == len(target.elts)
-                else [None] * len(target.elts)
-            )
-            for elt, item_val, item_source in zip(
-                target.elts, item_vals, source_elts, strict=True
-            ):
-                self._emit_assign_target(elt, item_val, item_source)
-            return
-
-        prefix_len = star_index
-        suffix_len = len(target.elts) - star_index - 1
-        min_expected = prefix_len + suffix_len
-        min_expected_val = MoltValue(self.next_var(), type_hint="int")
-        self.emit(MoltOp(kind="CONST", args=[min_expected], result=min_expected_val))
-        too_few = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="LT", args=[length, min_expected_val], result=too_few))
-        self.emit(MoltOp(kind="IF", args=[too_few], result=MoltValue("none")))
-        emit_unpack_error(
-            "not enough values to unpack (expected at least ",
-            min_expected_val,
-            length,
-        )
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-
-        for idx in range(prefix_len):
-            idx_val = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[idx], result=idx_val))
-            item_val = MoltValue(self.next_var(), type_hint="Any")
-            self.emit(MoltOp(kind="INDEX", args=[seq_val, idx_val], result=item_val))
-            item_source = (
-                source_expr.elts[idx]
-                if isinstance(source_expr, (ast.Tuple, ast.List))
-                and idx < len(source_expr.elts)
-                else None
-            )
-            self._emit_assign_target(target.elts[idx], item_val, item_source)
-
-        start_val = MoltValue(self.next_var(), type_hint="int")
-        self.emit(MoltOp(kind="CONST", args=[prefix_len], result=start_val))
-        end_val = length
-        if suffix_len:
-            suffix_val = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="CONST", args=[suffix_len], result=suffix_val))
-            end_val = MoltValue(self.next_var(), type_hint="int")
-            self.emit(MoltOp(kind="SUB", args=[length, suffix_val], result=end_val))
-        slice_val = MoltValue(self.next_var(), type_hint="list")
-        self.emit(
-            MoltOp(kind="SLICE", args=[seq_val, start_val, end_val], result=slice_val)
-        )
-        star_target = cast(ast.Starred, target.elts[star_index]).value
-        self._emit_assign_target(star_target, slice_val, None)
-
-        if suffix_len:
-            suffix_base = end_val
-            for offset in range(suffix_len):
-                if offset == 0:
-                    idx_val = suffix_base
-                else:
-                    offset_val = MoltValue(self.next_var(), type_hint="int")
-                    self.emit(MoltOp(kind="CONST", args=[offset], result=offset_val))
-                    idx_val = MoltValue(self.next_var(), type_hint="int")
-                    self.emit(
-                        MoltOp(
-                            kind="ADD", args=[suffix_base, offset_val], result=idx_val
-                        )
-                    )
-                item_val = MoltValue(self.next_var(), type_hint="Any")
-                self.emit(
-                    MoltOp(kind="INDEX", args=[seq_val, idx_val], result=item_val)
+        else:
+            item_vals[star_index] = MoltValue(self.next_var(), type_hint="list")
+            self.emit(
+                MoltOp(
+                    kind="UNPACK_STAR",
+                    args=[value_node] + item_vals,
+                    result=MoltValue("none"),
+                    metadata={"before": star_index},
                 )
-                self._emit_assign_target(
-                    target.elts[star_index + 1 + offset], item_val, None
-                )
-        return
+            )
+        # A source display lines up with the targets up to the first star on
+        # either side; exact arity needs the whole display to line up.
+        sources: list[ast.expr] = []
+        if isinstance(source_expr, (ast.Tuple, ast.List)):
+            for source in source_expr.elts:
+                if isinstance(source, ast.Starred):
+                    break
+                sources.append(source)
+            if star_index is None and len(sources) != len(target.elts):
+                sources = []
+        aligned = len(sources) if star_index is None else min(star_index, len(sources))
+        for index, (elt, item_val) in enumerate(
+            zip(target.elts, item_vals, strict=True)
+        ):
+            item_source = sources[index] if index < aligned else None
+            if isinstance(elt, ast.Starred):
+                elt = elt.value
+            self._emit_assign_target(elt, item_val, item_source)
 
     def _emit_assign_target(
         self,

@@ -3825,17 +3825,11 @@ mod json_parse_tests {
             .map(|op| op.cold().method_site)
             .collect();
         assert_eq!(sites, [Some(2), Some(2)]);
-        let mut tir = crate::tir::ops::TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: crate::tir::ops::Dialect::Molt,
-            opcode: crate::tir::ops::OpCode::LoadMethod,
-            operands: Vec::new(),
-            results: Vec::new(),
-            attrs: Default::default(),
-            source_span: None,
-        };
+        let mut tir = crate::tir::ops::TirOp::new(
+            crate::tir::ops::OpCode::LoadMethod,
+            Vec::new(),
+            Vec::new(),
+        );
         tir.set_method_site(Some(2));
         assert_eq!(tir.method_site(), Some(2));
         tir.set_method_site(None);
@@ -3863,17 +3857,11 @@ mod json_parse_tests {
                 init_once: false,
             })
         );
-        let mut tir = crate::tir::ops::TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: crate::tir::ops::Dialect::Molt,
-            opcode: crate::tir::ops::OpCode::ModuleGetGlobal,
-            operands: Vec::new(),
-            results: Vec::new(),
-            attrs: Default::default(),
-            source_span: None,
-        };
+        let mut tir = crate::tir::ops::TirOp::new(
+            crate::tir::ops::OpCode::ModuleGetGlobal,
+            Vec::new(),
+            Vec::new(),
+        );
         tir.set_global_slot(op.cold().global_slot.as_ref());
         assert_eq!(tir.global_slot(), op.cold().global_slot);
         tir.set_global_slot(None);

@@ -532,6 +532,7 @@ FrontendOpKind = Literal[
     'UNARY_POS',
     'UNBOX_TO_RAW_INT',
     'UNPACK_SEQUENCE',
+    'UNPACK_STAR',
     'UNREACHABLE',
     'VEC_MAX',
     'VEC_MIN',
@@ -1052,6 +1053,7 @@ WireOpKind = Literal[
     'unbox',
     'unbox_to_raw_int',
     'unpack_sequence',
+    'unpack_star',
     'unreachable',
     'vec_max',
     'vec_min',
@@ -1573,6 +1575,7 @@ class FrontendKinds:
     UNARY_POS: Final = 'UNARY_POS'
     UNBOX_TO_RAW_INT: Final = 'UNBOX_TO_RAW_INT'
     UNPACK_SEQUENCE: Final = 'UNPACK_SEQUENCE'
+    UNPACK_STAR: Final = 'UNPACK_STAR'
     UNREACHABLE: Final = 'UNREACHABLE'
     VEC_MAX: Final = 'VEC_MAX'
     VEC_MIN: Final = 'VEC_MIN'
@@ -2093,6 +2096,7 @@ class WireKinds:
     UNBOX: Final = 'unbox'
     UNBOX_TO_RAW_INT: Final = 'unbox_to_raw_int'
     UNPACK_SEQUENCE: Final = 'unpack_sequence'
+    UNPACK_STAR: Final = 'unpack_star'
     UNREACHABLE: Final = 'unreachable'
     VEC_MAX: Final = 'vec_max'
     VEC_MIN: Final = 'vec_min'
@@ -2598,6 +2602,7 @@ FRONTEND_WIRE_KIND: dict[FrontendOpKind, WireOpKind] = {
     'UNARY_POS': 'unary_pos',
     'UNBOX_TO_RAW_INT': 'unbox_to_raw_int',
     'UNPACK_SEQUENCE': 'unpack_sequence',
+    'UNPACK_STAR': 'unpack_star',
     'UNREACHABLE': 'unreachable',
     'VEC_MAX': 'vec_max',
     'VEC_MIN': 'vec_min',
@@ -3127,6 +3132,7 @@ SIMPLEIR_REGISTERED_KINDS: frozenset[WireOpKind] = frozenset(
         "unbox",
         "unbox_to_raw_int",
         "unpack_sequence",
+        "unpack_star",
         "unreachable",
         "vec_max",
         "vec_min",
@@ -3650,6 +3656,7 @@ FRONTEND_REGISTERED_KINDS: frozenset[FrontendOpKind] = frozenset(
         "UNARY_POS",
         "UNBOX_TO_RAW_INT",
         "UNPACK_SEQUENCE",
+        "UNPACK_STAR",
         "UNREACHABLE",
         "VEC_MAX",
         "VEC_MIN",
@@ -3850,6 +3857,7 @@ CANONICAL_KIND: dict[str, str] = {
     "string_split_field_ord_at_bounds": "string_split_field_ord_at_bounds",
     "string_split_field_eq_at_bounds": "string_split_field_eq_at_bounds",
     "unpack_sequence": "unpack_sequence",
+    "unpack_star": "unpack_star",
     "checked_add": "checked_add",
     "checked_mul": "checked_mul",
     "for_iter": "for_iter",
@@ -3985,6 +3993,7 @@ MAPPER_CANONICAL_KINDS: frozenset[str] = frozenset(
         "string_split_field_ord_at_bounds",
         "string_split_field_eq_at_bounds",
         "unpack_sequence",
+        "unpack_star",
         "checked_add",
         "checked_mul",
         "for_iter",
@@ -4095,12 +4104,14 @@ SIMPLEIR_OUT_METADATA_KINDS: frozenset[WireOpKind] = frozenset(
 
 SIMPLEIR_FIRST_TRAILING_RESULT_ARG: dict[WireOpKind, int] = {
     "unpack_sequence": 1,
+    "unpack_star": 1,
     "iter_next_unpack2": 1,
     "string_split_field_span": 3,
 }
 
 FRONTEND_FIRST_TRAILING_RESULT_ARG: dict[FrontendOpKind, int] = {
     "UNPACK_SEQUENCE": 1,
+    "UNPACK_STAR": 1,
     "ITER_NEXT_UNPACK2": 1,
     "STRING_SPLIT_FIELD_SPAN": 3,
 }
@@ -4475,6 +4486,7 @@ FRONTEND_ARBITRARY_HEAP_EFFECT: dict[FrontendOpKind, bool] = {
     "UNARY_POS": True,
     "UNBOX_TO_RAW_INT": False,
     "UNPACK_SEQUENCE": True,
+    "UNPACK_STAR": True,
     "WARN_STDERR": True,
     "YIELD": True,
     "YIELD_FROM": True,
@@ -4987,6 +4999,7 @@ SIMPLEIR_RUNTIME_KIND_REQUIREMENTS: dict[str, int] = {
     "unbox": 0,
     "unbox_to_raw_int": 0,
     "unpack_sequence": 32,
+    "unpack_star": 32,
     "warn_stderr": 0,
     "yield": 1024,
     "yield_from": 1024,

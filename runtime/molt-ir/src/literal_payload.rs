@@ -224,21 +224,11 @@ pub fn validate_tir_literal(op: &TirOp) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode};
+    use crate::tir::ops::{AttrDict, OpCode};
     use crate::tir::values::ValueId;
 
     fn tir(opcode: OpCode, attrs: AttrDict) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![ValueId(0)],
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(opcode, vec![], vec![ValueId(0)]).with_attrs(attrs)
     }
 
     #[test]

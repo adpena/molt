@@ -1710,6 +1710,173 @@ pub(crate) unsafe fn unpack_sequence_into(
     true
 }
 
+/// `UNPACK_EX`: the starred-target unpack (`a, *b, c = seq`). The output has
+/// `before + 1 + after` words: `before` items, a new list holding the middle,
+/// then `after` items. It follows the same transaction as
+/// [`molt_unpack_sequence_attached_body`]: on success every word is owned; on
+/// failure an exception is pending and every word is `None`.
+///
+/// Returns 0 on success, `None` bits on failure.
+///
+/// # Safety
+///
+/// `output_ptr_bits` must encode writable storage for `before + 1 + after`
+/// `u64` words.
+pub(crate) unsafe fn molt_unpack_star_attached_body(
+    _py: &crate::PyToken<'_>,
+    seq_bits: u64,
+    before: u64,
+    after: u64,
+    output_ptr_bits: u64,
+) -> u64 {
+    crate::with_attached_entry_nopanic!(_py, py, {
+        let no_value = MoltObject::none().bits();
+        let (Ok(before), Ok(after)) = (usize::try_from(before), usize::try_from(after)) else {
+            crate::record_memory_error_without_allocation(py);
+            return no_value;
+        };
+        let Some(total) = before.checked_add(after).and_then(|n| n.checked_add(1)) else {
+            crate::record_memory_error_without_allocation(py);
+            return no_value;
+        };
+        let Some(output_ptr) = crate::provenance::abi::mut_ptr::<u64>(output_ptr_bits) else {
+            crate::record_memory_error_without_allocation(py);
+            return no_value;
+        };
+        let Some(out) = (unsafe { crate::provenance::abi::slice_mut(output_ptr, total as u64) })
+        else {
+            crate::record_memory_error_without_allocation(py);
+            return no_value;
+        };
+        out.fill(no_value);
+        if exception_pending(py) {
+            return no_value;
+        }
+        if unsafe { unpack_star_into(py, seq_bits, before, after, out) } {
+            0
+        } else {
+            for slot in out.iter_mut() {
+                if *slot != no_value {
+                    dec_ref_bits(py, *slot);
+                }
+                *slot = no_value;
+            }
+            no_value
+        }
+    })
+}
+
+fn unpack_star_too_few(py: &PyToken<'_>, minimum: usize, got: usize) -> bool {
+    let msg = format!("not enough values to unpack (expected at least {minimum}, got {got})");
+    raise_exception::<u64>(py, BuiltinExc::ValueError, &msg);
+    false
+}
+
+/// Fill `out` (all `None` on entry) for [`molt_unpack_star_attached_body`].
+/// On failure it raises and returns `false`; the caller releases what it
+/// published.
+///
+/// # Safety
+///
+/// `seq_bits` is a live value the caller holds.
+unsafe fn unpack_star_into(
+    py: &PyToken<'_>,
+    seq_bits: u64,
+    before: usize,
+    after: usize,
+    out: &mut [u64],
+) -> bool {
+    let minimum = before + after;
+    let Some(ptr) = obj_from_bits(seq_bits).as_ptr() else {
+        let msg = unpack_non_iterable_message(py, seq_bits);
+        raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+        return false;
+    };
+    unsafe {
+        if matches!(object_type_id(ptr), TYPE_ID_LIST | TYPE_ID_TUPLE)
+            && crate::object::iterable::builtin_receiver(py, ptr)
+        {
+            // An exact built-in sequence iterates with no callbacks, so one
+            // borrowed read is observably the same as CPython's iteration.
+            let owned = crate::object::seq_access::with_borrowed(ptr, |elems| {
+                if elems.len() < minimum {
+                    return Err(elems.len());
+                }
+                for &bits in elems {
+                    inc_ref_bits(py, bits);
+                }
+                Ok(elems.to_vec())
+            });
+            let owned = match owned {
+                Ok(owned) => owned,
+                Err(len) => return unpack_star_too_few(py, minimum, len),
+            };
+            let middle_end = owned.len() - after;
+            let list = alloc_list(py, &owned[before..middle_end]);
+            for &bits in &owned[before..middle_end] {
+                dec_ref_bits(py, bits);
+            }
+            if list.is_null() {
+                for &bits in owned[..before].iter().chain(&owned[middle_end..]) {
+                    dec_ref_bits(py, bits);
+                }
+                return false;
+            }
+            out[..before].copy_from_slice(&owned[..before]);
+            out[before] = MoltObject::from_ptr(list).bits();
+            out[before + 1..].copy_from_slice(&owned[middle_end..]);
+            return true;
+        }
+        let iter_bits = molt_iter_attached_body(py, seq_bits);
+        if obj_from_bits(iter_bits).is_none() {
+            if !exception_pending(py) {
+                let msg = unpack_non_iterable_message(py, seq_bits);
+                raise_exception::<u64>(py, BuiltinExc::TypeError, &msg);
+            }
+            return false;
+        }
+        for index in 0..before {
+            let mut value_bits = MoltObject::none().bits();
+            let done_bits = crate::molt_iter_next_unboxed_attached_body(
+                py,
+                iter_bits,
+                crate::provenance::abi::expose_address(&raw mut value_bits),
+            );
+            if exception_pending(py) {
+                dec_ref_bits(py, iter_bits);
+                return false;
+            }
+            if is_truthy(py, obj_from_bits(done_bits)) {
+                dec_ref_bits(py, iter_bits);
+                return unpack_star_too_few(py, minimum, index);
+            }
+            out[index] = value_bits;
+        }
+        let rest = list_from_iter_bits(py, iter_bits);
+        dec_ref_bits(py, iter_bits);
+        let Some(list_bits) = rest else {
+            return false;
+        };
+        out[before] = list_bits;
+        let Some(list_ptr) = obj_from_bits(list_bits).as_ptr() else {
+            return false;
+        };
+        let rest_len = crate::builtins::containers::list_len(list_ptr);
+        if rest_len < after {
+            return unpack_star_too_few(py, minimum, before + rest_len);
+        }
+        let last = MoltObject::from_int(-1).bits();
+        for slot in out[before + 1..].iter_mut().rev() {
+            let item = crate::object::ops_list::molt_list_pop_attached_body(py, list_bits, last);
+            if exception_pending(py) {
+                return false;
+            }
+            *slot = item;
+        }
+        true
+    }
+}
+
 unsafe fn dict_subclass_storage_bits(py: &PyToken<'_>, ptr: *mut u8) -> Result<Option<u64>, ()> {
     unsafe {
         let Some(slot) = crate::object::layout::dict_subclass_storage_slot(ptr) else {

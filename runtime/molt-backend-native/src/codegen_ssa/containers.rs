@@ -14,7 +14,7 @@ use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use super::builder::{CodegenBuilder, SiteBody};
 use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use crate::tir::types::TirType;
 
 /// The boxed word of `None`.
@@ -462,8 +462,34 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 self.set_aggregate_op(b, op, RuntimeFn::FrozensetNew, RuntimeFn::FrozensetAdd);
                 true
             }
-            OpKind::UnpackSequence => self.unpack_sequence_op(b, op),
+            OpKind::UnpackSequence | OpKind::UnpackStar => self.unpack_op(b, op),
             _ => false,
+        }
+    }
+}
+
+/// Which unpack entry an unpack op calls.
+#[derive(Clone, Copy)]
+enum Unpack {
+    /// `UnpackSequence`: exactly one target per result.
+    Exact,
+    /// `UnpackStar`: `before` targets, the starred list, then `after`.
+    Star { before: usize, after: usize },
+}
+
+impl Unpack {
+    /// The shape of `op`, or None for a malformed op. The verifier admits a
+    /// star only on `UnpackStar`; an exact unpack is the opcode or, for an
+    /// op the lift preserved, its origin kind.
+    fn of(op: &TirOp) -> Option<Self> {
+        match op.payload {
+            OpPayload::Star(shape) => Some(Self::Star {
+                before: shape.before as usize,
+                after: shape.after(op.results.len())?,
+            }),
+            OpPayload::None => (op.opcode == OpCode::UnpackSequence
+                || op.origin == Some(OpKind::UnpackSequence))
+            .then_some(Self::Exact),
         }
     }
 }
@@ -482,38 +508,41 @@ fn len_entry(ty: Option<&TirType>) -> RuntimeFn {
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
-    /// `UnpackSequence` of `value` targets: the runtime writes each owned
-    /// word through an entry array this op owns and answers a status the
-    /// op releases. The sequence is borrowed; a sequence that could not be
-    /// boxed skips the runtime, so its targets publish None. False for a
-    /// malformed op the caller then refuses.
-    pub(crate) fn unpack_sequence_op(&mut self, b: &mut B, op: &TirOp) -> bool {
-        let &[sequence] = op.operands.as_slice() else {
+    /// `UnpackSequence` or `UnpackStar`: the runtime writes each owned word
+    /// through an entry array this op owns and answers a status the op
+    /// releases. The result count is the arity. The sequence is borrowed; a
+    /// sequence that could not be boxed skips the runtime, so its targets
+    /// publish None. False for a malformed op the caller then refuses.
+    pub(crate) fn unpack_op(&mut self, b: &mut B, op: &TirOp) -> bool {
+        let (&[sequence], Some(shape)) = (op.operands.as_slice(), Unpack::of(op)) else {
             return false;
         };
-        let Some(&AttrValue::Int(expected)) = op.attrs.get("value") else {
-            return false;
-        };
-        let Ok(expected) = usize::try_from(expected) else {
-            return false;
-        };
-        if expected != op.results.len() {
-            return false;
-        }
+        let expected = op.results.len();
         let array = b.entry_slot_array(expected.max(1) as u32, "unpack_out");
         let pointer = b.slot_pointer(array);
         let pointer = b.address_to_word(pointer);
         let named = b.word_value(pointer);
         b.set_name(named, "unpack_out_ptr");
-        let unpack = b.runtime_callee(RuntimeFn::UnpackSequence);
         let view = self.operands();
         let mut custody = view.begin(b, &op.operands, "unpack");
         let sequence = view.operand(b, &mut custody, sequence);
-        let count = b.constant(expected as u64);
-        let args = [b.word_value(sequence), b.word_value(count), named];
-        let status = b
-            .call(unpack, &args)
-            .expect("molt_unpack_sequence answers a status word");
+        let sequence = b.word_value(sequence);
+        let status = match shape {
+            Unpack::Exact => {
+                let unpack = b.runtime_callee(RuntimeFn::UnpackSequence);
+                let count = b.constant(expected as u64);
+                let args = [sequence, b.word_value(count), named];
+                b.call(unpack, &args)
+            }
+            Unpack::Star { before, after } => {
+                let unpack = b.runtime_callee(RuntimeFn::UnpackStar);
+                let before = b.constant(before as u64);
+                let after = b.constant(after as u64);
+                let args = [sequence, b.word_value(before), b.word_value(after), named];
+                b.call(unpack, &args)
+            }
+        }
+        .expect("the unpack entries answer a status word");
         b.set_name(status, "unpack_sequence");
         let status = b.expect_word(status);
         let release = b.refcount_site(RefcountOperation::Release);

@@ -47,6 +47,23 @@ print("star_exact", a, b, c)
 (*a,) = [1, 2]
 print("star_only", a)
 
+a, *b, c = (1, 2, 3, 4)
+print("star_tuple", a, b, c)
+
+a, *b, c = (n for n in range(5))
+print("star_gen", a, b, c)
+
+*a, b = (n for n in range(3))
+print("star_gen_start", a, b)
+
+a, *b = (n for n in range(1))
+print("star_gen_end", a, b)
+
+source = [1, 2, 3]
+a, *b = source
+b.append(9)
+print("star_fresh", source, b, type(b).__name__)
+
 pairs = [(1, 2, 3), (4, 5, 6)]
 loop_star_out = []
 for x, *rest in pairs:
@@ -69,6 +86,21 @@ def unpack_star_too_few() -> None:
     print(a, b, c)
 
 
+def unpack_star_tuple_too_few() -> None:
+    a, b, *c, d = (1, 2)
+    print(a, b, c, d)
+
+
+def unpack_star_gen_too_few() -> None:
+    a, *b, c = (n for n in range(1))
+    print(a, b, c)
+
+
+def unpack_star_non_iterable() -> None:
+    a, *b = 5
+    print(a, b)
+
+
 def unpack_empty_too_many() -> None:
     [] = [1]
 
@@ -76,6 +108,9 @@ def unpack_empty_too_many() -> None:
 capture("too_few", unpack_too_few)
 capture("too_many", unpack_too_many)
 capture("star_too_few", unpack_star_too_few)
+capture("star_tuple_too_few", unpack_star_tuple_too_few)
+capture("star_gen_too_few", unpack_star_gen_too_few)
+capture("star_non_iterable", unpack_star_non_iterable)
 capture("empty_too_many", unpack_empty_too_many)
 
 

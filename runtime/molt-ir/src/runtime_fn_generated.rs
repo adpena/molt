@@ -2834,6 +2834,7 @@ pub enum RuntimeFn {
     UnicodedataNumeric,
     UnicodedataUnidataVersion,
     UnpackSequence,
+    UnpackStar,
     UnraisableHookArgsIsExact,
     UrllibErrorContentTooShortInit,
     UrllibErrorHttperrorInit,
@@ -5698,6 +5699,7 @@ impl RuntimeFn {
         Self::UnicodedataNumeric,
         Self::UnicodedataUnidataVersion,
         Self::UnpackSequence,
+        Self::UnpackStar,
         Self::UnraisableHookArgsIsExact,
         Self::UrllibErrorContentTooShortInit,
         Self::UrllibErrorHttperrorInit,
@@ -5859,7 +5861,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2860;
+    pub const COUNT: usize = 2861;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -50761,6 +50763,20 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_unpack_star",
+        linker_symbol: "molt_unpack_star__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 4,
+        param_types: PARAMS_WWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Helper,
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_unraisable_hook_args_is_exact",
         linker_symbol: "molt_unraisable_hook_args_is_exact__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -53974,6 +53990,7 @@ pub const fn preserved_op_runtime_fn(kind: crate::OpKind) -> Option<RuntimeFn> {
         crate::OpKind::TupleIndex => Some(RuntimeFn::TupleIndex),
         crate::OpKind::TypeOf => Some(RuntimeFn::TypeOf),
         crate::OpKind::UnpackSequence => Some(RuntimeFn::UnpackSequence),
+        crate::OpKind::UnpackStar => Some(RuntimeFn::UnpackStar),
         crate::OpKind::VecMax => Some(RuntimeFn::VecMax),
         crate::OpKind::VecMin => Some(RuntimeFn::VecMin),
         crate::OpKind::VecProd => Some(RuntimeFn::VecProd),

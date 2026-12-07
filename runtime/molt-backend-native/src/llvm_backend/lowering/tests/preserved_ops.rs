@@ -1513,9 +1513,7 @@ fn custom_container_calls_retire_discarded_owned_returns() {
         );
     }
     entry.ops.push(
-        TirOp::new(OpCode::Copy, vec![source], vec![unpacked])
-            .with_origin(OpKind::UnpackSequence)
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(1))])),
+        TirOp::new(OpCode::Copy, vec![source], vec![unpacked]).with_origin(OpKind::UnpackSequence),
     );
     entry.terminator = Terminator::Return {
         values: vec![unpacked],
@@ -1606,9 +1604,7 @@ fn custom_container_calls_box_and_retire_raw_inputs() {
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry.ops.push(
-        TirOp::new(OpCode::Copy, vec![raw], vec![unpacked])
-            .with_origin(OpKind::UnpackSequence)
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(1))])),
+        TirOp::new(OpCode::Copy, vec![raw], vec![unpacked]).with_origin(OpKind::UnpackSequence),
     );
     entry.terminator = Terminator::Return {
         values: vec![unpacked],
@@ -1734,10 +1730,6 @@ fn preserved_word_ranges_use_static_entry_block_slots() {
             args: vec![],
         };
         let origin = Some(kind);
-        let mut attrs = AttrDict::from_iter([]);
-        if kind == OpKind::UnpackSequence {
-            attrs.insert("value".into(), AttrValue::Int(result_count as i64));
-        }
         // An operation in a loop-shaped block reuses one static slot; a range
         // allocated where the operation runs would grow the stack per iteration.
         func.blocks.insert(
@@ -1745,11 +1737,7 @@ fn preserved_word_ranges_use_static_entry_block_slots() {
             TirBlock {
                 id: body,
                 args: vec![],
-                ops: vec![
-                    TirOp::new(OpCode::Copy, operands, results.clone())
-                        .with_origin(origin)
-                        .with_attrs(attrs),
-                ],
+                ops: vec![TirOp::new(OpCode::Copy, operands, results.clone()).with_origin(origin)],
                 terminator: Terminator::Return {
                     values: vec![results[0]],
                 },

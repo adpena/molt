@@ -2413,6 +2413,11 @@ return_contract = "owned_object"
 type = 4
 
 [[import]]
+name = "unpack_star"
+return_contract = "owned_object"
+type = 6
+
+[[import]]
 name = "iter"
 type = 2
 runtime_name = "molt_iter_checked"

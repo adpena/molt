@@ -1015,6 +1015,8 @@ pub enum OpKind {
     UnboxToRawInt,
     #[serde(rename = "unpack_sequence")]
     UnpackSequence,
+    #[serde(rename = "unpack_star")]
+    UnpackStar,
     #[serde(rename = "unreachable")]
     Unreachable,
     #[serde(rename = "vec_max")]
@@ -1538,6 +1540,7 @@ impl OpKind {
         Self::Unbox,
         Self::UnboxToRawInt,
         Self::UnpackSequence,
+        Self::UnpackStar,
         Self::Unreachable,
         Self::VecMax,
         Self::VecMin,
@@ -2051,6 +2054,7 @@ impl OpKind {
             Self::Unbox => "unbox",
             Self::UnboxToRawInt => "unbox_to_raw_int",
             Self::UnpackSequence => "unpack_sequence",
+            Self::UnpackStar => "unpack_star",
             Self::Unreachable => "unreachable",
             Self::VecMax => "vec_max",
             Self::VecMin => "vec_min",
@@ -2575,6 +2579,7 @@ impl std::str::FromStr for OpKind {
             "unbox" => Ok(Self::Unbox),
             "unbox_to_raw_int" => Ok(Self::UnboxToRawInt),
             "unpack_sequence" => Ok(Self::UnpackSequence),
+            "unpack_star" => Ok(Self::UnpackStar),
             "unreachable" => Ok(Self::Unreachable),
             "vec_max" => Ok(Self::VecMax),
             "vec_min" => Ok(Self::VecMin),
@@ -3111,6 +3116,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -3815,6 +3821,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -4349,6 +4356,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -4871,6 +4879,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -5389,6 +5398,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -5900,6 +5910,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -6421,6 +6432,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -6939,6 +6951,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -7460,6 +7473,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -7978,6 +7992,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -8495,6 +8510,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -9007,6 +9023,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -9527,6 +9544,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -10049,6 +10067,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -10556,6 +10575,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -11082,6 +11102,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -11604,6 +11625,7 @@ pub const fn simpleir_return_shape(kind: OpKind) -> SimpleIrReturnShape {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -12124,6 +12146,7 @@ pub const fn simpleir_verifier_region_role(
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -12620,6 +12643,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -13157,6 +13181,7 @@ pub const fn simpleir_call_target_role(kind: OpKind) -> Option<SimpleIrCallTarge
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -13670,6 +13695,7 @@ pub const fn simpleir_var_field_role_table(kind: OpKind) -> SimpleIrVarFieldRole
         | OpKind::UnaryNeg
         | OpKind::UnaryNot
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -14180,6 +14206,7 @@ pub const fn simpleir_out_field_is_metadata(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -14726,7 +14753,7 @@ pub const fn simpleir_first_trailing_result_arg_table(kind: OpKind) -> Option<us
         | OpKind::Yield
         | OpKind::YieldFrom
         | OpKind::Zip => None,
-        OpKind::IterNextUnpack2 | OpKind::UnpackSequence => Some(1),
+        OpKind::IterNextUnpack2 | OpKind::UnpackSequence | OpKind::UnpackStar => Some(1),
         OpKind::StringSplitFieldSpan => Some(3),
     }
 }
@@ -15393,6 +15420,7 @@ pub const fn simpleir_op_shape(kind: OpKind) -> Option<&'static SimpleIrOpShape>
         | OpKind::UnaryNeg
         | OpKind::UnaryNot
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -15910,6 +15938,7 @@ pub const fn simpleir_integer_semantics_table(kind: OpKind) -> SimpleIrIntegerSe
         | OpKind::UnaryNot
         | OpKind::Unbox
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -16658,7 +16687,8 @@ pub const fn simpleir_runtime_requirements_table(
         | OpKind::IterNextUnpack2
         | OpKind::ListFillNew
         | OpKind::StringJoin
-        | OpKind::UnpackSequence => Some(SimpleIrRuntimeRequirements(32)),
+        | OpKind::UnpackSequence
+        | OpKind::UnpackStar => Some(SimpleIrRuntimeRequirements(32)),
         OpKind::FormatString | OpKind::StringFormat => Some(SimpleIrRuntimeRequirements(16)),
         OpKind::FrameContextSet
         | OpKind::FrameHomeCell
@@ -17296,6 +17326,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -17824,6 +17855,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -18344,6 +18376,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -18865,6 +18898,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -19380,6 +19414,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -19903,6 +19938,7 @@ pub const fn kind_to_opcode_table(kind: OpKind) -> Option<OpCode> {
         OpKind::TryStart => Some(OpCode::TryStart),
         OpKind::Unbox | OpKind::UnboxToRawInt => Some(OpCode::UnboxVal),
         OpKind::UnpackSequence => Some(OpCode::UnpackSequence),
+        OpKind::UnpackStar => Some(OpCode::UnpackStar),
         OpKind::WarnStderr => Some(OpCode::WarnStderr),
         OpKind::Yield => Some(OpCode::Yield),
         OpKind::YieldFrom => Some(OpCode::YieldFrom),
@@ -20021,6 +20057,7 @@ pub const fn opcode_canonical_kind_table(opcode: OpCode) -> Option<OpKind> {
         OpCode::IterNextUnboxed => Some(OpKind::IterNextUnboxed),
         OpCode::IterNextUnpack2 => Some(OpKind::IterNextUnpack2),
         OpCode::UnpackSequence => Some(OpKind::UnpackSequence),
+        OpCode::UnpackStar => Some(OpKind::UnpackStar),
         OpCode::ForIter => Some(OpKind::ForIter),
         OpCode::AllocTask => Some(OpKind::AllocTask),
         OpCode::StateSwitch => Some(OpKind::StateSwitch),
@@ -20187,6 +20224,7 @@ pub fn opcode_ssa_s_value_attr_key_table(opcode: OpCode) -> Option<&'static str>
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -20710,6 +20748,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -21057,6 +21096,7 @@ pub const fn copy_kind_mints_owned_value_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::WarnStderr
         | OpKind::Widen
@@ -21776,6 +21816,7 @@ pub const fn copy_kind_mints_owned_alias_ref_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -22287,6 +22328,7 @@ pub const fn copy_kind_is_exception_creation_ref_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -22798,6 +22840,7 @@ pub const fn copy_kind_is_inert_marker_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -23312,6 +23355,7 @@ pub const fn copy_kind_is_explicit_transparent_alias_table(kind: OpKind) -> bool
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -23832,6 +23876,7 @@ pub const fn copy_kind_is_explicit_no_heap_move_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -24348,6 +24393,7 @@ pub const fn copy_kind_is_binding_view_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -24865,6 +24911,7 @@ pub const fn copy_kind_forwards_python_value_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -24987,6 +25034,7 @@ pub const ALL_OPCODES: &[OpCode] = &[
     OpCode::IterNextUnboxed,
     OpCode::IterNextUnpack2,
     OpCode::UnpackSequence,
+    OpCode::UnpackStar,
     OpCode::ForIter,
     OpCode::AllocTask,
     OpCode::StateSwitch,
@@ -25163,6 +25211,7 @@ pub fn opcode_allocation_failure_table(opcode: OpCode) -> AllocationFailure {
         OpCode::IterNextUnboxed => AllocationFailure::Sized,
         OpCode::IterNextUnpack2 => AllocationFailure::Sized,
         OpCode::UnpackSequence => AllocationFailure::Sized,
+        OpCode::UnpackStar => AllocationFailure::Sized,
         OpCode::ForIter => AllocationFailure::Sized,
         OpCode::AllocTask => AllocationFailure::Fixed,
         OpCode::StateSwitch => AllocationFailure::None,
@@ -25330,6 +25379,7 @@ pub fn opcode_raises_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => true,
         OpCode::IterNextUnpack2 => true,
         OpCode::UnpackSequence => true,
+        OpCode::UnpackStar => true,
         OpCode::ForIter => true,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -25495,6 +25545,7 @@ pub fn opcode_is_side_effecting_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => true,
         OpCode::UnpackSequence => true,
+        OpCode::UnpackStar => true,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => true,
@@ -25660,6 +25711,7 @@ pub fn opcode_may_call_python_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => true,
         OpCode::IterNextUnpack2 => true,
         OpCode::UnpackSequence => true,
+        OpCode::UnpackStar => true,
         OpCode::ForIter => true,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -25866,6 +25918,7 @@ pub fn opcode_effects_table(opcode: OpCode) -> OpcodeEffects {
         OpCode::IterNextUnboxed => OPCODE_EFFECTS_IMPURE,
         OpCode::IterNextUnpack2 => OPCODE_EFFECTS_IMPURE,
         OpCode::UnpackSequence => OPCODE_EFFECTS_IMPURE,
+        OpCode::UnpackStar => OPCODE_EFFECTS_IMPURE,
         OpCode::ForIter => OPCODE_EFFECTS_IMPURE,
         OpCode::AllocTask => OPCODE_EFFECTS_IMPURE,
         OpCode::StateSwitch => OPCODE_EFFECTS_IMPURE,
@@ -26419,6 +26472,7 @@ pub const fn copy_kind_allocation_failure_table(kind: OpKind) -> AllocationFailu
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -26943,6 +26997,7 @@ pub const fn copy_kind_fresh_container_table(kind: OpKind) -> FreshContainerRule
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -27452,6 +27507,7 @@ pub const fn copy_kind_raises_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -27962,6 +28018,7 @@ pub const fn copy_kind_is_callback_free_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -28490,6 +28547,7 @@ pub const fn copy_kind_is_binding_release_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -28995,6 +29053,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -29522,6 +29581,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -30039,6 +30099,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -30556,6 +30617,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -31073,6 +31135,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -31590,6 +31653,7 @@ impl OpKind {
             | OpKind::Unbox
             | OpKind::UnboxToRawInt
             | OpKind::UnpackSequence
+            | OpKind::UnpackStar
             | OpKind::Unreachable
             | OpKind::VecMax
             | OpKind::VecMin
@@ -31716,6 +31780,7 @@ pub fn opcode_requires_async_work_poll_after_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -31883,6 +31948,7 @@ pub fn opcode_fixed_result_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::IterNextUnboxed => Some(2),
         OpCode::IterNextUnpack2 => Some(3),
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => Some(1),
         OpCode::AllocTask => Some(1),
         OpCode::StateSwitch => Some(0),
@@ -32160,6 +32226,7 @@ pub fn opcode_fuzz_tir_operand_count_table(opcode: OpCode) -> Option<usize> {
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -32325,6 +32392,7 @@ pub fn opcode_fuzz_tir_attr_payload_rule_table(opcode: OpCode) -> FuzzTirAttrPay
         OpCode::IterNextUnboxed => FuzzTirAttrPayloadRule::None,
         OpCode::IterNextUnpack2 => FuzzTirAttrPayloadRule::None,
         OpCode::UnpackSequence => FuzzTirAttrPayloadRule::None,
+        OpCode::UnpackStar => FuzzTirAttrPayloadRule::None,
         OpCode::ForIter => FuzzTirAttrPayloadRule::None,
         OpCode::AllocTask => FuzzTirAttrPayloadRule::None,
         OpCode::StateSwitch => FuzzTirAttrPayloadRule::None,
@@ -32497,6 +32565,7 @@ pub fn opcode_predicate_semantics(opcode: OpCode) -> Option<PredicateSemantics> 
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -32879,6 +32948,7 @@ pub fn opcode_accepts_operand_count(opcode: OpCode, count: usize) -> bool {
         OpCode::IterNextUnboxed => count == 1,
         OpCode::IterNextUnpack2 => count == 1,
         OpCode::UnpackSequence => true,
+        OpCode::UnpackStar => count == 1,
         OpCode::ForIter => count == 1,
         OpCode::AllocTask => true,
         OpCode::StateSwitch => true,
@@ -33124,6 +33194,7 @@ pub fn opcode_operand_independent_result_type_table(
         OpCode::IterNextUnboxed => &[None, Some(OperandIndependentResultType::Bool)],
         OpCode::IterNextUnpack2 => &[None, None, Some(OperandIndependentResultType::Bool)],
         OpCode::UnpackSequence => &[],
+        OpCode::UnpackStar => &[],
         OpCode::ForIter => &[],
         OpCode::AllocTask => &[],
         OpCode::StateSwitch => &[],
@@ -33312,6 +33383,7 @@ pub fn opcode_type_refine_attr_result_type_rule_table(
         OpCode::IterNextUnboxed => TypeRefineAttrResultTypeRule::None,
         OpCode::IterNextUnpack2 => TypeRefineAttrResultTypeRule::None,
         OpCode::UnpackSequence => TypeRefineAttrResultTypeRule::None,
+        OpCode::UnpackStar => TypeRefineAttrResultTypeRule::None,
         OpCode::ForIter => TypeRefineAttrResultTypeRule::None,
         OpCode::AllocTask => TypeRefineAttrResultTypeRule::None,
         OpCode::StateSwitch => TypeRefineAttrResultTypeRule::None,
@@ -33502,6 +33574,7 @@ pub fn opcode_type_refine_operand_type_rule_table(opcode: OpCode) -> TypeRefineO
         OpCode::IterNextUnboxed => TypeRefineOperandTypeRule::None,
         OpCode::IterNextUnpack2 => TypeRefineOperandTypeRule::None,
         OpCode::UnpackSequence => TypeRefineOperandTypeRule::None,
+        OpCode::UnpackStar => TypeRefineOperandTypeRule::None,
         OpCode::ForIter => TypeRefineOperandTypeRule::IterNext,
         OpCode::AllocTask => TypeRefineOperandTypeRule::None,
         OpCode::StateSwitch => TypeRefineOperandTypeRule::None,
@@ -33680,6 +33753,7 @@ pub fn opcode_sccp_constant_seed_rule_table(opcode: OpCode) -> SccpConstantSeedR
         OpCode::IterNextUnboxed => SccpConstantSeedRule::None,
         OpCode::IterNextUnpack2 => SccpConstantSeedRule::None,
         OpCode::UnpackSequence => SccpConstantSeedRule::None,
+        OpCode::UnpackStar => SccpConstantSeedRule::None,
         OpCode::ForIter => SccpConstantSeedRule::None,
         OpCode::AllocTask => SccpConstantSeedRule::None,
         OpCode::StateSwitch => SccpConstantSeedRule::None,
@@ -33872,6 +33946,7 @@ pub fn opcode_sccp_constant_eval_rule_table(opcode: OpCode) -> SccpConstantEvalR
         OpCode::IterNextUnboxed => SccpConstantEvalRule::None,
         OpCode::IterNextUnpack2 => SccpConstantEvalRule::None,
         OpCode::UnpackSequence => SccpConstantEvalRule::None,
+        OpCode::UnpackStar => SccpConstantEvalRule::None,
         OpCode::ForIter => SccpConstantEvalRule::None,
         OpCode::AllocTask => SccpConstantEvalRule::None,
         OpCode::StateSwitch => SccpConstantEvalRule::None,
@@ -34038,6 +34113,7 @@ pub fn opcode_negated_predicate_table(opcode: OpCode) -> Option<OpCode> {
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -34225,6 +34301,7 @@ pub fn opcode_value_range_transfer_rule_table(opcode: OpCode) -> ValueRangeTrans
         OpCode::IterNextUnboxed => ValueRangeTransferRule::None,
         OpCode::IterNextUnpack2 => ValueRangeTransferRule::None,
         OpCode::UnpackSequence => ValueRangeTransferRule::None,
+        OpCode::UnpackStar => ValueRangeTransferRule::None,
         OpCode::ForIter => ValueRangeTransferRule::None,
         OpCode::AllocTask => ValueRangeTransferRule::None,
         OpCode::StateSwitch => ValueRangeTransferRule::None,
@@ -34406,6 +34483,7 @@ pub fn opcode_fast_path_expansion_rule_table(opcode: OpCode) -> FastPathExpansio
         OpCode::IterNextUnboxed => FastPathExpansionRule::None,
         OpCode::IterNextUnpack2 => FastPathExpansionRule::None,
         OpCode::UnpackSequence => FastPathExpansionRule::None,
+        OpCode::UnpackStar => FastPathExpansionRule::None,
         OpCode::ForIter => FastPathExpansionRule::None,
         OpCode::AllocTask => FastPathExpansionRule::None,
         OpCode::StateSwitch => FastPathExpansionRule::None,
@@ -34587,6 +34665,7 @@ pub fn opcode_value_range_const_fold_rule_table(opcode: OpCode) -> ValueRangeCon
         OpCode::IterNextUnboxed => ValueRangeConstFoldRule::None,
         OpCode::IterNextUnpack2 => ValueRangeConstFoldRule::None,
         OpCode::UnpackSequence => ValueRangeConstFoldRule::None,
+        OpCode::UnpackStar => ValueRangeConstFoldRule::None,
         OpCode::ForIter => ValueRangeConstFoldRule::None,
         OpCode::AllocTask => ValueRangeConstFoldRule::None,
         OpCode::StateSwitch => ValueRangeConstFoldRule::None,
@@ -34762,6 +34841,7 @@ pub fn opcode_value_range_cond_narrow_rule_table(opcode: OpCode) -> ValueRangeCo
         OpCode::IterNextUnboxed => ValueRangeCondNarrowRule::None,
         OpCode::IterNextUnpack2 => ValueRangeCondNarrowRule::None,
         OpCode::UnpackSequence => ValueRangeCondNarrowRule::None,
+        OpCode::UnpackStar => ValueRangeCondNarrowRule::None,
         OpCode::ForIter => ValueRangeCondNarrowRule::None,
         OpCode::AllocTask => ValueRangeCondNarrowRule::None,
         OpCode::StateSwitch => ValueRangeCondNarrowRule::None,
@@ -34941,6 +35021,7 @@ pub fn opcode_value_range_container_length_rule_table(
         OpCode::IterNextUnboxed => ValueRangeContainerLengthRule::None,
         OpCode::IterNextUnpack2 => ValueRangeContainerLengthRule::None,
         OpCode::UnpackSequence => ValueRangeContainerLengthRule::None,
+        OpCode::UnpackStar => ValueRangeContainerLengthRule::None,
         OpCode::ForIter => ValueRangeContainerLengthRule::None,
         OpCode::AllocTask => ValueRangeContainerLengthRule::None,
         OpCode::StateSwitch => ValueRangeContainerLengthRule::None,
@@ -35117,6 +35198,7 @@ pub fn opcode_range_devirt_role_table(opcode: OpCode) -> RangeDevirtRole {
         OpCode::IterNextUnboxed => RangeDevirtRole::NextUnboxedCandidate,
         OpCode::IterNextUnpack2 => RangeDevirtRole::None,
         OpCode::UnpackSequence => RangeDevirtRole::None,
+        OpCode::UnpackStar => RangeDevirtRole::None,
         OpCode::ForIter => RangeDevirtRole::None,
         OpCode::AllocTask => RangeDevirtRole::None,
         OpCode::StateSwitch => RangeDevirtRole::None,
@@ -35732,6 +35814,11 @@ pub fn opcode_vectorize_facts_table(opcode: OpCode) -> VectorizeOpcodeFacts {
             reduction_rule: VectorReductionRule::None,
             annotation_target: false,
         },
+        OpCode::UnpackStar => VectorizeOpcodeFacts {
+            body_action: VectorizeBodyAction::Reject,
+            reduction_rule: VectorReductionRule::None,
+            annotation_target: false,
+        },
         OpCode::ForIter => VectorizeOpcodeFacts {
             body_action: VectorizeBodyAction::IterationControl,
             reduction_rule: VectorReductionRule::None,
@@ -36125,6 +36212,7 @@ pub fn opcode_repr_raw_i64_full_deopt_seed_rule_table(
         OpCode::IterNextUnboxed => ReprRawI64FullDeoptSeedRule::None,
         OpCode::IterNextUnpack2 => ReprRawI64FullDeoptSeedRule::None,
         OpCode::UnpackSequence => ReprRawI64FullDeoptSeedRule::None,
+        OpCode::UnpackStar => ReprRawI64FullDeoptSeedRule::None,
         OpCode::ForIter => ReprRawI64FullDeoptSeedRule::None,
         OpCode::AllocTask => ReprRawI64FullDeoptSeedRule::None,
         OpCode::StateSwitch => ReprRawI64FullDeoptSeedRule::None,
@@ -36328,6 +36416,7 @@ pub fn opcode_counted_loop_comparison_role_table(opcode: OpCode) -> CountedLoopC
         OpCode::IterNextUnboxed => CountedLoopComparisonRole::None,
         OpCode::IterNextUnpack2 => CountedLoopComparisonRole::None,
         OpCode::UnpackSequence => CountedLoopComparisonRole::None,
+        OpCode::UnpackStar => CountedLoopComparisonRole::None,
         OpCode::ForIter => CountedLoopComparisonRole::None,
         OpCode::AllocTask => CountedLoopComparisonRole::None,
         OpCode::StateSwitch => CountedLoopComparisonRole::None,
@@ -36493,6 +36582,7 @@ pub fn opcode_counted_loop_inverted_comparison_table(opcode: OpCode) -> Option<O
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -36678,6 +36768,7 @@ pub fn opcode_gvn_numbering_role_table(opcode: OpCode) -> GvnNumberingRole {
         OpCode::IterNextUnboxed => GvnNumberingRole::Never,
         OpCode::IterNextUnpack2 => GvnNumberingRole::Never,
         OpCode::UnpackSequence => GvnNumberingRole::Never,
+        OpCode::UnpackStar => GvnNumberingRole::Never,
         OpCode::ForIter => GvnNumberingRole::Never,
         OpCode::AllocTask => GvnNumberingRole::Never,
         OpCode::StateSwitch => GvnNumberingRole::Never,
@@ -36874,6 +36965,7 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -37068,6 +37160,7 @@ pub fn opcode_is_proven_result_type_seed_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -37235,6 +37328,7 @@ pub fn opcode_has_local_only_operands_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -37400,6 +37494,7 @@ pub fn opcode_is_alias_rc_barrier_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => true,
@@ -37566,6 +37661,7 @@ pub fn opcode_is_escape_alloc_site_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => true,
         OpCode::StateSwitch => false,
@@ -37732,6 +37828,7 @@ pub fn opcode_is_polyhedral_loop_header_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => true,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -37898,6 +37995,7 @@ pub fn opcode_is_polyhedral_affine_body_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => true,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -38062,6 +38160,7 @@ pub fn opcode_proves_immediate_on_true(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -38262,6 +38361,7 @@ pub fn opcode_refcount_balance_role_table(opcode: OpCode) -> RefcountBalanceRole
         OpCode::IterNextUnboxed => RefcountBalanceRole::NotRefcountBalance,
         OpCode::IterNextUnpack2 => RefcountBalanceRole::NotRefcountBalance,
         OpCode::UnpackSequence => RefcountBalanceRole::NotRefcountBalance,
+        OpCode::UnpackStar => RefcountBalanceRole::NotRefcountBalance,
         OpCode::ForIter => RefcountBalanceRole::NotRefcountBalance,
         OpCode::AllocTask => RefcountBalanceRole::NotRefcountBalance,
         OpCode::StateSwitch => RefcountBalanceRole::NotRefcountBalance,
@@ -38429,6 +38529,7 @@ pub fn opcode_is_lowered_state_machine_body_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => true,
@@ -38595,6 +38696,7 @@ pub fn opcode_is_drop_insertion_return_deferral_barrier_table(opcode: OpCode) ->
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -38783,6 +38885,7 @@ pub fn opcode_generator_fusion_poll_role_table(opcode: OpCode) -> GeneratorFusio
         OpCode::IterNextUnboxed => GeneratorFusionPollRole::Neutral,
         OpCode::IterNextUnpack2 => GeneratorFusionPollRole::Neutral,
         OpCode::UnpackSequence => GeneratorFusionPollRole::Neutral,
+        OpCode::UnpackStar => GeneratorFusionPollRole::Neutral,
         OpCode::ForIter => GeneratorFusionPollRole::Neutral,
         OpCode::AllocTask => GeneratorFusionPollRole::Reject,
         OpCode::StateSwitch => GeneratorFusionPollRole::Neutral,
@@ -38960,6 +39063,7 @@ pub fn opcode_generator_fusion_iter_use_role_table(opcode: OpCode) -> GeneratorF
         OpCode::IterNextUnboxed => GeneratorFusionIterUseRole::NextUse,
         OpCode::IterNextUnpack2 => GeneratorFusionIterUseRole::None,
         OpCode::UnpackSequence => GeneratorFusionIterUseRole::None,
+        OpCode::UnpackStar => GeneratorFusionIterUseRole::None,
         OpCode::ForIter => GeneratorFusionIterUseRole::None,
         OpCode::AllocTask => GeneratorFusionIterUseRole::None,
         OpCode::StateSwitch => GeneratorFusionIterUseRole::None,
@@ -39128,6 +39232,7 @@ pub fn opcode_is_state_machine_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => true,
         OpCode::StateSwitch => true,
@@ -39294,6 +39399,7 @@ pub fn opcode_is_temporary_release_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -39494,6 +39600,7 @@ pub fn opcode_module_concurrency_marker_source_facts_table(
         OpCode::IterNextUnboxed => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::IterNextUnpack2 => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::UnpackSequence => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
+        OpCode::UnpackStar => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::ForIter => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::AllocTask => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
         OpCode::StateSwitch => MODULE_CONCURRENCY_MARKER_SOURCE_NONE,
@@ -39676,6 +39783,7 @@ pub fn opcode_module_slot_access_role_table(opcode: OpCode) -> ModuleSlotAccessR
         OpCode::IterNextUnboxed => ModuleSlotAccessRole::None,
         OpCode::IterNextUnpack2 => ModuleSlotAccessRole::None,
         OpCode::UnpackSequence => ModuleSlotAccessRole::None,
+        OpCode::UnpackStar => ModuleSlotAccessRole::None,
         OpCode::ForIter => ModuleSlotAccessRole::None,
         OpCode::AllocTask => ModuleSlotAccessRole::None,
         OpCode::StateSwitch => ModuleSlotAccessRole::None,
@@ -39853,6 +39961,7 @@ pub fn opcode_fresh_container_rule_table(opcode: OpCode) -> FreshContainerRule {
         OpCode::IterNextUnboxed => FreshContainerRule::None,
         OpCode::IterNextUnpack2 => FreshContainerRule::None,
         OpCode::UnpackSequence => FreshContainerRule::None,
+        OpCode::UnpackStar => FreshContainerRule::None,
         OpCode::ForIter => FreshContainerRule::None,
         OpCode::AllocTask => FreshContainerRule::None,
         OpCode::StateSwitch => FreshContainerRule::None,
@@ -40029,6 +40138,7 @@ pub fn opcode_boxed_allocation_layout_rule_table(opcode: OpCode) -> BoxedAllocat
         OpCode::IterNextUnboxed => BoxedAllocationLayoutRule::None,
         OpCode::IterNextUnpack2 => BoxedAllocationLayoutRule::None,
         OpCode::UnpackSequence => BoxedAllocationLayoutRule::None,
+        OpCode::UnpackStar => BoxedAllocationLayoutRule::None,
         OpCode::ForIter => BoxedAllocationLayoutRule::None,
         OpCode::AllocTask => BoxedAllocationLayoutRule::None,
         OpCode::StateSwitch => BoxedAllocationLayoutRule::None,
@@ -40094,7 +40204,7 @@ pub enum TirVerifyAttrRule {
     CallCallee,
     CallMethod,
     MethodLoad,
-    UnpackSequenceShape,
+    UnpackShape,
 }
 
 /// TirVerifyAttrRule by opcode. EXHAUSTIVE over OpCode so a new opcode
@@ -40206,7 +40316,8 @@ pub fn opcode_tir_verify_attr_rule_table(opcode: OpCode) -> TirVerifyAttrRule {
         OpCode::IterNext => TirVerifyAttrRule::None,
         OpCode::IterNextUnboxed => TirVerifyAttrRule::None,
         OpCode::IterNextUnpack2 => TirVerifyAttrRule::None,
-        OpCode::UnpackSequence => TirVerifyAttrRule::UnpackSequenceShape,
+        OpCode::UnpackSequence => TirVerifyAttrRule::UnpackShape,
+        OpCode::UnpackStar => TirVerifyAttrRule::UnpackShape,
         OpCode::ForIter => TirVerifyAttrRule::None,
         OpCode::AllocTask => TirVerifyAttrRule::None,
         OpCode::StateSwitch => TirVerifyAttrRule::None,
@@ -40385,6 +40496,7 @@ pub fn opcode_strength_reduction_rule_table(opcode: OpCode) -> StrengthReduction
         OpCode::IterNextUnboxed => StrengthReductionRule::None,
         OpCode::IterNextUnpack2 => StrengthReductionRule::None,
         OpCode::UnpackSequence => StrengthReductionRule::None,
+        OpCode::UnpackStar => StrengthReductionRule::None,
         OpCode::ForIter => StrengthReductionRule::None,
         OpCode::AllocTask => StrengthReductionRule::None,
         OpCode::StateSwitch => StrengthReductionRule::None,
@@ -40562,6 +40674,7 @@ pub fn opcode_scev_expr_rule_table(opcode: OpCode) -> ScevExprRule {
         OpCode::IterNextUnboxed => ScevExprRule::None,
         OpCode::IterNextUnpack2 => ScevExprRule::None,
         OpCode::UnpackSequence => ScevExprRule::None,
+        OpCode::UnpackStar => ScevExprRule::None,
         OpCode::ForIter => ScevExprRule::None,
         OpCode::AllocTask => ScevExprRule::None,
         OpCode::StateSwitch => ScevExprRule::None,
@@ -40739,6 +40852,7 @@ pub fn opcode_checked_int_loop_rule_table(opcode: OpCode) -> CheckedIntLoopRule 
         OpCode::IterNextUnboxed => CheckedIntLoopRule::None,
         OpCode::IterNextUnpack2 => CheckedIntLoopRule::None,
         OpCode::UnpackSequence => CheckedIntLoopRule::None,
+        OpCode::UnpackStar => CheckedIntLoopRule::None,
         OpCode::ForIter => CheckedIntLoopRule::None,
         OpCode::AllocTask => CheckedIntLoopRule::None,
         OpCode::StateSwitch => CheckedIntLoopRule::None,
@@ -40915,6 +41029,7 @@ pub fn opcode_checked_demotion_rule_table(opcode: OpCode) -> CheckedDemotionRule
         OpCode::IterNextUnboxed => CheckedDemotionRule::None,
         OpCode::IterNextUnpack2 => CheckedDemotionRule::None,
         OpCode::UnpackSequence => CheckedDemotionRule::None,
+        OpCode::UnpackStar => CheckedDemotionRule::None,
         OpCode::ForIter => CheckedDemotionRule::None,
         OpCode::AllocTask => CheckedDemotionRule::None,
         OpCode::StateSwitch => CheckedDemotionRule::None,
@@ -41093,6 +41208,7 @@ pub fn opcode_method_lookup_rule_table(opcode: OpCode) -> MethodLookupRule {
         OpCode::IterNextUnboxed => MethodLookupRule::None,
         OpCode::IterNextUnpack2 => MethodLookupRule::None,
         OpCode::UnpackSequence => MethodLookupRule::None,
+        OpCode::UnpackStar => MethodLookupRule::None,
         OpCode::ForIter => MethodLookupRule::None,
         OpCode::AllocTask => MethodLookupRule::None,
         OpCode::StateSwitch => MethodLookupRule::None,
@@ -41270,6 +41386,7 @@ pub fn opcode_method_pair_use_table(opcode: OpCode) -> MethodPairUse {
         OpCode::IterNextUnboxed => MethodPairUse::None,
         OpCode::IterNextUnpack2 => MethodPairUse::None,
         OpCode::UnpackSequence => MethodPairUse::None,
+        OpCode::UnpackStar => MethodPairUse::None,
         OpCode::ForIter => MethodPairUse::None,
         OpCode::AllocTask => MethodPairUse::None,
         OpCode::StateSwitch => MethodPairUse::None,
@@ -41434,6 +41551,7 @@ pub fn opcode_is_alias_read_only_access_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -41598,6 +41716,7 @@ pub fn opcode_is_ownership_held_view_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -41762,6 +41881,7 @@ pub fn opcode_is_late_compiled_function_reference_table(opcode: OpCode) -> bool 
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -41926,6 +42046,7 @@ pub fn opcode_is_immediate_tag_test_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -42095,6 +42216,7 @@ pub fn opcode_is_inliner_numeric_raw_lane_consumer_table(opcode: OpCode) -> bool
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -42262,6 +42384,7 @@ pub fn opcode_sets_exception_handling_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -42428,6 +42551,7 @@ pub fn opcode_is_exception_handler_region_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -42594,6 +42718,7 @@ pub fn opcode_is_structured_scf_marker_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -42763,6 +42888,7 @@ pub fn opcode_requires_i64_zero_divisor_guard_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -42929,6 +43055,7 @@ pub fn opcode_requires_i64_shift_count_guard_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -43095,6 +43222,7 @@ pub fn opcode_has_exception_label_attr_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -43261,6 +43389,7 @@ pub fn opcode_is_exception_transfer_edge_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -43434,6 +43563,7 @@ pub fn opcode_exception_region_nesting_role_table(opcode: OpCode) -> ExceptionRe
         OpCode::IterNextUnboxed => ExceptionRegionNestingRole::None,
         OpCode::IterNextUnpack2 => ExceptionRegionNestingRole::None,
         OpCode::UnpackSequence => ExceptionRegionNestingRole::None,
+        OpCode::UnpackStar => ExceptionRegionNestingRole::None,
         OpCode::ForIter => ExceptionRegionNestingRole::None,
         OpCode::AllocTask => ExceptionRegionNestingRole::None,
         OpCode::StateSwitch => ExceptionRegionNestingRole::None,
@@ -43606,6 +43736,7 @@ pub fn opcode_alias_transparent_alias_role_table(opcode: OpCode) -> AliasTranspa
         OpCode::IterNextUnboxed => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::IterNextUnpack2 => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::UnpackSequence => AliasTransparentAliasRole::NotTransparentAlias,
+        OpCode::UnpackStar => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::ForIter => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::AllocTask => AliasTransparentAliasRole::NotTransparentAlias,
         OpCode::StateSwitch => AliasTransparentAliasRole::NotTransparentAlias,
@@ -43784,6 +43915,7 @@ pub fn opcode_alias_memory_region_table(opcode: OpCode) -> AliasMemoryRegionClas
         OpCode::IterNextUnboxed => AliasMemoryRegionClass::GenericHeap,
         OpCode::IterNextUnpack2 => AliasMemoryRegionClass::GenericHeap,
         OpCode::UnpackSequence => AliasMemoryRegionClass::GenericHeap,
+        OpCode::UnpackStar => AliasMemoryRegionClass::GenericHeap,
         OpCode::ForIter => AliasMemoryRegionClass::GenericHeap,
         OpCode::AllocTask => AliasMemoryRegionClass::GenericHeap,
         OpCode::StateSwitch => AliasMemoryRegionClass::GenericHeap,
@@ -43961,6 +44093,7 @@ pub fn opcode_alias_slot_observation_table(opcode: OpCode) -> AliasSlotObservati
         OpCode::IterNextUnboxed => AliasSlotObservation::ConservativeObserver,
         OpCode::IterNextUnpack2 => AliasSlotObservation::ConservativeObserver,
         OpCode::UnpackSequence => AliasSlotObservation::ConservativeObserver,
+        OpCode::UnpackStar => AliasSlotObservation::ConservativeObserver,
         OpCode::ForIter => AliasSlotObservation::ConservativeObserver,
         OpCode::AllocTask => AliasSlotObservation::DirectObserver,
         OpCode::StateSwitch => AliasSlotObservation::ConservativeObserver,
@@ -44206,6 +44339,7 @@ pub fn opcode_pass_delta_facts_table(opcode: OpCode) -> PassDeltaOpcodeFacts {
         OpCode::IterNextUnboxed => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::IterNextUnpack2 => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::UnpackSequence => PASS_DELTA_OPCODE_FACTS_NONE,
+        OpCode::UnpackStar => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::ForIter => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::AllocTask => PASS_DELTA_OPCODE_FACTS_NONE,
         OpCode::StateSwitch => PASS_DELTA_OPCODE_FACTS_NONE,
@@ -44409,6 +44543,7 @@ pub fn opcode_literal_payload_kind_table(opcode: OpCode) -> Option<LiteralPayloa
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -44601,6 +44736,7 @@ pub fn opcode_canonicalize_commutative_domain_table(
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -44766,6 +44902,7 @@ pub fn opcode_swapped_comparison_for_canonicalize_table(opcode: OpCode) -> Optio
         OpCode::IterNextUnboxed => None,
         OpCode::IterNextUnpack2 => None,
         OpCode::UnpackSequence => None,
+        OpCode::UnpackStar => None,
         OpCode::ForIter => None,
         OpCode::AllocTask => None,
         OpCode::StateSwitch => None,
@@ -45223,6 +45360,7 @@ pub fn opcode_canonicalize_binary_rules_table(opcode: OpCode) -> &'static [Canon
         OpCode::IterNextUnboxed => &[],
         OpCode::IterNextUnpack2 => &[],
         OpCode::UnpackSequence => &[],
+        OpCode::UnpackStar => &[],
         OpCode::ForIter => &[],
         OpCode::AllocTask => &[],
         OpCode::StateSwitch => &[],
@@ -45482,6 +45620,7 @@ pub fn opcode_operand_ownership_table(opcode: OpCode, operand_idx: usize) -> Ope
         OpCode::IterNextUnboxed => OperandOwnership::Borrowed,
         OpCode::IterNextUnpack2 => OperandOwnership::Borrowed,
         OpCode::UnpackSequence => OperandOwnership::Borrowed,
+        OpCode::UnpackStar => OperandOwnership::Borrowed,
         OpCode::ForIter => OperandOwnership::Borrowed,
         OpCode::AllocTask => OperandOwnership::Borrowed,
         OpCode::StateSwitch => OperandOwnership::Borrowed,
@@ -46052,6 +46191,7 @@ pub const fn kind_consumed_operand_table(kind: OpKind, arity: usize) -> Option<u
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -46560,6 +46700,7 @@ pub const fn kind_is_source_call(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -47077,6 +47218,7 @@ pub const fn kind_source_call_callable_operand(kind: OpKind) -> Option<usize> {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -47597,6 +47739,7 @@ pub const fn kind_container_absorbed_operand_table(kind: OpKind, _arity: usize) 
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -47724,6 +47867,7 @@ pub fn opcode_result_absorbs_operand_ownership_table(opcode: OpCode) -> bool {
         OpCode::IterNextUnboxed => false,
         OpCode::IterNextUnpack2 => false,
         OpCode::UnpackSequence => false,
+        OpCode::UnpackStar => false,
         OpCode::ForIter => false,
         OpCode::AllocTask => false,
         OpCode::StateSwitch => false,
@@ -48289,6 +48433,7 @@ pub const fn kind_result_mints_owned_selected_operand_table(kind: OpKind) -> boo
         | OpKind::UnaryNot
         | OpKind::UnaryPos
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -48803,6 +48948,7 @@ pub const fn kind_result_absorbs_operand_ownership_table(kind: OpKind) -> bool {
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -49327,6 +49473,7 @@ pub const fn kind_result_finalizer_source_operand_table(
         | OpKind::Unbox
         | OpKind::UnboxToRawInt
         | OpKind::UnpackSequence
+        | OpKind::UnpackStar
         | OpKind::Unreachable
         | OpKind::VecMax
         | OpKind::VecMin
@@ -49643,6 +49790,7 @@ pub fn opcode_result_validity_table(opcode: OpCode, result_idx: usize) -> Result
             _ => ResultValidity::AlwaysValid,
         },
         OpCode::UnpackSequence => ResultValidity::AlwaysValid,
+        OpCode::UnpackStar => ResultValidity::AlwaysValid,
         OpCode::ForIter => ResultValidity::AlwaysValid,
         OpCode::AllocTask => ResultValidity::AlwaysValid,
         OpCode::StateSwitch => ResultValidity::AlwaysValid,
@@ -49833,6 +49981,7 @@ pub fn opcode_explicit_release_operands_table(
         OpCode::IterNextUnboxed => ExplicitReleaseOperands::None,
         OpCode::IterNextUnpack2 => ExplicitReleaseOperands::None,
         OpCode::UnpackSequence => ExplicitReleaseOperands::None,
+        OpCode::UnpackStar => ExplicitReleaseOperands::None,
         OpCode::ForIter => ExplicitReleaseOperands::None,
         OpCode::AllocTask => ExplicitReleaseOperands::None,
         OpCode::StateSwitch => ExplicitReleaseOperands::None,

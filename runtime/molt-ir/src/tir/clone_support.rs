@@ -122,6 +122,7 @@ pub fn clone_op_with(
         opcode: op.opcode,
         operands,
         results,
+        payload: op.payload,
         attrs,
         source_span: op.source_span,
     }

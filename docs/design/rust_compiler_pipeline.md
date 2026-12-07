@@ -996,13 +996,15 @@ Rows dropped as accidents of the Python frontend, with the reason:
 - Four parallel region stacks (loops, handlers, finally, with): one region stack and one table.
 - About 253 frontend op spellings fold to 158 meanings; one frontend spelling per alias is gone.
 
-The eight `Emit::Missing` meanings (`UnpackStar`, `MatchSequenceTest`, `MatchMappingTest`,
-`MatchKeys`, `MatchClass`, `TemplateBuild`, `TypeAliasNew`, `TypeParamNew`) each become one
-late-TIR primitive in `op_kinds.toml` that every backend lowers, ordered by a census of CPython's
-pinned Lib and SQLGlot. 2026-12-07 census, sites/files, pinned 3.15.2 Lib (1,100 parsed files) then
+The seven `Emit::Missing` meanings (`MatchSequenceTest`, `MatchMappingTest`, `MatchKeys`,
+`MatchClass`, `TemplateBuild`, `TypeAliasNew`, `TypeParamNew`) each become one late-TIR primitive
+in `op_kinds.toml` that every backend lowers, ordered by a census of CPython's pinned Lib and
+SQLGlot. 2026-12-07 census, sites/files, pinned 3.15.2 Lib (1,100 parsed files) then
 SQLGlot (184): `UnpackStar` 34/17, 17/10; `MatchClass` 74/5, 0; `TypeAliasNew` 23/6, 0;
 `MatchMappingTest` and `MatchKeys` 18/1, 0; `MatchSequenceTest` 7/1, 0; `TypeParamNew` 6/2, 0;
-`TemplateBuild` 3/3, 0. `UnpackStar` goes first: the widest spread and the only SQLGlot use.
+`TemplateBuild` 3/3, 0. `UnpackStar` went first, the widest spread and the only SQLGlot use: it
+is now the `UnpackStar` primitive (CPython `UNPACK_EX`), whose `StarShape` payload holds the
+target count before the star; the results are the arity authority, as for `UnpackSequence`.
 
 ### Facts born in the front half
 

@@ -580,7 +580,7 @@ simpleir_var_forbidden_kinds = [
 ]
 simpleir_format_protocol_semantics_kinds = ["format_string", "string_format"]
 simpleir_iterable_protocol_semantics_kinds = [
-    "string_join", "unpack_sequence", "list_fill_new",
+    "string_join", "unpack_sequence", "unpack_star", "list_fill_new",
     "for_iter", "iter_next", "iter_next_unboxed", "iter_next_unpack2",
     "callargs_expand_star",
     "iter", "get_iter", "for_iter_start", "for_iter_end",
@@ -1410,7 +1410,8 @@ tir_verify_attr_rules = [
     { opcode = "LoadMethod", rule = "method_load" },
     { opcode = "LoadSpecialMethod", rule = "method_load" },
     { opcode = "LoadSuperMethod", rule = "method_load" },
-    { opcode = "UnpackSequence", rule = "unpack_sequence_shape" },
+    { opcode = "UnpackSequence", rule = "unpack_shape" },
+    { opcode = "UnpackStar", rule = "unpack_shape" },
 ]
 
 
@@ -2261,6 +2262,10 @@ value_rule = "unconstrained"
 
 [[simpleir_trailing_arg_result]]
 kind = "unpack_sequence"
+first_result_arg = 1
+
+[[simpleir_trailing_arg_result]]
+kind = "unpack_star"
 first_result_arg = 1
 
 [[simpleir_trailing_arg_result]]
@@ -4186,6 +4191,21 @@ result_arity = "variable"
 operand_ownership = "all_borrowed"
 result_absorbs_operands = false
 
+# CPython UNPACK_EX: `before` items (OpPayload::Star), a new list holding the
+# middle, then the remaining items. One iteration of the operand; every
+# result is owned.
+[[opcode]]
+name = "UnpackStar"
+may_call_python = true
+operand_arity = 1
+may_throw = true
+allocation_failure = "sized"
+side_effecting = true
+purity = "impure"
+result_arity = "variable"
+operand_ownership = "all_borrowed"
+result_absorbs_operands = false
+
 [[opcode]]
 name = "ForIter"
 may_call_python = true
@@ -5251,6 +5271,11 @@ mapper_opcode = "StringSplitFieldEqAtBounds"
 canonical = "unpack_sequence"
 aliases = []
 mapper_opcode = "UnpackSequence"
+
+[[kind]]
+canonical = "unpack_star"
+aliases = []
+mapper_opcode = "UnpackStar"
 
 [[kind]]
 canonical = "checked_add"

@@ -400,6 +400,9 @@ extern "C" fn frame_locals_set(_: u64, a: u64) -> u64 {
 extern "C" fn unpack_sequence(_: u64, a: u64, b: u64, c: u64) -> u64 {
     runtime(RuntimeFn::UnpackSequence, &[a, b, c])
 }
+extern "C" fn unpack_star(_: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
+    runtime(RuntimeFn::UnpackStar, &[a, b, c, d])
+}
 extern "C" fn object_new_bound(_: u64, a: u64) -> u64 {
     runtime(RuntimeFn::ObjectNewBound, &[a])
 }
@@ -595,6 +598,7 @@ pub(crate) fn lookup(name: &str) -> Option<*const u8> {
         RuntimeFn::LocalsBuiltin => locals_builtin as *const u8,
         RuntimeFn::FrameLocalsSet => frame_locals_set as *const u8,
         RuntimeFn::UnpackSequence => unpack_sequence as *const u8,
+        RuntimeFn::UnpackStar => unpack_star as *const u8,
         RuntimeFn::ObjectNewBound => object_new_bound as *const u8,
         RuntimeFn::ObjectNew => object_new as *const u8,
         RuntimeFn::BuiltinType => builtin_type as *const u8,

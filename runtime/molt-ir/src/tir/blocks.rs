@@ -394,7 +394,7 @@ impl std::fmt::Display for BlockId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
     #[test]
@@ -411,17 +411,11 @@ mod tests {
                     ty: TirType::Bool,
                 },
             ],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Add,
-                operands: vec![ValueId(0), ValueId(1)],
-                results: vec![ValueId(2)],
-                attrs: AttrDict::default(),
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(
+                OpCode::Add,
+                vec![ValueId(0), ValueId(1)],
+                vec![ValueId(2)],
+            )],
             terminator: Terminator::Return {
                 values: vec![ValueId(2)],
             },

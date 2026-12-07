@@ -804,9 +804,11 @@ fn unpack_sequence_results_are_independent_owned_roots() {
         func.value_types.insert(value, TirType::DynBox);
     }
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    let mut unpack = op(OpCode::UnpackSequence, vec![sequence], vec![first, second]);
-    unpack.attrs.insert("value".into(), AttrValue::Int(2));
-    entry.ops.push(unpack);
+    entry.ops.push(op(
+        OpCode::UnpackSequence,
+        vec![sequence],
+        vec![first, second],
+    ));
     entry.terminator = Terminator::Return { values: vec![] };
 
     let res = AliasAnalysisResult::compute(&func);

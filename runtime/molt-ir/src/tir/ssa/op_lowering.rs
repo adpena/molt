@@ -9,7 +9,9 @@ use super::super::op_kinds_generated::{
     kind_to_opcode_table, opcode_ssa_s_value_attr_key_table,
     simpleir_first_trailing_result_arg_table,
 };
-use super::super::ops::{ASYNC_WORK_POLL_ATTR, AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use super::super::ops::{
+    ASYNC_WORK_POLL_ATTR, AttrDict, AttrValue, OpCode, OpPayload, StarShape, TirOp,
+};
 use super::super::simple_def_use::{SimpleIrResultField, visit_simple_ir_results};
 use super::super::types::TirType;
 use super::super::values::ValueId;
@@ -56,17 +58,7 @@ impl<'a> SsaContext<'a> {
             OpCode::ConstStr
         };
         let result = self.fresh_value_typed();
-        let mut constant = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![result],
-            attrs,
-            source_span: None,
-        };
+        let mut constant = TirOp::new(opcode, vec![], vec![result]).with_attrs(attrs);
         self.stamp_source_identity(&mut constant, op_idx);
         self.pending_inline_consts.push(constant);
         result
@@ -149,9 +141,23 @@ impl<'a> SsaContext<'a> {
             results.push(self.fresh_value_typed());
         }
 
+        // An unpack's arity is its result count; a starred unpack's wire
+        // `value` is the typed star position. Neither becomes an attr.
+        let payload = match op.kind {
+            crate::OpKind::UnpackStar => match op.value.map(u32::try_from) {
+                Some(Ok(before)) => OpPayload::Star(StarShape { before }),
+                _ => OpPayload::None,
+            },
+            _ => OpPayload::None,
+        };
+        let value = match op.kind {
+            crate::OpKind::UnpackSequence | crate::OpKind::UnpackStar => None,
+            _ => op.value,
+        };
+
         // Build attrs from literal values on the op.
         let mut attrs = AttrDict::default();
-        if let Some(v) = op.value {
+        if let Some(v) = value {
             // ConstBool values must be stored as AttrValue::Bool so that
             // downstream passes (SCCP, canonicalize, GVN) can read the
             // boolean constant correctly.  The SSA lift previously stored
@@ -405,17 +411,12 @@ impl<'a> SsaContext<'a> {
             || op.kind.preserves_original_kind_for_ssa())
         .then_some(op.kind);
 
-        let mut tir_op = TirOp {
-            origin,
-            runtime: ingest_runtime_target(op),
-            callee: op.callee,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results,
-            attrs,
-            source_span: None,
-        };
+        let mut tir_op = TirOp::new(opcode, operands, results)
+            .with_origin(origin)
+            .with_runtime(ingest_runtime_target(op))
+            .with_callee(op.callee)
+            .with_payload(payload)
+            .with_attrs(attrs);
         tir_op.set_global_slot(op.cold().global_slot.as_ref());
         tir_op.set_method_site(op.cold().method_site);
         tir_op.set_proven_target(op.proven_target);

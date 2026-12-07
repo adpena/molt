@@ -260,7 +260,7 @@ impl TirFunction {
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopBreakKind, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::serialize::serialize_tir_function;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
@@ -290,27 +290,21 @@ mod tests {
     }
 
     fn labelled_op(opcode: OpCode, label: i64) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(label))]),
-            source_span: None,
-        }
+        TirOp::new(opcode, vec![], vec![]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            AttrValue::Int(label),
+        )]))
     }
 
     #[test]
     fn block_retirement_cleans_label_and_value_projections_together() {
         let mut func = fixture();
         func.label_id_map.insert(1, 99);
-        func.blocks.get_mut(&BlockId(1)).unwrap().ops.push(TirOp {
-            results: vec![ValueId(20)],
-            ..labelled_op(OpCode::ConstInt, 4)
-        });
+        func.blocks
+            .get_mut(&BlockId(1))
+            .unwrap()
+            .ops
+            .push(labelled_op(OpCode::ConstInt, 4).with_results(vec![ValueId(20)]));
         func.value_types.insert(ValueId(20), TirType::I64);
         assert_eq!(
             func.retain_blocks(&HashSet::from_iter([func.entry_block]))

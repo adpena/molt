@@ -550,11 +550,25 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             })
         }
         OpCode::UnpackSequence => {
+            // The wire arity restates the result count, the one authority.
             let mut simple = OpIR {
                 kind: molt_ir::OpKind::UnpackSequence,
                 args: Some(operand_args(op)),
-                value: attr_int(&op.attrs, "value"),
+                value: i64::try_from(op.results.len()).ok(),
                 ..OpIR::new(molt_ir::OpKind::UnpackSequence)
+            };
+            assign_multi_result_transport(&mut simple, op);
+            Some(simple)
+        }
+        OpCode::UnpackStar => {
+            let crate::tir::ops::OpPayload::Star(shape) = op.payload else {
+                unreachable!("the verifier admits UnpackStar only with its star payload");
+            };
+            let mut simple = OpIR {
+                kind: molt_ir::OpKind::UnpackStar,
+                args: Some(operand_args(op)),
+                value: Some(i64::from(shape.before)),
+                ..OpIR::new(molt_ir::OpKind::UnpackStar)
             };
             assign_multi_result_transport(&mut simple, op);
             Some(simple)

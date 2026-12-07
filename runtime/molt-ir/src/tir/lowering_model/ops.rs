@@ -30,9 +30,6 @@ pub enum Emit {
 /// Meanings that have no TIR primitive on main.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MissingPrimitive {
-    /// `a, *b, c = it` (CPython `UNPACK_EX`): one primitive that iterates,
-    /// checks the minimum count, and splits around the starred list.
-    UnpackStar,
     /// Pattern `MATCH_SEQUENCE`: the `Py_TPFLAGS_SEQUENCE` test.
     MatchSequenceTest,
     /// Pattern `MATCH_MAPPING`: the `Py_TPFLAGS_MAPPING` test.
@@ -329,7 +326,7 @@ impl LoweringOp {
             L::DictUpdate => runtime(OpKind::DictUpdate),
             L::TupleFromList => runtime(OpKind::TupleFromList),
             L::UnpackSequence => op(OpCode::UnpackSequence),
-            L::UnpackStar => Emit::Missing(MissingPrimitive::UnpackStar),
+            L::UnpackStar => op(OpCode::UnpackStar),
             L::GetIter => op(OpCode::GetIter),
             L::IterNext => op(OpCode::IterNext),
             L::AsyncIter => runtime(OpKind::Aiter),

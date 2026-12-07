@@ -27344,6 +27344,10 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_unpack_sequence__molt_context_66fa900595616b00",
         },
+        "molt_unpack_star" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_unpack_star__molt_context_66fa900595616b00",
+        },
         "molt_unraisable_hook_args_is_exact" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_unraisable_hook_args_is_exact__molt_context_66fa900595616b00",

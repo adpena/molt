@@ -1133,12 +1133,16 @@ pub(crate) mod tests {
                     literal_word(function, &key)
                 }
                 // Writes each target word through the out-pointer; answers a
-                // None status.
-                RuntimeFn::UnpackSequence => {
-                    for index in 0..args[1] {
+                // None status. A star writes `before`, the list, then `after`.
+                RuntimeFn::UnpackSequence | RuntimeFn::UnpackStar => {
+                    let (count, out) = match function {
+                        RuntimeFn::UnpackSequence => (args[1], args[2]),
+                        _ => (args[1] + 1 + args[2], args[3]),
+                    };
+                    for index in 0..count {
                         let mut key = args[0].to_le_bytes().to_vec();
                         key.push(index as u8);
-                        memory.store(args[2] + 8 * index, literal_word(function, &key));
+                        memory.store(out + 8 * index, literal_word(function, &key));
                     }
                     NONE_WORD
                 }

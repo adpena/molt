@@ -6,11 +6,12 @@ use melior::{
         r#type::IntegerType,
     },
 };
-use molt_backend::tir::ops::{AttrDict, AttrValue};
+use molt_backend::tir::ops::{AttrDict, AttrValue, OpPayload};
 
 pub(super) fn mlir_attributes<'c>(
     ctx: &'c MlirContext,
     attrs: &AttrDict,
+    payload: OpPayload,
 ) -> Vec<(Identifier<'c>, Attribute<'c>)> {
     let i64_type: Type<'c> = IntegerType::new(ctx, 64).into();
     let i1_type: Type<'c> = IntegerType::new(ctx, 1).into();
@@ -45,6 +46,13 @@ pub(super) fn mlir_attributes<'c>(
                 }
             };
             (Identifier::new(ctx, name), value)
+        })
+        .chain(match payload {
+            OpPayload::None => None,
+            OpPayload::Star(shape) => Some((
+                Identifier::new(ctx, "star_before"),
+                IntegerAttribute::new(i64_type, i64::from(shape.before)).into(),
+            )),
         })
         .collect()
 }

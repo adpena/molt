@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use super::function::TirFunction;
-use super::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use super::ops::{AttrDict, AttrValue, Dialect, OpCode, OpPayload, TirOp};
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
@@ -66,6 +66,8 @@ struct TirOpArtifact {
     callee: Option<u32>,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
+    #[serde(default, skip_serializing_if = "OpPayload::is_none")]
+    payload: OpPayload,
     #[serde(deserialize_with = "deserialize_op_attr_entries")]
     attrs: Vec<(String, AttrValue)>,
     source_span: Option<(u32, u32)>,
@@ -119,6 +121,8 @@ struct TirOpArtifactRef<'a> {
     callee: Option<u32>,
     operands: &'a [ValueId],
     results: &'a [ValueId],
+    #[serde(skip_serializing_if = "OpPayload::is_none")]
+    payload: OpPayload,
     attrs: Vec<(&'a String, &'a AttrValue)>,
     source_span: Option<(u32, u32)>,
 }
@@ -192,6 +196,7 @@ fn artifact_op_ref<'a>(
         callee: op.callee.map(|id| relocations.slot(id)),
         operands: &op.operands,
         results: &op.results,
+        payload: op.payload,
         attrs: sorted_entry_refs(&op.attrs),
         source_span: op.source_span,
     }
@@ -273,6 +278,7 @@ impl TirOpArtifact {
             },
             operands: op.operands,
             results: op.results,
+            payload: op.payload,
             attrs: op.attrs.into_iter().collect::<AttrDict>(),
             source_span: op.source_span,
         })
@@ -439,17 +445,11 @@ mod tests {
             );
             let result = function.fresh_value();
             let entry = function.entry_block;
-            function.blocks.get_mut(&entry).unwrap().ops.push(TirOp {
-                dialect: Dialect::Molt,
-                opcode: OpCode::Call,
-                origin: Some(crate::OpKind::CallInternal),
-                runtime: None,
-                callee: Some(crate::FunctionId(callee)),
-                operands: vec![],
-                results: vec![result],
-                attrs: AttrDict::default(),
-                source_span: None,
-            });
+            function.blocks.get_mut(&entry).unwrap().ops.push(
+                TirOp::new(OpCode::Call, vec![], vec![result])
+                    .with_origin(crate::OpKind::CallInternal)
+                    .with_callee(crate::FunctionId(callee)),
+            );
             function
         };
         let first =
@@ -548,17 +548,9 @@ mod tests {
         let result = ValueId(function.next_value);
         function.next_value += 1;
         let block = function.blocks.get_mut(&function.entry_block).unwrap();
-        block.ops.push(TirOp {
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            origin: Some(crate::OpKind::Len),
-            runtime: None,
-            callee: None,
-            operands: vec![arg],
-            results: vec![result],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![arg], vec![result]).with_origin(crate::OpKind::Len),
+        );
         block.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -695,17 +687,11 @@ mod tests {
             op_attrs.insert(key, value);
         }
         let mut entry = function.blocks.remove(&function.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstFloat,
-            operands: vec![],
-            results: vec![ValueId(2)],
-            attrs: op_attrs,
-            source_span: Some((4, 8)),
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(2)])
+                .with_attrs(op_attrs)
+                .with_span((4, 8)),
+        );
         entry.terminator = Terminator::Return { values: vec![] };
         function.next_value = 3;
         let second = TirBlock {

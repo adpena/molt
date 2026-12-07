@@ -158,6 +158,10 @@ fn print_op(op: &TirOp) -> String {
         Some(runtime) => format!(" runtime={}{attrs_str}", runtime.symbol()),
         None => attrs_str,
     };
+    let attrs_str = match op.payload {
+        super::ops::OpPayload::None => attrs_str,
+        super::ops::OpPayload::Star(shape) => format!(" star={}{attrs_str}", shape.before),
+    };
 
     // Source span.
     let span_str = if let Some((lo, hi)) = op.source_span {
@@ -363,6 +367,7 @@ pub fn opcode_name(op: &OpCode, spelling: OpcodeSpelling) -> &'static str {
         OpCode::StringSplitFieldOrdAtBounds => "string_split_field_ord_at_bounds",
         OpCode::StringSplitFieldEqAtBounds => "string_split_field_eq_at_bounds",
         OpCode::UnpackSequence => "unpack_sequence",
+        OpCode::UnpackStar => "unpack_star",
         OpCode::ForIter => "for_iter",
         OpCode::AllocTask => "alloc_task",
         OpCode::StateSwitch => "state_switch",
@@ -574,7 +579,7 @@ mod tests {
     use super::*;
     use crate::tir::blocks::{BlockId, Terminator};
     use crate::tir::function::{TirFunction, TirModule};
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -611,17 +616,11 @@ mod tests {
         func.next_value += 1;
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![ValueId(0), ValueId(1)],
-            results: vec![result],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry.ops.push(TirOp::new(
+            OpCode::Add,
+            vec![ValueId(0), ValueId(1)],
+            vec![result],
+        ));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -734,21 +733,11 @@ mod tests {
 
     #[test]
     fn print_op_with_attrs() {
-        let op = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![ValueId(3)],
-            attrs: {
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(42));
-                m
-            },
-            source_span: None,
-        };
+        let op = TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(3)]).with_attrs({
+            let mut m = AttrDict::default();
+            m.insert("value".into(), AttrValue::Int(42));
+            m
+        });
         let s = print_op(&op);
         assert!(s.contains("%3"), "{}", s);
         assert!(s.contains("const_int"), "{}", s);

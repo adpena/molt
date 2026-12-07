@@ -775,17 +775,10 @@ mod tests {
         // Entry has a ConstBool to use as condition.
         {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(crate::tir::ops::TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: crate::tir::ops::Dialect::Molt,
-                opcode: crate::tir::ops::OpCode::ConstBool,
-                operands: vec![],
-                results: vec![cond],
-                attrs: crate::tir::ops::AttrDict::default(),
-                source_span: None,
-            });
+            entry.ops.push(
+                crate::tir::ops::TirOp::new(crate::tir::ops::OpCode::ConstBool, vec![], vec![cond])
+                    .with_attrs(crate::tir::ops::AttrDict::default()),
+            );
             entry.terminator = Terminator::CondBranch {
                 cond,
                 then_block: bb1,
@@ -845,7 +838,7 @@ mod tests {
 
     #[test]
     fn exception_edge_target_is_reachable_for_dominance() {
-        use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+        use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
         use crate::tir::values::TirValue;
 
         let mut func = TirFunction::new(
@@ -862,17 +855,9 @@ mod tests {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             let mut attrs = AttrDict::default();
             attrs.insert("value".into(), AttrValue::Int(100));
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CheckException,
-                operands: vec![entry_arg],
-                results: vec![],
-                attrs,
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(OpCode::CheckException, vec![entry_arg], vec![]).with_attrs(attrs),
+            );
             entry.terminator = Terminator::Branch {
                 target: normal,
                 args: vec![],
@@ -931,7 +916,7 @@ mod tests {
 
     #[test]
     fn try_end_label_is_not_an_exception_transfer_edge() {
-        use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+        use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 
         let mut func = TirFunction::new(
             "f".into(),
@@ -946,17 +931,9 @@ mod tests {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             let mut attrs = AttrDict::default();
             attrs.insert("value".into(), AttrValue::Int(200));
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::TryEnd,
-                operands: vec![],
-                results: vec![],
-                attrs,
-                source_span: None,
-            });
+            entry
+                .ops
+                .push(TirOp::new(OpCode::TryEnd, vec![], vec![]).with_attrs(attrs));
             entry.terminator = Terminator::Branch {
                 target: normal,
                 args: vec![],

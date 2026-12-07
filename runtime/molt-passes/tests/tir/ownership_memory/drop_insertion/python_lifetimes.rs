@@ -17,9 +17,11 @@ fn multi_result_unpack_releases_every_owned_output_once() {
     let entry = func.entry_block;
     {
         let block = func.blocks.get_mut(&entry).unwrap();
-        let mut unpack = op(OpCode::UnpackSequence, vec![sequence], vec![first, second]);
-        unpack.attrs.insert("value".into(), AttrValue::Int(2));
-        block.ops.push(unpack);
+        block.ops.push(op(
+            OpCode::UnpackSequence,
+            vec![sequence],
+            vec![first, second],
+        ));
         block.ops.push(marker());
         block.terminator = Terminator::Return { values: vec![] };
     }

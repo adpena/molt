@@ -68,9 +68,11 @@ _VARIABLE_RESULT_ARITY_OPCODES = {
     # Copy is also the legacy SimpleIR fallback carrier and may model zero,
     # one, or multi-result transport shapes until each spelling is promoted.
     "Copy",
-    # Exact unpacking has one result per assignment target (including zero for
-    # Python's empty target); the verifier ties the dynamic count to `value`.
+    # Unpacking has one result per assignment target (including zero for
+    # Python's empty target): the results are the arity. A starred unpack's
+    # list is one result; the verifier checks its typed star fits.
     "UnpackSequence",
+    "UnpackStar",
     # SCF ops model region-shaped dialect constructs whose result count is
     # determined by the region signature, not the opcode name alone.
     "ScfIf",
@@ -290,7 +292,7 @@ _TIR_VERIFY_ATTR_RULES = {
     "call_callee": "CallCallee",
     "call_method": "CallMethod",
     "method_load": "MethodLoad",
-    "unpack_sequence_shape": "UnpackSequenceShape",
+    "unpack_shape": "UnpackShape",
 }
 _STRENGTH_REDUCTION_RULES = {
     "mul_by_two": "MulByTwo",

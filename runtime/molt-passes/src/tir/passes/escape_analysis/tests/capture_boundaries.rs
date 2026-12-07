@@ -153,12 +153,7 @@ fn overloaded_reads_iteration_and_store_receivers_are_capture_boundaries() {
     for opcode in [OpCode::IterNext, OpCode::IterNextUnboxed, OpCode::ForIter] {
         assert_opaque_use_preserves_allocation(opcode, 1, 2, AttrDict::default());
     }
-    assert_opaque_use_preserves_allocation(
-        OpCode::UnpackSequence,
-        1,
-        2,
-        AttrDict::from_iter([("value".into(), AttrValue::Int(2))]),
-    );
+    assert_opaque_use_preserves_allocation(OpCode::UnpackSequence, 1, 2, AttrDict::default());
     assert_opaque_use_preserves_allocation(OpCode::StoreAttr, 2, 0, AttrDict::default());
     assert_opaque_use_preserves_allocation(OpCode::StoreIndex, 3, 0, AttrDict::default());
     assert_opaque_use_preserves_allocation(OpCode::DelAttr, 1, 0, AttrDict::default());

@@ -723,6 +723,20 @@ class SerializationCollectionOpsMixin(GeneratorMixinBase):
                     "value": metadata["expected_count"],
                 }
             )
+        elif op.kind == FrontendKinds.UNPACK_STAR:
+            if SIMPLEIR_FIRST_TRAILING_RESULT_ARG["unpack_star"] != 1:
+                raise AssertionError(
+                    "generated unpack_star field authority must preserve one source operand"
+                )
+            # args[0] is the source; args[1:] name the targets, the starred
+            # list at index `before`.
+            ctx.json_ops.append(
+                {
+                    "kind": "unpack_star",
+                    "args": [arg.name for arg in op.args],
+                    "value": (op.metadata or {})["before"],
+                }
+            )
         else:
             return False
         return True

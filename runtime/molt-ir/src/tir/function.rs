@@ -465,7 +465,7 @@ impl TirModule {
 mod tests {
     use super::*;
     use crate::tir::blocks::{BlockId, Terminator};
-    use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -527,21 +527,13 @@ mod tests {
         let then_block = TirBlock {
             id: then_id,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![ret_val_then],
-                attrs: {
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![ret_val_then]).with_attrs({
                     let mut m = AttrDict::default();
                     m.insert("value".into(), crate::tir::ops::AttrValue::Int(1));
                     m
-                },
-                source_span: None,
-            }],
+                }),
+            ],
             terminator: Terminator::Return {
                 values: vec![ret_val_then],
             },
@@ -550,21 +542,13 @@ mod tests {
         let else_block = TirBlock {
             id: else_id,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![ret_val_else],
-                attrs: {
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![ret_val_else]).with_attrs({
                     let mut m = AttrDict::default();
                     m.insert("value".into(), crate::tir::ops::AttrValue::Int(0));
                     m
-                },
-                source_span: None,
-            }],
+                }),
+            ],
             terminator: Terminator::Return {
                 values: vec![ret_val_else],
             },
