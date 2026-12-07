@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
@@ -529,6 +530,10 @@ def test_main_writes_json_report_without_running_real_build(
 
     monkeypatch.setattr(audit, "resolve_benchmark_python", unexpected_python)
     monkeypatch.setattr(audit, "_measure_c_baseline", lambda *a, **k: None)
+    progress = StringIO()
+    monkeypatch.setattr(
+        audit, "sys", SimpleNamespace(**{**vars(audit.sys), "stderr": progress})
+    )
 
     rc = audit.main(
         [
@@ -552,9 +557,7 @@ def test_main_writes_json_report_without_running_real_build(
 
     captured = capsys.readouterr()
     stdout_payload = json.loads(captured.out)
-    progress_events = [
-        json.loads(line) for line in captured.err.splitlines() if line.strip()
-    ]
+    progress_events = [json.loads(line) for line in progress.getvalue().splitlines()]
     payload = json.loads(json_out.read_text(encoding="utf-8"))
     assert rc == 0
     assert stdout_payload == payload
