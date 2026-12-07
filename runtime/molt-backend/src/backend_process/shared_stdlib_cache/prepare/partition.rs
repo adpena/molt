@@ -19,6 +19,7 @@ pub(crate) struct PreparedStdlibPartition {
     pub(crate) module_context: molt_backend::NativeBackendModuleContext,
     pub(crate) app_callable_manifest: molt_backend::passes::AppCallableManifest,
     pub(crate) release_observers: molt_ir::PartitionReleaseObservers,
+    pub(crate) release_scan: molt_ir::PartitionReleaseScan,
 }
 
 pub(crate) fn prepare_stdlib_partition(
@@ -66,6 +67,11 @@ pub(crate) fn prepare_stdlib_partition(
     let release_observers = molt_backend::tir::passes::release_observability::partition_observers(
         &partition.stdlib_funcs,
     );
+    let release_scan = molt_ir::PartitionReleaseScan::new(
+        release_observers.clone(),
+        partition.covered,
+        &partition.user_remaining,
+    );
     Ok(PreparedStdlibPartition {
         user_remaining: partition.user_remaining,
         user_facts: partition.user_facts,
@@ -74,5 +80,6 @@ pub(crate) fn prepare_stdlib_partition(
         module_context: partition.module_context,
         app_callable_manifest: partition.app_callable_manifest,
         release_observers,
+        release_scan,
     })
 }

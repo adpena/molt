@@ -138,7 +138,7 @@ impl FunctionTable {
 }
 
 /// A set of functions as a bitset over one table.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FunctionSet {
     words: Vec<u64>,
 }
