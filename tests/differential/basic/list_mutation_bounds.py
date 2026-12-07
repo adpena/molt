@@ -48,3 +48,35 @@ print(after_pop())
 print(checked_then_cleared())
 print(after_clear())
 print(pop_in_loop())
+
+# Repeated-list storage stays a list of objects after a mixed-type store.
+flags = [False] * 4
+flags[1] = True
+print(flags, flags[True])
+flags[2] = 1
+print(flags, flags[2])
+ints = [0] * 4
+ints[1] = 7
+ints[2] = "x"
+print(ints, ints[2], ints[1:3])
+
+
+def block_marks(token_ids):
+    in_block = [False] * len(token_ids)
+    block_idx = [-1] * len(token_ids)
+    depth = 0
+    current_block = -1
+    for i, tid in enumerate(token_ids):
+        if tid == 244:
+            depth += 1
+            current_block += 1
+        if depth > 0:
+            in_block[i] = True
+            block_idx[i] = current_block
+        if tid == 230 and depth > 0:
+            depth -= 1
+    return in_block, block_idx
+
+
+marks, blocks = block_marks([229, 244, 245, 246, 247, 248, 227, 230])
+print(marks, blocks, len(marks), len(blocks))

@@ -1,8 +1,15 @@
+"""A linked binary runs a SourceFileLoader body with its source file gone.
+
+The body is compiled in; a differential cannot delete the source between
+build and run, so this artifact check stays here (nightly slow cell)."""
+
 from __future__ import annotations
 
 import importlib.util
 import sys
 from pathlib import Path
+
+import pytest
 
 
 _HELPER_PATH = Path(__file__).with_name("test_native_import_bootstrap_regressions.py")
@@ -17,58 +24,11 @@ sys.modules[_HELPER_SPEC.name] = _HELPERS
 _HELPER_SPEC.loader.exec_module(_HELPERS)
 
 ROOT = _HELPERS.ROOT
-_build_and_run_with_env = _HELPERS._build_and_run_with_env
 _build_native_binary_with_env = _HELPERS._build_native_binary_with_env
 run_native_test_process = _HELPERS.run_native_test_process
 
 
-def test_native_sourcefileloader_exec_module_transaction_preserves_body_mutations(
-    tmp_path: Path,
-) -> None:
-    module_path = tmp_path / "runtime_site" / "loader_exec_target.py"
-    run = _build_and_run_with_env(
-        tmp_path,
-        (
-            "import importlib.util\n"
-            "import sys\n"
-            f"path = {str(module_path)!r}\n"
-            "spec = importlib.util.spec_from_file_location('demo_exec_tx', path)\n"
-            "module = importlib.util.module_from_spec(spec)\n"
-            "sys.modules.pop('demo_exec_tx', None)\n"
-            "spec.loader.exec_module(module)\n"
-            "print(module.value)\n"
-            "print(module.__loader__ == 'mutated-loader')\n"
-            "print(module.__file__ == 'mutated-file')\n"
-            "print(module.__package__ == 'mutated-package')\n"
-        ),
-        "sourcefileloader_exec_module_transaction",
-        session_id="pytest-native-importlib-loader-exec-transaction",
-        backend="cranelift",
-        source_relpath="main.py",
-        extra_files={
-            "runtime_site/loader_exec_target.py": (
-                "value = 505\n"
-                "__loader__ = 'mutated-loader'\n"
-                "__file__ = 'mutated-file'\n"
-                "__package__ = 'mutated-package'\n"
-            ),
-        },
-        extra_build_args=[
-            "--capabilities",
-            "fs.read",
-            "--stdlib-profile",
-            "full",
-        ],
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.strip().splitlines() == [
-        "505",
-        "True",
-        "True",
-        "True",
-    ]
-
-
+@pytest.mark.slow
 def test_native_sourcefileloader_exec_module_is_source_free_after_link(
     tmp_path: Path,
 ) -> None:

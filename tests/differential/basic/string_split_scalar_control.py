@@ -10,3 +10,11 @@ def row(flag: bool) -> str:
 
 print(row(True))
 print(row(False))
+
+def constant_fields():
+    fields = "alpha|beta|gamma".split("|")
+    repeated = "a-b|c-d".split("|")
+    return fields[0], fields[2], "x--y--z".split("--")[1], repeated[0] is repeated[0]
+
+
+print(constant_fields())

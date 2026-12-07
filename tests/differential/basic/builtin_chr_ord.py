@@ -77,3 +77,22 @@ try:
     ord(object())
 except TypeError as exc:
     print(f"ord-object:{exc}")
+
+def ord_at(label, fn):
+    try:
+        print(label, fn())
+    except Exception as exc:
+        print(label, type(exc).__name__, str(exc))
+
+
+text = "A\u00e9Z"
+ord_at("ascii", lambda: ord(text[0]))
+ord_at("unicode", lambda: ord(text[1]))
+ord_at("bool-true", lambda: ord(text[True]))
+ord_at("bool-false", lambda: ord(text[False]))
+ord_at("negative", lambda: ord(text[-1]))
+ord_at("negative-unicode", lambda: ord(text[-2]))
+ord_at("slice", lambda: ord(text[0:1]))
+ord_at("bytes-item", lambda: ord(b"A"[0]))
+ord_at("float-index", lambda: ord(text[1.0]))
+ord_at("oob", lambda: ord(text[99]))

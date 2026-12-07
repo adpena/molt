@@ -202,3 +202,16 @@ try:
     del a_del_error[::0]
 except ValueError as exc:
     print("del_zero_step_err", type(exc).__name__, str(exc))
+
+slice_target = array("f", [-1.0e9]) * 4
+row_zero = array("f", [0.0]) * 4
+print("slice_row", row_zero[:3].tolist())
+slice_target[0:3] = row_zero[:3]
+print("slice_assign", slice_target.tolist())
+strided = array("i", [1, 2, 3, 4])
+strided[::2] = array("i", [9, 10])
+print("strided_assign", strided.tolist())
+try:
+    strided[1:3] = [7, 8]
+except TypeError as exc:
+    print("list_into_slice", type(exc).__name__, str(exc))

@@ -9,8 +9,6 @@ from tests.wasm_linked_runner import wasm_test_build_env
 
 ROOT = Path(__file__).resolve().parents[1]
 WASM_BUILD_HELPERS = (
-    "tests/test_array_slice_semantics.py",
-    "tests/test_list_repeat_len_regression.py",
     "tests/test_wasm_browser_db_host.py",
     "tests/test_wasm_browser_embed.py",
     "tests/test_wasm_browser_gpu_host.py",

@@ -311,3 +311,30 @@ for codec, first in [((1).to_bytes, 1), (int.from_bytes, b"x")]:
         print("None byteorder diagnostic", codec.__name__)
     else:
         raise AssertionError("None byteorder accepted")
+
+# int-typed parameters holding heap BigInts take every scalar fast path's
+# guard; 1 << 47 has all-zero low 47 bits, so a truncating unbox reads 0.
+def typed_add(a: int, b: int) -> int:
+    return a + b
+
+
+def typed_ops(a: int, b: int) -> tuple:
+    return (a - b, a * b, a // b, a % b, a & b, a | b, a ^ b, a >> b, a < b, a == b, a != b)
+
+
+def typed_unary(a: int) -> tuple:
+    return (-a, abs(-a), ~a, bool(a), 111 if a else 222)
+
+
+def typed_truediv(a: int, b: int) -> float:
+    return a / b
+
+
+BIG = 1 << 60
+ZLOW = 1 << 47
+funcs = [typed_add]
+print((lambda fn, a, b: fn(a, b))(funcs[0], BIG, 7))
+print(typed_ops(BIG, 3), typed_ops(BIG, BIG))
+print(typed_unary(BIG), typed_unary(ZLOW), typed_unary(0))
+print(typed_add(True, 1), (lambda a, b: a << b)(1, 60))
+print([float.hex(typed_truediv(a, b)) for a, b in ((BIG, 3), (10**30, 7), (-(1 << 70), 3), (2**100, 2**50))])

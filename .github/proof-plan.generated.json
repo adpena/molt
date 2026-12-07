@@ -1822,6 +1822,7 @@
       "id": "nightly.determinism.checkout-independence",
       "pytest": [
         "tests/cli/test_checkout_independent_objects.py",
+        "tests/test_native_importlib_loader_exec_module_transaction.py",
         "tests/cli/test_source_build_environment_probe.py",
         "tests/test_memory_guard_wiring.py",
         "tests/tools/test_release_supply_chain.py",
