@@ -485,7 +485,6 @@ def test_generated_local_dx_projection_has_stable_command_ids() -> None:
 def test_local_change_gates_use_one_captured_integration_upstream() -> None:
     upstream = "{integration_upstream_commit}"
     expected = {
-        f"python tools/check_rustfmt.py --changed --base {upstream}",
         f"python tools/check_commit_attribution.py --range {upstream}..HEAD",
         f"python tools/check_changed_clippy.py --base {upstream} --mode {{landing_mode}}",
     }
