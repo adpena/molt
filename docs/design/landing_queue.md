@@ -112,7 +112,12 @@ only the targets a BUILD-file edit changes for the same reason.
    candidate, as bors rollups do. A failure tests the halves, so one bad lane
    costs O(log N) extra runs and the others still land.
 5. **Receipts.** Every candidate leaves one receipt: each command's cell,
-   host, duration, peak RSS and result. Longest-first ordering reads it.
+   host, duration, peak RSS and result. Gate ordering reads it: heavy gates
+   start cheapest first by their newest recorded duration (`cost_order`; an
+   unseen gate counts as 0 s), so a cheap failure stops the landing before
+   expensive gates start. The first failure starts no further gate, cancels
+   every running one through its guard, and the log names each gate that did
+   not pass (`not run after the first failure`).
 6. **Main health receipts.** Postsubmit records green, red, cancelled or
    inconclusive in the existing integration evidence store. Failure records order later presubmits;
    no verdict reuse or action-record store is implemented here.

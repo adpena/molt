@@ -5157,6 +5157,85 @@ def test_postsubmit_pending_landing_cancels_through_guard_and_preserves_custody(
         assert not isinstance(caught.value, molt_dev_gates.GateCancellation)
 
 
+def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
+    tmp_path: Path,
+) -> None:
+    """On 2026-12-06 a landing paid 2,074 s of changed-crate tests and 334 s
+    of Clippy while a 5.8 s pytest gate failed: gates start cheapest first,
+    by the durations the evidence store's receipts recorded."""
+    from dataclasses import replace
+
+    def gate(name: str, rule: str, *extra: str) -> SelectedGate:
+        return SelectedGate(
+            ("python", "-m", "pytest", f"tests/{name}.py", *extra),
+            ("python",),
+            pytest=True,
+            rules=(rule,),
+        )
+
+    def recorded(name: str, *extra: str, seconds: float) -> dict[str, object]:
+        return {
+            "argv": ["python", "-m", "pytest", f"tests/{name}.py", *extra],
+            "status": "success",
+            "duration_seconds": seconds,
+        }
+
+    # Commit ids and per-run result-key files differ between landings.
+    crate_tests = gate("crate_tests", "a", "--base", "d" * 40)
+    clippy = gate("clippy", "b", "--molt-result-keys=/now.json")
+    op_kinds = gate("op_kinds", "c")
+    # The same rule keeps its declared order whatever the costs.
+    consumer = gate("consumer", "a")
+    (tmp_path / "earlier.gates.heavy.json").write_text(
+        json.dumps(
+            {
+                "commands": [
+                    recorded("crate_tests", "--base", "c" * 40, seconds=2074.0),
+                    recorded("clippy", "--molt-result-keys=/then.json", seconds=334.0),
+                    recorded("op_kinds", seconds=5.8),
+                    recorded("consumer", seconds=0.1),
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    history = molt_dev_gates.recorded_gate_seconds(tmp_path)
+    declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
+    assert [
+        g
+        for _ordinal, g in molt_dev_gates.cost_order(
+            declared,
+            lambda g: history.get(molt_dev_gates.gate_cost_key(g.command), 0.0),
+        )
+    ] == [op_kinds, clippy, crate_tests, consumer]
+
+    launched: list[str] = []
+    said: list[str] = []
+
+    def run(command, repo, environment, cancelled, streams=None):  # noqa: ANN001, ANN202
+        name = next(word for word in command if word.startswith("tests/"))
+        launched.append(name)
+        return _gate_outcome(1 if name == "tests/op_kinds.py" else 0, "", "")
+
+    runtime = replace(
+        _gate_runtime_fixture(
+            molt_dev_gates, tmp_path, {}, output_dir=tmp_path / "logs"
+        ),
+        run_captured_gate=run,
+        say=said.append,
+    )
+    with pytest.raises(GateFailure):
+        molt_dev_gates.run_selected_gates(
+            [crate_tests, clippy, op_kinds], runtime, [], host_limit=lambda: 1
+        )
+    # Only the cheap gate ran (and its one alone retry); no expensive gate started.
+    assert set(launched) == {"tests/op_kinds.py"}
+    (line,) = [
+        message for message in said if "not run after the first failure" in message
+    ]
+    assert "tests/crate_tests.py" in line and "tests/clippy.py" in line
+
+
 @pytest.mark.parametrize("parallel", [False, True])
 @pytest.mark.parametrize("defect", ["closure", "infrastructure", "cargo"])
 @pytest.mark.parametrize(

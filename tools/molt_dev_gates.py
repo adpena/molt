@@ -31,6 +31,7 @@ from itertools import groupby
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import threading
@@ -747,7 +748,7 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
     keeps its declared order: a later gate may consume an earlier one's build
     (``runtime-wasm-signatures`` compares the runtime its first gate builds).
     A pytest session merges rules, so it waits for every shared-target build
-    declared before it. Isolated targets retain their child-owned admission;
+    ordered before it (``cost_order`` puts cheap gates first). Isolated targets retain their child-owned admission;
     failure cancellation still covers every gate of the block.
     """
     ordered: list[_LocalGateCommand] = []
@@ -804,6 +805,81 @@ def _heavy_gate_batches(
         )
 
 
+# A gate's identity across landings: its argv without commit ids, which
+# change with every base, or the per-run result-key file.
+_COMMIT_ID = re.compile(r"\b[0-9a-f]{40}\b")
+_RESULT_KEYS_OPTION = "--molt-result-keys="
+# How many of the newest heavy-block receipts give expected gate seconds
+# (50 read in 22 ms warm on 2026-12-06; 200 took 0.33 s warm, 6.3 s cold).
+GATE_COST_RECEIPTS = 50
+
+
+def gate_cost_key(argv: Sequence[str]) -> str:
+    words = [word for word in argv if not word.startswith(_RESULT_KEYS_OPTION)]
+    return _COMMIT_ID.sub("{commit}", "\0".join(words))
+
+
+def recorded_gate_seconds(evidence: Path) -> dict[str, float]:
+    """Expected seconds per gate key: its newest successful duration in the
+    newest ``GATE_COST_RECEIPTS`` heavy-block receipts of the evidence store.
+
+    The receipts are the one authority; a gate they never saw has no entry.
+    """
+    seconds: dict[str, float] = {}
+    try:
+        receipts = sorted(
+            evidence.glob("*.heavy.json"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )[:GATE_COST_RECEIPTS]
+    except OSError:
+        return seconds
+    for path in receipts:
+        try:
+            commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
+        except (OSError, ValueError):
+            continue  # A receipt being written or retired orders nothing.
+        for record in commands:
+            if record.get("status") != "success" or not record.get("argv"):
+                continue
+            seconds.setdefault(
+                gate_cost_key(record["argv"]),
+                float(record.get("duration_seconds") or 0.0),
+            )
+    return seconds
+
+
+def cost_order(
+    gates: list[tuple[int, Gate]], expected: Callable[[Gate], float]
+) -> list[tuple[int, Gate]]:
+    """Ascending expected seconds, so a cheap failure stops the landing before
+    expensive gates start; each rule keeps its declared order, because a later
+    gate may consume an earlier one's build (``_shared_target_order``)."""
+    import heapq
+
+    after: list[int] = [0] * len(gates)
+    successors: list[list[int]] = [[] for _ in gates]
+    last: dict[str, int] = {}
+    for index, (_ordinal, gate) in enumerate(gates):
+        for before in {last[rule] for rule in gate.rules if rule in last}:
+            after[index] += 1
+            successors[before].append(index)
+        for rule in gate.rules:
+            last[rule] = index
+    cost = [expected(gate) for _ordinal, gate in gates]
+    ready = [(cost[index], index) for index in range(len(gates)) if not after[index]]
+    heapq.heapify(ready)
+    ordered: list[tuple[int, Gate]] = []
+    while ready:
+        _cost, index = heapq.heappop(ready)
+        ordered.append(gates[index])
+        for successor in successors[index]:
+            after[successor] -= 1
+            if not after[successor]:
+                heapq.heappush(ready, (cost[successor], successor))
+    return ordered
+
+
 def run_selected_gates(
     gates: Sequence[Gate],
     runtime: GateRuntime,
@@ -821,8 +897,12 @@ def run_selected_gates(
     postsubmit), share a grant per consecutive group with equal memory demand.
     Shared-target writers run one at a time within each block. Independent
     pytest sessions can run beside them within their memory slices.
-    The first observed failure within a phase halts the landing and cancels
-    its remaining gates through their guards.
+    Heavy gates start in ascending expected seconds (``cost_order``, read
+    from the evidence store's receipts; an unseen gate counts as 0 s).
+    The first observed failure within a phase halts the landing: no gate
+    starts after it, every running gate is cancelled through its guard (a
+    landing that failed needs none of their results), and the log names the
+    gates that did not pass.
 
     ``keep_going`` (postsubmit) runs every gate and raises one CandidateFailure
     naming each failed gate at the end: postsubmit reports main's state, and a
@@ -876,6 +956,13 @@ def run_selected_gates(
         for ordinal, gate in ordered
         if gate_resource_class(gate) != GATE_RESOURCE_CLASS
     ]
+    history = recorded_gate_seconds(runtime.receipt_path.parent)
+    heavy = cost_order(
+        heavy,
+        lambda gate: history.get(
+            gate_cost_key(_local_command(0, gate, "", repo=runtime.repo).argv), 0.0
+        ),
+    )
     block = 0
     while not keep_going and block < len(light) and light[block][1].concurrent:
         block += 1
@@ -892,6 +979,40 @@ def run_selected_gates(
                 raise
             failures.append(failure)
     _check_cancellation(runtime)
+    try:
+        failures += _run_heavy_batches(
+            heavy, runtime, gate_seconds, host_limit, keep_going
+        )
+    except GateFailure as failure:
+        if not keep_going:
+            not_run = [
+                display(gate.command)
+                for _ordinal, gate in heavy
+                if gate not in runtime.passed
+                and display(gate.command) not in failure.shown
+            ]
+            if not_run:
+                runtime.say(
+                    f"    not run after the first failure ({len(not_run)}): "
+                    + "; ".join(not_run)
+                )
+        raise
+    _check_cancellation(runtime)
+    if failures:
+        raise CandidateFailure(
+            f"{len(failures)} gate(s) failed:\n"
+            + "\n".join(str(failure).splitlines()[0] for failure in failures)
+        )
+
+
+def _run_heavy_batches(
+    heavy: list[tuple[int, Gate]],
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    host_limit: Callable[[], int],
+    keep_going: bool,
+) -> list[CandidateFailure]:
+    failures: list[CandidateFailure] = []
     continuation = 0
     try_run = runtime.try_run
     for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit):
@@ -964,12 +1085,7 @@ def run_selected_gates(
                         if gate not in runtime.passed
                         and display(gate.command) not in failed
                     ]
-    _check_cancellation(runtime)
-    if failures:
-        raise CandidateFailure(
-            f"{len(failures)} gate(s) failed:\n"
-            + "\n".join(str(failure).splitlines()[0] for failure in failures)
-        )
+    return failures
 
 
 def _run_heavy_gates(
