@@ -960,3 +960,32 @@ fn an_instance_with_a_dictionary_takes_the_runtime() {
     assert_eq!(m.events, std::vec![Event::Cold]);
     assert_eq!(m.count(SHARED), 3, "nothing changed before the refusal");
 }
+
+/// The O(1) mapping agrees with the table's definition (the smallest class at
+/// least the size, 0 above the largest) for every size through the largest
+/// class plus one, and on both sides of every class boundary.
+#[test]
+fn size_class_for_matches_the_table() {
+    let defined = |size: usize| {
+        (1..SIZE_CLASSES)
+            .find(|&index| SIZE_CLASS_TABLE[index] >= size)
+            .unwrap_or(0) as u16
+    };
+    for size in 0..=LARGEST_CLASS + 1 {
+        assert_eq!(size_class_for(size), defined(size), "size {size}");
+    }
+    for (index, &class) in SIZE_CLASS_TABLE.iter().enumerate().skip(1) {
+        assert_eq!(usize::from(size_class_for(class)), index, "at {class}");
+        let above = if index + 1 < SIZE_CLASSES {
+            index + 1
+        } else {
+            0
+        };
+        assert_eq!(
+            usize::from(size_class_for(class + 1)),
+            above,
+            "above {class}"
+        );
+    }
+    assert_eq!(size_class_for(usize::MAX), 0);
+}
