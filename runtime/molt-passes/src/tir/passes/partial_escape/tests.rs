@@ -266,9 +266,23 @@ fn an_unquiet_class_stays_on_the_heap() {
     func.blocks.get_mut(&BlockId(2)).unwrap().ops[0]
         .attrs
         .remove(ProofKind::ReleaseUnobservable.attr());
-    let stats = run(&mut func);
+    let (stats, declined) = run_recording(&mut func);
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(allocations(&func, BlockId(2)), 1);
+    // The refusal names the lost fact, so a report can say why.
+    assert_eq!(
+        declined,
+        [DeclinedSite {
+            site: (BlockId(2), 0),
+            refusal: EscapeRefusal::NotQuiet,
+        }]
+    );
+    assert!(
+        declined[0]
+            .refusal
+            .to_string()
+            .contains("ReleaseUnobservable")
+    );
 }
 
 /// `p = Point(); p.x = 7` then home writes on the given blocks of

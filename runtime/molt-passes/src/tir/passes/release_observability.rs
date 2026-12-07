@@ -314,7 +314,22 @@ pub fn run(
     }
     // A tuple or dict cannot be weakly referenced, so only a global
     // lifetime observer makes its release observable.
-    if facts.every_class.is_none() {
+    if let Some(refusal) = &facts.every_class {
+        let externs = module
+            .table
+            .ids()
+            .filter(|&id| module.table.kind(id) == FunctionRowKind::Extern)
+            .count();
+        let scan = match registry.map(|registry| &registry.partition_release_observers) {
+            None => "no registry",
+            Some(None) => "no partition scan",
+            Some(Some(PartitionReleaseObservers::Unobserved)) => "partition scan: unobserved",
+            Some(Some(PartitionReleaseObservers::Named { .. })) => "partition scan: observer named",
+        };
+        outcome.refusals.push(format!(
+            "fresh tuples and dicts: {refusal} ({externs} extern row(s); {scan})"
+        ));
+    } else {
         for (&id, func) in module.ids.iter().zip(&mut module.functions) {
             let marked = mark_quiet_containers(func);
             outcome.marked += marked;
