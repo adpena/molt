@@ -157,7 +157,8 @@ pub fn analyze(module: &TirModule, registry: Option<&ModuleRegistryIR>) -> Relea
         scan.verify(&module.table);
     }
     // An observer anywhere in the partition reaches every class: name it,
-    // not the extern rows that call into it.
+    // not the extern rows that call into it. Its linker symbol names it here
+    // because a function ID of the stdlib document means nothing in this one.
     if let Some(PartitionReleaseScan {
         observers: PartitionReleaseObservers::Named { function, runtime },
         ..
