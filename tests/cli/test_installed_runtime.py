@@ -516,7 +516,7 @@ def test_unshipped_cell_fails_with_the_shipped_matrix(bundle):
         ("wasm", "auto", "wasm-release", None),
     ),
 )
-def test_installed_build_rejects_impossible_runtime_before_source(
+def test_installed_build_rejects_impossible_runtime_before_discovery(
     bundle: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -526,16 +526,13 @@ def test_installed_build_rejects_impossible_runtime_before_source(
     cargo_profile: str,
     missing_coordinate: str | None,
 ) -> None:
-    from molt.cli import build_inputs
+    from molt.cli import build_inputs, frontend_pipeline
     from molt.cli.build_command import build
     from molt.cli.build_request import BuildRequest
     from molt.compilation_target import admit_target
 
-    class EntryReached(Exception):
-        pass
-
-    def record_entry(**_kwargs: object) -> Never:
-        raise EntryReached
+    def stop_before_discovery(**_kwargs: object) -> Never:
+        raise RuntimeError("reached module discovery")
 
     native = target_name == "native"
     if not native:
@@ -543,21 +540,24 @@ def test_installed_build_rejects_impossible_runtime_before_source(
     monkeypatch.setenv("MOLT_DEV_CARGO_PROFILE", cargo_profile)
     monkeypatch.delenv("MOLT_WASM_CARGO_PROFILE", raising=False)
     monkeypatch.delenv("MOLT_RUNTIME_BUILD_PROFILE", raising=False)
-    # Use the real, validated release inventory and stop at the first read of
-    # the user's source. Compiler and lock-file admission have separate tests.
+    # Use the real release inventory, after entry admission and before discovery.
     monkeypatch.setattr(build_inputs, "compiler_source_root", lambda: bundle / "source")
     monkeypatch.setattr(build_inputs, "_require_molt_root", lambda *args: None)
     monkeypatch.setattr(build_inputs, "_check_lockfiles", lambda *args: None)
-    monkeypatch.setattr(build_inputs, "_resolve_build_entry", record_entry)
+    monkeypatch.setattr(
+        frontend_pipeline, "_prepare_frontend_pipeline", stop_before_discovery
+    )
+    source = tmp_path / "entry.py"
+    source.write_text("pass\n", encoding="utf-8")
     request = BuildRequest(
-        file_path=str(tmp_path / "entry.py"),
+        file_path=str(source),
         target=admit_target(target_name),
         stdlib_profile=tier,
         profile="dev",
         cache=False,
     )
     if missing_coordinate is None:
-        with pytest.raises(EntryReached):
+        with pytest.raises(RuntimeError, match="^reached module discovery$"):
             build(request)
     else:
         assert build(request) == 2

@@ -26,13 +26,13 @@ WASM_TOOLCHAIN = importlib.import_module("molt.cli.wasm_toolchain")
 
 
 @pytest.mark.parametrize("object_only", [False, True])
-def test_cross_build_checks_required_rust_target_before_source(
+def test_cross_build_checks_required_rust_target_after_entry_admission(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     object_only: bool,
 ) -> None:
-    from molt.cli import build_inputs
+    from molt.cli import build_inputs, frontend_pipeline
     from molt.cli.build_command import build
     from molt.cli.build_request import BuildRequest
     from molt.compilation_target import admit_target
@@ -41,11 +41,8 @@ def test_cross_build_checks_required_rust_target_before_source(
     libdir = tmp_path / "empty-target-lib"
     libdir.mkdir()
 
-    class EntryReached(Exception):
-        pass
-
-    def record_entry(**_kwargs: object) -> Never:
-        raise EntryReached
+    def stop_before_discovery(**_kwargs: object) -> Never:
+        raise RuntimeError("reached module discovery")
 
     probed: list[tuple[str, Path]] = []
 
@@ -56,7 +53,9 @@ def test_cross_build_checks_required_rust_target_before_source(
     monkeypatch.setattr(build_inputs, "compiler_source_root", lambda: tmp_path)
     monkeypatch.setattr(build_inputs, "_require_molt_root", lambda *args: None)
     monkeypatch.setattr(build_inputs, "_check_lockfiles", lambda *args: None)
-    monkeypatch.setattr(build_inputs, "_resolve_build_entry", record_entry)
+    monkeypatch.setattr(
+        frontend_pipeline, "_prepare_frontend_pipeline", stop_before_discovery
+    )
     monkeypatch.setattr(
         WASM_TOOLCHAIN.wasm_link_inputs, "rust_target_libdir", target_libdir
     )
@@ -65,14 +64,16 @@ def test_cross_build_checks_required_rust_target_before_source(
         "rustup_target_add_cmd",
         lambda target, _root: ("rustup", "target", "add", target),
     )
+    source = tmp_path / "entry.py"
+    source.write_text("pass\n", encoding="utf-8")
     request = BuildRequest(
-        file_path=str(tmp_path / "entry.py"),
+        file_path=str(source),
         target=admit_target(triple),
         emit="obj" if object_only else "bin",
         cache=False,
     )
     if object_only:
-        with pytest.raises(EntryReached):
+        with pytest.raises(RuntimeError, match="^reached module discovery$"):
             build(request)
         assert probed == []
     else:
