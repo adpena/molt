@@ -51,6 +51,7 @@ mod class_shape_tests;
 pub(crate) mod class_storage;
 pub(crate) mod class_subclasses;
 pub(crate) mod code_layout;
+pub(crate) mod dict_keys;
 pub(crate) mod field_storage;
 #[cfg(test)]
 mod finalizer_declaration_tests;
@@ -130,9 +131,9 @@ use crate::{
     code_filename_bits, code_name_bits, code_names_bits, code_varnames_bits,
     contextlib_async_exitstack_enter_context_poll_fn_addr,
     contextlib_async_exitstack_exit_poll_fn_addr, contextlib_asyncgen_enter_poll_fn_addr,
-    contextlib_asyncgen_exit_poll_fn_addr, dict_entries_ptr, dict_table_ptr, map_iters_ptr,
-    process_poll_fn_addr, profile_hit, profile_hit_bytes, seq_vec_ptr, set_entries_ptr,
-    set_table_ptr, thread_poll_fn_addr, utf8_cache_forget, weakref_clear_for_ptr, zip_iters_ptr,
+    contextlib_asyncgen_exit_poll_fn_addr, dict_keys, map_iters_ptr, process_poll_fn_addr,
+    profile_hit, profile_hit_bytes, seq_vec_ptr, set_entries_ptr, set_table_ptr,
+    thread_poll_fn_addr, utf8_cache_forget, weakref_clear_for_ptr, zip_iters_ptr,
 };
 #[cfg(molt_net)]
 use crate::{
@@ -5011,8 +5012,7 @@ unsafe fn dec_ref_ptr_terminal_body(
                 Some(HeapDropPolicy::List) => drop_detached_tracked_vec(seq_vec_ptr(ptr)),
                 Some(HeapDropPolicy::Dict) => {
                     crate::builtins::namespace_slots::release(ptr);
-                    drop_detached_tracked_vec(dict_entries_ptr(ptr));
-                    drop_detached_tracked_vec(dict_table_ptr(ptr));
+                    crate::object::dict_keys::free(dict_keys(ptr));
                 }
                 Some(HeapDropPolicy::ListBuilder) => {
                     drop_detached_linear_builder_vec(ptr);

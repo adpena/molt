@@ -443,9 +443,6 @@ unsafe fn rebuild_slotted(py: &PyToken<'_>, dict: *mut u8) {
             return;
         };
         table.unbind_all();
-        if dict_entries_ptr(dict).is_null() {
-            return;
-        }
         for (row, entry) in dict_entries(dict).iter().enumerate() {
             let Some(hash) = entry.hash else {
                 continue;

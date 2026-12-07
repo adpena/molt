@@ -157,7 +157,7 @@ pub(crate) unsafe fn apply(
                 if target == ptr || dict_len(ptr) == 0 {
                     return MergeOutcome::Complete;
                 }
-                let table_size = dict_table(ptr).len();
+                let table_size = dict_table_slots(ptr);
                 if dict_len(target) == 0
                     && dict_len(ptr) == dict_entries(ptr).len()
                     && (table_size == 8

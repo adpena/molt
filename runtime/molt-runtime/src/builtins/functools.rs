@@ -184,7 +184,7 @@ impl LruOrderState {
         retired: crate::object::ops::DetachedDictReferences<
             '_,
             '_,
-            crate::object::backing::TrackedVecContents<crate::DictEntry>,
+            crate::object::dict_keys::DetachedDictKeys,
         >,
     ) {
         let mut next = self.first;

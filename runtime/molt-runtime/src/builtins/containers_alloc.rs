@@ -147,7 +147,7 @@ include!("../attached_exports_generated/builtins/containers_alloc.rs");
 mod tests {
     use super::*;
     use crate::resource::{LimitedTracker, ResourceLimits, UnlimitedTracker, set_tracker};
-    use crate::{TYPE_ID_DICT, dict_len, dict_storage, dict_table, set_len};
+    use crate::{TYPE_ID_DICT, dict_len, dict_storage, dict_table_slots, set_len};
 
     struct DenyAllocations;
 
@@ -227,7 +227,7 @@ mod tests {
                 unsafe {
                     assert_eq!(object_type_id(ptr), TYPE_ID_DICT);
                     assert_eq!(dict_len(ptr), 0, "a capacity hint creates no rows");
-                    assert_eq!(dict_table(ptr).len(), table_slots, "hint={hint}");
+                    assert_eq!(dict_table_slots(ptr), table_slots, "hint={hint}");
                     assert_eq!(dict_storage(ptr).usable, usable, "hint={hint}");
                 }
                 dec_ref_bits(py, bits);

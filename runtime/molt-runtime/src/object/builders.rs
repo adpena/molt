@@ -380,25 +380,19 @@ fn alloc_hash_aggregate_for_class_unpublished(
         record_memory_error_without_allocation(_py);
         return std::ptr::null_mut();
     };
-    // An exact dict keeps its entries and index owners inline, after its
-    // storage words: one allocation for the object and both owners.
-    let inline_owners = type_id == TYPE_ID_DICT && class.is_none();
-    let payload_size = if type_id == TYPE_ID_DICT {
-        std::mem::size_of::<DictStorage>()
-            + if inline_owners {
-                2 * crate::object::backing::TRACKED_VEC_INLINE_BYTES
-            } else {
-                0
-            }
-    } else {
-        std::mem::size_of::<HashStorage<SetEntry>>()
-    };
-    let total = std::mem::size_of::<MoltHeader>() + payload_size;
+    if type_id == TYPE_ID_DICT {
+        debug_assert!(
+            class.is_none(),
+            "dict subclasses keep an exact backing dict"
+        );
+        return alloc_dict_unpublished(_py, table_capacity);
+    }
+    let total = std::mem::size_of::<MoltHeader>() + std::mem::size_of::<HashStorage<SetEntry>>();
     let ptr = if let Some(class) = class {
         let kind = match type_id {
             TYPE_ID_SET => super::native_instance::NativePayload::Set,
             TYPE_ID_FROZENSET => super::native_instance::NativePayload::Frozenset,
-            _ => unreachable!("dict subclasses use their established class shape"),
+            _ => unreachable!("only sets reach the class allocation"),
         };
         unsafe { super::native_instance::alloc_unpublished(_py, class, kind, 0) }
     } else {
@@ -418,32 +412,10 @@ fn alloc_hash_aggregate_for_class_unpublished(
     }
     unsafe {
         let initialized = (|| {
-            if type_id == TYPE_ID_DICT {
-                let usable = crate::object::ops::dict_usable_capacity(table_capacity);
-                if inline_owners {
-                    let owners = ptr.add(std::mem::size_of::<DictStorage>());
-                    dict_storage(ptr).entries =
-                        crate::object::backing::tracked_vec_init_inline_with_capacity::<DictEntry>(
-                            owners, usable,
-                        )?;
-                    dict_storage(ptr).table =
-                        crate::object::backing::tracked_vec_init_inline_zeroed::<usize>(
-                            owners.add(crate::object::backing::TRACKED_VEC_INLINE_BYTES),
-                            table_capacity,
-                        )?;
-                } else {
-                    dict_storage(ptr).entries =
-                        crate::object::backing::tracked_vec_box_with_capacity::<DictEntry>(usable)?;
-                    dict_storage(ptr).table =
-                        crate::object::backing::tracked_vec_box_zeroed::<usize>(table_capacity)?;
-                }
-                dict_storage(ptr).usable = usable;
-            } else {
-                set_storage(ptr).entries =
-                    crate::object::backing::tracked_vec_box_with_capacity::<SetEntry>(capacity)?;
-                set_storage(ptr).table =
-                    crate::object::backing::tracked_vec_box_zeroed::<usize>(table_capacity)?;
-            }
+            set_storage(ptr).entries =
+                crate::object::backing::tracked_vec_box_with_capacity::<SetEntry>(capacity)?;
+            set_storage(ptr).table =
+                crate::object::backing::tracked_vec_box_zeroed::<usize>(table_capacity)?;
             Some(())
         })();
         if initialized.is_none() {
@@ -451,6 +423,39 @@ fn alloc_hash_aggregate_for_class_unpublished(
             dec_ref_bits(_py, MoltObject::from_ptr(ptr).bits());
             return std::ptr::null_mut();
         }
+    }
+    ptr
+}
+
+/// An exact dictionary with a table of `table_capacity` slots, still
+/// unpublished: its keys block first (the shared empty block for no table),
+/// then the object, which owns the block from its first write.
+fn alloc_dict_unpublished(_py: &PyToken<'_>, table_capacity: usize) -> *mut u8 {
+    let keys = if table_capacity == 0 {
+        crate::object::dict_keys::empty()
+    } else {
+        match crate::object::dict_keys::allocate(table_capacity) {
+            Some(keys) => keys,
+            None => {
+                record_memory_error_without_allocation(_py);
+                return std::ptr::null_mut();
+            }
+        }
+    };
+    let ptr = crate::object::alloc_object_zeroed_unpublished_with_aux(
+        _py,
+        std::mem::size_of::<MoltHeader>() + std::mem::size_of::<DictStorage>(),
+        TYPE_ID_DICT,
+        ObjectAuxPreselection::Default,
+    );
+    unsafe {
+        if ptr.is_null() {
+            crate::object::dict_keys::free(keys);
+            return ptr;
+        }
+        let storage = dict_storage(ptr);
+        storage.keys = keys;
+        storage.usable = crate::object::ops::dict_usable_capacity(table_capacity);
     }
     ptr
 }
@@ -560,7 +565,7 @@ unsafe fn fill_fresh_dict(
     allocation: DictAllocationFailure,
 ) -> *mut u8 {
     unsafe {
-        if !dict_table(ptr).is_empty() && !unicode {
+        if dict_table_slots(ptr) != 0 && !unicode {
             dict_storage(ptr).kind = DictKeyKind::General;
         }
         // A string-keyed literal fills its fresh table in one batch.
@@ -3741,12 +3746,12 @@ mod sequence_builder_tests {
                         }
                     }
                     assert!(completed, "bounded admission never succeeded for {type_id}");
-                    // A dict reserves its object (its owners live inline) and
-                    // then grows its entries and index buffers; a set reserves
-                    // its object and two boxed owners.
+                    // A dict reserves its one keys block, then its object; a
+                    // set reserves its object and two boxed owners.
+                    let reservations = if type_id == TYPE_ID_DICT { 2 } else { 3 };
                     assert!(
-                        failures >= 3,
-                        "must exercise object, typed entries and index reservations"
+                        failures >= reservations,
+                        "type={type_id}: must deny every storage reservation"
                     );
                 }
             }
@@ -3865,7 +3870,7 @@ mod sequence_builder_tests {
                 let ptr = alloc_hash_aggregate_unpublished(py, hint, TYPE_ID_DICT);
                 assert!(!ptr.is_null());
                 unsafe {
-                    assert_eq!(dict_table(ptr).len(), capacity);
+                    assert_eq!(dict_table_slots(ptr), capacity);
                     assert_eq!(dict_storage(ptr).usable, usable);
                     assert_eq!(dict_storage(ptr).kind, DictKeyKind::Unicode);
                     assert_eq!(dict_len(ptr), 0);

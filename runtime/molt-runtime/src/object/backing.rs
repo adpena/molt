@@ -1,5 +1,6 @@
 use super::molt_vec::MoltVec;
-use owner_words::{EdgeCount, Generation, MutationLock};
+use owner_words::EdgeCount;
+pub(crate) use owner_words::{Generation, MutationLock};
 use std::alloc::{Layout, alloc};
 use std::mem::size_of;
 use std::ops::{Deref, DerefMut};
@@ -15,15 +16,15 @@ use std::ptr::{self, NonNull};
 mod owner_words {
     use std::cell::Cell;
 
-    pub(super) struct MutationLock(Cell<bool>);
+    pub(crate) struct MutationLock(Cell<bool>);
 
     impl MutationLock {
-        pub(super) const fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self(Cell::new(false))
         }
 
         #[inline(always)]
-        pub(super) fn acquire(&self) {
+        pub(crate) fn acquire(&self) {
             if self.0.replace(true) {
                 eprintln!("molt fatal: reentrant sequence mutation lock");
                 std::process::abort();
@@ -31,7 +32,7 @@ mod owner_words {
         }
 
         #[inline(always)]
-        pub(super) fn release(&self) {
+        pub(crate) fn release(&self) {
             self.0.set(false);
         }
 
@@ -41,20 +42,20 @@ mod owner_words {
         }
     }
 
-    pub(super) struct Generation(Cell<u64>);
+    pub(crate) struct Generation(Cell<u64>);
 
     impl Generation {
-        pub(super) const fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self(Cell::new(0))
         }
 
         #[inline(always)]
-        pub(super) fn get(&self) -> u64 {
+        pub(crate) fn get(&self) -> u64 {
             self.0.get()
         }
 
         #[inline(always)]
-        pub(super) fn bump(&self) -> u64 {
+        pub(crate) fn bump(&self) -> u64 {
             let next = self.0.get().wrapping_add(1);
             self.0.set(next);
             next
@@ -86,15 +87,15 @@ mod owner_words {
 mod owner_words {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-    pub(super) struct MutationLock(AtomicBool);
+    pub(crate) struct MutationLock(AtomicBool);
 
     impl MutationLock {
-        pub(super) const fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self(AtomicBool::new(false))
         }
 
         #[inline]
-        pub(super) fn acquire(&self) {
+        pub(crate) fn acquire(&self) {
             while self
                 .0
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -105,7 +106,7 @@ mod owner_words {
         }
 
         #[inline]
-        pub(super) fn release(&self) {
+        pub(crate) fn release(&self) {
             self.0.store(false, Ordering::Release);
         }
 
@@ -115,20 +116,20 @@ mod owner_words {
         }
     }
 
-    pub(super) struct Generation(AtomicU64);
+    pub(crate) struct Generation(AtomicU64);
 
     impl Generation {
-        pub(super) const fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self(AtomicU64::new(0))
         }
 
         #[inline]
-        pub(super) fn get(&self) -> u64 {
+        pub(crate) fn get(&self) -> u64 {
             self.0.load(Ordering::Acquire)
         }
 
         #[inline]
-        pub(super) fn bump(&self) -> u64 {
+        pub(crate) fn bump(&self) -> u64 {
             self.0.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
         }
     }
@@ -572,34 +573,6 @@ pub(crate) unsafe fn tracked_vec_init_inline_from_slice<T: Copy>(
     }
 }
 
-/// [`tracked_vec_init_inline_from_slice`] for an empty buffer of `capacity`.
-///
-/// # Safety
-/// As [`tracked_vec_init_inline_from_slice`].
-pub(crate) unsafe fn tracked_vec_init_inline_with_capacity<T>(
-    place: *mut u8,
-    capacity: usize,
-) -> Option<*mut MoltVec<T>> {
-    unsafe {
-        tracked_vec_init_inline_with(place, capacity, |capacity| {
-            let mut vec = Vec::new();
-            (capacity == 0 || vec.try_reserve_exact(capacity).is_ok()).then_some(vec)
-        })
-    }
-}
-
-/// [`tracked_vec_init_inline_from_slice`] for `len` default elements from one
-/// zeroed allocation (a fresh hash table).
-///
-/// # Safety
-/// As [`tracked_vec_init_inline_from_slice`].
-pub(crate) unsafe fn tracked_vec_init_inline_zeroed<T: ZeroIsDefault>(
-    place: *mut u8,
-    len: usize,
-) -> Option<*mut MoltVec<T>> {
-    unsafe { tracked_vec_init_inline_with(place, len, zeroed_vec::<T>) }
-}
-
 unsafe fn tracked_vec_init_inline_with<T>(
     place: *mut u8,
     capacity: usize,
@@ -949,10 +922,10 @@ mod tests {
             drop(tracked_vec_box_from_raw(ptr));
         }
         // The whole buffer budget is free again; the object memory is intact.
-        let ptr = unsafe { tracked_vec_init_inline_zeroed::<usize>(place, 4) }
+        let ptr = unsafe { tracked_vec_init_inline_from_slice::<u64>(place, &[5, 6, 7, 8], 4) }
             .expect("the released buffer budget is reusable");
         unsafe {
-            assert_eq!((*ptr).as_slice(), &[0, 0, 0, 0]);
+            assert_eq!((*ptr).as_slice(), &[5, 6, 7, 8]);
             drop(tracked_vec_box_from_raw(ptr));
         }
         drop(object);

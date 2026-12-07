@@ -9,12 +9,27 @@ mod dict_binding_tests;
 mod dict_increment_tests;
 
 pub(crate) unsafe fn dict_structural_epoch(ptr: *mut u8) -> u64 {
-    unsafe { crate::object::backing::tracked_vec_mutation_epoch(dict_entries_ptr(ptr)) }
+    unsafe { dict_storage(ptr).structure_epoch.get() }
 }
 
 pub(crate) unsafe fn dict_commit_structure(ptr: *mut u8) {
     unsafe {
-        crate::object::backing::tracked_vec_bump_mutation_epoch(dict_entries_ptr(ptr));
+        dict_storage(ptr).structure_epoch.bump();
+    }
+}
+
+/// The key-layout generation a callback-running probe compares.
+pub(crate) unsafe fn dict_layout_epoch(ptr: *mut u8) -> u64 {
+    unsafe { dict_storage(ptr).layout_epoch.get() }
+}
+
+/// Replace the dictionary's storage block, mark the key layout replaced and
+/// free the old block. The old block's rows must own nothing any longer.
+unsafe fn dict_install_keys(ptr: *mut u8, keys: *mut crate::object::dict_keys::DictKeys) {
+    unsafe {
+        let old = std::mem::replace(&mut dict_storage(ptr).keys, keys);
+        dict_storage(ptr).layout_epoch.bump();
+        crate::object::dict_keys::free(old);
     }
 }
 
@@ -22,20 +37,13 @@ pub(crate) unsafe fn dict_commit_structure(ptr: *mut u8) {
 /// replaced: `clear()` and the C-API `PyDict_Clear`, staged publication, and
 /// lifecycle and cycle clearing. It bumps the structural epoch and resets the
 /// namespace binding guard state, so no path that empties or swaps a
-/// namespace can leave its guard bits stale (HF-79). The index backing's own
-/// generation marks key-layout replacement for callback-safe lookup; ordinary
-/// insertion/removal advances only the separate structural row epoch. Lifecycle
-/// clearing can reach partially initialized storage, whose absent owners have
-/// no generation.
+/// namespace can leave its guard bits stale (HF-79). The layout epoch marks
+/// key-layout replacement for callback-safe lookup; ordinary insertion and
+/// removal advance only the structural row epoch.
 pub(crate) unsafe fn dict_commit_reset(py: &PyToken<'_>, ptr: *mut u8) {
     unsafe {
-        if !dict_entries_ptr(ptr).is_null() {
-            dict_commit_structure(ptr);
-        }
-        let table = dict_table_ptr(ptr);
-        if !table.is_null() {
-            crate::object::backing::tracked_vec_bump_mutation_epoch(table);
-        }
+        dict_commit_structure(ptr);
+        dict_storage(ptr).layout_epoch.bump();
         crate::builtins::binding_guards::note_namespace_reset(py, ptr);
         crate::builtins::namespace_slots::note_rebuild(py, ptr);
     }
@@ -78,20 +86,16 @@ pub(crate) unsafe fn dict_publish_staged(py: &PyToken<'_>, live: *mut u8, staged
             None,
             None,
         );
-        let live_entries = dict_entries_ptr(live);
-        let live_table = dict_table(live) as *mut crate::object::molt_vec::MoltVec<usize>;
-        let _order_lock = crate::object::backing::tracked_vec_mutation_lock(live_entries);
-        let _table_lock = crate::object::backing::tracked_vec_mutation_lock(live_table);
+        dict_storage(live).lock.acquire();
         let tracked =
             crate::object::gc::gc_is_tracked(live) || crate::object::gc::gc_is_tracked(staged);
-        crate::object::backing::tracked_vec_swap_contents(live_entries, dict_entries_ptr(staged));
+        std::mem::swap(&mut dict_storage(live).keys, &mut dict_storage(staged).keys);
         std::mem::swap(&mut dict_storage(live).live, &mut dict_storage(staged).live);
         std::mem::swap(
             &mut dict_storage(live).usable,
             &mut dict_storage(staged).usable,
         );
         std::mem::swap(&mut dict_storage(live).kind, &mut dict_storage(staged).kind);
-        crate::object::backing::tracked_vec_swap_contents(live_table, dict_table(staged));
         let live_refs =
             (*header_from_obj_ptr(live)).has_flag(crate::object::HEADER_FLAG_CONTAINS_REFS);
         let staged_refs =
@@ -108,6 +112,7 @@ pub(crate) unsafe fn dict_publish_staged(py: &PyToken<'_>, live: *mut u8, staged
                 crate::object::gc::gc_track_dict(py, object);
             }
         }
+        dict_storage(live).lock.release();
     }
 }
 
@@ -123,7 +128,7 @@ impl<const N: usize> DetachedDictEdges for [u64; N] {
         }
     }
 }
-impl DetachedDictEdges for crate::object::backing::TrackedVecContents<DictEntry> {
+impl DetachedDictEdges for crate::object::dict_keys::DetachedDictKeys {
     fn visit_edges(&self, mut visit: impl FnMut(u64)) {
         for row in self.iter().filter(|row| row.hash.is_some()) {
             visit(row.key);
@@ -155,14 +160,12 @@ impl<Storage: DetachedDictEdges> DetachedDictReferences<'_, '_, Storage> {
     }
 }
 
-impl<'a, 'py>
-    DetachedDictReferences<'a, 'py, crate::object::backing::TrackedVecContents<DictEntry>>
-{
+impl<'a, 'py> DetachedDictReferences<'a, 'py, crate::object::dict_keys::DetachedDictKeys> {
     /// Compact and permute already detached rows without allocating or dropping
     /// managed edges. Each swap fixes a destination, so at most N swaps occur.
     /// `rank` must assign each live key a distinct index in the compacted rows.
     pub(crate) fn into_ordered(mut self, mut rank: impl FnMut(u64) -> usize) -> Self {
-        self.bits.retain(|row| row.hash.is_some());
+        self.bits.retain_live();
         for index in 0..self.bits.len() {
             loop {
                 let destination = rank(self.bits[index].key);
@@ -397,7 +400,7 @@ pub(crate) extern "C" fn dict_fromkeys_method(
                     // 3.13+ also admits a nonempty exact dict returned by
                     // subclass __new__; its live storage may not be shrunk.
                     let capacity = if modern {
-                        capacity.max(dict_table(target).len())
+                        capacity.max(dict_table_slots(target))
                     } else {
                         capacity
                     };
@@ -690,27 +693,29 @@ pub(crate) unsafe fn dict_exact_string_lookup(
     hash: u64,
 ) -> ExactStringLookup {
     unsafe {
-        let table = dict_table(dict);
-        if table.is_empty() {
+        let block = dict_keys(dict);
+        let slots = crate::object::dict_keys::slots(block);
+        if slots == 0 {
             return ExactStringLookup::Absent;
         }
-        let mask = table.len() - 1;
+        let rows = crate::object::dict_keys::rows(block);
+        let mask = slots - 1;
         let mut slot = hash as usize & mask;
         let mut perturb = hash;
-        for _ in 0..probe_limit(table.len()) {
-            let entry = table[slot];
+        for _ in 0..probe_limit(slots) {
+            let entry = crate::object::dict_keys::index(block, slot);
             if entry == 0 {
                 return ExactStringLookup::Absent;
             }
             if entry != TABLE_TOMBSTONE {
                 let index = entry - 1;
-                if dict_entries(dict)
+                if rows
                     .get(index)
                     .and_then(|row| row.hash)
                     .map(StoredHash::get)
                     == Some(hash)
                 {
-                    let Some(key) = dict_entries(dict).get(index).map(|row| row.key) else {
+                    let Some(key) = rows.get(index).map(|row| row.key) else {
                         return ExactStringLookup::Undecided;
                     };
                     let Some(key) = exact_string_bytes(py, key) else {
@@ -1005,18 +1010,45 @@ fn probe_limit(len: usize) -> usize {
     len + 13
 }
 
-/// Both families use the same callback-free preparation and index authority.
-trait HashRow: Copy + Default {
-    fn stored_hash(self) -> Option<StoredHash>;
+/// An index table in the probe protocol (`0` empty, [`TABLE_TOMBSTONE`],
+/// `row + 1`): a set's `usize` slots or a dictionary block's narrow cells.
+/// Insertion and row lookup walk either through the one probe sequence.
+trait IndexTable {
+    fn slots(&self) -> usize;
+    fn cell(&self, slot: usize) -> usize;
+    fn set_cell(&mut self, slot: usize, value: usize);
 }
-impl HashRow for DictEntry {
-    fn stored_hash(self) -> Option<StoredHash> {
-        self.hash
+
+impl IndexTable for [usize] {
+    #[inline(always)]
+    fn slots(&self) -> usize {
+        self.len()
+    }
+    #[inline(always)]
+    fn cell(&self, slot: usize) -> usize {
+        self[slot]
+    }
+    #[inline(always)]
+    fn set_cell(&mut self, slot: usize, value: usize) {
+        self[slot] = value;
     }
 }
-impl HashRow for SetEntry {
-    fn stored_hash(self) -> Option<StoredHash> {
-        self.hash
+
+/// A dictionary block's index cells.
+struct DictIndex(*mut crate::object::dict_keys::DictKeys);
+
+impl IndexTable for DictIndex {
+    #[inline(always)]
+    fn slots(&self) -> usize {
+        unsafe { crate::object::dict_keys::slots(self.0) }
+    }
+    #[inline(always)]
+    fn cell(&self, slot: usize) -> usize {
+        unsafe { crate::object::dict_keys::index(self.0, slot) }
+    }
+    #[inline(always)]
+    fn set_cell(&mut self, slot: usize, value: usize) {
+        unsafe { crate::object::dict_keys::set_index(self.0, slot, value) }
     }
 }
 
@@ -1033,16 +1065,16 @@ fn admit_stored_hash(py: &PyToken<'_>, hash: u64) -> Option<StoredHash> {
 }
 
 /// Returns whether insertion consumed an empty slot rather than a tombstone.
-fn install_hash_index(table: &mut [usize], row: usize, hash: StoredHash) -> bool {
-    let mask = table.len() - 1;
+fn install_hash_index<T: IndexTable + ?Sized>(table: &mut T, row: usize, hash: StoredHash) -> bool {
+    let mask = table.slots() - 1;
     let mut slot = hash.get() as usize & mask;
     let mut perturb = hash.get();
     let mut vacant = None;
     loop {
-        match table[slot] {
+        match table.cell(slot) {
             0 => {
                 let target = vacant.unwrap_or(slot);
-                table[target] = row + 1;
+                table.set_cell(target, row + 1);
                 return vacant.is_none();
             }
             TABLE_TOMBSTONE if vacant.is_none() => vacant = Some(slot),
@@ -1087,20 +1119,17 @@ fn checked_dict_growth_capacity(live: usize) -> Option<usize> {
     live.checked_mul(3)?.max(8).checked_next_power_of_two()
 }
 
-/// Reserve every allocation before moving any live row or changing the index.
-/// Dictionary and set policies choose their own capacity/compaction boundary;
-/// physical movement, retained hashes and bounded index remapping have one owner.
-unsafe fn reserve_hash_rows<E: HashRow>(
+/// Reserve every set allocation before moving any live row or changing the
+/// index; a compaction moves live rows down and rebuilds the index.
+unsafe fn reserve_set_rows(
     py: &PyToken<'_>,
-    entries: *mut crate::object::molt_vec::MoltVec<E>,
+    entries: *mut crate::object::molt_vec::MoltVec<SetEntry>,
     table: *mut crate::object::molt_vec::MoltVec<usize>,
     live: usize,
     (capacity, required): (usize, usize),
     compact: bool,
-    resolved: &mut [Option<usize>],
 ) -> bool {
     unsafe {
-        assert!(resolved.len() <= DICT_STRING_BINDING_LIMIT);
         let extent = (*entries).len();
         if !crate::object::backing::tracked_vec_reserve_for_len(entries, required)
             || !crate::object::backing::tracked_vec_reserve_for_len(table, capacity)
@@ -1112,13 +1141,8 @@ unsafe fn reserve_hash_rows<E: HashRow>(
             let mut target = 0;
             for source in 0..extent {
                 let row = (&*entries)[source];
-                if row.stored_hash().is_none() {
+                if row.hash.is_none() {
                     continue;
-                }
-                for index in resolved.iter_mut() {
-                    if *index == Some(source) {
-                        *index = Some(target);
-                    }
                 }
                 (&mut *entries)[target] = row;
                 target += 1;
@@ -1128,12 +1152,50 @@ unsafe fn reserve_hash_rows<E: HashRow>(
             (*table).clear();
             (*table).resize(capacity, 0);
             for (index, row) in (*entries).iter().enumerate() {
-                if let Some(hash) = row.stored_hash() {
-                    install_hash_index(&mut *table, index, hash);
+                if let Some(hash) = row.hash {
+                    install_hash_index(&mut **table, index, hash);
                 }
             }
             crate::object::backing::tracked_vec_bump_mutation_epoch(entries);
         }
+        true
+    }
+}
+
+/// Move a dictionary's live rows, in order, into a fresh block of `slots` and
+/// index them; `resolved` row indices follow their rows. Allocation precedes
+/// every move, so a refusal leaves the dictionary unchanged. Moving rows is a
+/// structural change and replaces the key layout (both epochs advance).
+unsafe fn dict_rebuild(
+    py: &PyToken<'_>,
+    ptr: *mut u8,
+    slots: usize,
+    resolved: &mut [Option<usize>],
+) -> bool {
+    unsafe {
+        assert!(resolved.len() <= DICT_STRING_BINDING_LIMIT);
+        let Some(block) = crate::object::dict_keys::allocate(slots) else {
+            crate::record_memory_error_without_allocation(py);
+            return false;
+        };
+        let old = dict_keys(ptr);
+        let mut index = DictIndex(block);
+        for (source, row) in crate::object::dict_keys::rows(old).iter().enumerate() {
+            let Some(hash) = row.hash else {
+                continue;
+            };
+            let target = crate::object::dict_keys::push_row(block, *row);
+            for resolved in resolved.iter_mut() {
+                if *resolved == Some(source) {
+                    *resolved = Some(target);
+                }
+            }
+            install_hash_index(&mut index, target, hash);
+        }
+        debug_assert_eq!(crate::object::dict_keys::extent(block), dict_len(ptr));
+        // The rows' references moved with them; the old block owns nothing.
+        dict_install_keys(ptr, block);
+        dict_commit_structure(ptr);
         true
     }
 }
@@ -1176,14 +1238,13 @@ unsafe fn reserve_set_storage(py: &PyToken<'_>, ptr: *mut u8, added: usize) -> b
             crate::record_memory_error_without_allocation(py);
             return false;
         };
-        if !reserve_hash_rows(
+        if !reserve_set_rows(
             py,
             storage.entries,
             storage.table,
             live,
             (capacity, required),
             compact,
-            &mut [],
         ) {
             return false;
         }
@@ -1205,15 +1266,8 @@ unsafe fn dict_resize(
         let live = dict_len(ptr);
         let usable = dict_usable_capacity(capacity);
         assert!(usable >= live);
-        if !reserve_hash_rows(
-            py,
-            dict_entries_ptr(ptr),
-            dict_table_ptr(ptr),
-            live,
-            (capacity, usable),
-            true,
-            resolved,
-        ) {
+        // Reindexing replaces the key layout (the layout epoch advances).
+        if !dict_rebuild(py, ptr, capacity, resolved) {
             return false;
         }
         let storage = dict_storage(ptr);
@@ -1222,10 +1276,6 @@ unsafe fn dict_resize(
         if kind == DictKeyKind::General {
             storage.kind = kind;
         }
-        // Reindexing replaces the key layout even when reserved allocation
-        // addresses and table length are unchanged. Reuse the index backing's
-        // existing generation rather than the row epoch of ordinary mutations.
-        crate::object::backing::tracked_vec_bump_mutation_epoch(storage.table);
         // Compaction moved rows: the slot table's row indices follow them.
         crate::builtins::namespace_slots::note_rebuild(py, ptr);
         true
@@ -1293,7 +1343,7 @@ pub(crate) unsafe fn dict_reserve_merge(
         if !dict_require_writable(py, target) {
             return false;
         }
-        if dict_usable_capacity(dict_table(target).len()) >= dict_len(source) {
+        if dict_usable_capacity(dict_table_slots(target)) >= dict_len(source) {
             return true;
         }
         let Some(capacity) = dict_len(target)
@@ -1321,34 +1371,32 @@ pub(crate) unsafe fn dict_clone_into_empty(
         if !dict_require_writable(py, target) {
             return false;
         }
-        let extent = dict_entries(source).len();
-        let capacity = dict_table(source).len();
-        if !reserve_hash_rows(
-            py,
-            dict_entries_ptr(target),
-            dict_table_ptr(target),
-            0,
-            (capacity, dict_usable_capacity(capacity)),
-            false,
-            &mut [],
-        ) {
-            return false;
-        }
-        dict_entries(target).clear();
-        for index in 0..extent {
-            let row = dict_entries(source)[index];
+        let slots = dict_table_slots(source);
+        let block = if slots == 0 {
+            crate::object::dict_keys::empty()
+        } else {
+            let Some(block) = crate::object::dict_keys::allocate(slots) else {
+                crate::record_memory_error_without_allocation(py);
+                return false;
+            };
+            block
+        };
+        // The target holds no live row, so its old block owns nothing.
+        dict_install_keys(target, block);
+        let source_block = dict_keys(source);
+        crate::object::dict_keys::copy_index(block, source_block);
+        for index in 0..crate::object::dict_keys::extent(source_block) {
+            let row = crate::object::dict_keys::rows(source_block)[index];
             if row.hash.is_some() {
                 inc_ref_bits(py, row.key);
                 inc_ref_bits(py, row.value);
             }
-            dict_entries(target).push(row);
+            crate::object::dict_keys::push_row(block, row);
             if row.hash.is_some() {
                 dict_storage(target).live += 1;
                 dict_commit_insertion(py, target, row.key, row.value);
             }
         }
-        dict_table(target).clear();
-        dict_table(target).extend_from_slice(dict_table(source));
         dict_storage(target).live = dict_len(source);
         dict_storage(target).usable = dict_storage(source).usable;
         dict_storage(target).kind = dict_storage(source).kind;
@@ -1372,15 +1420,20 @@ struct HashProbe {
 
 /// Pop already owns a physical row. Resolve its index using only its retained
 /// hash and identity, never hashing or comparing its Python key again.
-fn hash_slot_for_row(table: &[usize], row: usize, hash: StoredHash) -> Option<usize> {
-    if table.is_empty() {
+fn hash_slot_for_row<T: IndexTable + ?Sized>(
+    table: &T,
+    row: usize,
+    hash: StoredHash,
+) -> Option<usize> {
+    let slots = table.slots();
+    if slots == 0 {
         return None;
     }
-    let mask = table.len() - 1;
+    let mask = slots - 1;
     let mut slot = hash.get() as usize & mask;
     let mut perturb = hash.get();
-    for _ in 0..probe_limit(table.len()) {
-        match table[slot] {
+    for _ in 0..probe_limit(slots) {
+        match table.cell(slot) {
             0 => return None,
             found if found == row + 1 => return Some(slot),
             _ => slot = next_probe_slot(slot, &mut perturb, mask),
@@ -1735,12 +1788,9 @@ unsafe fn dict_probe_key_with_hash(
 ) -> Result<Option<HashProbe>, ()> {
     unsafe {
         'restart: loop {
-            let layout_epoch =
-                crate::object::backing::tracked_vec_mutation_epoch(dict_table_ptr(dict));
-            let (table_address, table_len) = {
-                let table = dict_table(dict);
-                (table.as_ptr(), table.len())
-            };
+            let layout_epoch = dict_layout_epoch(dict);
+            let block = dict_keys(dict);
+            let table_len = crate::object::dict_keys::slots(block);
             if table_len == 0 {
                 return Ok(None);
             }
@@ -1748,17 +1798,15 @@ unsafe fn dict_probe_key_with_hash(
             let mut slot = hash as usize & mask;
             let mut perturb = hash;
             for _ in 0..probe_limit(table_len) {
-                let entry = dict_table(dict)[slot];
+                let entry = crate::object::dict_keys::index(block, slot);
                 if entry == 0 {
                     return Ok(None);
                 }
                 if entry != TABLE_TOMBSTONE {
                     let index = entry - 1;
-                    let candidate = dict_entries(dict).get(index).map(|row| row.key);
-                    let candidate_hash = dict_entries(dict)
-                        .get(index)
-                        .and_then(|row| row.hash)
-                        .map(StoredHash::get);
+                    let found = crate::object::dict_keys::rows(block).get(index).copied();
+                    let candidate = found.map(|row| row.key);
+                    let candidate_hash = found.and_then(|row| row.hash).map(StoredHash::get);
                     let (Some(candidate), Some(candidate_hash)) = (candidate, candidate_hash)
                     else {
                         raise_exception::<()>(
@@ -1792,22 +1840,15 @@ unsafe fn dict_probe_key_with_hash(
                             // compared-key replacement. Insertion/removal elsewhere
                             // keeps this probe valid; re-acquire every borrowed view
                             // without replaying its equality callback.
-                            let unchanged = {
-                                let table = dict_table(dict);
-                                crate::object::backing::tracked_vec_mutation_epoch(dict_table_ptr(
-                                    dict,
-                                )) == layout_epoch
-                                    && table.as_ptr() == table_address
-                                    && table.len() == table_len
-                                    && table.get(slot).copied() == Some(entry)
-                                    && dict_entries(dict).get(index).map(|row| row.key)
-                                        == Some(candidate)
-                                    && dict_entries(dict)
-                                        .get(index)
-                                        .and_then(|row| row.hash)
-                                        .map(StoredHash::get)
-                                        == Some(hash)
-                            };
+                            // The block is live while the layout epoch holds:
+                            // every block replacement advances it.
+                            let unchanged = dict_layout_epoch(dict) == layout_epoch
+                                && dict_keys(dict) == block
+                                && crate::object::dict_keys::index(block, slot) == entry
+                                && crate::object::dict_keys::rows(block)
+                                    .get(index)
+                                    .map(|row| (row.key, row.hash.map(StoredHash::get)))
+                                    == Some((candidate, Some(hash)));
                             if !unchanged {
                                 continue 'restart;
                             }
@@ -2325,13 +2366,16 @@ unsafe fn dict_append_reserved_row(
     unsafe {
         inc_ref_bits(py, key);
         inc_ref_bits(py, value);
-        let index = dict_entries(ptr).len();
-        dict_entries(ptr).push(DictEntry {
-            key,
-            value,
-            hash: Some(hash),
-        });
-        install_hash_index(dict_table(ptr), index, hash);
+        let block = dict_keys(ptr);
+        let index = crate::object::dict_keys::push_row(
+            block,
+            DictEntry {
+                key,
+                value,
+                hash: Some(hash),
+            },
+        );
+        install_hash_index(&mut DictIndex(block), index, hash);
         dict_storage(ptr).usable -= 1;
         dict_storage(ptr).live += 1;
         crate::object::field_storage::debug::dictionary(
@@ -2591,7 +2635,7 @@ unsafe fn set_insert_absent_with_hash(
             key,
             hash: Some(hash),
         });
-        if install_hash_index(set_table(ptr), index, hash) {
+        if install_hash_index(&mut set_table(ptr)[..], index, hash) {
             set_storage(ptr).fill += 1;
         }
         set_storage(ptr).live += 1;
@@ -2705,20 +2749,21 @@ pub(crate) unsafe fn dict_physical_string_row(
             return None;
         }
         let hash = hash_string_bytes(py, key) as u64;
-        let table = dict_table(ptr);
-        if table.is_empty() {
+        let block = dict_keys(ptr);
+        let slots = crate::object::dict_keys::slots(block);
+        if slots == 0 {
             return None;
         }
-        let mask = table.len() - 1;
+        let mask = slots - 1;
         let mut slot = hash as usize & mask;
         let mut perturb = hash;
-        for _ in 0..probe_limit(table.len()) {
-            let index = table[slot];
+        for _ in 0..probe_limit(slots) {
+            let index = crate::object::dict_keys::index(block, slot);
             if index == 0 {
                 return None;
             }
             if index != TABLE_TOMBSTONE {
-                let row = dict_entries(ptr)[index - 1];
+                let row = crate::object::dict_keys::rows(block)[index - 1];
                 if row.hash.map(StoredHash::get) == Some(hash)
                     && let Some(key_ptr) = obj_from_bits(row.key).as_ptr()
                     && object_type_id(key_ptr) == TYPE_ID_STRING
@@ -2847,7 +2892,7 @@ pub(crate) unsafe fn set_pop_owned(ptr: *mut u8) -> Option<u64> {
         }
         let row = set_entries(ptr).len().checked_sub(1)?;
         let hash = set_entries(ptr)[row].hash?;
-        let slot = hash_slot_for_row(set_table(ptr), row, hash)?;
+        let slot = hash_slot_for_row(&set_table(ptr)[..], row, hash)?;
         let key = set_remove_row(ptr, HashProbe { row, slot });
         while set_entries(ptr)
             .last()
@@ -2957,19 +3002,20 @@ pub(crate) unsafe fn dict_remove_identity_with_hash_deferred<'a, 'py>(
 ) -> Option<DetachedDictReferences<'a, 'py>> {
     unsafe {
         assert!(!dict_layout_frozen(dict));
-        let len = dict_table(dict).len();
+        let block = dict_keys(dict);
+        let len = crate::object::dict_keys::slots(block);
         if len == 0 {
             return None;
         }
         let mut slot = hash as usize & (len - 1);
         let mut perturb = hash;
         for _ in 0..probe_limit(len) {
-            let entry = dict_table(dict)[slot];
+            let entry = crate::object::dict_keys::index(block, slot);
             if entry == 0 {
                 return None;
             }
             if entry != TABLE_TOMBSTONE {
-                let row = dict_entries(dict)[entry - 1];
+                let row = crate::object::dict_keys::rows(block)[entry - 1];
                 if row.key == key && row.hash.map(StoredHash::get) == Some(hash) {
                     return Some(dict_remove_row(
                         py,
@@ -3018,8 +3064,9 @@ unsafe fn dict_remove_row<'a, 'py>(
     probe: HashProbe,
 ) -> DetachedDictReferences<'a, 'py> {
     unsafe {
-        let row = std::mem::take(&mut dict_entries(ptr)[probe.row]);
-        dict_table(ptr)[probe.slot] = TABLE_TOMBSTONE;
+        let block = dict_keys(ptr);
+        let row = std::mem::take(&mut crate::object::dict_keys::rows(block)[probe.row]);
+        crate::object::dict_keys::set_index(block, probe.slot, TABLE_TOMBSTONE);
         dict_storage(ptr).live -= 1;
         dict_commit_structure(ptr);
         crate::builtins::binding_guards::note_namespace_rebind(py, ptr, row.key);
@@ -3040,15 +3087,15 @@ pub(crate) unsafe fn dict_remove_last<'a, 'py>(
     ptr: *mut u8,
 ) -> Option<DetachedDictReferences<'a, 'py>> {
     unsafe {
-        let row = dict_entries(ptr)
-            .iter()
-            .rposition(|row| row.hash.is_some())?;
-        let hash = dict_entries(ptr)[row].hash?;
-        let slot = hash_slot_for_row(dict_table(ptr), row, hash)?;
+        let block = dict_keys(ptr);
+        let rows = crate::object::dict_keys::rows(block);
+        let row = rows.iter().rposition(|row| row.hash.is_some())?;
+        let hash = rows[row].hash?;
+        let slot = hash_slot_for_row(&DictIndex(block), row, hash)?;
         let removed = dict_remove_row(py, ptr, HashProbe { row, slot });
         // Earlier holes remain part of the physical cursor extent. Popitem
         // does not refund consumed append capacity.
-        dict_entries(ptr).truncate(row);
+        crate::object::dict_keys::truncate(block, row);
         Some(removed)
     }
 }
@@ -3058,8 +3105,7 @@ pub(crate) unsafe fn dict_remove_last<'a, 'py>(
 pub(crate) unsafe fn dict_clear_deferred<'a, 'py>(
     _py: &'a PyToken<'py>,
     ptr: *mut u8,
-) -> Option<DetachedDictReferences<'a, 'py, crate::object::backing::TrackedVecContents<DictEntry>>>
-{
+) -> Option<DetachedDictReferences<'a, 'py, crate::object::dict_keys::DetachedDictKeys>> {
     unsafe {
         if !dict_require_writable(_py, ptr) {
             return None;
@@ -3071,14 +3117,15 @@ pub(crate) unsafe fn dict_clear_deferred<'a, 'py>(
     }
 }
 
-unsafe fn dict_detach_contents(
+pub(crate) unsafe fn dict_detach_contents(
     _py: &PyToken<'_>,
     ptr: *mut u8,
-) -> crate::object::backing::TrackedVecContents<DictEntry> {
+) -> crate::object::dict_keys::DetachedDictKeys {
     unsafe {
         crate::gil_assert();
-        let removed = crate::object::backing::tracked_vec_take_contents(dict_entries_ptr(ptr));
-        dict_table(ptr).clear();
+        // The block leaves with its rows; commit_reset below bumps both epochs.
+        let removed = crate::object::dict_keys::DetachedDictKeys::new(dict_keys(ptr));
+        dict_storage(ptr).keys = crate::object::dict_keys::empty();
         dict_storage(ptr).live = 0;
         dict_storage(ptr).usable = 0;
         dict_storage(ptr).kind = DictKeyKind::Unicode;

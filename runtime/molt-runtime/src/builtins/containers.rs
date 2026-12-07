@@ -862,22 +862,33 @@ pub(crate) enum DictKeyKind {
 
 /// Dictionary append capacity is consumed even when a probe reuses a deleted
 /// index or popitem truncates the row extent. Sets retain occupied-slot fill.
+/// Every dictionary has this one layout: its index cells and rows live in one
+/// block (`object::dict_keys`); the object holds the counts, the namespace
+/// binding and the mutation words the block's readers check.
 #[repr(C)]
 pub(crate) struct DictStorage {
-    pub(crate) entries: *mut crate::object::molt_vec::MoltVec<DictEntry>,
-    pub(crate) table: *mut crate::object::molt_vec::MoltVec<usize>,
+    /// Never null on a live dictionary (`dict_keys` invariant 1).
+    pub(crate) keys: *mut crate::object::dict_keys::DictKeys,
     pub(crate) live: usize,
     pub(crate) usable: usize,
-    pub(crate) kind: DictKeyKind,
     /// A module namespace's slot table or static cells, or none
     /// (call_anatomy.md 4.5, 4.5a).
     pub(crate) slots: crate::builtins::namespace_slots::NamespaceBinding,
+    /// Advances on every row insertion, removal and reset: an iterator's
+    /// "changed size" and "keys changed" tests read it.
+    pub(crate) structure_epoch: crate::object::backing::Generation,
+    /// Advances when the key layout is replaced (resize, reset, publication):
+    /// a probe that ran Python equality restarts when it moved.
+    pub(crate) layout_epoch: crate::object::backing::Generation,
+    pub(crate) kind: DictKeyKind,
+    /// The free-threaded publication boundary of a whole-contents swap.
+    pub(crate) lock: crate::object::backing::MutationLock,
 }
 
 const _: () = {
     assert!(std::mem::size_of::<DictEntry>() == 24);
     assert!(std::mem::size_of::<SetEntry>() == 16);
-    assert!(std::mem::size_of::<DictStorage>() == 6 * std::mem::size_of::<usize>());
+    assert!(std::mem::size_of::<DictStorage>() <= 8 * std::mem::size_of::<u64>());
     assert!(std::mem::size_of::<HashStorage<SetEntry>>() == 4 * std::mem::size_of::<usize>());
 };
 
@@ -887,23 +898,20 @@ pub(crate) unsafe fn dict_storage(ptr: *mut u8) -> &'static mut DictStorage {
 pub(crate) unsafe fn set_storage(ptr: *mut u8) -> &'static mut HashStorage<SetEntry> {
     unsafe { &mut *ptr.cast() }
 }
-pub(crate) unsafe fn dict_entries_ptr(
-    ptr: *mut u8,
-) -> *mut crate::object::molt_vec::MoltVec<DictEntry> {
-    unsafe { dict_storage(ptr).entries }
+/// The dictionary's current storage block.
+#[inline(always)]
+pub(crate) unsafe fn dict_keys(ptr: *mut u8) -> *mut crate::object::dict_keys::DictKeys {
+    unsafe { dict_storage(ptr).keys }
 }
-pub(crate) unsafe fn dict_table_ptr(ptr: *mut u8) -> *mut crate::object::molt_vec::MoltVec<usize> {
-    unsafe { dict_storage(ptr).table }
+/// The dictionary's written rows and row capacity.
+#[inline(always)]
+pub(crate) unsafe fn dict_entries(ptr: *mut u8) -> crate::object::dict_keys::DictRows {
+    unsafe { crate::object::dict_keys::DictRows::of(dict_keys(ptr)) }
 }
-pub(crate) unsafe fn dict_entries(
-    ptr: *mut u8,
-) -> &'static mut crate::object::molt_vec::MoltVec<DictEntry> {
-    unsafe { &mut *dict_entries_ptr(ptr) }
-}
-pub(crate) unsafe fn dict_table(
-    ptr: *mut u8,
-) -> &'static mut crate::object::molt_vec::MoltVec<usize> {
-    unsafe { &mut *dict_table_ptr(ptr) }
+/// Index slots of the dictionary's table (zero for no table).
+#[inline(always)]
+pub(crate) unsafe fn dict_table_slots(ptr: *mut u8) -> usize {
+    unsafe { crate::object::dict_keys::slots(dict_keys(ptr)) }
 }
 pub(crate) unsafe fn dict_len(ptr: *mut u8) -> usize {
     unsafe { dict_storage(ptr).live }
@@ -935,7 +943,11 @@ pub(crate) unsafe fn set_len(ptr: *mut u8) -> usize {
 pub(crate) unsafe fn dict_live_entries(
     ptr: *mut u8,
 ) -> impl DoubleEndedIterator<Item = &'static DictEntry> {
-    unsafe { dict_entries(ptr).iter().filter(|row| row.hash.is_some()) }
+    unsafe {
+        crate::object::dict_keys::rows(dict_keys(ptr))
+            .iter()
+            .filter(|row| row.hash.is_some())
+    }
 }
 
 /// Sets walk their canonical probe table, including every operation whose
@@ -958,8 +970,9 @@ pub(crate) unsafe fn set_next_entry(ptr: *mut u8, cursor: &mut usize) -> Option<
 
 pub(crate) unsafe fn dict_next_entry(ptr: *mut u8, cursor: &mut usize) -> Option<DictEntry> {
     unsafe {
-        while *cursor < dict_entries(ptr).len() {
-            let row = dict_entries(ptr)[*cursor];
+        let block = dict_keys(ptr);
+        while *cursor < crate::object::dict_keys::extent(block) {
+            let row = crate::object::dict_keys::rows(block)[*cursor];
             *cursor += 1;
             if row.hash.is_some() {
                 return Some(row);

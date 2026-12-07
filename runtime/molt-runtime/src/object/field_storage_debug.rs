@@ -166,12 +166,7 @@ unsafe fn observe_replacement(
     value: u64,
 ) {
     unsafe {
-        let key = {
-            let order = crate::builtins::containers::dict_entries_ptr(dictionary)
-                .as_ref()
-                .expect("live dictionary replacement requires backing");
-            order[value_index].key
-        };
+        let key = { crate::builtins::containers::dict_entries(dictionary)[value_index].key };
         observe_dictionary(
             py,
             event,
@@ -211,15 +206,14 @@ unsafe fn observe_dictionary(
         let dict = obj_from_bits(dictionary)
             .as_ptr()
             .filter(|&dict| object_type_id(dict) == TYPE_ID_DICT);
-        let order =
-            dict.and_then(|dict| crate::builtins::containers::dict_entries_ptr(dict).as_ref());
+        let order = dict.map(|dict| crate::builtins::containers::dict_entries(dict));
         // A direct clear/swap has no name operand. With a filter it is relevant
         // only when the old dictionary physically owns a matching key. Instance
         // publication also logs empty replacements, correlated by object address.
         if object.is_null()
             && name.is_none()
             && selected.is_some()
-            && !order.is_some_and(|order| {
+            && !order.as_ref().is_some_and(|order| {
                 order
                     .iter()
                     .filter(|row| row.hash.is_some())

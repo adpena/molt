@@ -243,7 +243,7 @@ unsafe fn dict_with_same_hash_key(
 unsafe fn exhaust_dict_usable_with_deleted_rows(py: &PyToken<'_>, dict: *mut u8) {
     unsafe {
         assert_eq!(dict_len(dict), 2);
-        assert_eq!(dict_table(dict).len(), 8);
+        assert_eq!(dict_table_slots(dict), 8);
         assert_eq!(dict_storage(dict).usable, 3);
         for integer in 0..3 {
             let key = MoltObject::from_int(integer).bits();
@@ -840,9 +840,7 @@ fn exact_string_reads_reacquire_entries_after_equality_mutates_the_table() {
                     if compact {
                         exhaust_dict_usable_with_deleted_rows(py, dict);
                     }
-                    let table_before = dict_table(dict).as_ptr();
-                    let layout_before =
-                        crate::object::backing::tracked_vec_mutation_epoch(dict_table_ptr(dict));
+                    let layout_before = dict_layout_epoch(dict);
                     PROBE_DICT.store(MoltObject::from_ptr(dict).bits(), Ordering::SeqCst);
                     PROBE_DELETE.store(removed, Ordering::SeqCst);
                     PROBE_INSERT.store(inserted, Ordering::SeqCst);
@@ -872,12 +870,7 @@ fn exact_string_reads_reacquire_entries_after_equality_mutates_the_table() {
                         PROBE_CALLS.load(Ordering::SeqCst),
                         if compact { 3 } else { 2 }
                     );
-                    let layout_after =
-                        crate::object::backing::tracked_vec_mutation_epoch(dict_table_ptr(dict));
-                    assert_eq!(layout_before != layout_after, compact);
-                    // Same-capacity reindexing reuses the index allocation. The
-                    // probe-first case also leaves the compared row at index 0.
-                    assert_eq!(dict_table(dict).as_ptr(), table_before);
+                    assert_eq!(dict_layout_epoch(dict) != layout_before, compact);
                     assert_eq!(dict_entries(dict).len(), if compact { 2 } else { 3 });
                     assert_eq!(
                         dict_live_entries(dict)
@@ -1168,8 +1161,7 @@ fn sparse_erase_is_allocation_free_and_reinsertion_preserves_live_order() {
                     int(13),
                 ],
             );
-            let entries_owner = dict_entries_ptr(dict);
-            let table_owner = dict_table_ptr(dict);
+            let block = dict_keys(dict);
             let reset = crate::test_support::restore_unlimited_tracker_on_drop();
             set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
                 max_memory: Some(0),
@@ -1186,8 +1178,7 @@ fn sparse_erase_is_allocation_free_and_reinsertion_preserves_live_order() {
                 4,
                 "ordinary erase preserves physical cursor extent"
             );
-            assert_eq!(dict_entries_ptr(dict), entries_owner);
-            assert_eq!(dict_table_ptr(dict), table_owner);
+            assert_eq!(dict_keys(dict), block, "erasure keeps the block");
             assert_eq!(
                 dict_live_entries(dict)
                     .map(|row| row.key)
@@ -1204,8 +1195,11 @@ fn sparse_erase_is_allocation_free_and_reinsertion_preserves_live_order() {
                     .collect::<Vec<_>>(),
                 vec![int(0), int(10), int(2), int(12), int(1), int(21)]
             );
-            assert_eq!(dict_entries_ptr(dict), entries_owner);
-            assert_eq!(dict_table_ptr(dict), table_owner);
+            assert_eq!(
+                dict_keys(dict),
+                block,
+                "an append into capacity keeps the block"
+            );
             assert_eq!(dict_get_in_place(py, dict, int(1)).unwrap(), Some(int(21)));
             dec_ref_bits(py, MoltObject::from_ptr(dict).bits());
         }
@@ -1819,12 +1813,10 @@ fn dictionary_append_budget_controls_real_compaction_and_popitem_extent() {
         unsafe {
             let int = |value| MoltObject::from_int(value).bits();
             let dict = alloc_dict_with_pairs(py, &[]);
-            let entries_owner = dict_entries_ptr(dict);
-            let table_owner = dict_table_ptr(dict);
             for key in 0..5 {
                 assert!(dict_set_in_place(py, dict, int(key), int(key + 10)));
             }
-            assert_eq!((dict_table(dict).len(), dict_storage(dict).usable), (8, 0));
+            assert_eq!((dict_table_slots(dict), dict_storage(dict).usable), (8, 0));
             for key in [1, 3] {
                 assert!(dict_del_in_place(py, dict, int(key)).unwrap());
             }
@@ -1833,7 +1825,7 @@ fn dictionary_append_budget_controls_real_compaction_and_popitem_extent() {
             assert!(dict_set_in_place(py, dict, int(5), int(15)));
             assert_eq!(
                 (
-                    dict_table(dict).len(),
+                    dict_table_slots(dict),
                     dict_entries(dict).len(),
                     dict_storage(dict).usable
                 ),
@@ -1845,12 +1837,10 @@ fn dictionary_append_budget_controls_real_compaction_and_popitem_extent() {
                     .collect::<Vec<_>>(),
                 vec![int(0), int(2), int(4), int(5)]
             );
-            assert_eq!(dict_entries_ptr(dict), entries_owner);
-            assert_eq!(dict_table_ptr(dict), table_owner);
             drop(dict_clear_deferred(py, dict).unwrap());
             assert_eq!(
                 (
-                    dict_table(dict).len(),
+                    dict_table_slots(dict),
                     dict_entries(dict).len(),
                     dict_storage(dict).usable
                 ),
@@ -1878,7 +1868,7 @@ fn dictionary_append_budget_controls_real_compaction_and_popitem_extent() {
             assert!(dict_set_in_place(py, dict, int(5), int(15)));
             assert_eq!(
                 (
-                    dict_table(dict).len(),
+                    dict_table_slots(dict),
                     dict_entries(dict).len(),
                     dict_storage(dict).usable
                 ),
@@ -1911,18 +1901,18 @@ fn dictionary_copy_preserves_dense_holes_and_compacts_sparse_sources_without_reh
             let copied = crate::object::ops_dict::molt_dict_copy_attached_body(py, original);
             let copy = obj_from_bits(copied).as_ptr().unwrap();
             assert_eq!(
-                dict_entries(copy),
-                dict_entries(dict),
+                &*dict_entries(copy),
+                &*dict_entries(dict),
                 "dense copy retains physical holes"
             );
-            assert_eq!((dict_table(copy).len(), dict_storage(copy).usable), (8, 0));
-            assert_ne!(dict_entries_ptr(copy), dict_entries_ptr(dict));
+            assert_eq!((dict_table_slots(copy), dict_storage(copy).usable), (8, 0));
+            assert_ne!(dict_keys(copy), dict_keys(dict));
             let constructed = crate::molt_dict_from_obj_attached_body(py, original);
             let compact = obj_from_bits(constructed).as_ptr().unwrap();
             assert_eq!(
                 (
                     dict_entries(compact).len(),
-                    dict_table(compact).len(),
+                    dict_table_slots(compact),
                     dict_storage(compact).usable
                 ),
                 (4, 8, 1)
@@ -1935,7 +1925,7 @@ fn dictionary_copy_preserves_dense_holes_and_compacts_sparse_sources_without_reh
             assert_eq!(
                 (
                     dict_entries(sparse).len(),
-                    dict_table(sparse).len(),
+                    dict_table_slots(sparse),
                     dict_storage(sparse).usable
                 ),
                 (2, 8, 3)
@@ -1968,7 +1958,7 @@ fn dictionary_general_key_conversion_reserves_before_compacting_or_publishing() 
             let dict =
                 alloc_dict_with_pairs(py, &[keys[0], int(1), keys[1], int(2), keys[2], int(3)]);
             assert!(dict_del_in_place(py, dict, keys[1]).unwrap());
-            let before = dict_entries(dict).clone();
+            let before = dict_entries(dict).to_vec();
             let epoch = dict_structural_epoch(dict);
             // Force the general-key conversion to grow from eight index
             // slots before denying its real accounted reservation.
@@ -1980,7 +1970,7 @@ fn dictionary_general_key_conversion_reserves_before_compacting_or_publishing() 
                 dec_ref_bits(py, key);
             }
             assert_eq!(dict_storage(dict).kind, DictKeyKind::Unicode);
-            let rows = dict_entries(dict).clone();
+            let rows = dict_entries(dict).to_vec();
             let conversion_epoch = dict_structural_epoch(dict);
             let reset = crate::test_support::restore_unlimited_tracker_on_drop();
             set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
@@ -1991,14 +1981,14 @@ fn dictionary_general_key_conversion_reserves_before_compacting_or_publishing() 
             assert!(!dict_set_in_place(py, dict, int(9), int(9)));
             crate::test_support::assert_and_clear_emergency_memory_error(py);
             drop(reset);
-            assert_eq!(dict_entries(dict), &rows);
+            assert_eq!(&*dict_entries(dict), &rows[..]);
             assert_eq!(dict_structural_epoch(dict), conversion_epoch);
             assert_eq!(dict_storage(dict).kind, DictKeyKind::Unicode);
             assert!(dict_set_in_place(py, dict, int(9), int(9)));
             assert_eq!(dict_storage(dict).kind, DictKeyKind::General);
             assert_eq!(
                 (
-                    dict_table(dict).len(),
+                    dict_table_slots(dict),
                     dict_entries(dict).len(),
                     dict_storage(dict).usable
                 ),
@@ -2033,7 +2023,7 @@ fn dictionary_full_pairs_prescan_and_fromkeys_share_real_capacity_policy() {
             assert_eq!(dict_storage(dict).kind, DictKeyKind::General);
             assert_eq!(
                 (
-                    dict_table(dict).len(),
+                    dict_table_slots(dict),
                     dict_len(dict),
                     dict_storage(dict).usable
                 ),
@@ -2058,7 +2048,7 @@ fn dictionary_full_pairs_prescan_and_fromkeys_share_real_capacity_policy() {
             let exact_ptr = obj_from_bits(exact).as_ptr().unwrap();
             assert_eq!(
                 (
-                    dict_table(exact_ptr).len(),
+                    dict_table_slots(exact_ptr),
                     dict_entries(exact_ptr).len(),
                     dict_storage(exact_ptr).usable
                 ),
@@ -2071,7 +2061,7 @@ fn dictionary_full_pairs_prescan_and_fromkeys_share_real_capacity_policy() {
             let generic_ptr = obj_from_bits(generic).as_ptr().unwrap();
             assert_eq!(
                 (
-                    dict_table(generic_ptr).len(),
+                    dict_table_slots(generic_ptr),
                     dict_len(generic_ptr),
                     dict_storage(generic_ptr).usable
                 ),
@@ -2169,7 +2159,7 @@ fn dictionary_fromkeys_nonempty_exact_constructor_preserves_live_capacity() {
             for key in 0..8 {
                 assert!(dict_set_in_place(py, target, int(key), int(key)));
             }
-            let capacity = dict_table(target).len();
+            let capacity = dict_table_slots(target);
             assert_eq!(capacity, 16);
             let target_bits = MoltObject::from_ptr(target).bits();
             FROMKEYS_RETURN_DICT.store(target_bits, Ordering::SeqCst);
@@ -2191,7 +2181,7 @@ fn dictionary_fromkeys_nonempty_exact_constructor_preserves_live_capacity() {
             assert!(!exception_pending(py));
             assert_eq!(result, target_bits);
             assert_eq!(dict_len(target), 8);
-            assert_eq!(dict_table(target).len(), capacity);
+            assert_eq!(dict_table_slots(target), capacity);
             assert_eq!(
                 dict_get_in_place(py, target, int(0)).unwrap(),
                 Some(int(99))

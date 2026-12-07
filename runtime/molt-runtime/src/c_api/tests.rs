@@ -570,8 +570,7 @@ extern "C" fn c_api_test_gc_clear_observes_published_empty(__context: u64, _self
         let empty = unsafe {
             match crate::object::object_type_id(ptr) {
                 crate::TYPE_ID_DICT => {
-                    (*crate::builtins::containers::dict_entries_ptr(ptr)).is_empty()
-                        && (*crate::builtins::containers::dict_table_ptr(ptr)).is_empty()
+                    crate::builtins::containers::dict_keys(ptr) == crate::object::dict_keys::empty()
                         && crate::builtins::containers::dict_storage(ptr).live == 0
                         && crate::builtins::containers::dict_storage(ptr).usable == 0
                 }

@@ -2951,6 +2951,21 @@ Both cells stay far from the bar. struct_point waits on scalar replacement (S2/S
 `Point` still escapes through the frame-home store of `p`. gc_pressure's remaining cost is the
 dict and list construction and release paths and the collector's per-candidate work (HF-816).
 
+Compact dict storage (2026-12-06, `runtime/molt-runtime/src/object/dict_keys.rs`). Every dict now
+has one storage layout: the object holds `DictStorage` (block pointer, live and usable counts, key
+kind, namespace binding, structure and layout epochs, mutation lock) and one `DictKeys` block holds
+the index cells and the rows, as CPython's `PyDictKeysObject` does. Index cells are 1, 2, 4 or 8
+bytes by table size; a cell read is one 8-byte load and a mask. An empty dict shares one immutable
+static block. A dict is two allocations (object, block), not three, and the two inline
+`TrackedVecBox` owners are gone: the block's charge is a pure function of its slot count, the lock
+and both epochs live in `DictStorage`, and the buffer-export and heap-edge duties had no dict
+reader. Instructions per iteration, arm64, LLVM release, `--python-version 3.15`, median of 5,
+output identical: `d = {"key": i}` 1,821 -> 1,652 (CPython 3.12 398 including the loop), 2-key
+2,079 -> 1,935 (CPython 613), gc_pressure 5,849 -> 5,621 with peak RSS 765 -> 611 MB (CPython 3.12
+5,240), dict_comprehension 507.9 M -> 513.2 M total (+1.0%), json_roundtrip and struct flat. The
+literal stays about 4x CPython; the next slice emits dict literal create and free inline from one
+`molt-codegen-abi` generator.
+
 ### 4.7 Scalars in proven loops
 
 Loop-carried values with an `I64` fact live in raw 64-bit carriers. Each add uses the hardware

@@ -81,7 +81,7 @@ pub(crate) enum DetachedResource {
         preceding_edges: usize,
     },
     DictEntries {
-        entries: super::backing::TrackedVecContents<crate::DictEntry>,
+        entries: crate::object::dict_keys::DetachedDictKeys,
         preceding_edges: usize,
     },
     SetEntries {
@@ -960,9 +960,12 @@ unsafe fn visit_tuple_items<V: FnMut(u64) + ?Sized>(ptr: *mut u8, visit: &mut V)
 #[inline(always)]
 unsafe fn visit_dict_rows<V: FnMut(u64) + ?Sized>(ptr: *mut u8, visit: &mut V) {
     unsafe {
-        let rows = crate::dict_entries_ptr(ptr);
-        if !rows.is_null() {
-            for row in (*rows).iter().filter(|row| row.hash.is_some()) {
+        let block = crate::dict_keys(ptr);
+        if !block.is_null() {
+            for row in crate::object::dict_keys::rows(block)
+                .iter()
+                .filter(|row| row.hash.is_some())
+            {
                 visit_bits(row.key, visit);
                 visit_bits(row.value, visit);
             }
@@ -1112,9 +1115,7 @@ pub(crate) unsafe fn detached_resource_count(ptr: *mut u8) -> usize {
             HeapLifecycleHandler::List => {
                 usize::from(!unsafe { super::layout::seq_vec_ptr(ptr) }.is_null())
             }
-            HeapLifecycleHandler::Dict => {
-                usize::from(!unsafe { crate::dict_entries_ptr(ptr) }.is_null())
-            }
+            HeapLifecycleHandler::Dict => usize::from(!unsafe { crate::dict_keys(ptr) }.is_null()),
             HeapLifecycleHandler::Set | HeapLifecycleHandler::Frozenset => {
                 usize::from(!unsafe { crate::set_entries_ptr(ptr) }.is_null())
             }
@@ -1648,7 +1649,7 @@ pub(crate) unsafe fn try_clear_cycle_edges_with_sink(
 unsafe fn detach_dict_entries(
     py: &PyToken<'_>,
     ptr: *mut u8,
-) -> Option<super::backing::TrackedVecContents<crate::DictEntry>> {
+) -> Option<crate::object::dict_keys::DetachedDictKeys> {
     unsafe {
         super::field_storage::debug::dictionary(
             py,
@@ -1658,20 +1659,11 @@ unsafe fn detach_dict_entries(
             None,
             None,
         );
-        let rows = crate::dict_entries_ptr(ptr);
-        let table = crate::dict_table_ptr(ptr);
-        let detached = (!rows.is_null()).then(|| super::backing::tracked_vec_take_contents(rows));
-        if !table.is_null() {
-            (*table).clear();
+        // A dictionary whose allocation failed before publication has no block.
+        if crate::dict_keys(ptr).is_null() {
+            return None;
         }
-        crate::dict_storage(ptr).live = 0;
-        crate::dict_storage(ptr).usable = 0;
-        crate::dict_storage(ptr).kind = crate::DictKeyKind::Unicode;
-        (*header_from_obj_ptr(ptr)).fetch_and_flags(!HEADER_FLAG_CONTAINS_REFS);
-        // The dictionary authority's reset commit: the structural epoch
-        // and the namespace binding guard state move together (HF-79).
-        super::ops::dict_commit_reset(py, ptr);
-        detached
+        Some(super::ops::dict_detach_contents(py, ptr))
     }
 }
 
