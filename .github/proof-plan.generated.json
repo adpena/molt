@@ -12611,6 +12611,9 @@
           "runtime/molt-backend/tests/daemon_server.rs",
           "runtime/molt-backend/tests/native_batch_worker_spawn.rs"
         ],
+        "modes": [
+          "postsubmit"
+        ],
         "name": "backend-daemon-cache",
         "toolchains": [
           "python",
@@ -12631,6 +12634,9 @@
           "runtime/molt-backend/src/backend_process/input/**/*.rs",
           "runtime/molt-ir/src/ir.rs",
           "runtime/molt-ir/src/ir/ndjson*.rs"
+        ],
+        "modes": [
+          "postsubmit"
         ],
         "name": "backend-ir-framing",
         "toolchains": [
@@ -12766,6 +12772,9 @@
           "runtime/molt-tir/**/*.toml",
           "runtime/molt-tir/Cargo.toml"
         ],
+        "modes": [
+          "postsubmit"
+        ],
         "name": "tir-midend",
         "toolchains": [
           "python",
@@ -12793,6 +12802,9 @@
           "runtime/molt-wasm-host/Cargo.toml",
           "runtime/molt-artifact-publish/**/*.rs",
           "runtime/molt-artifact-publish/Cargo.toml"
+        ],
+        "modes": [
+          "postsubmit"
         ],
         "name": "wasm-host",
         "toolchains": [
@@ -13168,6 +13180,9 @@
           "runtime/molt-runtime/src/state/runtime_state.rs",
           "runtime/molt-tir/src/target_admission.rs",
           "runtime/molt-tir/src/target_admission/runtime.rs"
+        ],
+        "modes": [
+          "postsubmit"
         ],
         "name": "pending-call-source-authority",
         "toolchains": [

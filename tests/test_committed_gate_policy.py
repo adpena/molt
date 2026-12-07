@@ -825,16 +825,23 @@ def test_every_producer_trigger_also_selects_its_proof_boundary():
 )
 def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
     cfg = GateConfig.load(COMMITTED_GATES)
-    gates, matched = cfg.select([path])
-    gates = [gate.command for gate in gates]
     # tests/test_gen_op_kinds.py reads TIR pass and verifier sources.
     reads_op_kind_sources = path.startswith(
         ("runtime/molt-passes/src/tir/", "runtime/molt-tir/src/tir/")
     )
-    assert [r.name for r in matched] == [
+    shared = [
         *(["op-kind-registry"] if reads_op_kind_sources else []),
         "rust-clippy-changed",
         "rust-test-changed",
+    ]
+    # Gate yield moved tir-midend and pending-call-source-authority to
+    # postsubmit (no candidate failure recorded at presubmit).
+    _, presubmit = cfg.select([path])
+    assert [r.name for r in presubmit] == shared
+    gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
+    gates = [gate.command for gate in gates]
+    assert [r.name for r in matched if r.name != "backend-native"] == [
+        *shared,
         "tir-midend",
         # The pending-call authority test reads ops.rs (21c55b2710).
         *(
@@ -965,16 +972,12 @@ def test_committed_source_checks_precede_complete_native_build_selection():
         "ci-wiring",
     }
     # backend-native is postsubmit-only (HF-1047).
-    build_names = [
-        "native-object-emission",
-        "tir-midend",
-        "pending-call-source-authority",
-    ]
+    # tir-midend and pending-call-source-authority moved by gate yield.
+    build_names = ["native-object-emission"]
     lint_gate = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     assert {rule.name for rule in matched} == source_names | set(build_names) | {
         "rust-clippy-changed",
         "rust-test-changed",
-        "pending-call-source-authority",
     }
     source_rules = [rule for rule in matched if rule.name in source_names]
     build_rules = [rule for rule in matched if rule.name in build_names]
@@ -1013,8 +1016,6 @@ def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
         "op-kind-registry",
         "rust-clippy-changed",
         "rust-test-changed",
-        "tir-midend",
-        "pending-call-source-authority",
     ]
     assert gates.count("python tools/generators.py check") == 1
     assert "python tools/gen_op_kinds.py --check" not in gates
@@ -1082,7 +1083,12 @@ def test_codec_table_inputs_select_their_generator_oracle(path):
 
 def test_committed_gate_manifest_selects_wasm_host_ratchet():
     cfg = GateConfig.load(COMMITTED_GATES)
-    gates, matched = cfg.select(["runtime/molt-wasm-host/src/main.rs"])
+    _, presubmit = cfg.select(["runtime/molt-wasm-host/src/main.rs"])
+    # Gate yield moved wasm-host to postsubmit.
+    assert [r.name for r in presubmit] == ["rust-clippy-changed", "rust-test-changed"]
+    gates, matched = cfg.select(
+        ["runtime/molt-wasm-host/src/main.rs"], mode=LandingMode.POSTSUBMIT
+    )
     gates = [gate.command for gate in gates]
 
     assert [r.name for r in matched] == [
@@ -1390,3 +1396,20 @@ def test_a_postsubmit_only_rule_cannot_run_before_a_commit() -> None:
     assert "postsubmit-only" in str(
         local_rule_field_error({"name": "r", "modes": ["postsubmit"], "commit": True})
     )
+
+
+def test_gate_yield_moves_zero_catch_rules_to_postsubmit() -> None:
+    """A presubmit gate needs a recorded catch or a cost under 1 s per run
+    (docs/design/presubmit_test_strategy.md, "Yield drives policy"); these
+    rules' gates had neither, so only postsubmit selects them."""
+    cfg = GateConfig.load(COMMITTED_GATES)
+    rules = {rule.name: rule for rule in cfg.rules}
+    for name in (
+        "backend-daemon-cache",
+        "backend-ir-framing",
+        "tir-midend",
+        "wasm-host",
+        "pending-call-source-authority",
+    ):
+        assert rules[name].modes == ("postsubmit",), name
+        assert not rules[name].precheck and not rules[name].commit, name

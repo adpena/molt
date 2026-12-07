@@ -797,7 +797,8 @@ Steps:
    message: a fast landing pushes directly, so no queue batch runs it. Before
    HF-937 the commit message said "Waived to the queue batch", and
    `runtime-lib` was waived that way, so no molt-runtime lib test ran on any
-   path to main.
+   path to main. A rule with `modes = ["postsubmit"]` is not selected at
+   presubmit at all; gate yield sets it (`presubmit_test_strategy.md`, E).
    The try run used to drop a direct reader that a matched rule's pytest list
    also ran, leaving it to the batch: a lane that changed `tools/molt_dev.py`
    never ran `tests/test_molt_dev.py` before the queue. In presubmit a rule

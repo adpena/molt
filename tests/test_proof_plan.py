@@ -1806,7 +1806,8 @@ def test_daemon_cache_runs_actual_native_and_wasm_binary_receivers() -> None:
         "runtime/molt-backend/src/backend_process/shared_stdlib_cache/compile/batched.rs",
         "runtime/molt-backend/tests/native_batch_worker_spawn.rs",
     ):
-        selected, _ = policy.select([path])
+        # Gate yield moved backend-daemon-cache to postsubmit.
+        selected, _ = policy.select([path], mode=molt_dev_policy.LandingMode.POSTSUBMIT)
         assert [gate.command for gate in selected].count(local["gates"][1]) == 1, path
 
 

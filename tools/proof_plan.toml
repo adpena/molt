@@ -6400,6 +6400,9 @@ gates = [
 name = "backend-daemon-cache"
 toolchains = ["python", "rustc", "cargo"]
 description = "Exercise daemon identity, worker processes and shared-stdlib reuse on one compiler-authorities feature graph."
+# Gate yield moves it to postsubmit (0 catches in 17 runs, 110 s per run; docs/design/
+# presubmit_test_strategy.md, "Yield drives policy").
+modes = ["postsubmit"]
 globs = [
   "runtime/molt-backend/Cargo.toml",
   "runtime/molt-backend/src/backend_process/cli_args/**/*.rs",
@@ -6423,6 +6426,9 @@ gates = [
 name = "backend-ir-framing"
 toolchains = ["python", "rustc", "cargo"]
 description = "Share the daemon correctness binary for input framing; the native binary family also proves disabled-feature refusal."
+# Gate yield moves it to postsubmit (0 catches in 17 runs, 73 s per run; docs/design/
+# presubmit_test_strategy.md, "Yield drives policy").
+modes = ["postsubmit"]
 globs = [
   "runtime/molt-backend/Cargo.toml",
   "runtime/molt-backend/src/backend_process/input/**/*.rs",
@@ -6522,6 +6528,9 @@ gates = [
 name = "tir-midend"
 toolchains = ["python", "rustc", "cargo"]
 description = "TIR Rust: one feature-complete graph for final-body/fact custody."
+# Gate yield moves it to postsubmit (0 catches in 29 runs, 120 s per run; docs/design/
+# presubmit_test_strategy.md, "Yield drives policy").
+modes = ["postsubmit"]
 globs = [
   "runtime/molt-ir/**/*.rs",
   "runtime/molt-ir/**/*.toml",
@@ -6545,6 +6554,9 @@ gates = [
 name = "wasm-host"
 toolchains = ["python", "rustc", "cargo"]
 description = "Wasmtime host Rust: release-fast link build, complete host tests and the dev-fast deployment producer."
+# Gate yield moves it to postsubmit (0 catches in 13 runs, 69 s per run; docs/design/
+# presubmit_test_strategy.md, "Yield drives policy").
+modes = ["postsubmit"]
 globs = [
   "runtime/molt-wasm-host/**/*.rs",
   "runtime/molt-runtime-platform/src/synthetic_errno*.rs",
@@ -7276,6 +7288,9 @@ gates = ["cargo test --locked --no-fail-fast --profile dev-fast -p molt-lang-cpy
 name = "pending-call-source-authority"
 toolchains = ["rustc", "cargo"]
 description = "The pending-call authority test reads these sources in other crates; a change to one runs it (HF-657's LLVM move left main red unseen)."
+# Gate yield moves it to postsubmit (0 catches in 15 runs, 25 s per run; docs/design/
+# presubmit_test_strategy.md, "Yield drives policy").
+modes = ["postsubmit"]
 globs = [
   "include/molt/Python.h",
   "runtime/molt-backend-mlir/src/tir_to_mlir.rs",

@@ -89,9 +89,45 @@ D. **Scanners consolidate.** About 40 separate static scanners each re-read the 
    shared pass parses each file once and feeds every check; checks that a type can enforce
    (op kinds, identities, attribute keys) become types and their scanners are deleted
    (AGENTS.md: a source-scraping audit is a bridge).
-E. **Yield drives policy.** `tools/gate_yield.py` runs after every landing; a gate costing more
-   than 0.5 gate-hours per week with no candidate failure in 30 days moves to postsubmit by a
-   reviewed policy change, not by hand.
+E. **Yield drives policy.** `tools/gate_yield.py` groups receipts by gate family (commit ids
+   and per-run test lists removed, one normaliser: `gate_cost_key`). The rule: **a presubmit
+   gate needs a recorded catch or a cost under 1 s per run.** A gate with neither moves to
+   postsubmit by a reviewed `modes = ["postsubmit"]` change on its rule. Postsubmit failures
+   revert within the hour, and a RED result orders the next landing (`landing_queue.md`, 6).
+   The commit-attribution, ruff, rustfmt and encoding gates stay at presubmit regardless.
+
+   2026-12-07 census (integration evidence store, 104 families, 76.7 gate-hours, 66 families
+   and 13.8 gate-hours with no candidate failure). Moved to postsubmit:
+
+   | Rule | Runs | Catches | s/run |
+   | --- | --- | --- | --- |
+   | `tir-midend` | 29 | 0 | 120 |
+   | `backend-daemon-cache` | 17 | 0 | 110 |
+   | `backend-ir-framing` (shares its command with daemon-cache) | 17 | 0 | 73 |
+   | `wasm-host` | 13 | 0 | 69 |
+   | `pending-call-source-authority` | 15 | 0 | 25 |
+
+   None of these is `precheck = true`, so `land --fast` already waived them; the saving is
+   queue-batch time only. Kept at presubmit, with the reason:
+
+   - `runtime-lib` (59 runs, 0 catches, 135 s): it is molt-runtime's own changed-crate lib
+     test (HF-937), the item-3 class, not a zero-yield scanner.
+   - Rules with a curated pytest list (`runtime-wasm-signatures`, `native-callable-abi`,
+     `native-launch-abi`, `python-effect-capability-authority`, `maintained-zlib-counters`,
+     `backend-protocol-schema-authority`, `rust-toolchain`, `public-contract`): moving the
+     rule moves a cohort whose own yield is unmeasured.
+   - Fewer than 10 runs: `cpython-abi-authorities` (1), `cargo-lock-consistency` (7).
+   - Recorded catches: `build-record-reader` (4), `runtime-regex`; always gates `typed_facts`
+     (3), `perf_methodology` (3), `subprocess_guard_coverage` (2), `test_ownership` (1).
+
+   Blocked: zero-catch `always` gates over 1 s (`generators.py check` 34.2 s, `structural_audit`
+   8.5, `check_environment_registry` 5.1, `check_generator_manifest` 4.5, `check_rust_toolchain`
+   2.4, `check_ratio_direction` 1.7, `check_runtime_symbol_owners` 1.5, `public_contract_gate`
+   1.4, `check_github_actions` 1.0; 216 runs each, 60.3 gate-s per landing, about 33 s wall
+   because the block runs concurrently behind `generators.py check`). `always` has no `modes`
+   and `plan_policy_errors` refuses a rule glob that matches `tools/proof_plan.toml`, so the
+   move needs a policy-code landing first. `generators.py check` duplicates the repair step's
+   `generators.py write --changed-since`; it uniquely catches only an undeclared generator input.
 
 ## Order
 
