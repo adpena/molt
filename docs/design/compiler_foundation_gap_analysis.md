@@ -19,7 +19,7 @@ guard propagation (type_refine.rs); a single-source-of-truth `Repr` lattice acro
 refcount elimination incl. Deutsch-Bobrow + unique-ownership (refcount_elim.rs); the prior dead
 deoptimization skeleton and the producer-less SBBV block versioning (HF-890) have been deleted rather
 than left as unsafe dormant ABI; a Lean 4 formalization of ~15 passes (formal/lean/,
-~73 open sorries); an MLIR backend with a real pass manager; a 26-primitive GPU stack; SCCP/GVN/LICM/
+~73 open sorries); an MLIR backend with a real pass manager (retired 2026-12-06, HF-830); a 26-primitive GPU stack; SCCP/GVN/LICM/
 DCE/canonicalize/strength-reduction/BCE/check_exception_elim. This is advanced for an early compiler.
 
 The gaps are the LOAD-BEARING ones — the passes/substrates that make everything else compound.

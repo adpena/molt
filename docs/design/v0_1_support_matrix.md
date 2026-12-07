@@ -66,7 +66,7 @@ The following table records the conflicting authorities before this migration.
 | `config/release_targets.toml` → generated `src/molt/release_matrix.py` | six release targets; Python = `target_python_policy` (3.12–3.14) | release tooling, toolchains, `public_contract_gate`, verified subset |
 | `config/verified_subset.toml` + `src/molt/verified_subset.py` | the Cartesian product targets × Python × {llvm, native, wasm} × {dev, release}: 108 coordinates | release gate E3 roles, H0 phase exit, contract digest |
 | `config/release_acceptance_matrix.toml` | backend × profile lanes; excluded experimental backends | `src/molt/release_lanes.py`, `tools/release_matrix_acceptance.py` |
-| `tools/proof_plan.toml` `[[matrix_cell]]` | 26 CI cells; all Python 3.12; includes `linux-x86_64-py312-mlir-dev` | proof plan, CI workflows |
+| `tools/proof_plan.toml` `[[matrix_cell]]` | 27 CI cells; all Python 3.12 | proof plan, CI workflows |
 | Ledger: HF-620 row and "Release decision and exit scope" | 10-30 Tier 1 (four hosts, 3.12–3.15, LLVM, JIT, WebGPU); "the version number never relaxes the gate" | humans; integrator |
 | `docs/spec/PUBLIC_CONTRACT_V1.md:106-115` | "Pre-1.0 tags … need no H0 … open findings … do not hold a pre-1.0 release" | humans |
 

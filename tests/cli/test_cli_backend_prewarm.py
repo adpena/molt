@@ -87,7 +87,7 @@ _AMBIENT_ENV = (
     "RUSTC_WRAPPER",
     "CARGO_BUILD_RUSTC_WRAPPER",
 )
-# Every target whose build admits the molt-backend compiler (MLIR does not).
+# Every target whose build admits the molt-backend compiler.
 _TARGETS = (
     "native",
     "llvm",

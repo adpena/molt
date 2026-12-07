@@ -57,6 +57,8 @@ Molt relies on "Whole Program Knowledge".
 - **Closed World Assumption**: By default, Molt assumes it sees the entire application. Any dynamic interaction from "outside" (e.g., calling into a non-Molt compiled SO) must be explicitly declared.
 - **Shape Inference**: For dictionaries used as records, Molt infers a "Shape". If a dict always has keys `{"a", "b"}`, it is lowered to a struct-like layout.
 
-## 5. Backend: Cranelift vs MLIR
+## 5. Backends
 - **Cranelift**: Primary backend for MVP. Fast, Rust-native, supports AOT and JIT.
-- **MLIR**: Planned for Milestone 3. Will be used for high-level "Data Pipeline" optimizations (e.g., fusing Map/Reduce kernels) before lowering to LLVM or Cranelift.
+- **MLIR**: The MLIR backend retired on 2026-12-06 (HF-830). MLIR returns only for Lane 2
+  buffer kernels behind the three-part gate in
+  [spec 0513](../perf/0513_GPU_PARALLELISM_AND_MLIR.md).

@@ -32,7 +32,7 @@ The live codebase and executable Cargo metadata remain authoritative.
   `runtime/molt-passes/` owns TIR analyses, pass/fact orchestration,
   SimpleIR<->TIR transport, module/drop orchestration, target/profile
   descriptors, pass cache, and value-keyed representation facts; and
-  `runtime/molt-tir/` owns backend projection, LIR/WASM/MLIR lowering, and
+  `runtime/molt-tir/` owns backend projection, LIR/WASM lowering, and
   value-keyed representation projection. `runtime/molt-backend-native/` now
   owns native Cranelift and LLVM codegen authority; `runtime/molt-backend/`
   remains the composition facade and daemon package, re-exporting native and LLVM

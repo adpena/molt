@@ -244,6 +244,8 @@ When the gate opens, MLIR enters as an optional lowering for that region
 class only: TIR kernel region, then linalg/affine, then LLVM or the gpu
 dialect. Every other op stays on TIR and its backends.
 
+The MLIR backend retired on 2026-12-06 (HF-830). The SDK still builds the MLIR project; it is dropped at the next LLVM SDK version bump unless Lane 2's three-part gate is met by then.
+
 What Molt takes from MLIR now, with no dependency: structured regions kept
 until late lowering, table-driven rewrite patterns whose legality the
 generator checks, and one verified legalization step per backend.

@@ -428,8 +428,9 @@ Structural defects, each with its owner:
    select can never run; `molt run` defaults to dev while `molt build` defaults to release; choices
    cross into Rust as environment variables (757 of 765 registered variables affect output). Owner:
    a typed build plan carried to every consumer (new row).
-5. Refusals are late: native, LLVM and WASM panic on an unsupported op; only MLIR uses the
-   early, diagnosed target admission (the Luau and Rust targets that also did were deleted 2026-11-12). Owner: one admission for every backend (new row).
+5. Refusals are late: native, LLVM and WASM panic on an unsupported op; no shipped backend uses
+   early, diagnosed target admission (the Luau and Rust targets that did were deleted 2026-11-12,
+   the MLIR target on 2026-12-06, HF-830). Owner: one admission for every backend (new row).
 6. Facts lost between stages: Python's exact_class is never serialized; the name-keyed escape
    pass that set `stack_eligible` was deleted; its Cranelift consumer and the field went with it
    on 2026-11-18 (TIR scalar replacement is HF-682). Owners: HF-822 and HF-821 remove the stage boundaries that drop them.
@@ -1552,7 +1553,7 @@ only adds attrs and deletes publications, so it is idempotent. Inlining cannot m
 tables in one word: the TIR inliner refuses any callee with an execution context
 (`inliner/eligibility.rs`). A typed target lowering feature, `cold_origin_frame_location` in
 `SimpleIrLoweringFeatures`, gates the pass. It commits a backend to both cold stores and is true
-for native, LLVM and WASM; MLIR captures no Origin.
+for native, LLVM and WASM.
 
 **M2.1. Which release callbacks read the location.** A release can start a finalizer
 (`__del__`, a weakref callback) that reads the frame. Two releases are not reads:

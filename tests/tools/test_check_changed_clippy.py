@@ -87,8 +87,8 @@ def workspace(tmp_path: Path) -> cargo_reach.Workspace:
     # A standalone project with its own clippy command, and an excluded one
     # with none: neither belongs to the root workspace.
     _package(tmp_path, "deploy/simd", "simd")
-    _package(tmp_path, "crates/mlir", "mlir")
-    for directory in ("deploy/simd", "crates/mlir"):
+    _package(tmp_path, "crates/excluded", "excluded")
+    for directory in ("deploy/simd", "crates/excluded"):
         manifest = tmp_path / directory / "Cargo.toml"
         manifest.write_text(
             manifest.read_text(encoding="utf-8") + "[workspace]\n", encoding="utf-8"
@@ -263,7 +263,7 @@ def test_separate_project_change_selects_only_its_own_command(workspace) -> None
     assert _selected(workspace, "deploy/simd/src/lib.rs") == {
         "simd": "standalone project deploy/simd"
     }
-    assert _selected(workspace, "crates/mlir/src/lib.rs") == {}
+    assert _selected(workspace, "crates/excluded/src/lib.rs") == {}
 
 
 def test_clippy_command_without_a_package_scope_is_refused() -> None:

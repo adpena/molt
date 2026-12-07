@@ -740,10 +740,10 @@ separate from host graph and binding-fact validation.
   a relative-import transaction, object model, or exception protocol.
   `IMPORT_PROTOCOL` in `op_kinds.toml` owns import opcode spellings, execution
   intrinsics and first-class callable acquisition requirements. Object/cache
-  support does not imply this capability. MLIR does not advertise it;
-  their retained import operations fail target admission, not a late unknown-
-  module error or a synthetic `sys` dictionary. Native/WASM/LLVM use the shared
-  runtime protocol. Source-backend admission currently examines all retained IR
+  support does not imply this capability. A target that does not advertise it
+  fails target admission for its retained import operations, not a late
+  unknown-module error or a synthetic `sys` dictionary. Native/WASM/LLVM all
+  advertise it and use the shared runtime protocol. Source-backend admission currently examines all retained IR
   functions; source-catalog closure alone is not a successful-build receipt.
 - Build-time resolution and build-time admission are separate. Explicit
   external roots (`MOLT_MODULE_ROOTS`, `--lib-path`, respected `PYTHONPATH`, and

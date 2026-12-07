@@ -1,5 +1,5 @@
 > 2026-11-21 status: the Luau and Rust-source targets and the direct WASM backend named in this
-> design are deleted. Shipped backends are Cranelift and LLVM; WASM builds through LLVM wasm32.
+> design are deleted; the MLIR backend followed on 2026-12-06 (HF-830). Shipped backends are Cranelift and LLVM; WASM builds through LLVM wasm32.
 > Current authorities: `docs/design/foundation/call_anatomy.md` and `78_whole_program_type_flow.md`.
 
 <!-- Foundation blueprint 57. Arc: USER EXPERIENCE — the molt CLI command surface,

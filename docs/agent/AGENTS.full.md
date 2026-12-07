@@ -515,7 +515,7 @@ Read these first instead of rediscovering project structure:
     pass cache, SimpleIR<->TIR transport, module/drop orchestration, and
     optimization passes.
   - `runtime/molt-tir/src/tir/` for residual backend-neutral lowering:
-    LIR/WASM/MLIR projection, verifier glue, component/split streaming helpers,
+    LIR/WASM projection, verifier glue, component/split streaming helpers,
     and representation-plan name projection.
   - `runtime/molt-passes/src/tir/pass_manager.rs`,
     `runtime/molt-passes/src/tir/module_phase.rs`, and

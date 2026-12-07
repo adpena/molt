@@ -38,8 +38,8 @@ and the [public contract](PUBLIC_CONTRACT_V1.md) snapshots them.
   [status page](STATUS.md) describes the available execution evidence.
 - The other four release targets are Tier 2 and **not published in v0.1**: macOS x86_64, Linux aarch64,
   Windows x86_64 and Windows arm64.
-- **Not run:** MLIR emission is experimental. No presubmit or postsubmit cell runs it. The Luau and
-  Rust source emitters were deleted on 2026-11-12.
+- **No experimental emitter remains:** the Luau and Rust source emitters were deleted on
+  2026-11-12 and the MLIR emitter on 2026-12-06 (HF-830).
 
 Tier 1 widens only by owner decision.
 

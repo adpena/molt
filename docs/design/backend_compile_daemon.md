@@ -509,7 +509,7 @@ decoding through a JSON value tree. Both require EOF and admit a regular file
 descriptor using the existing nonblocking/device-aware open authority. Cache
 hits never open unused leases. Input file size remains governed by the caller
 and compiler resource guard; the stdin byte ceiling does not bound files.
-Public JSON exports, MLIR's JSON stdin and batch-artifact JSON are distinct
+Public JSON exports and batch-artifact JSON are distinct
 interfaces and retain their formats.
 
 Prior art, read 2026-10-23:

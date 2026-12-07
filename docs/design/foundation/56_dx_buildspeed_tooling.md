@@ -504,8 +504,7 @@ These are development-only costs and add no work to emitted programs.
 
 The proof plan declares providers; its shared projection owns their environment.
 The queue applies declared SDK availability before filtering and capturing the
-execution environment. Native LLVM, MLIR and TableGen receive the same verified
-SDK, while an external `llvm-config` keeps its distinct executable-search root.
+execution environment. Native LLVM receives the verified SDK, while an external `llvm-config` keeps its distinct executable-search root.
 Compiler source and request working directory are separate inputs, including
 managed-install attestation for relative state-root selectors. The queue's WASI
 role selection preserves explicit external tools without requiring an unrelated

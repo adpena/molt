@@ -22,7 +22,7 @@ Purpose: Compile Python source to native or WASM artifacts.
 
 Key flags:
 - `--module <name>` (use `name.__main__` when present)
-- `--target {native,wasm,mlir,<triple>}`
+- `--target {native,wasm,<triple>}`
 - `--type-hints {ignore,trust,check}` (default: `ignore`)
 - `--type-facts <path>` (optional Type Facts Artifact from `molt check`)
 - `--output <path>` (optional output path for the native binary, wasm artifact, or object file when `--emit obj`; relative paths resolve under `--out-dir` if set, otherwise the project root; when omitted, default final wasm/object outputs land under `dist/`; directory paths use the default filename within that directory)
@@ -88,7 +88,7 @@ defaults to `release`.
 Outputs:
 - A typed application archive (`.a`/`.lib`) + linked binary (native, unless `--emit obj`)
 - `cli/backend_artifact_contract.py` owns the requested artifact kind and target:
-  native object/archive, WASM, or UTF-8 MLIR text. Output names,
+  native object/archive or WASM. Output names,
   temporary files, cache/sync identities, and daemon requests are projections of
   that contract, not suffix or non-WASM inference. Native admission validates
   every archive member's relocatable header against the exact requested target;
@@ -189,7 +189,6 @@ Outputs:
 **Status:** Implemented (compiled-by-default).
 
 Purpose: Compile with Molt and run the selected native, JIT or WASM/WASI program.
-The MLIR target produces an artifact without executing it.
 
 Key flags:
 - `--module <name>` (use `name.__main__` when present)
@@ -200,8 +199,7 @@ Key flags:
   `--timing` adds build/run/total seconds). Native, JIT and WASM/WASI use
   the same result contract. WASM/WASI JSON keeps guest stderr in `stderr` and
   Node/host diagnostics in `host_stderr`; neither stream is warning-filtered.
-  Non-JSON output continues to inherit the original streams. MLIR reports `output` and `executed: false`, with
-  build/total timing when requested; it reports no guest return code or run time.
+  Non-JSON output continues to inherit the original streams.
 - `--capabilities <file|profile|list>` (capability profiles/tokens or manifest path)
 - `--trusted/--no-trusted` (select the finite generated maximum built-in capability tier).
 - Script args are forwarded by default; use `--` to separate.

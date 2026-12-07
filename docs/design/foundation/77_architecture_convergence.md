@@ -1,7 +1,7 @@
 # 77. Architecture convergence: one typed IR and one runtime boundary
 
 > 2026-11-21 status: the Luau and Rust-source targets and the direct WASM backend named in this
-> design are deleted. Shipped backends are Cranelift and LLVM; WASM builds through LLVM wasm32.
+> design are deleted; the MLIR backend followed on 2026-12-06 (HF-830). Shipped backends are Cranelift and LLVM; WASM builds through LLVM wasm32.
 > Current authorities: `docs/design/foundation/call_anatomy.md` and `78_whole_program_type_flow.md`.
 
 
@@ -102,8 +102,7 @@ iteration invokes the iteration protocol and raises a type-specific error;
 the dict insertion primitive bypasses subclass `__setitem__`.
 
 Target legality uses the existing `TargetKind` and generated target profiles.
-JIT shares the native Cranelift target plan; Rust and MLIR retain their existing
-runtime-protocol refusals. There is no separate runtime-call target vocabulary.
+JIT shares the native Cranelift target plan. There is no separate runtime-call target vocabulary.
 The generator rejects a row that refuses a target its profile admits, or names a
 realization for a target its profile refuses. Native/JIT, LLVM and WASM lower
 only the generic realization, so each asserts the generated

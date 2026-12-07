@@ -270,7 +270,7 @@ frontend host process. The current directly executable image contract requires t
 Discovery owns the demand plan and shared frontend entry. The JIT lane owns `jit_pipeline.py`,
 the image and runner. Measure launch and first-call latency separately.
 
-Native, WASM and MLIR AOT builds lower and assemble the closure from the same frontend
+Native and WASM AOT builds lower and assemble the closure from the same frontend
 bundle through `molt.cli.backend_ir.materialize_tir_closure`. A prepared bundle owns one
 materialization request. Concurrent callers receive the same result or diagnostic.
 Materialization supplies the program bodies and the module, class and callable declarations.

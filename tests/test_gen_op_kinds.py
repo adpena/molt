@@ -5940,19 +5940,17 @@ def test_runtime_call_rows_reject_malformed_rows_and_legality_disagreements(
         '[[runtime_call]]\nkind = "iter"\nfunction = "molt_iter_checked"\n'
         'tir_opcode = "GetIter"\nexception_protocol = "pending_exception"\n'
         'native = "runtime"\nllvm = "runtime"\n'
-        'mlir = "unsupported"\n'
     )
     dict_row = (
         '[[runtime_call]]\nkind = "dict_set"\nfunction = "molt_dict_set"\n'
         'effects_from = "StoreIndex"\nexception_protocol = "pending_exception"\n'
         'native = "runtime"\nllvm = "runtime"\n'
-        'mlir = "unsupported"\n'
     )
     assert iter_row in source and dict_row in source
     # Each mutation reaches exactly one fail-closed branch, named by its message.
     mutations = {
         "duplicate kind": (dict_row, 'kind = "dict_set"', 'kind = "iter"', "duplicate"),
-        "missing target": (iter_row, 'mlir = "unsupported"\n', "", "every target"),
+        "missing target": (iter_row, 'llvm = "runtime"\n', "", "every target"),
         "unprefixed function": (
             dict_row,
             'function = "molt_dict_set"',
@@ -5973,16 +5971,9 @@ def test_runtime_call_rows_reject_malformed_rows_and_legality_disagreements(
         ),
         "unknown realization": (
             dict_row,
-            'mlir = "unsupported"',
-            'mlir = "mlir_magic"',
-            "unknown mlir realization",
-        ),
-        # The MLIR profile refuses ITERABLE_PROTOCOL; the row cannot admit it.
-        "realization where the profile refuses": (
-            iter_row,
-            'mlir = "unsupported"',
-            'mlir = "runtime"',
-            "mlir legality disagrees",
+            'llvm = "runtime"',
+            'llvm = "llvm_magic"',
+            "unknown llvm realization",
         ),
         # The native profile admits OBJECT_MODEL; the row cannot refuse it.
         "refusal where the profile admits": (

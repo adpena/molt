@@ -269,7 +269,7 @@ place; it requires a new operation.
 
 The full catalog fences source and topology after frontend work and at the
 existing publication boundaries for emitted IR, native objects/links, WASM,
-transpiled output, MLIR and factgraphs. Requested artifacts remain candidates
+transpiled output and factgraphs. Requested artifacts remain candidates
 until that artifact's admission; a refusal preserves the pending artifact's
 prior output and emits no success. Earlier separately admitted outputs can
 remain published. Diagnostic metadata sidecars retain their independent contract;

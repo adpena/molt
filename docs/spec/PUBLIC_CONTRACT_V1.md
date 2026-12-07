@@ -64,8 +64,8 @@ capture.
 Original-emission capture covers native Cranelift/LLVM and WASM producers,
 including one-shot compilation, daemon responses and cache generations that
 retain their original observation. Native final-link capture requires ELF LLD;
-WASM requires `--linked` and WASM LLD. JIT, factgraph, object-only, transpiler and
-MLIR capture remain refused. An older bytes-only cache entry has unknown origin
+WASM requires `--linked` and WASM LLD. JIT, factgraph, object-only and transpiler
+capture remain refused. An older bytes-only cache entry has unknown origin
 and cannot grant capture. Shared stdlib archives retain the original observations
 of their constituents. These source contracts do not widen the release-target
 or Python-version matrices; installed cold/warm and platform execution remain

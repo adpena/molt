@@ -121,7 +121,8 @@ Year 3, systems platform:
 
 Year 4, compiler frontier:
 
-- Make the MLIR backend production-ready with polyhedral and affine optimization.
+- Polyhedral and affine loop optimization. The MLIR backend retired on 2026-12-06
+  (HF-830); MLIR returns only for Lane 2 buffer kernels behind spec 0513's gate.
 - Extend tools/z3_pass_verify.py into formal verification for TIR passes.
 - Add translation validation.
 - Support hardware specialization for ANE, Tensor Cores, Coral, GPU, and SPIR-V.

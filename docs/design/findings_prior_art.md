@@ -103,7 +103,7 @@ HF-288).
 argument and result ownership, effects (may raise, may call Python) and
 per-target legality. Generate closed Rust enums and every backend's lowering
 table, so a missing arm or a different symbol fails to compile. Check legality
-before codegen, as `ConversionTarget` does, so `--target rust` and MLIR refuse
+before codegen, as `ConversionTarget` does, so a target that lacks an op refuses
 with a typed diagnostic. Generate owned and borrowed handle types for the
 intrinsic ABI from the same rows (HF-262). Names get the same treatment
 (HF-653): one declarative name registry generates a closed `NameId` for every
