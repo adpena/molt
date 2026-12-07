@@ -1241,9 +1241,13 @@ def copy_cache(source,destination,restore=False,paths=None):
         from molt.cli.backend_artifact_contract import BackendArtifactContract,BackendArtifactKind
         from molt.cli.backend_cache import restore_backend_cache_artifact
         contract=BackendArtifactContract(BackendArtifactKind(config["cache_contract"]["kind"]),config["cache_contract"]["target_triple"])
+        from molt.cli.native_symbol_inspection import native_object_symbol_facts_sidecar_path
         cache_artifact=lambda name:is_backend_cache_artifact_name(name) and name.endswith(contract.suffix)
+    files=sorted(source.rglob("*") if paths is None else paths)
+    # Republication re-derives each restored artifact's symbol-facts sidecar.
+    derived={native_object_symbol_facts_sidecar_path(path) for path in files if cache_artifact(path.name)} if restore else set()
     total=0; count=0
-    for path in sorted(source.rglob("*") if paths is None else paths):
+    for path in files:
         info=path.lstat()
         if stat.S_ISDIR(info.st_mode): continue
         if not stat.S_ISREG(info.st_mode) or path.is_symlink(): raise ValueError("cache snapshot contains a link or special file")
@@ -1256,6 +1260,7 @@ def copy_cache(source,destination,restore=False,paths=None):
         if restore and cache_artifact(path.name):
             restore_backend_cache_artifact(path,target,artifact_contract=contract)
             continue
+        if path in derived: continue
         with path.open("rb") as original,target.open("xb") as copied:
             before=os.fstat(original.fileno())
             shutil.copyfileobj(original,copied,64*1024)

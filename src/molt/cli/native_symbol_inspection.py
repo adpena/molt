@@ -1252,7 +1252,7 @@ def _parse_llvm_nm_object_result(
     )
 
 
-def _native_object_symbol_facts_sidecar_path(path: Path) -> Path:
+def native_object_symbol_facts_sidecar_path(path: Path) -> Path:
     return path.with_suffix(".symbols.json")
 
 
@@ -1297,7 +1297,7 @@ def _read_native_object_symbol_facts(
 ) -> _NativeGlobalSymbolFacts | None:
     try:
         payload = json.loads(
-            _native_object_symbol_facts_sidecar_path(path).read_text(encoding="utf-8")
+            native_object_symbol_facts_sidecar_path(path).read_text(encoding="utf-8")
         )
     except (OSError, json.JSONDecodeError):
         return None
@@ -1335,7 +1335,7 @@ def _write_native_object_symbol_facts(
         reader_identity=reader_identity,
     )
     _atomic_write_json(
-        _native_object_symbol_facts_sidecar_path(path),
+        native_object_symbol_facts_sidecar_path(path),
         payload,
         indent=2,
     )
@@ -1477,7 +1477,7 @@ def _native_symbol_facts_admission(
                     persistent_cache_path, cache_key=cache_key, members=members
                 )
             else:
-                sidecar = _native_object_symbol_facts_sidecar_path(path)
+                sidecar = native_object_symbol_facts_sidecar_path(path)
                 if (
                     not publish
                     and sidecar.parent == _default_molt_cache()

@@ -1358,7 +1358,7 @@ def _stdlib_object_required_sidecars(archive: Path) -> tuple[Path, ...]:
 def _stdlib_object_derived_sidecars(archive: Path) -> tuple[Path, ...]:
     return (
         _stdlib_object_symbol_contract_sidecar_path(archive),
-        _native_symbols._native_object_symbol_facts_sidecar_path(archive),
+        _native_symbols.native_object_symbol_facts_sidecar_path(archive),
     )
 
 

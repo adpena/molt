@@ -598,7 +598,7 @@ def test_symbol_facts_reuse_exact_bytes_and_reader_across_incidental_changes(
         other.parent.mkdir()
         other.write_bytes(artifact.read_bytes())
         if persistent and not archive:
-            sidecar = native_symbol_inspection._native_object_symbol_facts_sidecar_path
+            sidecar = native_symbol_inspection.native_object_symbol_facts_sidecar_path
             sidecar(other).write_bytes(sidecar(artifact).read_bytes())
         artifact = other
 
@@ -1146,7 +1146,7 @@ def test_old_symbol_facts_are_misses_and_new_weak_facts_roundtrip(tmp_path):
         target_triple=None,
         reader_identity=("llvm-nm",),
     )
-    path = native_symbol_inspection._native_object_symbol_facts_sidecar_path(artifact)
+    path = native_symbol_inspection.native_object_symbol_facts_sidecar_path(artifact)
     path.write_text(json.dumps({**payload, "schema": 3}), encoding="utf-8")
     assert (
         native_symbol_inspection._read_native_object_symbol_facts(
@@ -1208,7 +1208,7 @@ def test_symbol_read_replacement_cannot_publish_facts_for_previous_bytes(
         match="changed during symbol inspection",
     ):
         reader(artifact)
-    assert not native_symbol_inspection._native_object_symbol_facts_sidecar_path(
+    assert not native_symbol_inspection.native_object_symbol_facts_sidecar_path(
         artifact
     ).exists()
     assert not native_symbol_inspection._NATIVE_OBJECT_SYMBOL_SETS_CACHE
@@ -2009,7 +2009,7 @@ def test_explicit_symbol_publication_materializes_content_hit_without_reextracti
     original = native_symbol_inspection._native_object_global_symbol_facts(source)
     destination = tmp_path / "destination.o"
     destination.write_bytes(source.read_bytes())
-    sidecar = native_symbol_inspection._native_object_symbol_facts_sidecar_path(
+    sidecar = native_symbol_inspection.native_object_symbol_facts_sidecar_path(
         destination
     )
 
@@ -2179,7 +2179,7 @@ def test_external_symbol_admission_uses_content_policy_without_input_sidecars(
     assert facts.defined == {"provider"}
     assert (facts.members is not None) is archive
     assert calls == [len(payload)]
-    assert not native_symbol_inspection._native_object_symbol_facts_sidecar_path(
+    assert not native_symbol_inspection.native_object_symbol_facts_sidecar_path(
         artifact
     ).exists()
     native_symbol_inspection._NATIVE_OBJECT_SYMBOL_SETS_CACHE.clear()

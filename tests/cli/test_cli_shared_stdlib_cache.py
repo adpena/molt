@@ -2735,11 +2735,11 @@ def test_native_object_symbol_sets_reuse_persistent_symbol_facts(
     )
     assert native_symbol_inspection._native_object_global_symbol_sets(obj) is not None
     assert len(reads) == 1
-    assert native_symbol_inspection._native_object_symbol_facts_sidecar_path(
+    assert native_symbol_inspection.native_object_symbol_facts_sidecar_path(
         obj
     ).exists()
 
-    sidecar = native_symbol_inspection._native_object_symbol_facts_sidecar_path(obj)
+    sidecar = native_symbol_inspection.native_object_symbol_facts_sidecar_path(obj)
     old = time.time() - 86400
     os.utime(sidecar, (old, old))
     before = sidecar.read_bytes()
@@ -2813,7 +2813,7 @@ def test_stage_backend_output_warms_native_cache_symbol_facts(
         )
         assert facts.defined_functions == {"molt_main"}
         assert (facts.members is not None) is archive
-        assert native_symbol_inspection._native_object_symbol_facts_sidecar_path(
+        assert native_symbol_inspection.native_object_symbol_facts_sidecar_path(
             path
         ).exists() is (not archive)
 
