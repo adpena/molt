@@ -1610,6 +1610,29 @@ mod tests {
     }
 
     #[test]
+    fn captured_parameters_precede_cell_only_locals_in_code_metadata() {
+        let text = concat!(
+            "def build(z, /, shared, *tail, key, **options):\n",
+            "    zebra = z\n",
+            "    alpha = shared\n",
+            "    def use(): return z, shared, tail, key, options, zebra, alpha\n",
+            "    return use\n",
+        );
+        for target in TargetMinor::ALL {
+            let source = ProgramSource::parse(text, target).unwrap();
+            let Node::Module { body } = source.tree.node(Tree::ROOT) else {
+                unreachable!()
+            };
+            let build = source.callable_statement(body[0]).unwrap();
+            assert_eq!(
+                build.code.cellvars,
+                ["z", "shared", "key", "tail", "options", "alpha", "zebra"],
+                "{target:?}",
+            );
+        }
+    }
+
+    #[test]
     fn class_code_places_transitive_freevars_beside_live_namespace_bindings() {
         let source = ProgramSource::parse(
             concat!(

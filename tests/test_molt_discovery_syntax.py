@@ -1,13 +1,15 @@
 """CPython differentials for the Rust module syntax facts (HF-938 R2).
 
 ``molt-discovery`` lowers each admitted module into CPython's ``ast`` shape
-and ports ``Python/symtable.c`` per target minor. Two differentials compare
+and ports ``Python/symtable.c`` per target minor. The differentials compare
 it with each target minor's own interpreter over that minor's standard
 library and the pinned Ruff parser corpus:
 
 - the tree: every node's kind, location and scalar fields, in field order;
 - the module names discovery reads (``SourceModuleNames``): the namespace
   universe, initializer bindings, isolate spawn line and flat callables.
+- the nested symbol tables: lexical block kind, nesting and each symbol's
+  resolved scope, also over the compiled-program differential corpus.
 
 The universe oracle reads each symbol's real scope. ``Lib/symtable.py``
 also treats any table named ``top`` as module scope (``module_scope =
@@ -159,6 +161,46 @@ for line in sys.stdin:
         print(f"C {k[0]},{k[1]},{k[2]},{k[3]},{k[4]} {name}")
 """
 
+_BINDINGS = r"""
+import ast, symtable, sys
+
+SCOPE = {
+    0: "unclassified",
+    symtable.LOCAL: "local",
+    symtable.GLOBAL_EXPLICIT: "global explicit",
+    symtable.GLOBAL_IMPLICIT: "global implicit",
+    symtable.FREE: "free",
+    symtable.CELL: "cell",
+}
+BLOCK = {"TypeVar bound": "type variable", "type parameter": "type parameters"}
+
+def dump(table, depth):
+    block = table.get_type()
+    block = getattr(block, "value", block)
+    print(f"B\t{depth}\t{BLOCK.get(block, block)}\t{table.get_name()}")
+    for name in sorted(table.get_identifiers()):
+        symbol = table.lookup(name)
+        print(f"N\t{name}\t{SCOPE[symbol._Symbol__scope]}")
+    for child in table.get_children():
+        dump(child, depth + 1)
+
+for line in sys.stdin:
+    path = line.rstrip("\n")
+    print(f"#\t{path}")
+    try:
+        text = open(path, "rb").read().decode("utf-8")
+        ast.parse(text, filename=path)
+    except (SyntaxError, ValueError, UnicodeDecodeError, RecursionError, MemoryError):
+        print("REFUSED")
+        continue
+    try:
+        table = symtable.symtable(text, path, "exec")
+    except (SyntaxError, ValueError):
+        print("NONE")
+        continue
+    dump(table, 0)
+"""
+
 
 def _ruff_parser_corpus() -> list[str]:
     metadata = run_guarded_test_process(
@@ -192,7 +234,7 @@ def _cpython(target: TargetPythonVersion, script: str, stdin: str) -> str:
     ).stdout
 
 
-def _rust(example: str, minor: int, paths: list[str]) -> str:
+def _rust(example: str, minor: int, paths: list[str], *example_args: str) -> str:
     return run_guarded_test_process(
         [
             "cargo",
@@ -203,6 +245,8 @@ def _rust(example: str, minor: int, paths: list[str]) -> str:
             "molt-discovery",
             "--example",
             example,
+            "--",
+            *example_args,
         ],
         cwd=ROOT,
         check=True,
@@ -228,11 +272,17 @@ def _corpus(target: TargetPythonVersion) -> list[str]:
     return sorted({*stdlib, *_ruff_parser_corpus()})
 
 
-def _mismatches(target: TargetPythonVersion, script: str, example: str) -> list[str]:
-    corpus = _corpus(target)
+def _mismatches(
+    target: TargetPythonVersion,
+    script: str,
+    example: str,
+    *example_args: str,
+    extra_sources: tuple[str, ...] = (),
+) -> list[str]:
+    corpus = sorted({*_corpus(target), *extra_sources})
     stdin = "".join(f"{path}\n" for path in corpus)
     expected = _by_file(_cpython(target, script, stdin))
-    actual = _by_file(_rust(example, target.feature_version[1], corpus))
+    actual = _by_file(_rust(example, target.feature_version[1], corpus, *example_args))
     mismatched = sorted(path for path in corpus if expected[path] != actual[path])
     print(
         f"{target.short} {example}: {len(corpus)} sources, {len(mismatched)} mismatched",
@@ -299,3 +349,20 @@ debug = f"{'\ud800'=}"
 )
 def test_rust_module_names_match_cpython_symtable(target: TargetPythonVersion) -> None:
     assert _mismatches(target, _NAMES, "module_names_dump") == []
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
+)
+def test_rust_lexical_bindings_match_cpython_symtable(
+    target: TargetPythonVersion,
+) -> None:
+    programs = tuple(str(path) for path in (ROOT / "tests/differential").rglob("*.py"))
+    assert programs
+    assert (
+        _mismatches(
+            target, _BINDINGS, "module_names_dump", "--bindings", extra_sources=programs
+        )
+        == []
+    )

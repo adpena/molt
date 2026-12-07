@@ -797,15 +797,25 @@ Use the source pin for each target minor. [Source pins](../../config/cpython_reg
 | Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Compare the old frontend IR to locate a discrepancy. |
 | Regions | Use typed transitions for `try`/`finally`, `with`, loops with `else`, generators and async. Model pending exits and cleanup, including a cleanup that replaces an exit or suspends. | Compare CPython's observable order, payloads and exceptions through normal and abrupt exits, nested cleanup, and suspension or resumption. |
 
-The current Rust differential checks the module namespace summary. Per-symbol
-and nested-scope coverage remains open. One witness is an enclosing parameter
+The Rust differential compares the module namespace summary separately from
+the nested block kinds, structure and resolved scope of each symbol. The
+nested comparison covers the installed pinned stdlib, the Ruff parser corpus
+and Molt's differential programs across Python 3.12–3.15. It found 51
+file-target differences across 19,068 inputs. The Rust symtable now gives a
+generic function's type-parameter block its implicit positional-default
+parameter and visits the `else` suite before handlers when collecting bindings
+for Python 3.12. All four corpus comparisons pass with these rules.
+The lowering rules supply runtime evaluation order independently.
+
+One code-object witness is an enclosing parameter
 that a class body also assigns as a class attribute. On all four pinned CPython
 minors the class symbol is local, a nested method reads the outer cell, and the
 class code object lists the spelling in both `co_names` and `co_freevars`.
 The enclosing function's `co_cellvars` keeps the captured parameters in
-parameter order. The current Rust code metadata sorts cell names before code
-layout. Compare the emitted metadata with the oracle before using that order
-in the new frontend. [CPython code-object layout](https://github.com/python/cpython/blob/v3.15.2/Python/assemble.c#L453-L533)
+parameter order. The Rust code layout now orders captured fast locals by
+their slots, then appends cell-only names in lexical order. The layout test
+covers positional-only, keyword-only and variadic captures alongside
+cell-only locals. [CPython code-object layout](https://github.com/python/cpython/blob/v3.15.2/Python/assemble.c#L453-L533)
 
 Complete the node-and-context census before writing the emitter. Read the current
 frontend for observable behavior the model may have missed. Preserve required
@@ -813,6 +823,19 @@ effects, record each Molt fact or refusal with its authority, and pair every
 discarded artifact of the old implementation with a behavior witness. Use the
 existing `op_kinds.toml` authority for TIR operation kinds and effects. Keep one
 typed lowering dispatch over the reviewed rules.
+
+The December 6 census at `cf29db1dcf14` identified 58 syntax handlers plus
+14 node kinds lowered inside parent handlers, 168 string comparisons and
+four separate control-flow stacks. Its call-graph reachability counts identify
+where to inspect emitted behavior. Before adoption, each row needs an
+evaluation and effect witness and the source context in which it applies.
+
+| Existing mechanism | Successor rule |
+|---|---|
+| `ScopeTree` collects declarations and marks captures separately from the Rust symbol table that has already admitted the source. | Carry the symbol table's declaration identity and storage decision through canonicalization and support selection. Retain a lexical region index for evaluation ownership. Lowering consumes the resolved binding and its owner directly. Exercise inlined comprehension storage, type parameters and deferred annotation separately from ordinary functions. |
+| Nearly 100 checks compare a generated function name with `molt_main`. Method recognition can depend on the receiver spelling. | Read the typed lexical owner kind and the first positional parameter's binding. Apply a callable specialization only where a proven callee identity and its effects support it. |
+| `Call` dispatch interleaves spelling matches, argument assembly, receiver checks and several emitters. | Evaluate the callee and operands in source order and bind the resulting values to parameter slots. A proven builtin or callable identity can select specialized TIR. Admit a live binder or a source-located refusal according to the verified contract. |
+| Separate try, handler, exception and loop stacks require consumers to recover the same nesting again. | Give each active region one typed entry. Return, break, continue and raise carry their pending exit through the same unwind rules. Suspension preserves the live regions and the completion or exception to restore on resume. |
 
 The public cutover makes the new translator the only source frontend. Delete
 the Python frontend, SimpleIR and its lift in the same change after migrating the

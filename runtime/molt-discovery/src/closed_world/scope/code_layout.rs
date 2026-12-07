@@ -100,12 +100,21 @@ impl ScopeTree {
                 layout.names.insert("__classcell__");
             }
         }
+        // CPython folds a fast local's cell into that local's slot and
+        // appends the remaining cells in name order.
+        let mut cells: Vec<_> = cellvars.iter().map(Box::as_ref).collect();
+        cells.sort_unstable_by_key(|name| {
+            (
+                layout.variables.get_index_of(name).unwrap_or(usize::MAX),
+                *name,
+            )
+        });
         Some(CodeNameLayout {
             variables: layout.variables.into_iter().collect(),
             names: layout.names.into_iter().collect(),
             class_cells,
             freevars: freevars.iter().map(Box::as_ref).collect(),
-            cellvars: cellvars.iter().map(Box::as_ref).collect(),
+            cellvars: cells,
             setup_annotations: layout.setup_annotations,
             shared_annotation_state,
         })

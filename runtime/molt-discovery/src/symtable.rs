@@ -45,8 +45,9 @@ pub enum Scope {
     Cell,
 }
 
+/// Lexical block kinds exposed by CPython's symbol table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Block {
+pub enum Block {
     Module,
     Function,
     Class,
@@ -54,6 +55,12 @@ enum Block {
     TypeVariable,
     TypeAlias,
     TypeParameters,
+}
+
+enum TypeParameterOwner {
+    Function { keyword_defaults: bool },
+    Class,
+    Alias,
 }
 
 /// The compile-time error `symtable.symtable` raises.
@@ -185,6 +192,10 @@ impl Entry {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    pub fn block(&self) -> Block {
+        self.block
+    }
 }
 
 /// A module's analyzed symbol table.
@@ -305,7 +316,6 @@ impl SymbolTable {
                 metadata.freevars.insert(node, free);
             }
             if !cells.is_empty() {
-                cells.sort_unstable();
                 metadata.cellvars.insert(node, cells);
             }
         }
@@ -704,9 +714,7 @@ impl<'a> Builder<'a> {
     fn enter_type_param_block(
         &mut self,
         name: &str,
-        has_defaults: bool,
-        has_kwdefaults: bool,
-        class: bool,
+        owner: TypeParameterOwner,
         line: u32,
     ) -> Result<()> {
         let current = self.entries[self.cur()].block;
@@ -715,17 +723,22 @@ impl<'a> Builder<'a> {
             self.ste().can_see_class_scope = true;
             self.add_def("__classdict__", USE, line)?;
         }
-        if class {
-            self.add_def(".type_params", DEF_LOCAL, line)?;
-            self.add_def(".type_params", USE, line)?;
-            self.add_def(".generic_base", DEF_LOCAL, line)?;
-            self.add_def(".generic_base", USE, line)?;
-        }
-        if has_defaults {
-            self.add_def(".defaults", DEF_PARAM, line)?;
-        }
-        if has_kwdefaults {
-            self.add_def(".kwdefaults", DEF_PARAM, line)?;
+        match owner {
+            TypeParameterOwner::Function { keyword_defaults } => {
+                // CPython's parser supplies a positional-default sequence
+                // even when it is empty.
+                self.add_def(".defaults", DEF_PARAM, line)?;
+                if keyword_defaults {
+                    self.add_def(".kwdefaults", DEF_PARAM, line)?;
+                }
+            }
+            TypeParameterOwner::Class => {
+                self.add_def(".type_params", DEF_LOCAL, line)?;
+                self.add_def(".type_params", USE, line)?;
+                self.add_def(".generic_base", DEF_LOCAL, line)?;
+                self.add_def(".generic_base", USE, line)?;
+            }
+            TypeParameterOwner::Alias => {}
         }
         Ok(())
     }
@@ -759,9 +772,9 @@ impl<'a> Builder<'a> {
                 if generic {
                     self.enter_type_param_block(
                         name,
-                        !defaults.is_empty(),
-                        kw_defaults.iter().any(Option::is_some),
-                        false,
+                        TypeParameterOwner::Function {
+                            keyword_defaults: kw_defaults.iter().any(Option::is_some),
+                        },
                         line,
                     )?;
                     for &param in type_params {
@@ -801,7 +814,7 @@ impl<'a> Builder<'a> {
                 let saved = self.private.clone();
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(name, false, false, true, line)?;
+                    self.enter_type_param_block(name, TypeParameterOwner::Class, line)?;
                     self.private = Some(name.clone());
                     self.mangled.push(HashSet::new());
                     let set = self.mangled.len() - 1;
@@ -838,7 +851,7 @@ impl<'a> Builder<'a> {
                 let in_class = self.entries[self.cur()].block == Block::Class;
                 let generic = !type_params.is_empty();
                 if generic {
-                    self.enter_type_param_block(alias, false, false, false, line)?;
+                    self.enter_type_param_block(alias, TypeParameterOwner::Alias, line)?;
                     for &param in type_params {
                         self.type_param(param)?;
                     }
@@ -975,6 +988,13 @@ impl<'a> Builder<'a> {
                     this.ste().in_try_block = true;
                     let result = (|| {
                         this.stmts(body)?;
+                        // CPython 3.12 binds the else suite before handlers.
+                        let (before_handlers, after_handlers) = if this.minor == 12 {
+                            (orelse.as_slice(), &[][..])
+                        } else {
+                            (&[][..], orelse.as_slice())
+                        };
+                        this.stmts(before_handlers)?;
                         for &handler in handlers {
                             let Node::ExceptHandler { type_, name, body } = this.node(handler)
                             else {
@@ -989,7 +1009,7 @@ impl<'a> Builder<'a> {
                             }
                             this.stmts(body)?;
                         }
-                        this.stmts(orelse)?;
+                        this.stmts(after_handlers)?;
                         this.stmts(finalbody)
                     })();
                     this.ste().in_try_block = saved;
