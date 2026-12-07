@@ -578,7 +578,6 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::AttrDict;
     use crate::tir::values::ValueId;
 
     const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
@@ -807,13 +806,8 @@ mod tests {
         inputs: &[u64],
         results: usize,
         operand_ty: TirType,
-        value: Option<i64>,
         on_machine: bool,
     ) -> Run<bool> {
-        let mut attrs = AttrDict::default();
-        if let Some(value) = value {
-            attrs.insert("value".into(), AttrValue::Int(value));
-        }
         let op = TirOp::new(
             OpCode::Copy,
             (0..inputs.len() as u32).map(ValueId).collect(),
@@ -821,7 +815,6 @@ mod tests {
                 .map(|index| ValueId(10 + index))
                 .collect(),
         )
-        .with_attrs(attrs)
         .with_origin(kind);
         let lower = kernel!(op: TirOp = op, kind: OpKind = kind, operand_ty: TirType = operand_ty; |b, inputs| -> bool {
             let mut func = TirFunction::new(
@@ -875,7 +868,7 @@ mod tests {
             (OpKind::ListNew, RuntimeFn::ListFromValues),
             (OpKind::TupleNew, RuntimeFn::TupleFromValues),
         ] {
-            let run = preserved(kind, &words, 1, TirType::DynBox, None, false);
+            let run = preserved(kind, &words, 1, TirType::DynBox, false);
             assert!(run.fact);
             assert_eq!(
                 run.results,
@@ -883,7 +876,7 @@ mod tests {
             );
             assert_eq!(run.runtime_calls, [constructor]);
         }
-        let run = preserved(OpKind::DictNew, &words, 1, TirType::DynBox, None, false);
+        let run = preserved(OpKind::DictNew, &words, 1, TirType::DynBox, false);
         assert!(run.fact);
         let mut expected = key(&[OBJECT, inline(2)]);
         expected.extend(key(&[inline(1), inline(3)]));
@@ -902,7 +895,7 @@ mod tests {
             (TirType::List(Box::new(TirType::DynBox)), RuntimeFn::LenList),
             (TirType::DynBox, RuntimeFn::Len),
         ] {
-            let run = preserved(OpKind::Len, &[value], 1, ty, None, false);
+            let run = preserved(OpKind::Len, &[value], 1, ty, false);
             assert!(run.fact);
             assert_eq!(run.runtime_calls, [entry]);
             assert_eq!(
@@ -911,14 +904,7 @@ mod tests {
             );
         }
         // Not one container operand: refused before any code.
-        let run = preserved(
-            OpKind::Len,
-            &[OBJECT, OBJECT],
-            1,
-            TirType::DynBox,
-            None,
-            false,
-        );
+        let run = preserved(OpKind::Len, &[OBJECT, OBJECT], 1, TirType::DynBox, false);
         assert!(!run.fact);
         assert!(run.runtime_calls.is_empty());
     }
@@ -930,14 +916,7 @@ mod tests {
             (OpKind::IterNextUnboxed, RuntimeFn::IterNextUnboxed, 1u8),
             (OpKind::IterNextUnpack2, RuntimeFn::IterNextUnpack2, 2),
         ] {
-            let run = preserved(
-                kind,
-                &[OBJECT],
-                words as usize + 1,
-                TirType::DynBox,
-                None,
-                false,
-            );
+            let run = preserved(kind, &[OBJECT], words as usize + 1, TirType::DynBox, false);
             assert!(run.fact);
             let mut expected: Vec<Value> = (0..words)
                 .map(|index| {
@@ -949,14 +928,7 @@ mod tests {
             expected.push(Value::Word(not_done));
             assert_eq!(run.results, expected);
         }
-        let run = preserved(
-            OpKind::UnpackSequence,
-            &[OBJECT],
-            2,
-            TirType::DynBox,
-            Some(2),
-            false,
-        );
+        let run = preserved(OpKind::UnpackSequence, &[OBJECT], 2, TirType::DynBox, false);
         assert!(run.fact);
         let expected: Vec<Value> = (0..2u8)
             .map(|index| {
@@ -966,15 +938,8 @@ mod tests {
             })
             .collect();
         assert_eq!(run.results, expected);
-        // A target count that disagrees with the results is refused.
-        let run = preserved(
-            OpKind::UnpackSequence,
-            &[OBJECT],
-            2,
-            TirType::DynBox,
-            Some(3),
-            false,
-        );
+        // A star unpack without its shape is refused.
+        let run = preserved(OpKind::UnpackStar, &[OBJECT], 2, TirType::DynBox, false);
         assert!(!run.fact);
         assert!(run.runtime_calls.is_empty());
     }
@@ -989,7 +954,7 @@ mod tests {
                 RuntimeFn::FrozensetAdd,
             ),
         ] {
-            let run = preserved(kind, &[OBJECT, inline(2)], 1, TirType::DynBox, None, true);
+            let run = preserved(kind, &[OBJECT, inline(2)], 1, TirType::DynBox, true);
             assert!(run.fact);
             assert_eq!(
                 run.results,
@@ -1003,7 +968,7 @@ mod tests {
     #[test]
     fn a_kind_outside_the_container_family_is_left_to_its_owner() {
         for kind in [OpKind::FuncNew, OpKind::ListAppend, OpKind::Floordiv] {
-            let run = preserved(kind, &[OBJECT], 1, TirType::DynBox, None, false);
+            let run = preserved(kind, &[OBJECT], 1, TirType::DynBox, false);
             assert!(!run.fact, "{kind}");
             assert!(run.runtime_calls.is_empty());
         }
