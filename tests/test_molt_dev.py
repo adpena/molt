@@ -6204,7 +6204,12 @@ def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
     assert (building.workers, building.bytes_per_worker) == (1, 8 << 30)
 
 
-def test_landing_gate_executor_projects_the_live_host_grant(tmp_path: Path) -> None:
+def test_landing_gate_executor_projects_the_live_host_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grant sizes pytest workers and memory slices; Cargo's job count is
+    the host's CPUs over the Cargo gates running at once (the grant counts a
+    Cargo gate as one worker for its whole build tree)."""
     from dataclasses import replace
 
     from molt import host_capacity
@@ -6239,6 +6244,8 @@ def test_landing_gate_executor_projects_the_live_host_grant(tmp_path: Path) -> N
         ),
         SelectedGate(("cargo", "check"), ("cargo",)),
     ]
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 18)
+    monkeypatch.delenv("CARGO_BUILD_JOBS", raising=False)
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
         host_grant=host_capacity.HostWorkGrant(1, 1 << 30),
@@ -6248,7 +6255,10 @@ def test_landing_gate_executor_projects_the_live_host_grant(tmp_path: Path) -> N
     assert all(0 < memory <= 1 << 30 for _argv, memory, _jobs in calls)
     pytest_run = next(argv for argv, _, _ in calls if "pytest" in argv)
     assert pytest_run[pytest_run.index("-n", pytest_run.index("auto") + 1) + 1] == "1"
-    assert next(jobs for argv, _, jobs in calls if argv[0] == "cargo") == "1"
+    # A one-worker grant runs one gate at a time: the Cargo gate gets every CPU.
+    assert next(jobs for argv, _, jobs in calls if argv[0] == "cargo") == "18"
+    assert molt_dev_gates.cargo_jobs_per_gate(18, 2) == 9
+    assert molt_dev_gates.cargo_jobs_per_gate(1, 3) == 1
 
 
 def _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate):

@@ -585,6 +585,14 @@ def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> HostWorkDema
     return HostWorkDemand(1 if uses_cargo else workers, max(memory, worker_memory))
 
 
+def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
+    """``CARGO_BUILD_JOBS`` for each Cargo gate of a block: the host's CPUs
+    over the Cargo gates that run at once. A Cargo gate's grant counts one
+    worker for its whole build tree, so the grant's workers do not size it;
+    its memory envelope (``LOCAL_CARGO_GATE_BYTES``) and the guard bound it."""
+    return max(1, cpus // max(1, cargo_gates))
+
+
 def concurrent_gate_limit() -> int:
     """Gates this host runs at once, from the host capacity authority."""
     from molt import host_capacity
@@ -1850,12 +1858,22 @@ def _run_executor_block(
     if grant is not None:
         # Reserve a share for the non-pytest gates before dividing the remaining
         # CPUs among the concurrent pytest sessions.
-        cargo_jobs = max(1, grant.workers // plan.executor_max_workers)
+        share = max(1, grant.workers // plan.executor_max_workers)
         occupied = min(
             sum(not command.data["pytest"] for command in commands),
             plan.executor_max_workers - 1,
         )
-        pytest_cpu_budget = max(1, grant.workers - occupied * cargo_jobs)
+        pytest_cpu_budget = max(1, grant.workers - occupied * share)
+        cargo_jobs = cargo_jobs_per_gate(
+            host_capacity.cpu_count(),
+            min(
+                plan.executor_max_workers,
+                sum(
+                    command.gate.cargo_target_access is not CargoTargetAccess.NONE
+                    for command in commands
+                ),
+            ),
+        )
 
     def run_command(
         _plan: Any,
