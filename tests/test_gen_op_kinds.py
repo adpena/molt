@@ -892,6 +892,7 @@ def test_verify_result_arity_delegates_to_generated_table() -> None:
         "CheckException",
         "Copy",
         "UnpackSequence",
+        "UnpackStar",
         "ScfIf",
         "ScfFor",
         "ScfWhile",
@@ -3513,7 +3514,8 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
         {"opcode": "LoadMethod", "rule": "method_load"},
         {"opcode": "LoadSpecialMethod", "rule": "method_load"},
         {"opcode": "LoadSuperMethod", "rule": "method_load"},
-        {"opcode": "UnpackSequence", "rule": "unpack_sequence_shape"},
+        {"opcode": "UnpackSequence", "rule": "unpack_shape"},
+        {"opcode": "UnpackStar", "rule": "unpack_shape"},
     ]
     assert "sroa_const_immediate_rules" not in data
     assert data["strength_reduction_rules"] == [
@@ -3559,7 +3561,8 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
     rendered_expectations = {
         "OpCode::Call => TirVerifyAttrRule::CallCallee": rendered,
         "OpCode::LoadSpecialMethod => MethodLookupRule::Special": rendered,
-        "OpCode::UnpackSequence => TirVerifyAttrRule::UnpackSequenceShape": rendered,
+        "OpCode::UnpackSequence => TirVerifyAttrRule::UnpackShape": rendered,
+        "OpCode::UnpackStar => TirVerifyAttrRule::UnpackShape": rendered,
         "OpCode::FloorDiv => StrengthReductionRule::PowerTwoFloorDiv": rendered,
         "OpCode::Mod => StrengthReductionRule::PowerTwoMod": rendered,
         "OpCode::Add => ScevExprRule::Add": rendered,
@@ -5471,6 +5474,7 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
     ]
     assert data["simpleir_trailing_arg_result"] == [
         {"kind": "unpack_sequence", "first_result_arg": 1},
+        {"kind": "unpack_star", "first_result_arg": 1},
         {"kind": "iter_next_unpack2", "first_result_arg": 1},
         {"kind": "string_split_field_span", "first_result_arg": 3},
     ]
@@ -5495,11 +5499,13 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
     exec(rendered_py, namespace)
     assert namespace["SIMPLEIR_FIRST_TRAILING_RESULT_ARG"] == {
         "unpack_sequence": 1,
+        "unpack_star": 1,
         "iter_next_unpack2": 1,
         "string_split_field_span": 3,
     }
     assert namespace["FRONTEND_FIRST_TRAILING_RESULT_ARG"] == {
         "UNPACK_SEQUENCE": 1,
+        "UNPACK_STAR": 1,
         "ITER_NEXT_UNPACK2": 1,
         "STRING_SPLIT_FIELD_SPAN": 3,
     }
@@ -5513,6 +5519,7 @@ def test_simpleir_multi_result_field_roles_are_generated_for_every_transport_sib
     exec(gen.render_py(renamed), namespace)
     assert namespace["FRONTEND_FIRST_TRAILING_RESULT_ARG"] == {
         "EXPAND_SEQUENCE": 1,
+        "UNPACK_STAR": 1,
         "ITER_NEXT_UNPACK2": 1,
         "STRING_SPLIT_FIELD_SPAN": 3,
     }
