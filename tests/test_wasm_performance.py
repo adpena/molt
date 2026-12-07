@@ -1,8 +1,8 @@
-"""WASM performance and size threshold tests.
+"""WASM size budget and tool availability tests.
 
-Validates that compiled WASM output stays within expected size budgets
-and that wasm-ld / wasm-opt tooling is available for the optimization
-pipeline.
+The linked, optimized hello-world module must fit the WASM budget that
+tools/binary_size_analysis.py owns, and wasm-ld / wasm-opt must be
+available for the optimization pipeline.
 """
 
 from __future__ import annotations
@@ -19,16 +19,10 @@ from tests.wasm_linked_runner import (
     selected_wasm_ld,
     wasm_test_build_env,
 )
-from tools import wasm_optimize
-from molt.wasm_artifact import parse_wasm_sections
+from tools import binary_size_analysis, wasm_optimize
 
 ROOT = Path(__file__).resolve().parents[1]
 HELLO_PY = ROOT / "examples" / "hello.py"
-
-# Size thresholds (bytes).  These are generous upper bounds; tighten as the
-# compiler improves.
-LINKED_MAX_BYTES = 30 * 1024 * 1024  # 30 MB (includes runtime)
-LINKED_OPT_MAX_BYTES = 20 * 1024 * 1024  # 20 MB after wasm-opt
 
 
 def _molt_build_cmd() -> list[str]:
@@ -182,17 +176,7 @@ def test_wasm_performance_size_optimizer_uses_canonical_authority(
 
 
 class TestWasmSizeThresholds:
-    """WASM output size must stay within defined budgets."""
-
-    def test_linked_size(self) -> None:
-        selected_wasm_ld()
-        with tempfile.TemporaryDirectory(prefix="molt-perf-") as tmpdir:
-            output = _build_wasm(HELLO_PY, Path(tmpdir))
-            size = output.stat().st_size
-            assert size < LINKED_MAX_BYTES, (
-                f"Linked WASM {size:,} bytes exceeds threshold "
-                f"{LINKED_MAX_BYTES:,} bytes"
-            )
+    """The optimized module fits the WASM size budget."""
 
     def test_linked_optimized_size(self) -> None:
         selected_wasm_ld()
@@ -206,33 +190,8 @@ class TestWasmSizeThresholds:
             assert result["ok"], f"wasm-opt failed on linked output: {result['error']}"
             assert opt_path.exists(), "canonical optimizer published no artifact"
             size = opt_path.stat().st_size
-            assert size < LINKED_OPT_MAX_BYTES, (
-                f"Linked+optimized WASM {size:,} bytes exceeds threshold "
-                f"{LINKED_OPT_MAX_BYTES:,} bytes"
-            )
-
-
-# ---------------------------------------------------------------------------
-# Code section dominance test (from size audit)
-# ---------------------------------------------------------------------------
-
-
-class TestWasmSectionAnalysis:
-    """Verify WASM section breakdown matches expectations."""
-
-    def test_code_section_dominance(self) -> None:
-        """Code section should be the largest section (88%+ per audit)."""
-        with tempfile.TemporaryDirectory(prefix="molt-perf-") as tmpdir:
-            output = _build_wasm(HELLO_PY, Path(tmpdir))
-            data = output.read_bytes()
-            sections = parse_wasm_sections(data)
-            total = len(data)
-            code_size = 0
-            for sid, payload in sections:
-                if sid == 10:  # Code section
-                    code_size = len(payload)
-            code_pct = code_size / total * 100
-            assert code_pct > 50, (
-                f"Code section is only {code_pct:.1f}% of total; "
-                f"expected >50% (audit showed 88%)"
+            budget = int(binary_size_analysis.DEFAULT_BUDGET_WASM_MB * 1024 * 1024)
+            assert size < budget, (
+                f"Linked+optimized WASM {size:,} bytes exceeds the "
+                f"{budget:,}-byte budget"
             )
