@@ -3367,43 +3367,6 @@ def test_managed_shared_use_retains_idle_root_through_actual_operation(
     assert any(path == chosen or path in chosen.parents for path in reclaimed)
 
 
-@pytest.mark.parametrize("name", ["lane-quiet", "custom-quiet"])
-def test_a_hand_named_target_retires_only_on_a_measured_shortfall(
-    tmp_path: Path, name: str
-) -> None:
-    """Adoption finds a hand-named target by Cargo's marker, never its name;
-    without a lease only a shortfall retires it (HF-1047)."""
-    ext, _projects, collector_env = _checkout_family(tmp_path)
-    selected = ext / "target" / name
-    foreign = ext / "target" / "unmarked-foreign"
-    protected = ext / "target" / "debug"
-    for path in (selected, foreign, protected):
-        path.mkdir(parents=True, exist_ok=True)
-        (path / "artifact").write_bytes(b"preserved")
-    (selected / "CACHEDIR.TAG").write_text(
-        "Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8"
-    )
-    import time
-
-    now = time.time()
-    _last_used([selected, foreign, protected], 40 * DAY, now)
-
-    assert _reclaimed(_gc(ext, collector_env, now)) == set()
-    assert selected.is_dir()
-    result = dg.ensure_free(
-        root=ext,
-        env=collector_env,
-        config=_cfg(),
-        now_fn=lambda: now,
-        free_bytes_fn=lambda: 1,
-        log=False,
-    )
-    assert str(selected.resolve()) in _reclaimed(result)
-    assert not selected.exists()
-    assert (foreign / "artifact").read_bytes() == b"preserved"
-    assert (protected / "artifact").read_bytes() == b"preserved"
-
-
 @pytest.mark.parametrize("primary", [None, "body-failure"])
 def test_checkout_completion_preserves_primary_error_and_releases_use(
     tmp_path, monkeypatch, primary

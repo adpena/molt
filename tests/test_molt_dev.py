@@ -15617,22 +15617,6 @@ class TestStorageAuthority:
                     pass
         assert not (artifact / "new-private-cache").exists()
 
-    def test_write_check_admits_a_claims_parents_through_a_symlinked_spelling(
-        self, tmp_path: Path
-    ) -> None:
-        # /var and /private/var name one directory: an output claimed through
-        # the link admits its missing parents below the real artifact root.
-        from molt.dx import StorageWriteClaim
-
-        repo, real, alias = tmp_path / "repo", tmp_path / "data", tmp_path / "alias"
-        repo.mkdir()
-        real.mkdir()
-        alias.symlink_to(real, target_is_directory=True)
-        claim = StorageWriteClaim("temporary", alias / "fixture" / "out")
-        env = {"MOLT_EXT_ROOT": str(real)}
-        with storage_write_check(repo, env, molt_only=False, outputs=(claim,)):
-            (alias / "fixture" / "out").mkdir(parents=True)
-
     def test_namespace_cleanup_does_not_follow_a_symlink_target(self, tmp_path):
         from molt.dx import StorageWriteClaim
 

@@ -16,6 +16,8 @@ import pytest
 from tools.import_file import bind_repository_imports, require_repository_identity
 
 if TYPE_CHECKING:
+    from xdist.workermanage import WorkerController
+
     from molt.llvm_toolchain import WasiSdkInstallation
     from tests.integration_driver_fixture import GitFixture
     from tests.runtime_build_identity_helper import RuntimeFixtureRoot
@@ -59,9 +61,8 @@ def _storage_write_authority(
 
     Temporary fixture roots are explicit scratch outputs. The check observes
     actual mutation events, so a direct Path write cannot bypass the typed DX
-    API unnoticed when the producer's test runs. The claim is the session's
-    guard lease, not this process's base directory: xdist workers share the
-    controller's artifact root and its session locks.
+    API unnoticed when the producer's test runs. It claims the session's
+    guard lease: xdist workers share the controller's root and locks.
     """
     from molt.dx import StorageWriteClaim, storage_write_check
     from molt.temporary_artifacts import test_storage_lease
@@ -81,12 +82,7 @@ def _storage_write_authority(
 
 
 def _warm_target_index_claim(environ: Mapping[str, str]) -> tuple:
-    """The artifact index of the pinned warm Cargo target's root.
-
-    A guarded command the harness runs holds that target's record lock and
-    touches its record (`artifact_index.hold_artifact_use`); the record
-    guard (`_records_inside_basetemp`) admits only the checkout's own lease.
-    """
+    """The index of the warm target's root, which harness commands touch."""
     from molt import artifact_index
     from molt.dx import StorageWriteClaim
 
@@ -97,15 +93,8 @@ def _warm_target_index_claim(environ: Mapping[str, str]) -> tuple:
 
 
 def _current_test_record_claims() -> tuple:
-    """The current-test record this process admits, its directory, and the
-    directory of its workers' records.
-
-    The bootstrap admits it under the outer guard's root and keeps it there
-    (`install_pytest_current_test_file_env`), so no storage class of the
-    session's environment names it. Admit it here: an xdist worker inherits
-    the path, but a serial session first admits it at its first test call,
-    and creates its directory then.
-    """
+    """The current-test record, admitted now on the host guard root: a
+    serial session would otherwise first admit and create it in a test."""
     from molt.dx import StorageWriteClaim
     from molt.pytest_memory_guard_bootstrap import install_pytest_current_test_file_env
 
@@ -248,16 +237,8 @@ def _isolated_build_control(
 def _records_inside_basetemp(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[None]:
-    """A test records a Cargo target only in its own storage, or the
-    harness checkout's own warm target as the checkout's builds do.
-
-    Placement and collection need no wrapper: `_bind_test_storage_root`
-    places every root under the base directory, and
-    `temporary_artifacts.storage_custody_refusal` refuses creation and
-    APPLY outside it. A record of an existing target is a use, not a
-    creation, so the authority admits it; this guard keeps a test from
-    leasing the warm target to a checkout that dies with the test.
-    """
+    """A test records a Cargo target only in its own storage, or leases the
+    warm target to the harness checkout: custody admits a record as a use."""
     from molt import artifact_index
     from molt.path_custody import host_path_is_within
 
@@ -937,29 +918,22 @@ def _assert_pytest_memory_guard_active(config: pytest.Config) -> None:
     )
 
 
-# The session environment before `_bind_test_storage_root`: the harness
-# host's own placement, which host-tool admission keeps.
+# The host environment before `_bind_test_storage_root`, which host-tool
+# admission keeps; the xdist controller hands it to its workers.
 _HOST_ENVIRONMENT: dict[str, str] = {}
+_HOST_ENVIRONMENT_INPUT = "molt_host_environment"
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: WorkerController) -> None:
+    node.workerinput[_HOST_ENVIRONMENT_INPUT] = dict(_HOST_ENVIRONMENT)
 
 
 def _bind_test_storage_root(config: pytest.Config) -> None:
-    """Bind every artifact root this session and its children resolve under
-    pytest's base directory, before collection imports a selector.
-
-    The guard exports the family binding as ``MOLT_EXT_ROOT``; with it, a
-    selector for a synthetic checkout wrote scratch, guard generations and
-    records on the host volume (HF-1063: 224 roots in one day). The session
-    root replaces it, and ``MOLT_EXTERNAL_ARTIFACT_ROOTS`` goes. The warm
-    Cargo target stays reachable only as the explicit ``CARGO_TARGET_DIR``
-    pinned here, a path Cargo builds into; no selector derives a root from
-    it, so nothing else on the host volume is reachable, and
-    `temporary_artifacts.storage_custody_refusal` refuses any creation or
-    APPLY a test still aims there.
-
-    The guard also exports scratch it derived from the host binding:
-    ``MOLT_DIFF_ROOT``, ``MOLT_DIFF_TMPDIR`` and ``TMPDIR``. A run context
-    keeps a scratch variable it inherits, and a checkout without its own
-    root nests scratch under ``tempfile.gettempdir()``, so these move too.
+    """Bind every root and scratch variable the guard derived from the host
+    binding under pytest's base directory, before collection (HF-1063:
+    synthetic checkouts wrote 224 host roots in one day). Only the warm
+    ``CARGO_TARGET_DIR`` stays on the host; see storage_authority.md.
     """
     from molt.dx import (
         ARTIFACT_ROOT_ENV,
@@ -967,7 +941,10 @@ def _bind_test_storage_root(config: pytest.Config) -> None:
         project_cargo_target_dir,
     )
 
-    _HOST_ENVIRONMENT.update(os.environ)
+    workerinput = getattr(config, "workerinput", None)
+    _HOST_ENVIRONMENT.update(
+        os.environ if workerinput is None else workerinput[_HOST_ENVIRONMENT_INPUT]
+    )
     os.environ.setdefault(
         "CARGO_TARGET_DIR", str(project_cargo_target_dir(ROOT, os.environ))
     )
