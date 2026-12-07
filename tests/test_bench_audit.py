@@ -37,9 +37,13 @@ def test_audit_uses_one_isolated_baseline_and_observed_child_time(
         resolutions.append(kwargs)
         return baseline
 
+    run_guarded = audit.harness_memory_guard.guarded_completed_process
+
     def launch(
         command: list[str], **kwargs: object
     ) -> audit.harness_memory_guard.GuardedCompletedProcess:
+        if kwargs.get("prefix") != "MOLT_BENCH":
+            return run_guarded(command, **kwargs)
         commands.append(tuple(command))
         env = kwargs["env"]
         assert isinstance(env, ProcessEnvironment)
