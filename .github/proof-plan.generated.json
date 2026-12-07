@@ -1039,6 +1039,7 @@
         "tests/cli/test_c_api_headers.py/**",
         "tests/cli/test_cli_native_main_stub_authority.py/**",
         "tests/test_bench_native_cli.py/**",
+        "tests/test_native_exact_method_dispatch_census.py/**",
         "tests/test_manifest_pipeline_e2e.py/**",
         "tests/test_native_importlib_public_api_regressions.py/**",
         "tests/tools/test_proof_queue_native_receipts.py/**",
@@ -7383,7 +7384,8 @@
       "family": "native_integration",
       "id": "native.integration.bench-cli",
       "pytest": [
-        "tests/test_bench_native_cli.py"
+        "tests/test_bench_native_cli.py",
+        "tests/test_native_exact_method_dispatch_census.py"
       ],
       "resource_class": "compiler-build-resource",
       "tiers": [

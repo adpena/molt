@@ -1719,6 +1719,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         MissingCheck,
         InterveningCall,
         HandlerStamp,
+        Uninitialized,
     }
     use Case::*;
     let class = "class:m:C";
@@ -1735,9 +1736,21 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         MissingCheck,
         InterveningCall,
         HandlerStamp,
+        Uninitialized,
     ] {
-        let mut create =
-            vec![json!({"kind":"func_new","out":"fn","value":1,"exact_method":[class,"read","m"]})];
+        // The producer's shape (function_metadata.py): the creation, its
+        // declaration constants, then `function_init_compiled` and its check.
+        // That check observes both the creation and the initialization.
+        let mut create = vec![
+            json!({"kind":"func_new","out":"fn","value":1,"exact_method":[class,"read","m"]}),
+            json!({"kind":"const_str","s_value":"m","out":"module"}),
+        ];
+        if case != Uninitialized {
+            create.push(
+                json!({"kind":"function_init_compiled", "s_value":"m.target",
+                "args":["fn","module","cls","cls","module","cls"],"out":"code"}),
+            );
+        }
         if case == InterveningCall {
             create.push(json!({"kind":"call_indirect","args":["cls"],"out":"side"}));
         }
@@ -1856,10 +1869,11 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
                 .iter()
                 .position(|op| op.opcode == OpCode::StaticCellSet)
                 .unwrap();
-            assert!(
-                store_block.ops[..at]
-                    .iter()
-                    .any(|op| op.opcode == OpCode::CheckException)
+            // Published on the initialization check's continuation.
+            assert_eq!(store_block.ops[at - 2].opcode, OpCode::CheckException);
+            assert_eq!(
+                store_block.ops[at - 3].origin,
+                Some(OpKind::FunctionInitCompiled)
             );
             let ops: Vec<_> = module.functions[2]
                 .blocks
@@ -2137,6 +2151,16 @@ fn super_load_resolves_per_exact_receiver_clone() {
         );
         if !published {
             assert_eq!(clone_of(2), None, "{:#?}", flow.report);
+            // The refusal names the function, the load and the reason (HF-940).
+            assert!(
+                flow.report
+                    .iter()
+                    .any(|line| line.starts_with("[type-flow-refused] compute:")
+                        && line.contains("super().read on exact class:m:Leaf")
+                        && line.ends_with("no module owns the method's creation")),
+                "{:#?}",
+                flow.report
+            );
             continue;
         }
         let read_clone = clone_of(1).unwrap_or_else(|| panic!("{:#?}", flow.report));

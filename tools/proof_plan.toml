@@ -3704,7 +3704,7 @@ timeout_budget = "cold"
 cache_domain = "cargo-workspace"
 dependencies = []
 argv = ["uv", "run", "python3", "-m", "pytest", "-q"]
-pytest = ["tests/test_bench_native_cli.py"]
+pytest = ["tests/test_bench_native_cli.py", "tests/test_native_exact_method_dispatch_census.py"]
 toolchains = ["python", "uv", "rustc", "cargo", "ld.lld"]
 
 # On the PR tier this is the first compiler build (bench-cli runs on main only),
