@@ -114,7 +114,7 @@ pub(super) fn insert_exception_edge_releases(
     let mut tails = Vec::new();
     let mut tail_identities = HashMap::default();
     visit_exception_liveness(func, aliases, raw, |block, index, target, demand| {
-        let op = &func.blocks[&block].ops[index];
+        let op = &func.block(block).ops[index];
         let retained = retains.remove(&(block, index)).unwrap_or_default();
         let original_index =
             definitions.transfer_position_from_end(block, demand.transfer_from_end);
@@ -202,21 +202,18 @@ pub(super) fn insert_exception_edge_releases(
                 let block = func.fresh_block();
                 let label = labels.fresh();
                 func.label_id_map.insert(block.0, label);
-                func.blocks.insert(
-                    block,
-                    TirBlock {
-                        id: block,
-                        args,
-                        ops: releases
-                            .into_iter()
-                            .map(|value| make_op(OpCode::DecRef, vec![value]))
-                            .collect(),
-                        terminator: Terminator::Branch {
-                            target,
-                            args: forwarded,
-                        },
+                func.insert_block(TirBlock {
+                    id: block,
+                    args,
+                    ops: releases
+                        .into_iter()
+                        .map(|value| make_op(OpCode::DecRef, vec![value]))
+                        .collect(),
+                    terminator: Terminator::Branch {
+                        target,
+                        args: forwarded,
                     },
-                );
+                });
                 materialized[index] = Some(MaterializedTail {
                     block,
                     label: Some(label),
@@ -234,7 +231,7 @@ pub(super) fn insert_exception_edge_releases(
             // Only handler arguments cross this edge. Availability established
             // each captured release at every observation reaching this suffix.
             let label = continuation.label.expect("a cleanup plan releases a value");
-            func.blocks.get_mut(&source).unwrap().ops[index]
+            func.block_mut(source).ops[index]
                 .attrs
                 .insert("value".into(), AttrValue::Int(label));
             continue;
@@ -275,22 +272,19 @@ pub(super) fn insert_exception_edge_releases(
                 )
                 .collect();
             inserted += retained.len() + releases.len();
-            func.blocks.insert(
-                block,
-                TirBlock {
-                    id: block,
-                    args: parameters,
-                    ops,
-                    terminator: Terminator::Branch {
-                        target: key.target,
-                        args: forwarded,
-                    },
+            func.insert_block(TirBlock {
+                id: block,
+                args: parameters,
+                ops,
+                terminator: Terminator::Branch {
+                    target: key.target,
+                    args: forwarded,
                 },
-            );
+            });
             landings.insert(key, label);
             label
         };
-        let check = &mut func.blocks.get_mut(&source).unwrap().ops[index];
+        let check = &mut func.block_mut(source).ops[index];
         check.attrs.insert("value".into(), AttrValue::Int(label));
         check.operands = payload;
     }

@@ -37,10 +37,9 @@ fn module_stage_shape(module: &TirModule) -> ModuleStageAuditShape {
     let mut largest_function = "<none>".to_string();
     let mut largest_ops = 0usize;
     for func in &module.functions {
-        let blocks = func.blocks.len();
+        let blocks = func.block_count();
         let ops = func
-            .blocks
-            .values()
+            .blocks()
             .fold(0usize, |total, block| total.saturating_add(block.ops.len()));
         tir_blocks = tir_blocks.saturating_add(blocks);
         tir_ops = tir_ops.saturating_add(ops);
@@ -552,7 +551,7 @@ fn report_memgvn_producer_effect(module: &TirModule) {
         let mut raw_typedfield_loads = 0usize;
         for func in &module.functions {
             let alias = AliasAnalysisResult::compute(func);
-            for block in func.blocks.values() {
+            for block in func.blocks() {
                 for op in &block.ops {
                     if op.opcode != OpCode::LoadAttr {
                         continue;
@@ -606,7 +605,7 @@ fn report_memgvn_producer_effect(module: &TirModule) {
             if !matches!(region, MemRegion::Field { .. }) {
                 continue;
             }
-            let op = &func.blocks[&block].ops[op_idx];
+            let op = &func.block(block).ops[op_idx];
             if op.opcode != OpCode::LoadAttr {
                 continue;
             }
@@ -678,7 +677,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let entry = func.entry_block;
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         for callee in callees {
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str((*callee).to_string()));
@@ -709,12 +708,10 @@ mod tests {
         );
         let bentry = b.entry_block;
         let v = b.fresh_value();
-        b.blocks
-            .get_mut(&bentry)
-            .unwrap()
+        b.block_mut(bentry)
             .ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![v]));
-        b.blocks.get_mut(&bentry).unwrap().terminator = Terminator::Return { values: vec![] };
+        b.block_mut(bentry).terminator = Terminator::Return { values: vec![] };
 
         let mut m = module(vec![a, b]);
         let tti = TargetInfo::native_release_fast();
@@ -739,8 +736,7 @@ mod tests {
         // a's body no longer has a Call op (b was inlined).
         let a_after = m.functions.iter().find(|f| f.name == "a").unwrap();
         let a_calls: usize = a_after
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|blk| blk.ops.iter())
             .filter(|op| op.opcode == OpCode::Call)
             .count();
@@ -777,7 +773,7 @@ mod tests {
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
         check.attrs.insert("value".into(), AttrValue::Int(900));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
-        let body = kernel.blocks.get_mut(&entry).unwrap();
+        let body = kernel.block_mut(entry);
         body.ops = vec![
             TirOp::new(OpCode::ConstNone, vec![], vec![word]),
             int(2, two),
@@ -786,15 +782,12 @@ mod tests {
             check,
         ];
         body.terminator = Terminator::Return { values: vec![sum] };
-        kernel.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        kernel.insert_block(TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         kernel.label_id_map.insert(exit.0, 900);
         kernel.has_exception_handling = true;
         let mut module = TirModule::with_own_table("m", vec![add, kernel]);
@@ -809,8 +802,7 @@ mod tests {
     }
 
     fn calls(func: &TirFunction) -> usize {
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.opcode == OpCode::Call)
             .count()

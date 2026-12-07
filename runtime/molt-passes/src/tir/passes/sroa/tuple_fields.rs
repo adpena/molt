@@ -46,7 +46,7 @@ pub(crate) fn forward_materialized_tuple_fields(
         name: "materialized_tuple_fields",
         ..Default::default()
     };
-    if !func.blocks.values().any(|block| {
+    if !func.blocks().any(|block| {
         block.ops.iter().any(|op| {
             matches!(
                 op.fresh_container(),
@@ -59,7 +59,7 @@ pub(crate) fn forward_materialized_tuple_fields(
     let mut tuples = HashMap::default();
     let mut constants = HashMap::default();
     let mut reads = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, op) in block.ops.iter().enumerate() {
             let [result] = op.results.as_slice() else {
                 continue;
@@ -128,8 +128,7 @@ pub(crate) fn forward_materialized_tuple_fields(
             continue;
         }
         let op = &mut func
-            .blocks
-            .get_mut(&bid)
+            .get_block_mut(bid)
             .expect("planned tuple read block")
             .ops[at];
         let mut copy = TirOp::new(OpCode::Copy, vec![element], op.results.clone());

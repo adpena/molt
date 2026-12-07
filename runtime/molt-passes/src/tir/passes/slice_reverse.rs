@@ -74,11 +74,11 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         let mut declined = Vec::new();
         let found = {
             let facts = Facts::new(func);
-            let mut blocks: Vec<BlockId> = func.blocks.keys().copied().collect();
+            let mut blocks: Vec<BlockId> = func.block_ids().collect();
             blocks.sort_unstable();
             blocks.into_iter().find_map(|block| {
-                (0..func.blocks[&block].ops.len()).find_map(|index| {
-                    let op = &func.blocks[&block].ops[index];
+                (0..func.block(block).ops.len()).find_map(|index| {
+                    let op = &func.block(block).ops[index];
                     if op.opcode == OpCode::StoreIndex
                         && op.operands.get(1).is_some_and(|key| done.contains(key))
                     {
@@ -108,7 +108,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             break;
         };
         let (tail, store) = rewrite.store;
-        done.insert(func.blocks[&tail].ops[store].operands[1]);
+        done.insert(func.block(tail).ops[store].operands[1]);
         apply(func, rewrite);
         stats.values_changed += 1;
         stats.ops_added += 5;
@@ -160,7 +160,7 @@ impl<'f> Facts<'f> {
         let mut defs = HashMap::default();
         let mut uses: HashMap<ValueId, Vec<Site>> = HashMap::default();
         let mut predecessors: HashMap<BlockId, usize> = HashMap::default();
-        for (&block, body) in &func.blocks {
+        for (block, body) in func.block_entries() {
             for arg in &body.args {
                 defs.insert(arg.id, (block, usize::MAX));
             }
@@ -187,7 +187,7 @@ impl<'f> Facts<'f> {
 
     fn op(&self, value: ValueId) -> Option<&'f TirOp> {
         let &(block, index) = self.defs.get(&value)?;
-        self.func.blocks[&block].ops.get(index)
+        self.func.block(block).ops.get(index)
     }
 
     /// The value `value` copies, through every forwarding copy.
@@ -300,7 +300,7 @@ impl<'f> Facts<'f> {
         let mut chain = vec![from];
         let mut block = from;
         while block != to {
-            let Terminator::Branch { target, args } = &self.func.blocks[&block].terminator else {
+            let Terminator::Branch { target, args } = &self.func.block(block).terminator else {
                 return None;
             };
             if !args.is_empty() || self.predecessors.get(target).copied() != Some(1) {
@@ -316,7 +316,7 @@ impl<'f> Facts<'f> {
     }
 
     fn match_store(&self, block: BlockId, index: usize) -> Match {
-        let store = &self.func.blocks[&block].ops[index];
+        let store = &self.func.block(block).ops[index];
         if store.opcode != OpCode::StoreIndex || store.operands.len() != 3 {
             return Match::Other;
         }
@@ -412,7 +412,7 @@ impl<'f> Facts<'f> {
         // Every value the slow path defines stays inside it.
         let inside = |site: Site| position(site).is_some_and(|at| at >= first_at && at <= store_at);
         for &chain_block in &chain {
-            for (op_index, op) in self.func.blocks[&chain_block].ops.iter().enumerate() {
+            for (op_index, op) in self.func.block(chain_block).ops.iter().enumerate() {
                 if !inside((chain_block, op_index)) {
                     continue;
                 }
@@ -451,10 +451,10 @@ fn apply(func: &mut TirFunction, rewrite: Rewrite) {
         stop,
         shape,
     } = rewrite;
-    let span = func.blocks[&tail].ops[store].source_span;
+    let span = func.block(tail).ops[store].source_span;
 
     let join = func.fresh_block();
-    let tail_block = func.blocks.get_mut(&tail).expect("store block exists");
+    let tail_block = func.get_block_mut(tail).expect("store block exists");
     let rest = tail_block.ops.split_off(store + 1);
     let terminator = std::mem::replace(
         &mut tail_block.terminator,
@@ -463,15 +463,12 @@ fn apply(func: &mut TirFunction, rewrite: Rewrite) {
             args: Vec::new(),
         },
     );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: Vec::<TirValue>::new(),
-            ops: rest,
-            terminator,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: join,
+        args: Vec::<TirValue>::new(),
+        ops: rest,
+        terminator,
+    });
     // A loop whose break test ended the store's block finds it in the join.
     func.move_loop_terminator(tail, join);
 
@@ -508,7 +505,7 @@ fn apply(func: &mut TirFunction, rewrite: Rewrite) {
     test.source_span = span;
 
     let slow = func.fresh_block();
-    let head_block = func.blocks.get_mut(&head).expect("first block exists");
+    let head_block = func.get_block_mut(head).expect("first block exists");
     let slow_ops = head_block.ops.split_off(first);
     let slow_terminator = std::mem::replace(
         &mut head_block.terminator,
@@ -523,15 +520,12 @@ fn apply(func: &mut TirFunction, rewrite: Rewrite) {
     head_block
         .ops
         .extend([start_offset_op, stop_offset_op, shape_op, kernel, test]);
-    func.blocks.insert(
-        slow,
-        TirBlock {
-            id: slow,
-            args: Vec::new(),
-            ops: slow_ops,
-            terminator: slow_terminator,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: slow,
+        args: Vec::new(),
+        ops: slow_ops,
+        terminator: slow_terminator,
+    });
     func.move_loop_terminator(head, slow);
 }
 

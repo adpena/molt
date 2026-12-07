@@ -131,20 +131,20 @@ fn dependent_branches(solver: &Solver<'_>, parameter: ValueId) -> BTreeSet<Block
         for usage in solver.uses.get(&value).into_iter().flatten() {
             match usage {
                 Use::Op { block, op } => {
-                    pending.extend(&solver.func.blocks[block].ops[op.0 as usize].results);
+                    pending.extend(&solver.func.block(*block).ops[op.0 as usize].results);
                 }
                 Use::EdgeArg { target, arg, .. } => {
-                    if let Some(value) = solver.func.blocks[target].args.get(arg.0 as usize) {
+                    if let Some(value) = solver.func.block(*target).args.get(arg.0 as usize) {
                         pending.push(value.id);
                     }
                 }
                 Use::Predicate { block }
                     if solver.executable_blocks.contains(block)
                         && matches!(
-                            solver.func.blocks[block].terminator,
+                            solver.func.block(*block).terminator,
                             Terminator::CondBranch { .. }
                         )
-                        && decided_edge(&solver.func.blocks[block].terminator, &solver.lattice)
+                        && decided_edge(&solver.func.block(*block).terminator, &solver.lattice)
                             .is_none() =>
                 {
                     branches.insert(*block);
@@ -170,7 +170,7 @@ fn call_kind(op: &TirOp) -> Option<CallKind> {
 fn capture<'a>(solver: &Solver<'a>) -> CallCensus<'a> {
     let func = solver.func;
     let mut parameter_branches = Vec::new();
-    for (index, parameter) in func.blocks[&func.entry_block].args.iter().enumerate() {
+    for (index, parameter) in func.block(func.entry_block).args.iter().enumerate() {
         let branches = dependent_branches(solver, parameter.id);
         if branches.is_empty() {
             continue;
@@ -189,7 +189,7 @@ fn capture<'a>(solver: &Solver<'a>) -> CallCensus<'a> {
                 None => AnnotationEffect::Unavailable,
                 Some(hypothetical)
                     if hypothetical.executable_blocks.contains(&block)
-                        && decided_edge(&func.blocks[&block].terminator, &hypothetical.lattice)
+                        && decided_edge(&func.block(block).terminator, &hypothetical.lattice)
                             .is_some() =>
                 {
                     AnnotationEffect::DecidesFromNullness
@@ -207,7 +207,7 @@ fn capture<'a>(solver: &Solver<'a>) -> CallCensus<'a> {
     let mut blocks: Vec<_> = solver.executable_blocks.iter().copied().collect();
     blocks.sort_unstable();
     for block in blocks {
-        for (index, op) in func.blocks[&block].ops.iter().enumerate() {
+        for (index, op) in func.block(block).ops.iter().enumerate() {
             let Some(kind) = call_kind(op) else { continue };
             let candidate = match kind {
                 CallKind::StaticDirect => direct_callee(op),
@@ -242,7 +242,7 @@ fn capture<'a>(solver: &Solver<'a>) -> CallCensus<'a> {
             .executable_blocks
             .iter()
             .filter(|block| {
-                let term = &func.blocks[block].terminator;
+                let term = &func.block(**block).terminator;
                 matches!(term, Terminator::CondBranch { .. })
                     && decided_edge(term, &solver.lattice).is_none()
             })

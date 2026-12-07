@@ -33,7 +33,7 @@ pub(super) fn insert_exception_creation_drops_at_raise(func: &mut TirFunction) -
     }
 
     let mut inserted = 0usize;
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         let mut new_ops = Vec::with_capacity(block.ops.len());
         let mut changed = false;
         for op in &block.ops {
@@ -107,7 +107,7 @@ pub(super) fn insert_exception_region_match_drops(
         None,
         None,
         Some(defs.len()),
-        Some(func.blocks.len()),
+        Some(func.block_count()),
         audit_start.elapsed().as_millis(),
     );
 
@@ -141,7 +141,7 @@ pub(super) fn insert_exception_region_match_drops(
             audit_start.elapsed().as_millis(),
         );
         let (original_args, pop_op, prefix_source_ops, tail_source_ops, tail_source_terminator) = {
-            let Some(block) = func.blocks.get(&position.block) else {
+            let Some(block) = func.get_block(position.block) else {
                 continue;
             };
             if position.op_index >= block.ops.len() {
@@ -166,8 +166,7 @@ pub(super) fn insert_exception_region_match_drops(
             .into_iter()
             .flat_map(|preds| preds.iter().copied())
             .flat_map(|pred| {
-                func.blocks
-                    .get(&pred)
+                func.get_block(pred)
                     .map(|pred_block| {
                         terminator_arcs(&pred_block.terminator)
                             .into_iter()
@@ -232,7 +231,7 @@ pub(super) fn insert_exception_region_match_drops(
         path_values.sort_unstable_by_key(|value| value.0);
 
         if path_values.is_empty() {
-            let Some(block) = func.blocks.get_mut(&position.block) else {
+            let Some(block) = func.get_block_mut(position.block) else {
                 continue;
             };
             let mut new_ops = Vec::with_capacity(block.ops.len() + global_values.len());
@@ -325,17 +324,14 @@ pub(super) fn insert_exception_region_match_drops(
             .collect();
         let tail_terminator = remap_terminator_values(&tail_source_terminator, &tail_value_remap);
         let after_block = func.fresh_block();
-        func.blocks.insert(
-            after_block,
-            TirBlock {
-                id: after_block,
-                args: after_args,
-                ops: tail_ops,
-                terminator: tail_terminator,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: after_block,
+            args: after_args,
+            ops: tail_ops,
+            terminator: tail_terminator,
+        });
 
-        if let Some(block) = func.blocks.get_mut(&position.block) {
+        if let Some(block) = func.get_block_mut(position.block) {
             block.ops.truncate(position.op_index + 1);
             let mut original_ops = Vec::with_capacity(block.ops.len() + global_values.len());
             for (idx, op) in block.ops.iter().enumerate() {
@@ -362,19 +358,16 @@ pub(super) fn insert_exception_region_match_drops(
                 ops.push(make_op(OpCode::DecRef, vec![value]));
                 result.dec_refs_added += 1;
             }
-            func.blocks.insert(
-                split_block,
-                TirBlock {
-                    id: split_block,
-                    args: vec![],
-                    ops,
-                    terminator: Terminator::Branch {
-                        target: after_block,
-                        args,
-                    },
+            func.insert_block(TirBlock {
+                id: split_block,
+                args: vec![],
+                ops,
+                terminator: Terminator::Branch {
+                    target: after_block,
+                    args,
                 },
-            );
-            if let Some(pred_block) = func.blocks.get_mut(&pred) {
+            });
+            if let Some(pred_block) = func.get_block_mut(pred) {
                 retarget_arc(&mut pred_block.terminator, &arc, split_block);
             }
         }

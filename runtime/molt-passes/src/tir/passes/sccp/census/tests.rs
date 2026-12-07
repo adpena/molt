@@ -20,7 +20,7 @@ fn none_branch(annotation: TirType) -> TirFunction {
     );
     func.next_block = 3;
     func.next_value = 3;
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         operation(OpCode::ConstNone, &[], 1),
         operation(OpCode::Is, &[0, 1], 2),
@@ -33,15 +33,12 @@ fn none_branch(annotation: TirType) -> TirFunction {
         else_args: vec![],
     };
     for id in [BlockId(1), BlockId(2)] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     func
 }
@@ -66,9 +63,7 @@ fn annotation_counterfactual_never_seeds_the_product_solve_or_changes_ir() {
         assert_eq!(report.parameter_branches.len(), 1);
         assert_eq!(report.parameter_branches[0].annotation, expected);
         assert_eq!(*solver.state(ValueId(0)), Lattice::Overdefined);
-        assert!(
-            decided_edge(&func.blocks[&func.entry_block].terminator, &solver.lattice).is_none()
-        );
+        assert!(decided_edge(&func.block(func.entry_block).terminator, &solver.lattice).is_none());
         assert_eq!(serde_json::to_value(&func).unwrap(), before);
     }
 }
@@ -78,7 +73,7 @@ fn dependence_follows_forwarded_block_arguments_and_deduplicates_uses() {
     let mut func = none_branch(TirType::DynBox);
     // Move the predicate into an actual successor with a block argument. Its
     // value is the parameter regardless of both redundant copy operands.
-    let mut body = func.blocks[&func.entry_block].clone();
+    let mut body = func.block(func.entry_block).clone();
     body.id = BlockId(3);
     body.args = vec![TirValue {
         id: ValueId(3),
@@ -86,8 +81,8 @@ fn dependence_follows_forwarded_block_arguments_and_deduplicates_uses() {
     }];
     body.ops[1].operands[0] = ValueId(4);
     body.ops.insert(1, operation(OpCode::Copy, &[3, 3], 4));
-    func.blocks.insert(body.id, body);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    func.insert_block(body);
+    let entry = func.block_mut(func.entry_block);
     entry.ops.clear();
     entry.terminator = Terminator::Branch {
         target: BlockId(3),
@@ -138,7 +133,7 @@ fn guarded_and_builder_calls_do_not_become_static_edges_or_argument_facts() {
     assert_eq!(report.calls[1].kind, CallKind::Bind);
     assert!(report.calls[1].candidate.is_none());
     assert!(report.calls[1].positional.is_none());
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if matches!(
                 op.origin,

@@ -495,7 +495,7 @@ fn transparent_copy_chain_resolves_to_root() {
     let obj = ValueId(0);
     let a = func.fresh_value();
     let b = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     // a = Copy obj ; b = Copy a   (both pure moves)
     entry.ops.push(op(OpCode::Copy, vec![obj], vec![a]));
     entry.ops.push(op(OpCode::Copy, vec![a], vec![b]));
@@ -514,34 +514,31 @@ fn sparse_aliases_resolve_across_reverse_block_order() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let owner = func.blocks[&func.entry_block].args[0].id;
+    let owner = func.block(func.entry_block).args[0].id;
     for _ in 0..128 {
         let id = func.fresh_block();
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     // The definitions dominate their uses, but the body map visits each use
     // before its definition. Two copies per block share each predecessor.
-    let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+    let mut blocks: Vec<_> = func.block_ids().collect();
     blocks.retain(|&id| id != func.entry_block);
     func.next_value = 1_000_000_000;
     let mut predecessor = func.entry_block;
     let mut previous = owner;
     for block in blocks.into_iter().rev() {
-        func.blocks.get_mut(&predecessor).unwrap().terminator = Terminator::Branch {
+        func.block_mut(predecessor).terminator = Terminator::Branch {
             target: block,
             args: vec![],
         };
         let next = func.fresh_value();
         let sibling = func.fresh_value();
-        let ops = &mut func.blocks.get_mut(&block).unwrap().ops;
+        let ops = &mut func.block_mut(block).ops;
         ops.push(op(OpCode::Copy, vec![previous], vec![next]));
         ops.push(op(OpCode::Copy, vec![previous], vec![sibling]));
         previous = next;
@@ -564,7 +561,7 @@ fn transparent_alias_cycle_has_no_ownership_root() {
     );
     let a = func.fresh_value();
     let b = func.fresh_value();
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![
+    func.block_mut(func.entry_block).ops = vec![
         op(OpCode::Copy, vec![a], vec![b]),
         op(OpCode::Copy, vec![b], vec![a]),
     ];
@@ -581,7 +578,7 @@ fn container_builder_passthrough_copy_is_not_an_alias() {
     );
     let obj = ValueId(0);
     let lst = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     // lst = Copy[list_new] obj  — result is a NEW container, not an alias.
     entry.ops.push(op_kind(
         OpCode::Copy,
@@ -609,7 +606,7 @@ fn owned_binding_alias_copy_is_not_a_transparent_root() {
     );
     let obj = ValueId(0);
     let alias = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(op_kind(
         OpCode::Copy,
         vec![obj],
@@ -770,7 +767,7 @@ fn slice_subscript_copy_is_a_fresh_value_not_an_alias() {
     let stop = func.fresh_value();
     let sliced = func.fresh_value();
     func.value_types.insert(sliced, TirType::Str);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(op_kind(
         OpCode::Copy,
         vec![src, start, stop],
@@ -803,7 +800,7 @@ fn unpack_sequence_results_are_independent_owned_roots() {
     for value in [first, second] {
         func.value_types.insert(value, TirType::DynBox);
     }
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(op(
         OpCode::UnpackSequence,
         vec![sequence],
@@ -835,7 +832,7 @@ fn escape_map_matches_escape_analysis_and_caches() {
     let inst = func.fresh_value();
     let load = func.fresh_value();
     let none = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(op(OpCode::ObjectNewBound, vec![class_ref], vec![inst]));
@@ -1340,7 +1337,7 @@ fn cfg_parameter_that_may_select_external_does_not_mint_allocation_identity() {
 
     let mut alloc = op(OpCode::Alloc, vec![], vec![allocation]);
     alloc.attrs.insert("value".into(), AttrValue::Int(16));
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(alloc);
     entry.terminator = Terminator::CondBranch {
         cond: control,
@@ -1349,28 +1346,25 @@ fn cfg_parameter_that_may_select_external_does_not_mint_allocation_identity() {
         else_block: join,
         else_args: vec![external],
     };
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: parameter,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![with_field_attrs(
-                op_kind(
-                    OpCode::LoadAttr,
-                    vec![parameter],
-                    vec![loaded],
-                    molt_ir::OpKind::Load,
-                ),
-                0,
-            )],
-            terminator: Terminator::Return {
-                values: vec![loaded],
-            },
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: parameter,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![with_field_attrs(
+            op_kind(
+                OpCode::LoadAttr,
+                vec![parameter],
+                vec![loaded],
+                molt_ir::OpKind::Load,
+            ),
+            0,
+        )],
+        terminator: Terminator::Return {
+            values: vec![loaded],
         },
-    );
+    });
 
     let res = AliasAnalysisResult::compute(&func);
     assert!(res.alloc_roots.contains(&res.root(allocation)));
@@ -1379,14 +1373,14 @@ fn cfg_parameter_that_may_select_external_does_not_mint_allocation_identity() {
         "a CFG merge that may select an external object is not an allocation definition"
     );
     assert_eq!(
-        res.typed_slot_region(&func.blocks[&join].ops[0]),
+        res.typed_slot_region(&func.block(join).ops[0]),
         MemRegion::Field {
             allocation: None,
             offset: 0,
         }
     );
     assert_eq!(
-        res.region_of(&func.blocks[&join].ops[0]),
+        res.region_of(&func.block(join).ops[0]),
         MemRegion::GenericHeap
     );
 }

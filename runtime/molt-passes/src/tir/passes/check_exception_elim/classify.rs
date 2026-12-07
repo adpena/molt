@@ -14,7 +14,7 @@ use super::super::effects::{guarded_throw_condition_disproven, op_may_throw_with
 
 pub(crate) fn const_int_values(func: &crate::tir::function::TirFunction) -> HashMap<ValueId, i64> {
     let mut values = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             let value = match opcode_literal_payload_kind_table(op.opcode) {
                 Some(LiteralPayloadKind::Int) => match op.attrs.get("value") {

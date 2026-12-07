@@ -293,7 +293,7 @@ impl Analysis for DefMap {
     const OPS_SENSITIVE: bool = true;
     fn compute(func: &TirFunction) -> Self::Result {
         let mut def_map: HashMap<ValueId, BlockId> = HashMap::default();
-        for (&bid, block) in &func.blocks {
+        for (bid, block) in func.block_entries() {
             for arg in &block.args {
                 def_map.insert(arg.id, bid);
             }
@@ -475,31 +475,25 @@ mod tests {
         );
         let bb1 = func.fresh_block();
         let bb2 = func.fresh_block();
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target: bb1,
             args: vec![],
         };
-        func.blocks.insert(
-            bb1,
-            TirBlock {
-                id: bb1,
+        func.insert_block(TirBlock {
+            id: bb1,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: bb2,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: bb2,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.insert(
-            bb2,
-            TirBlock {
-                id: bb2,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        });
+        func.insert_block(TirBlock {
+            id: bb2,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         func
     }
 
@@ -518,7 +512,7 @@ mod tests {
         // Keep both CFG paths executable; this fixture condition is not a literal.
         let cond_input = crate::fixture_support::append_parameter(&mut func, TirType::Bool);
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry
                 .ops
                 .push(TirOp::new(OpCode::Copy, vec![cond_input], vec![cond]));
@@ -531,28 +525,22 @@ mod tests {
             };
         }
         for b in [bb1, bb2] {
-            func.blocks.insert(
-                b,
-                TirBlock {
-                    id: b,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Branch {
-                        target: bb3,
-                        args: vec![],
-                    },
-                },
-            );
-        }
-        func.blocks.insert(
-            bb3,
-            TirBlock {
-                id: bb3,
+            func.insert_block(TirBlock {
+                id: b,
                 args: vec![],
                 ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+                terminator: Terminator::Branch {
+                    target: bb3,
+                    args: vec![],
+                },
+            });
+        }
+        func.insert_block(TirBlock {
+            id: bb3,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         func
     }
 
@@ -569,34 +557,28 @@ mod tests {
         let cond = func.fresh_value();
         // Keep both CFG paths executable; this fixture condition is not a literal.
         let cond_input = crate::fixture_support::append_parameter(&mut func, TirType::Bool);
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target: header,
             args: vec![],
         };
-        func.blocks.insert(
-            header,
-            TirBlock {
-                id: header,
-                args: vec![],
-                ops: vec![TirOp::new(OpCode::Copy, vec![cond_input], vec![cond])],
-                terminator: Terminator::CondBranch {
-                    cond,
-                    then_block: header,
-                    then_args: vec![],
-                    else_block: exit,
-                    else_args: vec![],
-                },
+        func.insert_block(TirBlock {
+            id: header,
+            args: vec![],
+            ops: vec![TirOp::new(OpCode::Copy, vec![cond_input], vec![cond])],
+            terminator: Terminator::CondBranch {
+                cond,
+                then_block: header,
+                then_args: vec![],
+                else_block: exit,
+                else_args: vec![],
             },
-        );
-        func.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        });
+        func.insert_block(TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         func.loop_roles.insert(header, LoopRole::LoopHeader);
         func
     }
@@ -679,30 +661,27 @@ mod tests {
         let mut func = loopy();
         let header = BlockId(1);
         let exit = BlockId(2);
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+        func.block_mut(header).terminator = Terminator::Branch {
             target: exit,
             args: vec![],
         };
         let dead_latch = func.fresh_block();
-        func.blocks.insert(
-            dead_latch,
-            TirBlock {
-                id: dead_latch,
+        func.insert_block(TirBlock {
+            id: dead_latch,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: header,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
             },
-        );
+        });
         func.loop_roles.insert(dead_latch, LoopRole::LoopEnd);
         func.loop_pairs.insert(header, dead_latch);
 
         let mut am = AnalysisManager::new();
         assert!(am.get::<LoopForest>(&func).headers.is_empty());
         assert!(func.loop_roles.contains_key(&header));
-        assert!(func.blocks.contains_key(&dead_latch));
+        assert!(func.contains_block(dead_latch));
     }
 
     #[test]
@@ -712,36 +691,29 @@ mod tests {
         let latch = func.fresh_block();
         let dead_feeder = func.fresh_block();
 
-        let Terminator::CondBranch { then_block, .. } =
-            &mut func.blocks.get_mut(&header).unwrap().terminator
+        let Terminator::CondBranch { then_block, .. } = &mut func.block_mut(header).terminator
         else {
             panic!("loopy header must be conditional");
         };
         *then_block = latch;
-        func.blocks.insert(
-            latch,
-            TirBlock {
-                id: latch,
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: header,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.insert(
-            dead_feeder,
-            TirBlock {
-                id: dead_feeder,
+        });
+        func.insert_block(TirBlock {
+            id: dead_feeder,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: latch,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: latch,
-                    args: vec![],
-                },
             },
-        );
+        });
         func.loop_roles.insert(dead_feeder, LoopRole::LoopEnd);
         func.loop_pairs.insert(header, dead_feeder);
 
@@ -764,7 +736,7 @@ mod tests {
         );
         let v = func.fresh_value();
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry
                 .ops
                 .push(TirOp::new(OpCode::ConstInt, vec![], vec![v]).with_attrs(
@@ -826,7 +798,7 @@ mod tests {
         // stale cached one.
         let mut func = diamond();
         let mut am = AnalysisManager::new();
-        let bb3 = *func.blocks.keys().max_by_key(|b| b.0).unwrap();
+        let bb3 = func.block_ids().max_by_key(|b| b.0).unwrap();
         let before = am
             .get::<PredMap>(&func)
             .get(&bb3)
@@ -840,28 +812,25 @@ mod tests {
         let bb4 = func.fresh_block();
         // Find an arm (the then-arm) and redirect it through bb4.
         let entry = func.entry_block;
-        let then_target = match &func.blocks[&entry].terminator {
+        let then_target = match &func.block(entry).terminator {
             Terminator::CondBranch { then_block, .. } => *then_block,
             _ => unreachable!(),
         };
         // then_target currently branches to bb3; insert bb4 between by adding a
         // brand-new predecessor edge bb4 → bb3 and routing then_target → bb4.
-        func.blocks.get_mut(&then_target).unwrap().terminator = Terminator::Branch {
+        func.block_mut(then_target).terminator = Terminator::Branch {
             target: bb4,
             args: vec![],
         };
-        func.blocks.insert(
-            bb4,
-            TirBlock {
-                id: bb4,
+        func.insert_block(TirBlock {
+            id: bb4,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: bb3,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: bb3,
-                    args: vec![],
-                },
             },
-        );
+        });
 
         am.invalidate_cfg();
         let after = am

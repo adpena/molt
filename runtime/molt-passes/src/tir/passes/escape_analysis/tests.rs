@@ -29,7 +29,7 @@ fn local_only_object_new_bound_is_no_escape() {
     let load_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
         vec![class_ref],
@@ -106,23 +106,20 @@ fn terminator_direct_uses_preserve_escape_obligations_without_classifying_edges(
             TirType::None,
             molt_ir::FunctionReturnAbi::Value,
         );
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_op(OpCode::Alloc, vec![], vec![object]));
         entry.terminator = terminator;
-        func.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         assert_eq!(
             analyze(&func)[&object],
             expected,
             "{:?}",
-            func.blocks[&func.entry_block].terminator
+            func.block(func.entry_block).terminator
         );
     }
 }
@@ -147,7 +144,7 @@ fn object_new_bound_copied_into_container_escapes() {
     let copy_val = func.fresh_value();
     let list_val = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
         vec![class_ref],
@@ -227,7 +224,7 @@ fn object_new_bound_into_list_new_passthrough_escapes() {
     let inst_val = func.fresh_value();
     let list_val = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
         vec![class_ref],
@@ -268,7 +265,7 @@ fn object_new_bound_into_dict_new_passthrough_escapes() {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(8));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(
@@ -304,7 +301,7 @@ fn generic_store_through_move_alias_is_global_escape() {
     let instance = func.fresh_value();
     let alias = func.fresh_value();
     let value = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
         vec![class_ref],
@@ -341,7 +338,7 @@ fn object_new_bound_argument_to_method_call_is_global_escape() {
     let instance = func.fresh_value();
     let bound_callable = func.fresh_value();
     let call_result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
         vec![class_ref],
@@ -375,7 +372,7 @@ fn object_new_bound_stored_to_module_attr_is_global_escape() {
     let attr_name = ValueId(1);
     let class_ref = ValueId(2);
     let instance = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
         vec![class_ref],
@@ -404,7 +401,7 @@ fn returned_object_new_bound_is_global_escape() {
     let class_ref = ValueId(0);
     let inst_val = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
         vec![class_ref],
@@ -431,7 +428,7 @@ fn local_only_alloc_is_no_escape() {
     let load_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -462,7 +459,7 @@ fn returned_alloc_is_global_escape() {
     );
     let alloc_val = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -487,7 +484,7 @@ fn alloc_stored_into_non_alloc_field_is_global_escape() {
     let alloc_val = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -529,7 +526,7 @@ fn builtin_name_does_not_prove_noncapture() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -568,7 +565,7 @@ fn mutating_method_append_causes_escape() {
 
     attrs.insert("receiver_type".into(), AttrValue::Str("list".into()));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -615,7 +612,7 @@ fn frontend_canonical_form_list_append_still_escapes() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -658,7 +655,7 @@ fn bound_method_hint_does_not_prove_noncapture() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -693,7 +690,7 @@ fn callback_capable_builtin_defaults_to_escape() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
@@ -727,7 +724,7 @@ fn alloc_passed_to_call_is_global_escape() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));

@@ -60,7 +60,7 @@ use crate::tir::values::ValueId;
 /// optimization, so the inliner sees the executable body without obsolete
 /// by-name operands and their exception checks.
 pub(crate) fn canonicalize_initialized_reads(func: &mut TirFunction) {
-    for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
         canonicalize_initialized_read(op);
     }
 }
@@ -88,8 +88,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         ..Default::default()
     };
     let used: HashSet<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| {
             block
                 .ops
@@ -100,10 +99,10 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         .collect();
     // `blocks` is a HashMap: visit in id order so fresh value ids, and the
     // emitted code, are the same in every process.
-    let mut block_ids: Vec<_> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<_> = func.block_ids().collect();
     block_ids.sort_unstable();
     for block_id in block_ids {
-        let ops = std::mem::take(&mut func.blocks.get_mut(&block_id).unwrap().ops);
+        let ops = std::mem::take(&mut func.block_mut(block_id).ops);
         let mut rewritten = Vec::with_capacity(ops.len());
         for mut op in ops {
             if canonicalize_initialized_read(&mut op) {
@@ -227,7 +226,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             stats.ops_added += 2;
             stats.values_changed += 1;
         }
-        func.blocks.get_mut(&block_id).unwrap().ops = rewritten;
+        func.block_mut(block_id).ops = rewritten;
     }
     stats
 }

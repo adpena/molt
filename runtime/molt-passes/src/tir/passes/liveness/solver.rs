@@ -94,15 +94,13 @@ impl<'a> LivenessProblem<'a> {
         let mut live = TirLivenessResult {
             live_in: self
                 .func
-                .blocks
-                .keys()
-                .map(|&id| (id, HashSet::default()))
+                .block_ids()
+                .map(|id| (id, HashSet::default()))
                 .collect(),
             live_out: self
                 .func
-                .blocks
-                .keys()
-                .map(|&id| (id, HashSet::default()))
+                .block_ids()
+                .map(|id| (id, HashSet::default()))
                 .collect(),
             raw_scalars: self.raw.clone(),
         };
@@ -111,7 +109,7 @@ impl<'a> LivenessProblem<'a> {
         let mut pending = Vec::new();
         let mut observations = Vec::new();
         for &source in reachable.iter().rev() {
-            let block = &self.func.blocks[&source];
+            let block = self.func.block(source);
             let out = live.live_out.get_mut(&source).unwrap();
             block.terminator.for_each_edge(|target, args| {
                 out.extend(args.iter().filter_map(|&value| self.root(value)));
@@ -257,7 +255,7 @@ pub(crate) fn visit_exception_liveness(
 ) {
     let problem = LivenessProblem::new(func, aliases, raw);
     if problem.labels.is_empty()
-        || !func.blocks.values().any(|block| {
+        || !func.blocks().any(|block| {
             block.ops.iter().any(|op| {
                 dominators::exception_edge_binds_handler_arguments(op.opcode)
                     && dominators::exception_transfer_target(op, &problem.labels).is_some()
@@ -276,7 +274,7 @@ pub(crate) fn visit_exception_liveness(
         let mut normal = live.live_out.remove(&block).unwrap();
         let mut transfers = 0;
         problem.replay(
-            &func.blocks[&block],
+            func.block(block),
             &mut normal,
             |index, op, normal| {
                 let Some(target) = dominators::exception_transfer_target(op, &problem.labels)

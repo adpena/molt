@@ -24,10 +24,9 @@ pub(super) fn emit_drop_inner_stage_audit(
     if !drop_inner_stage_audit_enabled(func) {
         return;
     }
-    let blocks = func.blocks.len();
+    let blocks = func.block_count();
     let ops = func
-        .blocks
-        .values()
+        .blocks()
         .fold(0usize, |count, block| count.saturating_add(block.ops.len()));
     eprintln!(
         "[molt-drop-inner-audit] stage={stage} function={} blocks={} ops={} plans={} edge_splits={} roots={} blocks_seen={} elapsed_ms={} peak_rss_mib={}",

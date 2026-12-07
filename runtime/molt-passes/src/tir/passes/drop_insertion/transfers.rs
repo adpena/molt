@@ -85,7 +85,7 @@ impl TransferPlan {
             let Some(reads) = last_reads.get(&bid) else {
                 continue;
             };
-            let block = &func.blocks[&bid];
+            let block = func.block(bid);
             let mut taking = block
                 .ops
                 .iter()
@@ -209,7 +209,7 @@ impl TransferPlan {
 /// family), block-argument identity, and explicit releases. Diagnostic strings
 /// establish no custody, and this never dumps the complete function.
 fn describe_root(func: &TirFunction, root: ValueId, canon: &dyn Fn(ValueId) -> ValueId) -> String {
-    let mut blocks: Vec<_> = func.blocks.values().collect();
+    let mut blocks: Vec<_> = func.blocks().collect();
     blocks.sort_by_key(|block| block.id);
     let mut evidence = Vec::new();
     for block in blocks {

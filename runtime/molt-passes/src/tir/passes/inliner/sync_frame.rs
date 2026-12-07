@@ -93,7 +93,7 @@ pub(super) fn record_clear_ranks(
 ) -> Option<HashMap<ValueId, usize>> {
     let homes = shape.homes as usize;
     let mut ranks: HashMap<ValueId, usize> = HashMap::default();
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         if op.origin != Some(OpKind::FrameHomeStore) {
             continue;
         }
@@ -175,7 +175,7 @@ impl SyncFrame {
             return Err(R::CodegenPartition);
         }
         let shape = HomeBindings::entry_shape(func).ok_or(R::EntryMarker)?;
-        for (&id, block) in &func.blocks {
+        for (id, block) in func.block_entries() {
             for (at, op) in block.ops.iter().enumerate() {
                 if is_marker(op, OpKind::TraceEnterSlot) && (id != func.entry_block || at != 0) {
                     return Err(R::EntryMarker);
@@ -224,7 +224,7 @@ impl SyncFrame {
         let mut queue = VecDeque::from([func.entry_block]);
         let mut points = HashMap::default();
         while let Some(id) = queue.pop_front() {
-            let block = func.blocks.get(&id).ok_or(R::Liveness)?;
+            let block = func.get_block(id).ok_or(R::Liveness)?;
             let mut state = incoming[&id].clone();
             let mut row = Vec::with_capacity(block.ops.len());
             for (at, op) in block.ops.iter().enumerate() {
@@ -387,15 +387,14 @@ mod tests {
         let func = wrapper();
         let frame = SyncFrame::analyze(&func).expect("describable wrapper");
         let home = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|b| &b.ops)
             .find(|op| op.origin == Some(OpKind::FrameHomeStore))
             .unwrap()
             .operands[0];
         let mut exits = Vec::new();
         let mut callbacks = 0;
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for (at, op) in block.ops.iter().enumerate() {
                 if op.opcode == OpCode::Call {
                     let point = frame.point(block.id, at).unwrap();
@@ -431,7 +430,7 @@ mod tests {
         func.attrs
             .remove(crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR);
         // An entry whose shape has no homes leaves the store out of shape.
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops[0].attrs.insert("value".into(), AttrValue::Int(0));
         assert_eq!(
             SyncFrame::analyze(&func).err(),
@@ -461,16 +460,14 @@ mod tests {
         let func = crate::tir::lower_from_simple::lower_to_tir(&ir);
         let frame = SyncFrame::analyze(&func).expect("a rebound home is describable");
         let three = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|b| &b.ops)
             .filter(|op| op.origin == Some(OpKind::FrameHomeStore))
             .nth(1)
             .unwrap()
             .operands[0];
         let call = func
-            .blocks
-            .values()
+            .blocks()
             .find_map(|block| {
                 block
                     .ops
@@ -506,7 +503,7 @@ mod tests {
         }))
         .unwrap();
         let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
-        for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+        for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
             if op.attrs.get("s_value") == Some(&AttrValue::Str(prepend.into())) {
                 op.runtime = Some(RuntimeFn::ExceptionTracePrepend);
             }
@@ -522,8 +519,7 @@ mod tests {
         let func = raiser();
         let frame = SyncFrame::analyze(&func).expect("every path into the exit is published");
         let exits: Vec<bool> = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| {
                 block
                     .ops

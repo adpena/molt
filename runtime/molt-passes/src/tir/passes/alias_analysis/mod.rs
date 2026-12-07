@@ -186,8 +186,7 @@ impl AliasAnalysisResult {
         // unified alias analysis. Opaque call boundaries conservatively escape.
         let escape = super::escape_analysis::analyze(func);
         let alloc_roots = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| opcode_is_escape_alloc_site_table(op.opcode))
             .flat_map(|op| op.results.iter().map(|&value| aliases.root(value)))

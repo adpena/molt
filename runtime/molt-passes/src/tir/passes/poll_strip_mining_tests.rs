@@ -83,7 +83,7 @@ fn counted_loop(variant: Variant) -> Fixture {
     let next = func.fresh_value();
     func.value_types.insert(next, TirType::I64);
 
-    let entry_block = func.blocks.get_mut(&entry).unwrap();
+    let entry_block = func.block_mut(entry);
     entry_block.ops = vec![stop_op, start_op];
     entry_block.terminator = Terminator::Branch {
         target: header,
@@ -177,50 +177,41 @@ fn counted_loop(variant: Variant) -> Fixture {
         for arg in &args {
             func.value_types.insert(arg.id, arg.ty.clone());
         }
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args,
-                ops,
-                terminator,
-            },
-        );
+            args,
+            ops,
+            terminator,
+        });
     }
     func.label_id_map.insert(exit.0, 90);
     if variant == Variant::DeadEntry {
         let loop_end = func.fresh_block();
         let none = func.fresh_value();
         func.value_types.insert(none, TirType::None);
-        func.blocks.insert(
-            loop_end,
-            TirBlock {
-                id: loop_end,
-                args: vec![],
-                ops: vec![op(OpCode::ConstNone, vec![], vec![none])],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![none],
-                },
+        func.insert_block(TirBlock {
+            id: loop_end,
+            args: vec![],
+            ops: vec![op(OpCode::ConstNone, vec![], vec![none])],
+            terminator: Terminator::Branch {
+                target: header,
+                args: vec![none],
             },
-        );
+        });
     }
     if variant == Variant::Resumable {
         // A resumable body: a state dispatch anywhere refuses the function.
         let resume = func.fresh_block();
-        func.blocks.insert(
-            resume,
-            TirBlock {
-                id: resume,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::StateDispatch {
-                    cases: vec![],
-                    default: exit,
-                    default_args: vec![],
-                },
+        func.insert_block(TirBlock {
+            id: resume,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::StateDispatch {
+                cases: vec![],
+                default: exit,
+                default_args: vec![],
             },
-        );
+        });
     }
     crate::tir::verify::verify_function(&func).expect("valid counted-loop fixture");
     Fixture {
@@ -234,10 +225,9 @@ fn counted_loop(variant: Variant) -> Fixture {
 
 fn polls(func: &TirFunction) -> Vec<BlockId> {
     let mut blocks: Vec<BlockId> = func
-        .blocks
-        .iter()
+        .block_entries()
         .filter(|(_, block)| block.ops.iter().any(TirOp::is_async_work_poll))
-        .map(|(id, _)| *id)
+        .map(|(id, _)| id)
         .collect();
     blocks.sort_unstable_by_key(|id| id.0);
     blocks
@@ -257,9 +247,10 @@ fn the_exit_test_carries_the_poll() {
     crate::tir::verify::verify_function(&func).expect("rewritten loop verifies");
 
     // The header carries the limit; the guard tests against it.
-    let limit = func.blocks[&header].args.last().unwrap().id;
-    assert_eq!(func.blocks[&header].args.len(), 2);
-    let compare = func.blocks[&guard]
+    let limit = func.block(header).args.last().unwrap().id;
+    assert_eq!(func.block(header).args.len(), 2);
+    let compare = func
+        .block(guard)
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::Lt)
@@ -274,14 +265,9 @@ fn the_exit_test_carries_the_poll() {
     crate::tir::verify::verify_function(&split.func).expect("rewritten while loop verifies");
 
     // The latch no longer polls and passes the limit unchanged.
-    assert!(
-        !func.blocks[&latch]
-            .ops
-            .iter()
-            .any(TirOp::is_async_work_poll)
-    );
+    assert!(!func.block(latch).ops.iter().any(TirOp::is_async_work_poll));
     assert!(matches!(
-        &func.blocks[&latch].terminator,
+        &func.block(latch).terminator,
         Terminator::Branch { args, .. } if args.last() == Some(&limit)
     ));
 
@@ -293,12 +279,12 @@ fn the_exit_test_carries_the_poll() {
     let Terminator::CondBranch {
         else_block: boundary,
         ..
-    } = &func.blocks[&guard].terminator
+    } = &func.block(guard).terminator
     else {
         panic!("guard keeps its conditional branch");
     };
     assert!(matches!(
-        &func.blocks[boundary].terminator,
+        &func.block(*boundary).terminator,
         Terminator::CondBranch { then_block, else_block, .. }
             if *then_block == service && *else_block == exit
     ));
@@ -310,7 +296,7 @@ fn the_limit_is_a_raw_int_through_its_own_back_edge() {
         mut func, header, ..
     } = counted_loop(Variant::Canonical);
     assert_eq!(run(&mut func, &mut AnalysisManager::new()).attrs_changed, 1);
-    let limit = func.blocks[&header].args.last().unwrap().id;
+    let limit = func.block(header).args.last().unwrap().id;
     let raw = crate::representation_facts::non_heap_values_for(
         &func,
         &crate::representation_facts::value_range_for(&func),

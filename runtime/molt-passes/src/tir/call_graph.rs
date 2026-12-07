@@ -573,7 +573,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let entry = func.entry_block;
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         for callee in callees {
             let mut attrs = AttrDict::default();
             if let Some(c) = callee {
@@ -640,7 +640,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let entry = f.entry_block;
-        let block = f.blocks.get_mut(&entry).unwrap();
+        let block = f.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::CallMethod, vec![], vec![]));
@@ -659,7 +659,7 @@ mod tests {
                 TirType::None,
                 molt_ir::FunctionReturnAbi::Void,
             );
-            let argument = function.blocks[&function.entry_block].args[0].id;
+            let argument = function.block(function.entry_block).args[0].id;
             let result = function.fresh_value();
             let mut op = TirOp::new(opcode, vec![argument], vec![result])
                 .with_origin(molt_ir::OpKind::BuiltinFunc);
@@ -671,12 +671,7 @@ mod tests {
             } else {
                 op.set_name(Some("print".into()));
             }
-            function
-                .blocks
-                .get_mut(&function.entry_block)
-                .unwrap()
-                .ops
-                .push(op);
+            function.block_mut(function.entry_block).ops.push(op);
             let graph = G::build(&module(vec![function]));
             assert!(graph.makes_any_call("f"));
             assert!(graph.has_opaque_call("f"));
@@ -694,7 +689,7 @@ mod tests {
             (molt_ir::OpKind::GpuBarrier, "molt_gpu_barrier"),
         ] {
             let mut f = func_calling("kernel", &[Some(symbol)]);
-            f.blocks.get_mut(&f.entry_block).unwrap().ops[0].origin = Some(kind);
+            f.block_mut(f.entry_block).ops[0].origin = Some(kind);
             let cg = G::build(&module(vec![f]));
             assert!(
                 cg.leaf_functions().contains("kernel"),
@@ -717,7 +712,7 @@ mod tests {
         ] {
             for symbol in ["molt_gpu_thread_id", "module_function"] {
                 let mut caller = func_calling("caller", &[Some(symbol)]);
-                caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0].origin = Some(kind);
+                caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
                 let cg = G::build(&module(vec![caller, func_calling(symbol, &[])]));
                 assert!(cg.has_opaque_call("caller"), "{kind}: {symbol}");
                 assert!(!cg.leaf_functions().contains("caller"), "{kind}: {symbol}");
@@ -742,7 +737,7 @@ mod tests {
             ] {
                 let mut caller = func_calling("caller", &[Some(symbol)]);
                 if let Some(kind) = original {
-                    caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0].origin = Some(kind);
+                    caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
                 }
                 let cg = G::build(&module(vec![caller, func_calling(symbol, &[])]));
                 assert!(!cg.has_opaque_call("caller"), "{symbol}: {original:?}");
@@ -774,7 +769,7 @@ mod tests {
             for symbol in ["module_function", "molt_gpu_thread_id"] {
                 let mut caller = func_calling("caller", &[Some(symbol)]);
                 let result = caller.fresh_value();
-                let op = &mut caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0];
+                let op = &mut caller.block_mut(caller.entry_block).ops[0];
                 op.opcode = OpCode::Copy;
                 op.results = vec![result];
                 op.origin = Some(kind);
@@ -801,7 +796,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let entry = f.entry_block;
-        let block = f.blocks.get_mut(&entry).unwrap();
+        let block = f.block_mut(entry);
         let mut attrs = AttrDict::default();
 
         attrs.insert("s_value".into(), AttrValue::Str("g".into()));
@@ -833,7 +828,7 @@ mod tests {
         let entry = f.entry_block;
         let v = f.fresh_value();
         let w = f.fresh_value();
-        let block = f.blocks.get_mut(&entry).unwrap();
+        let block = f.block_mut(entry);
         block.ops.push(TirOp::new(OpCode::Copy, vec![v], vec![w]));
         block.terminator = Terminator::Return { values: vec![] };
         let cg = G::build(&module(vec![f]));
@@ -904,7 +899,7 @@ mod tests {
         // Remove b -> a. Ask for the old graph's decomposition only after
         // building its replacement, so both queries must use their own edges.
         let body = &mut module.functions[1];
-        body.blocks.get_mut(&body.entry_block).unwrap().ops.clear();
+        body.block_mut(body.entry_block).ops.clear();
         let chain = CallGraph::build(&module);
         assert!(chain.recursive_set().is_empty());
         assert_eq!(
@@ -984,7 +979,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let entry = g.entry_block;
-        let block = g.blocks.get_mut(&entry).unwrap();
+        let block = g.block_mut(entry);
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str("g_poll".into()));
         block.ops.push(

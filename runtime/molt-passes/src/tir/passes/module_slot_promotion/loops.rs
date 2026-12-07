@@ -41,9 +41,7 @@ pub(super) fn discover_loops(
 
     // Headers: reachable blocks with a reachable predecessor they dominate.
     let mut headers: Vec<BlockId> = func
-        .blocks
-        .keys()
-        .copied()
+        .block_ids()
         .filter(|h| reachable.contains(h))
         .filter(|&h| {
             pred_map.get(&h).is_some_and(|ps| {
@@ -91,7 +89,7 @@ pub(super) fn discover_loops(
         let mut seen: HashSet<BlockId> = [header].into_iter().collect();
         let mut cur = header;
         while order.len() < blocks.len() {
-            let succs = terminator_successors(&func.blocks[&cur].terminator);
+            let succs = terminator_successors(&func.block(cur).terminator);
             let inside: Vec<BlockId> = succs
                 .iter()
                 .copied()

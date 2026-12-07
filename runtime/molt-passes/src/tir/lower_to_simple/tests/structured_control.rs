@@ -15,7 +15,7 @@ fn structured_if_skips_join_with_external_predecessor() {
     let else_blk = func.fresh_block();
     let join_blk = func.fresh_block();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: inner_if,
@@ -24,66 +24,51 @@ fn structured_if_skips_join_with_external_predecessor() {
         else_args: vec![],
     };
 
-    func.blocks.insert(
-        inner_if,
-        TirBlock {
-            id: inner_if,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(1),
-                then_block: then_blk,
-                then_args: vec![],
-                else_block: else_blk,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: inner_if,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(1),
+            then_block: then_blk,
+            then_args: vec![],
+            else_block: else_blk,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        external_pred,
-        TirBlock {
-            id: external_pred,
+    });
+    func.insert_block(TirBlock {
+        id: external_pred,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        then_blk,
-        TirBlock {
-            id: then_blk,
+    });
+    func.insert_block(TirBlock {
+        id: then_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        else_blk,
-        TirBlock {
-            id: else_blk,
+    });
+    func.insert_block(TirBlock {
+        id: else_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        join_blk,
-        TirBlock {
-            id: join_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let ops = lower_to_simple_ir(&func);
     assert!(
@@ -120,7 +105,7 @@ fn structured_if_skips_arm_with_external_predecessor() {
     let else_blk = func.fresh_block();
     let join_blk = func.fresh_block();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: inner_if,
@@ -129,66 +114,51 @@ fn structured_if_skips_arm_with_external_predecessor() {
         else_args: vec![],
     };
 
-    func.blocks.insert(
-        inner_if,
-        TirBlock {
-            id: inner_if,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(1),
-                then_block: then_blk,
-                then_args: vec![],
-                else_block: else_blk,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: inner_if,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(1),
+            then_block: then_blk,
+            then_args: vec![],
+            else_block: else_blk,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        external_pred,
-        TirBlock {
-            id: external_pred,
+    });
+    func.insert_block(TirBlock {
+        id: external_pred,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: then_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: then_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        then_blk,
-        TirBlock {
-            id: then_blk,
+    });
+    func.insert_block(TirBlock {
+        id: then_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        else_blk,
-        TirBlock {
-            id: else_blk,
+    });
+    func.insert_block(TirBlock {
+        id: else_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        join_blk,
-        TirBlock {
-            id: join_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let ops = lower_to_simple_ir(&func);
     assert!(
@@ -226,7 +196,7 @@ fn structured_if_emits_join_arg_store_load_without_phi() {
     let else_val = func.fresh_value();
     let join_arg = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: then_blk,
@@ -237,48 +207,39 @@ fn structured_if_emits_join_arg_store_load_without_phi() {
 
     let mut then_attrs = AttrDict::default();
     then_attrs.insert("value".into(), AttrValue::Int(1));
-    func.blocks.insert(
-        then_blk,
-        TirBlock {
-            id: then_blk,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![then_val]).with_attrs(then_attrs)],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![then_val],
-            },
+    func.insert_block(TirBlock {
+        id: then_blk,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![then_val]).with_attrs(then_attrs)],
+        terminator: Terminator::Branch {
+            target: join_blk,
+            args: vec![then_val],
         },
-    );
+    });
 
     let mut else_attrs = AttrDict::default();
     else_attrs.insert("value".into(), AttrValue::Int(2));
-    func.blocks.insert(
-        else_blk,
-        TirBlock {
-            id: else_blk,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![else_val]).with_attrs(else_attrs)],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![else_val],
-            },
+    func.insert_block(TirBlock {
+        id: else_blk,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![else_val]).with_attrs(else_attrs)],
+        terminator: Terminator::Branch {
+            target: join_blk,
+            args: vec![else_val],
         },
-    );
+    });
 
-    func.blocks.insert(
-        join_blk,
-        TirBlock {
-            id: join_blk,
-            args: vec![TirValue {
-                id: join_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![join_arg],
-            },
+    func.insert_block(TirBlock {
+        id: join_blk,
+        args: vec![TirValue {
+            id: join_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![join_arg],
         },
-    );
+    });
 
     let ops = lower_to_simple_ir(&func);
     let kinds: Vec<molt_ir::OpKind> = ops.iter().map(|op| op.kind).collect();
@@ -322,7 +283,7 @@ fn check_exception_materializes_handler_arg_stores() {
     let mut handler_attrs = AttrDict::default();
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(const_attrs));
@@ -334,30 +295,24 @@ fn check_exception_materializes_handler_arg_stores() {
         args: vec![],
     };
 
-    func.blocks.insert(
-        exit_block,
-        TirBlock {
-            id: exit_block,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit_block,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
-    func.blocks.insert(
-        handler_block,
-        TirBlock {
-            id: handler_block,
-            args: vec![TirValue {
-                id: handler_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![handler_arg],
-            },
+    func.insert_block(TirBlock {
+        id: handler_block,
+        args: vec![TirValue {
+            id: handler_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![handler_arg],
         },
-    );
+    });
 
     func.has_exception_handling = true;
     func.label_id_map.insert(handler_block.0, 100);
@@ -407,7 +362,7 @@ fn try_start_materializes_handler_arg_stores() {
     let mut handler_attrs = AttrDict::default();
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(const_attrs));
@@ -419,30 +374,24 @@ fn try_start_materializes_handler_arg_stores() {
         args: vec![],
     };
 
-    func.blocks.insert(
-        exit_block,
-        TirBlock {
-            id: exit_block,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit_block,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
-    func.blocks.insert(
-        handler_block,
-        TirBlock {
-            id: handler_block,
-            args: vec![TirValue {
-                id: handler_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![handler_arg],
-            },
+    func.insert_block(TirBlock {
+        id: handler_block,
+        args: vec![TirValue {
+            id: handler_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![handler_arg],
         },
-    );
+    });
 
     func.has_exception_handling = true;
     func.label_id_map.insert(handler_block.0, 100);
@@ -486,7 +435,7 @@ fn structured_if_skips_one_return_one_continue_shape() {
     let else_blk = func.fresh_block();
     let join_blk = func.fresh_block();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: then_blk,
@@ -495,36 +444,27 @@ fn structured_if_skips_one_return_one_continue_shape() {
         else_args: vec![],
     };
 
-    func.blocks.insert(
-        then_blk,
-        TirBlock {
-            id: then_blk,
+    func.insert_block(TirBlock {
+        id: then_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: else_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
         },
-    );
-    func.blocks.insert(
-        else_blk,
-        TirBlock {
-            id: else_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        join_blk,
-        TirBlock {
-            id: join_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let ops = lower_to_simple_ir(&func);
     assert!(
@@ -552,7 +492,7 @@ fn structured_if_skips_successor_with_nested_scf() {
     let else_blk = func.fresh_block();
     let join_blk = func.fresh_block();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: then_blk,
@@ -561,43 +501,34 @@ fn structured_if_skips_successor_with_nested_scf() {
         else_args: vec![],
     };
 
-    func.blocks.insert(
-        then_blk,
-        TirBlock {
-            id: then_blk,
+    func.insert_block(TirBlock {
+        id: then_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        else_blk,
-        TirBlock {
-            id: else_blk,
+    });
+    func.insert_block(TirBlock {
+        id: else_blk,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ScfWhile, vec![], vec![])
+                .with_dialect(Dialect::Scf)
+                .with_attrs(HashMap::default()),
+        ],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ScfWhile, vec![], vec![])
-                    .with_dialect(Dialect::Scf)
-                    .with_attrs(HashMap::default()),
-            ],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        join_blk,
-        TirBlock {
-            id: join_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let ops = lower_to_simple_ir(&func);
     assert!(
@@ -627,7 +558,7 @@ fn structured_if_skips_successor_with_try_region_markers() {
     let handler_blk = func.fresh_block();
     func.has_exception_handling = true;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: then_blk,
@@ -638,52 +569,40 @@ fn structured_if_skips_successor_with_try_region_markers() {
 
     let mut try_attrs = AttrDict::default();
     try_attrs.insert("value".into(), AttrValue::Int(100));
-    func.blocks.insert(
-        then_blk,
-        TirBlock {
-            id: then_blk,
+    func.insert_block(TirBlock {
+        id: then_blk,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::TryStart, vec![], vec![]).with_attrs(try_attrs.clone()),
+            TirOp::new(OpCode::TryEnd, vec![], vec![]).with_attrs(try_attrs),
+        ],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::TryStart, vec![], vec![]).with_attrs(try_attrs.clone()),
-                TirOp::new(OpCode::TryEnd, vec![], vec![]).with_attrs(try_attrs),
-            ],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        else_blk,
-        TirBlock {
-            id: else_blk,
+    });
+    func.insert_block(TirBlock {
+        id: else_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        join_blk,
-        TirBlock {
-            id: join_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.label_id_map.insert(handler_blk.0, 100);
-    func.blocks.insert(
-        handler_blk,
-        TirBlock {
-            id: handler_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     let ops = lower_to_simple_ir(&func);
     assert!(
         validate_labels(&ops),
@@ -710,7 +629,7 @@ fn structured_if_skips_join_that_is_loop_header() {
     let else_blk = func.fresh_block();
     let join_blk = func.fresh_block();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: then_blk,
@@ -719,39 +638,30 @@ fn structured_if_skips_join_that_is_loop_header() {
         else_args: vec![],
     };
 
-    func.blocks.insert(
-        then_blk,
-        TirBlock {
-            id: then_blk,
+    func.insert_block(TirBlock {
+        id: then_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        else_blk,
-        TirBlock {
-            id: else_blk,
+    });
+    func.insert_block(TirBlock {
+        id: else_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_blk,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_blk,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        join_blk,
-        TirBlock {
-            id: join_blk,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join_blk,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles
         .insert(join_blk, crate::tir::blocks::LoopRole::LoopHeader);
 
@@ -780,33 +690,27 @@ fn loop_end_block_target_must_keep_its_label() {
     let target_block = func.fresh_block();
     let exit_block = func.fresh_block();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::Branch {
         target: target_block,
         args: vec![],
     };
 
-    func.blocks.insert(
-        target_block,
-        TirBlock {
-            id: target_block,
+    func.insert_block(TirBlock {
+        id: target_block,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: exit_block,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: exit_block,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        exit_block,
-        TirBlock {
-            id: exit_block,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit_block,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles
         .insert(target_block, crate::tir::blocks::LoopRole::LoopEnd);
 
@@ -1150,8 +1054,8 @@ fn terminal_structured_if_roundtrips_without_a_fabricated_return() {
     let entry = func.entry_block;
     let then_block = func.fresh_block();
     let else_block = func.fresh_block();
-    let parameters: Vec<_> = func.blocks[&entry].args.iter().map(|arg| arg.id).collect();
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    let parameters: Vec<_> = func.block(entry).args.iter().map(|arg| arg.id).collect();
+    func.block_mut(entry).terminator = Terminator::CondBranch {
         cond: parameters[0],
         then_block,
         then_args: vec![],
@@ -1159,17 +1063,14 @@ fn terminal_structured_if_roundtrips_without_a_fabricated_return() {
         else_args: vec![],
     };
     for (id, value) in [(then_block, parameters[1]), (else_block, parameters[2])] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![value],
-                },
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![value],
             },
-        );
+        });
     }
     let ops = lower_to_simple_ir(&func);
     assert_eq!(ops.last().unwrap().kind, molt_ir::OpKind::EndIf, "{ops:?}");
@@ -1194,7 +1095,7 @@ fn terminal_structured_if_roundtrips_without_a_fabricated_return() {
     let report = molt_ir::verify_simple_ir(&document);
     assert!(report.is_ok(), "{report:?}");
     let lifted = lower_to_tir(&document.functions[0]);
-    let entry = &lifted.blocks[&lifted.entry_block];
+    let entry = lifted.block(lifted.entry_block);
     let Terminator::CondBranch {
         cond,
         then_block,
@@ -1206,7 +1107,7 @@ fn terminal_structured_if_roundtrips_without_a_fabricated_return() {
     };
     assert_eq!(cond, entry.args[0].id);
     for (id, parameter) in [(then_block, 1), (else_block, 2)] {
-        let Terminator::Return { ref values } = lifted.blocks[&id].terminator else {
+        let Terminator::Return { ref values } = lifted.block(id).terminator else {
             panic!("expected preserved arm return");
         };
         assert_eq!(
@@ -1229,40 +1130,34 @@ fn structured_terminal_arms_preserve_generic_unreachable_emission() {
         let entry = func.entry_block;
         let then_block = func.fresh_block();
         let else_block = func.fresh_block();
-        let flag = func.blocks[&entry].args[0].id;
-        let value = func.blocks[&entry].args[1].id;
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+        let flag = func.block(entry).args[0].id;
+        let value = func.block(entry).args[1].id;
+        func.block_mut(entry).terminator = Terminator::CondBranch {
             cond: flag,
             then_block,
             then_args: vec![],
             else_block,
             else_args: vec![],
         };
-        func.blocks.insert(
-            then_block,
-            TirBlock {
-                id: then_block,
-                args: vec![],
-                ops: if suspend {
-                    vec![
-                        TirOp::new(OpCode::StateYield, vec![value], vec![])
-                            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(7))])),
-                    ]
-                } else {
-                    vec![]
-                },
-                terminator: Terminator::Unreachable,
+        func.insert_block(TirBlock {
+            id: then_block,
+            args: vec![],
+            ops: if suspend {
+                vec![
+                    TirOp::new(OpCode::StateYield, vec![value], vec![])
+                        .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(7))])),
+                ]
+            } else {
+                vec![]
             },
-        );
-        func.blocks.insert(
-            else_block,
-            TirBlock {
-                id: else_block,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            terminator: Terminator::Unreachable,
+        });
+        func.insert_block(TirBlock {
+            id: else_block,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         let ops = lower_to_simple_ir(&func);
         assert_eq!(ops.last().unwrap().kind, molt_ir::OpKind::EndIf);
         assert_eq!(

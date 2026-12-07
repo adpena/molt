@@ -69,10 +69,7 @@ pub(crate) fn run(func: &mut TirFunction) -> bool {
     if func.execution_context != molt_ir::ExecutionContextPolicy::Local
         || func.has_state_machine()
         || func.frame_locals_exposed()
-        || !func
-            .blocks
-            .values()
-            .any(|b| b.ops.iter().any(packed_access))
+        || !func.blocks().any(|b| b.ops.iter().any(packed_access))
     {
         return false;
     }
@@ -83,7 +80,7 @@ pub(crate) fn run(func: &mut TirFunction) -> bool {
         .values()
         .filter(|body| {
             body.iter()
-                .any(|id| func.blocks[id].ops.iter().any(packed_access))
+                .any(|id| func.block(*id).ops.iter().any(packed_access))
         })
         .flat_map(|body| body.iter().copied())
         .collect();
@@ -93,7 +90,7 @@ pub(crate) fn run(func: &mut TirFunction) -> bool {
     let mut candidate = func.clone();
     // Separate the original service edge from the check of an already pending
     // exception. The service arm stays in the original CFG, even if it returns.
-    for (&block, source) in &func.blocks {
+    for (block, source) in func.block_entries() {
         if !poll_blocks.contains(&block) {
             continue;
         }
@@ -215,7 +212,7 @@ fn preserves_carriers(
             .unwrap_or(Repr::DynBox)
             .carrier_type(&TirType::DynBox)
     };
-    func.blocks[&target]
+    func.block(target)
         .args
         .iter()
         .zip(args)
@@ -264,12 +261,11 @@ fn select<T>(
     let mut stable = HashSet::default();
     let mut refusals = HashMap::default();
     let exceptional: HashSet<_> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| &b.ops)
         .filter_map(|op| crate::tir::dominators::exception_transfer_target(op, &labels))
         .collect();
-    for (&id, block) in &func.blocks {
+    for (id, block) in func.block_entries() {
         for arg in &block.args {
             defs.insert(arg.id, (id, None));
         }
@@ -337,7 +333,7 @@ fn select<T>(
         let natural = &loops.bodies[&header];
         if !natural
             .iter()
-            .any(|id| func.blocks[id].ops.iter().any(packed_access))
+            .any(|id| func.block(*id).ops.iter().any(packed_access))
         {
             continue;
         }
@@ -354,7 +350,7 @@ fn select<T>(
         let mut cuts = Vec::new();
         while let Some(id) = pending.pop() {
             if natural.contains(&id) && stable.contains(&id) && reached.insert(id) {
-                pending.extend(terminator_successors(&func.blocks[&id].terminator));
+                pending.extend(terminator_successors(&func.block(id).terminator));
             } else if trace && natural.contains(&id) && !stable.contains(&id) {
                 cuts.push((id, refusals.get(&id).copied().flatten()));
             }
@@ -366,7 +362,7 @@ fn select<T>(
         while let Some(id) = pending.pop() {
             if reached.contains(&id) && cyclic.insert(id) {
                 pending.extend(preds[&id].iter().copied().filter(|pred| {
-                    terminator_successors(&func.blocks[pred].terminator).contains(&id)
+                    terminator_successors(&func.block(*pred).terminator).contains(&id)
                 }));
             }
         }
@@ -381,7 +377,7 @@ fn select<T>(
         }
         if !preds[&header].iter().any(|id| {
             cyclic.contains(id)
-                && terminator_successors(&func.blocks[id].terminator).contains(&header)
+                && terminator_successors(&func.block(*id).terminator).contains(&header)
         }) || cyclic.len() > clone_budget
         {
             continue;
@@ -391,7 +387,7 @@ fn select<T>(
         let mut bounds = BTreeMap::<Source, [i64; 2]>::new();
         let mut accesses = Vec::new();
         for &block in &blocks {
-            let source = &func.blocks[&block];
+            let source = func.block(block);
             let Some(op) = source.ops.last().filter(|op| packed_access(op)) else {
                 continue;
             };
@@ -447,7 +443,7 @@ fn select<T>(
                 .iter()
                 .copied()
                 .filter(|block| {
-                    let block = &func.blocks[block];
+                    let block = func.block(*block);
                     let [op] = block.ops.as_slice() else {
                         return false;
                     };
@@ -475,7 +471,7 @@ fn select<T>(
             let checked_arithmetic = blocks
                 .iter()
                 .filter_map(|&block| {
-                    let [op] = func.blocks[&block].ops.as_slice() else {
+                    let [op] = func.block(block).ops.as_slice() else {
                         return None;
                     };
                     if !matches!(op.opcode, OpCode::CheckedAdd | OpCode::CheckedMul) {
@@ -486,7 +482,7 @@ fn select<T>(
                     else {
                         return None;
                     };
-                    let Terminator::CondBranch { cond, .. } = func.blocks[&block].terminator else {
+                    let Terminator::CondBranch { cond, .. } = func.block(block).terminator else {
                         return None;
                     };
                     if cond != *overflow {
@@ -524,9 +520,8 @@ fn exact_class_successors(
     preds: &HashMap<BlockId, Vec<BlockId>>,
 ) -> HashSet<BlockId> {
     let defining_op = |v| defs.get(&aliases.root(v)).and_then(|(_, op)| *op);
-    func.blocks
-        .iter()
-        .filter_map(|(&id, block)| {
+    func.block_entries()
+        .filter_map(|(id, block)| {
             let Terminator::CondBranch {
                 cond,
                 then_block,
@@ -610,12 +605,13 @@ fn guard_checked_arithmetic(
     needs_guard: [bool; 2],
 ) -> [BlockId; 3] {
     let start = map.blocks[&source];
-    let block = func.blocks.get_mut(&start).unwrap();
+    let block = func.block_mut(start);
     let mut op = block.ops.pop().expect("isolated checked arithmetic");
     let hit = func.fresh_block();
     let (range_check, accepted) = (func.fresh_block(), func.fresh_block());
-    let terminator = func.blocks[&start].terminator.clone();
-    let miss_args: Vec<_> = original.blocks[&source]
+    let terminator = func.block(start).terminator.clone();
+    let miss_args: Vec<_> = original
+        .block(source)
         .args
         .iter()
         .map(|arg| map.value(arg.id))
@@ -656,49 +652,40 @@ fn guard_checked_arithmetic(
     let fits = fresh(func, TirType::Bool);
     let mut narrow = TirOp::new(OpCode::UnboxInlineInt, vec![wide], vec![result]);
     narrow.mark_proof(ProofKind::Nothrow);
-    func.blocks.insert(
-        accepted,
-        TirBlock {
-            id: accepted,
-            args: vec![],
-            ops: vec![narrow],
-            terminator: Terminator::Branch {
-                target: else_block,
-                args: else_args,
-            },
+    func.insert_block(TirBlock {
+        id: accepted,
+        args: vec![],
+        ops: vec![narrow],
+        terminator: Terminator::Branch {
+            target: else_block,
+            args: else_args,
         },
-    );
-    func.blocks.insert(
-        range_check,
-        TirBlock {
-            id: range_check,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::IsInlineInt, vec![wide], vec![fits])],
-            terminator: Terminator::CondBranch {
-                cond: fits,
-                then_block: accepted,
-                then_args: vec![],
-                else_block: source,
-                else_args: miss_args.clone(),
-            },
+    });
+    func.insert_block(TirBlock {
+        id: range_check,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::IsInlineInt, vec![wide], vec![fits])],
+        terminator: Terminator::CondBranch {
+            cond: fits,
+            then_block: accepted,
+            then_args: vec![],
+            else_block: source,
+            else_args: miss_args.clone(),
         },
-    );
+    });
     projections.push(op);
-    func.blocks.insert(
-        hit,
-        TirBlock {
-            id: hit,
-            args: vec![],
-            ops: projections,
-            terminator: Terminator::CondBranch {
-                cond: overflow,
-                then_block: source,
-                then_args: miss_args.clone(),
-                else_block: range_check,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: hit,
+        args: vec![],
+        ops: projections,
+        terminator: Terminator::CondBranch {
+            cond: overflow,
+            then_block: source,
+            then_args: miss_args.clone(),
+            else_block: range_check,
+            else_args: vec![],
         },
-    );
+    });
     let mut next = hit;
     for (index, (boxed, _)) in checks.into_iter().enumerate().rev() {
         let inline = fresh(func, TirType::Bool);
@@ -708,25 +695,21 @@ fn guard_checked_arithmetic(
             func.fresh_block()
         };
         let args = func
-            .blocks
-            .get_mut(&id)
+            .get_block_mut(id)
             .map(|block| std::mem::take(&mut block.args))
             .unwrap_or_default();
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args,
-                ops: vec![TirOp::new(OpCode::IsInlineInt, vec![boxed], vec![inline])],
-                terminator: Terminator::CondBranch {
-                    cond: inline,
-                    then_block: next,
-                    then_args: vec![],
-                    else_block: source,
-                    else_args: miss_args.clone(),
-                },
+            args,
+            ops: vec![TirOp::new(OpCode::IsInlineInt, vec![boxed], vec![inline])],
+            terminator: Terminator::CondBranch {
+                cond: inline,
+                then_block: next,
+                then_args: vec![],
+                else_block: source,
+                else_args: miss_args.clone(),
             },
-        );
+        });
         next = id;
     }
     [hit, range_check, accepted]
@@ -742,27 +725,24 @@ fn entry_guard(
     let id = func.fresh_block();
     let ready = fresh(func, TirType::Bool);
     op.results[0] = ready;
-    func.blocks.insert(
+    func.insert_block(TirBlock {
         id,
-        TirBlock {
-            id,
-            args: vec![],
-            ops: vec![op],
-            terminator: Terminator::CondBranch {
-                cond: ready,
-                then_block: success.0,
-                then_args: success.1,
-                else_block: miss,
-                else_args: miss_args.to_vec(),
-            },
+        args: vec![],
+        ops: vec![op],
+        terminator: Terminator::CondBranch {
+            cond: ready,
+            then_block: success.0,
+            then_args: success.1,
+            else_block: miss,
+            else_args: miss_args.to_vec(),
         },
-    );
+    });
     id
 }
 
 fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
     let map = RegionClone::install(func, original, &plan.blocks);
-    let Terminator::Branch { args, .. } = &original.blocks[&plan.preheader].terminator else {
+    let Terminator::Branch { args, .. } = &original.block(plan.preheader).terminator else {
         return false;
     };
     let enter_args = args.clone();
@@ -772,7 +752,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
     // region's existing restriction on callbacks and effectful operations.
     // A miss enters the original loop before any guest effects.
     for block in plan.callable_guards {
-        let source = &original.blocks[&block].ops[0];
+        let source = &original.block(block).ops[0];
         let mut entry = TirOp::new(
             OpCode::FrameEntryAdmits,
             source.operands.clone(),
@@ -781,7 +761,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
         entry
             .attrs
             .insert("s_value".into(), source.attrs["s_value"].clone());
-        let cloned = func.blocks.get_mut(&map.blocks[&block]).unwrap();
+        let cloned = func.block_mut(map.blocks[&block]);
         let op = &mut cloned.ops[0];
         FramePrefix::admit_region_callable(&mut op.attrs);
         success = (
@@ -798,7 +778,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
     let mut reservation = FramePrefix::default();
     let mut needs_virtual_level = false;
     for &id in map.blocks.values() {
-        let block = func.blocks.get_mut(&id).unwrap();
+        let block = func.block_mut(id);
         for op in &mut block.ops {
             if op.opcode != OpCode::FrameEntryAdmits {
                 continue;
@@ -871,21 +851,18 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
         acquire.mark_proof(ProofKind::I64Exact);
         ops.push(acquire);
         let id = func.fresh_block();
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops,
-                terminator: Terminator::CondBranch {
-                    cond: hit,
-                    then_block: success.0,
-                    then_args: success.1,
-                    else_block: plan.header,
-                    else_args: enter_args.clone(),
-                },
+            args: vec![],
+            ops,
+            terminator: Terminator::CondBranch {
+                cond: hit,
+                then_block: success.0,
+                then_args: success.1,
+                else_block: plan.header,
+                else_args: enter_args.clone(),
             },
-        );
+        });
         views.insert(
             source,
             View {
@@ -902,7 +879,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
     // distinct cells even when the literal bytes match.
     let mut literal_entries = BTreeMap::new();
     for &id in map.blocks.values() {
-        let block = func.blocks.get_mut(&id).unwrap();
+        let block = func.block_mut(id);
         let [op] = block.ops.as_mut_slice() else {
             continue;
         };
@@ -939,7 +916,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
             vec![],
         );
     }
-    func.blocks.get_mut(&plan.preheader).unwrap().terminator = Terminator::Branch {
+    func.block_mut(plan.preheader).terminator = Terminator::Branch {
         target: success.0,
         args: success.1,
     };
@@ -948,16 +925,10 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
         let view = &views[&access.source];
         if let Some((block, result)) = access.field_read
             && let Some(&cloned) = map.blocks.get(&block)
-            && let Some(probe) = func
-                .blocks
-                .get_mut(&cloned)
-                .unwrap()
-                .ops
-                .iter_mut()
-                .find(|op| {
-                    op.opcode == OpCode::ProbeInlineField
-                        && op.results.as_slice() == [map.value(result)]
-                })
+            && let Some(probe) = func.block_mut(cloned).ops.iter_mut().find(|op| {
+                op.opcode == OpCode::ProbeInlineField
+                    && op.results.as_slice() == [map.value(result)]
+            })
         {
             // The lease acquired this field on the same owner. A writer or
             // reentrant observer can run only after leaving the region.
@@ -969,7 +940,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
             );
             reused_fields += 1;
         }
-        let block = func.blocks.get_mut(&map.blocks[&access.block]).unwrap();
+        let block = func.block_mut(map.blocks[&access.block]);
         let op = block.ops.pop().expect("selected access");
         let mut operands = vec![access.source.owner, view.data, view.stride];
         operands.extend_from_slice(&op.operands[1..]);
@@ -984,7 +955,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
         };
         let Terminator::CondBranch {
             else_block: miss, ..
-        } = original.blocks[&access.block].terminator
+        } = original.block(access.block).terminator
         else {
             return false;
         };
@@ -1038,7 +1009,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
     let carriers = crate::representation_facts::analyze_representations(func);
     let labels = exception_label_to_block(func);
     for &id in map.blocks.values().chain(&arithmetic_blocks) {
-        let Some(block) = func.blocks.get(&id) else {
+        let Some(block) = func.get_block(id) else {
             continue;
         };
         if !admits_edges(block, func, &carriers) {
@@ -1118,7 +1089,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         func.execution_context = molt_ir::ExecutionContextPolicy::Local;
-        let owner = func.blocks[&func.entry_block].args[0].id;
+        let owner = func.block(func.entry_block).args[0].id;
         let mut constants = vec![];
         let row = super::super::spliced_frame::const_int(&mut func, 0, &mut constants);
         let col = super::super::spliced_frame::const_int(&mut func, column, &mut constants);
@@ -1139,8 +1110,8 @@ mod tests {
             else_block: no,
             else_args: vec![],
         };
-        func.blocks.get_mut(&entry).unwrap().ops = constants;
-        func.blocks.get_mut(&entry).unwrap().terminator = as_branch(header);
+        func.block_mut(entry).ops = constants;
+        func.block_mut(entry).terminator = as_branch(header);
         let read = fresh(&mut func, TirType::I64);
         let loaded = fresh(&mut func, TirType::Bool);
         let stored = fresh(&mut func, TirType::Bool);
@@ -1180,15 +1151,12 @@ mod tests {
             ),
             (miss, vec![], Terminator::Return { values: vec![] }),
         ] {
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops,
-                    terminator,
-                },
-            );
+                args: vec![],
+                ops,
+                terminator,
+            });
         }
         (func, latch, service)
     }
@@ -1198,8 +1166,7 @@ mod tests {
         let (mut func, latch, service) = guarded_loop(1);
         assert!(run(&mut func));
         let count = |opcode| {
-            func.blocks
-                .values()
+            func.blocks()
                 .flat_map(|b| &b.ops)
                 .filter(|op| op.opcode == opcode)
                 .count()
@@ -1208,8 +1175,8 @@ mod tests {
         assert_eq!(count(OpCode::LoadPackedBuffer2d), 1);
         assert_eq!(count(OpCode::StorePackedBuffer2d), 1);
         assert_eq!(count(OpCode::StoreIndex), 1);
-        let original_terminator = &func.blocks[&latch].terminator;
-        assert!(func.blocks.iter().any(|(&id, block)| {
+        let original_terminator = &func.block(latch).terminator;
+        assert!(func.block_entries().any(|(id, block)| {
             id != latch
                 && matches!(
                     block.terminator,
@@ -1225,27 +1192,27 @@ mod tests {
         let (mut func, latch, _) = guarded_loop(1);
         let Terminator::CondBranch {
             else_block: header, ..
-        } = func.blocks[&latch].terminator
+        } = func.block(latch).terminator
         else {
             panic!("guarded latch")
         };
         let Terminator::CondBranch {
             then_block: store, ..
-        } = func.blocks[&header].terminator
+        } = func.block(header).terminator
         else {
             panic!("guarded read")
         };
-        let owner = func.blocks[&func.entry_block].args[0].id;
+        let owner = func.block(func.entry_block).args[0].id;
         let backing = fresh(&mut func, TirType::DynBox);
         let mut probe = TirOp::new(OpCode::ProbeInlineField, vec![owner], vec![backing]);
         probe.attrs.insert("value".into(), AttrValue::Int(0));
         for block in [header, store] {
-            func.blocks.get_mut(&block).unwrap().ops[0].operands[0] = backing;
+            func.block_mut(block).ops[0].operands[0] = backing;
         }
-        func.blocks.get_mut(&header).unwrap().ops.insert(0, probe);
+        func.block_mut(header).ops.insert(0, probe);
 
         assert!(run(&mut func));
-        let ops = || func.blocks.values().flat_map(|block| &block.ops);
+        let ops = || func.blocks().flat_map(|block| &block.ops);
         let acquire = ops()
             .find(|op| op.opcode == OpCode::TryAcquirePackedBuffer2d)
             .unwrap();
@@ -1265,20 +1232,17 @@ mod tests {
         let (mut func, latch, _) = guarded_loop(1);
         let Terminator::CondBranch {
             else_block: header, ..
-        } = func.blocks[&latch].terminator
+        } = func.block(latch).terminator
         else {
             panic!("guarded latch");
         };
         let miss = func.fresh_block();
-        func.blocks.insert(
-            miss,
-            TirBlock {
-                id: miss,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: miss,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         let mut next = header;
         for provider in [0, 0, 1] {
             let id = func.fresh_block();
@@ -1288,33 +1252,28 @@ mod tests {
             probe
                 .attrs
                 .insert("bytes".into(), AttrValue::Bytes(b"i64".to_vec()));
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops: vec![probe],
-                    terminator: Terminator::CondBranch {
-                        cond: ready,
-                        then_block: next,
-                        then_args: vec![],
-                        else_block: miss,
-                        else_args: vec![],
-                    },
+                args: vec![],
+                ops: vec![probe],
+                terminator: Terminator::CondBranch {
+                    cond: ready,
+                    then_block: next,
+                    then_args: vec![],
+                    else_block: miss,
+                    else_args: vec![],
                 },
-            );
+            });
             next = id;
         }
-        let Terminator::CondBranch { else_block, .. } =
-            &mut func.blocks.get_mut(&latch).unwrap().terminator
+        let Terminator::CondBranch { else_block, .. } = &mut func.block_mut(latch).terminator
         else {
             unreachable!();
         };
         *else_block = next;
         assert!(run(&mut func));
         let mut guards: Vec<_> = func
-            .blocks
-            .values()
+            .blocks()
             .filter_map(|block| {
                 let Terminator::CondBranch { else_block, .. } = block.terminator else {
                     return None;
@@ -1342,10 +1301,10 @@ mod tests {
     fn packed_region_checks_callable_and_thread_requirements_at_entry() {
         for depth in [0, 1] {
             let (mut func, latch, miss) = guarded_loop(1);
-            let callable = func.blocks[&func.entry_block].args[0].id;
+            let callable = func.block(func.entry_block).args[0].id;
             let Terminator::CondBranch {
                 else_block: header, ..
-            } = func.blocks[&latch].terminator
+            } = func.block(latch).terminator
             else {
                 panic!("guarded latch");
             };
@@ -1360,36 +1319,28 @@ mod tests {
                     .reservation_attrs()
                     .map(|(name, value)| (name.into(), value)),
             );
-            func.blocks.insert(
-                guarded,
-                TirBlock {
-                    id: guarded,
-                    args: vec![],
-                    ops: vec![guard],
-                    terminator: Terminator::CondBranch {
-                        cond: admitted,
-                        then_block: header,
-                        then_args: vec![],
-                        else_block: miss,
-                        else_args: vec![],
-                    },
+            func.insert_block(TirBlock {
+                id: guarded,
+                args: vec![],
+                ops: vec![guard],
+                terminator: Terminator::CondBranch {
+                    cond: admitted,
+                    then_block: header,
+                    then_args: vec![],
+                    else_block: miss,
+                    else_args: vec![],
                 },
-            );
-            let Terminator::CondBranch { else_block, .. } =
-                &mut func.blocks.get_mut(&latch).unwrap().terminator
+            });
+            let Terminator::CondBranch { else_block, .. } = &mut func.block_mut(latch).terminator
             else {
                 unreachable!();
             };
             *else_block = guarded;
             assert!(run(&mut func));
-            assert_eq!(
-                func.blocks[&guarded].ops[0].opcode,
-                OpCode::FrameEntryAdmits
-            );
+            assert_eq!(func.block(guarded).ops[0].opcode, OpCode::FrameEntryAdmits);
             let added: Vec<_> = func
-                .blocks
-                .iter()
-                .filter(|(id, _)| **id != guarded)
+                .block_entries()
+                .filter(|(id, _)| *id != guarded)
                 .flat_map(|(_, block)| block.ops.iter().map(move |op| (block, op)))
                 .filter(|(_, op)| op.opcode == OpCode::FrameEntryAdmits)
                 .collect();
@@ -1406,8 +1357,7 @@ mod tests {
                 Some(FramePrefix::default())
             );
             let thread_guards: Vec<_> = func
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| block.ops.iter().map(move |op| (block, op)))
                 .filter(|(_, op)| op.opcode == OpCode::FrameRegionAdmits)
                 .collect();
@@ -1430,7 +1380,7 @@ mod tests {
     fn negative_coordinate_or_reentrant_latch_keeps_checked_accesses() {
         assert!(!run(&mut guarded_loop(-1).0));
         let (mut func, latch, service) = guarded_loop(1);
-        func.blocks.get_mut(&latch).unwrap().terminator = Terminator::Branch {
+        func.block_mut(latch).terminator = Terminator::Branch {
             target: service,
             args: vec![],
         };
@@ -1441,9 +1391,9 @@ mod tests {
     fn packed_loop_keeps_the_view_after_custody_moves_into_the_frame() {
         let (mut func, _, _) = guarded_loop(1);
         let entry = func.entry_block;
-        let owner = func.blocks[&entry].args[0].id;
+        let owner = func.block(entry).args[0].id;
         let view = fresh(&mut func, TirType::DynBox);
-        for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+        for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
             for value in &mut op.operands {
                 if *value == owner {
                     *value = view;
@@ -1453,12 +1403,11 @@ mod tests {
         let mut publish = TirOp::new(OpCode::Copy, vec![owner], vec![view]);
         publish.origin = Some(molt_ir::OpKind::FrameHomeStore);
         publish.attrs.insert("value".into(), AttrValue::Int(0));
-        func.blocks.get_mut(&entry).unwrap().ops.push(publish);
+        func.block_mut(entry).ops.push(publish);
 
         assert!(run(&mut func));
         let acquire = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .find(|op| op.opcode == OpCode::TryAcquirePackedBuffer2d)
             .expect("a single leased owner");

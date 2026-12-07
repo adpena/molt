@@ -48,7 +48,7 @@ pub fn run_tuple_scalarize(func: &mut TirFunction) -> PassStats {
         ..Default::default()
     };
     let mut tuples: HashMap<ValueId, (BlockId, usize, Vec<ValueId>)> = HashMap::default();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (index, op) in block.ops.iter().enumerate() {
             if let Some(FreshContainer::Tuple(items)) = op.fresh_container() {
                 tuples.insert(op.results[0], (bid, index, items.to_vec()));
@@ -60,7 +60,7 @@ pub fn run_tuple_scalarize(func: &mut TirFunction) -> PassStats {
     }
     let forwarding = build_forwarding_map(func, forwarded_python_value_source);
     let mut use_counts: HashMap<ValueId, usize> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             for &operand in &op.operands {
                 *use_counts.entry(operand).or_insert(0) += 1;
@@ -77,7 +77,7 @@ pub fn run_tuple_scalarize(func: &mut TirFunction) -> PassStats {
     }
 
     let mut candidates: Vec<TupleScalarizeCandidate> = Vec::new();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (index, op) in block.ops.iter().enumerate() {
             if op.opcode != OpCode::UnpackSequence {
                 continue;
@@ -121,7 +121,7 @@ pub fn run_tuple_scalarize(func: &mut TirFunction) -> PassStats {
             .push(candidate);
     }
     for (bid, block_candidates) in by_block {
-        let block = func.blocks.get_mut(&bid).expect("candidate block");
+        let block = func.get_block_mut(bid).expect("candidate block");
         let mut replacements: HashMap<usize, Vec<TirOp>> = HashMap::default();
         let mut removed: HashSet<usize> = HashSet::default();
         for candidate in block_candidates {

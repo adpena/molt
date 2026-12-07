@@ -215,7 +215,7 @@ pub(super) fn run(func: &mut TirFunction, stats: &mut PassStats) {
         let cost: usize = plan
             .live
             .iter()
-            .map(|block| func.blocks[block].ops.len() + 1)
+            .map(|block| func.block(*block).ops.len() + 1)
             .sum();
         budget = budget.saturating_sub(cost);
         apply(func, &site, &plan, stats);
@@ -242,7 +242,7 @@ enum Def {
 
 fn definitions(func: &TirFunction) -> HashMap<ValueId, Def> {
     let mut defs = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for arg in &block.args {
             defs.insert(arg.id, Def::Arg(block.id));
         }
@@ -268,7 +268,7 @@ fn constructed_source(
         let Def::Op(block, index) = defs.get(&value)? else {
             return None;
         };
-        let op = &func.blocks[block].ops[*index];
+        let op = &func.block(*block).ops[*index];
         if is_origin(op, OpKind::BindingAlias) {
             return op.operands.first().copied();
         }
@@ -281,7 +281,7 @@ fn constructed_source(
             let omitted = matches!(
                 defs.get(&cause),
                 Some(Def::Op(block, index))
-                    if is_origin(&func.blocks[block].ops[*index], OpKind::Missing)
+                    if is_origin(&func.block(*block).ops[*index], OpKind::Missing)
             );
             return omitted.then_some(exception);
         }
@@ -289,13 +289,13 @@ fn constructed_source(
     };
     let source = match defs.get(&value)? {
         Def::Arg(join) => {
-            let block = &func.blocks[join];
+            let block = func.block(*join);
             let position = block.args.iter().position(|arg| arg.id == value)?;
             let mut source = None;
             let mut incoming: Vec<BlockId> = preds.get(join)?.clone();
             incoming.sort_unstable_by_key(|block| block.0);
             incoming.dedup();
-            for pred in incoming.iter().map(|id| &func.blocks[id]) {
+            for pred in incoming.iter().map(|id| func.block(*id)) {
                 let mut ok = true;
                 pred.terminator.for_each_edge(|target, args| {
                     if target == *join {
@@ -316,7 +316,7 @@ fn constructed_source(
     let Def::Op(block, index) = defs.get(&source)? else {
         return None;
     };
-    let op = &func.blocks[block].ops[*index];
+    let op = &func.block(*block).ops[*index];
     let arity = match op.origin? {
         OpKind::ExceptionNewBuiltinOne => 1,
         OpKind::ExceptionNewBuiltinEmpty => 0,
@@ -338,7 +338,7 @@ fn constructed_source(
 fn admitted_sites(func: &TirFunction) -> Vec<VirtualSite> {
     let defs = definitions(func);
     let preds = crate::tir::dominators::build_pred_map(func);
-    let mut transfers: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut transfers: Vec<BlockId> = func.block_ids().collect();
     transfers.sort_unstable_by_key(|block| block.0);
     let mut raises: HashSet<BlockId> = HashSet::default();
     transfers
@@ -365,7 +365,7 @@ fn admit(
     preds: &HashMap<BlockId, Vec<BlockId>>,
     transfer: BlockId,
 ) -> Option<VirtualSite> {
-    let block = &func.blocks[&transfer];
+    let block = func.block(transfer);
     let Terminator::Branch { target, args } = &block.terminator else {
         return None;
     };
@@ -389,7 +389,7 @@ fn admit(
         return None;
     }
     // H2 opens by publishing its exception argument as the handled one.
-    let continuation = &func.blocks[target];
+    let continuation = func.block(*target);
     let handled = continuation.args.last()?.id;
     let first = continuation.ops.first()?;
     if continuation.args.len() != args.len()
@@ -400,7 +400,7 @@ fn admit(
         return None;
     }
     let (raise_block, constructor_index) = constructed_source(func, defs, preds, exception)?;
-    let raise = &func.blocks[&raise_block];
+    let raise = func.block(raise_block);
     let constructor = &raise.ops[constructor_index];
     // The constructor's check ends its block's ops.
     if constructor_index + 2 != raise.ops.len()
@@ -418,8 +418,7 @@ fn admit(
             continue;
         }
         if next != transfer {
-            func.blocks
-                .get(&next)?
+            func.get_block(next)?
                 .terminator
                 .for_each_edge(|succ, _| stack.push(succ));
         }
@@ -441,7 +440,7 @@ fn admit(
     let defined_in_path: HashSet<ValueId> = region
         .iter()
         .flat_map(|id| {
-            let b = &func.blocks[id];
+            let b = func.block(*id);
             b.args
                 .iter()
                 .map(|a| a.id)
@@ -452,7 +451,7 @@ fn admit(
     if handler_args.iter().any(|arg| defined_in_path.contains(arg)) {
         return None;
     }
-    for other in func.blocks.values() {
+    for other in func.blocks() {
         if region.contains(&other.id) {
             continue;
         }
@@ -476,7 +475,7 @@ fn admit(
         }
     }
     // The traceback prepend and the raise location precede the chain.
-    let path_ops = || region.iter().flat_map(|id| func.blocks[id].ops.iter());
+    let path_ops = || region.iter().flat_map(|id| func.block(*id).ops.iter());
     let trace = path_ops()
         .find(|op| is_runtime_call(op, RuntimeFn::ExceptionTracePrepend))?
         .clone();
@@ -556,7 +555,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
     }) {
         return Err(Refusal::LoopMetadata);
     }
-    let size: usize = blocks.iter().map(|b| func.blocks[b].ops.len() + 1).sum();
+    let size: usize = blocks.iter().map(|b| func.block(*b).ops.len() + 1).sum();
     if size > CLONE_OP_BUDGET || size > budget {
         return Err(Refusal::Budget);
     }
@@ -564,20 +563,14 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
     let unbased = unbased_flags(func);
     let lazy = crate::tir::exception_regions::lazy_region_labels(func);
     let nones: HashSet<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| &b.ops)
         .filter(|op| op.opcode == OpCode::ConstNone)
         .flat_map(|op| op.results.iter().copied())
         .collect();
     let exception = &site.exception;
     let mut virtuals: HashSet<ValueId> = HashSet::default();
-    virtuals.extend(
-        func.blocks[&site.continuation]
-            .args
-            .last()
-            .map(|arg| arg.id),
-    );
+    virtuals.extend(func.block(site.continuation).args.last().map(|arg| arg.id));
     let mut constants: HashMap<ValueId, bool> = HashMap::default();
     let mut entry: HashMap<BlockId, EntryFacts> = HashMap::default();
     entry.insert(
@@ -603,7 +596,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
     // the constructor operand: each must leave every exit alive, or be
     // proven immediate (no finalizer) on the path to it.
     let mut tracked: HashMap<ValueId, u32> = HashMap::default();
-    let entry_block = &func.blocks[&site.continuation];
+    let entry_block = func.block(site.continuation);
     let (_, prefix) = entry_block.args.split_last().expect("H2 has the exception");
     for (index, arg) in prefix.iter().enumerate() {
         tracked.insert(arg.id, index as u32);
@@ -628,7 +621,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
             return Err(Refusal::Iterations);
         }
         let mut facts = entry[&block_id];
-        let block = &func.blocks[&block_id];
+        let block = func.block(block_id);
         let mut block_roles = Vec::with_capacity(block.ops.len());
         let mut observed = false;
         for (position, op) in block.ops.iter().enumerate() {
@@ -735,7 +728,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
             }
             for (position, value) in args.iter().enumerate() {
                 if let Some(&index) = tracked.get(value)
-                    && let Some(param) = func.blocks[&target].args.get(position)
+                    && let Some(param) = func.block(target).args.get(position)
                 {
                     carried.push((param.id, index));
                 }
@@ -751,7 +744,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
             taken_edges.insert((block_id, target));
         }
         for (target, position) in tainted {
-            if let Some(param) = func.blocks[&target].args.get(position) {
+            if let Some(param) = func.block(target).args.get(position) {
                 virtuals.insert(param.id);
             }
         }
@@ -837,11 +830,11 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
     // into its block passes that live-in.
     for (from, to) in &taken_edges {
         let mut consistent = true;
-        func.blocks[from].terminator.for_each_edge(|target, args| {
+        func.block(*from).terminator.for_each_edge(|target, args| {
             if target != *to {
                 return;
             }
-            for (arg, param) in args.iter().zip(&func.blocks[to].args) {
+            for (arg, param) in args.iter().zip(&func.block(*to).args) {
                 if let Some(&index) = carriers.get(&param.id)
                     && tracked.get(arg) != Some(&index)
                 {
@@ -899,8 +892,7 @@ fn taken_successors(terminator: &Terminator, constants: &HashMap<ValueId, bool>)
 }
 
 fn unbased_flags(func: &TirFunction) -> HashSet<ValueId> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| {
             op.opcode == OpCode::ConstBool
@@ -1137,7 +1129,7 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
         }
     }
     let mut value_map: HashMap<ValueId, ValueId> = HashMap::default();
-    let continuation_args: Vec<TirValue> = func.blocks[&site.continuation].args.clone();
+    let continuation_args: Vec<TirValue> = func.block(site.continuation).args.clone();
     let (_, prefix) = continuation_args
         .split_last()
         .expect("H2 has the exception");
@@ -1170,7 +1162,7 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
         .filter(|b| plan.live.contains(b))
         .collect();
     for &block in &live_blocks {
-        let args: Vec<ValueId> = func.blocks[&block].args.iter().map(|a| a.id).collect();
+        let args: Vec<ValueId> = func.block(block).args.iter().map(|a| a.id).collect();
         if block != site.continuation {
             for arg in args {
                 let fresh = fresh_like(func, arg);
@@ -1178,7 +1170,8 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
             }
         }
         let roles = &plan.roles[&block];
-        let results: Vec<(OpRole, Vec<ValueId>)> = func.blocks[&block]
+        let results: Vec<(OpRole, Vec<ValueId>)> = func
+            .block(block)
             .ops
             .iter()
             .zip(roles)
@@ -1199,7 +1192,7 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
     };
     let mut new_blocks: Vec<TirBlock> = Vec::new();
     for &block in &live_blocks {
-        let source = func.blocks[&block].clone();
+        let source = func.block(block).clone();
         let roles = &plan.roles[&block];
         let mut current = TirBlock {
             id: block_map[&block],
@@ -1382,14 +1375,14 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
         new_blocks.push(current);
     }
     for block in new_blocks {
-        func.blocks.insert(block.id, block);
+        func.insert_block(block);
     }
     // The raise: close the try region and enter the clone with the operand.
     // A region whose handler owns its level stays open through the clone:
     // the clone closes it where the source pops the level, and a
     // materialization opens the level and closes it before restarting `H2`.
     let clone_entry = block_map[&site.continuation];
-    let raise = func.blocks.get_mut(&site.raise_block).expect("raise block");
+    let raise = func.get_block_mut(site.raise_block).expect("raise block");
     raise.ops.truncate(site.constructor_index);
     if site.opens_level.is_none() {
         raise.ops.push(site.try_end.clone());

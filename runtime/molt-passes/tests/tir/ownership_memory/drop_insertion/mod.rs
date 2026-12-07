@@ -142,15 +142,13 @@ pub(super) fn finalizer_call_bind(callable: ValueId, builder: ValueId, result: V
 }
 
 pub(super) fn count_decrefs(func: &TirFunction) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|o| o.opcode == OpCode::DecRef)
         .count()
 }
 pub(super) fn count_increfs(func: &TirFunction) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|o| o.opcode == OpCode::IncRef)
         .count()
@@ -408,7 +406,7 @@ pub(super) fn execute(
     let mut events = Vec::new();
     let mut choices = choices.iter().copied();
     let mut current = func.entry_block;
-    for (position, parameter) in func.blocks[&current].args.iter().enumerate() {
+    for (position, parameter) in func.block(current).args.iter().enumerate() {
         // These path fixtures supply concrete bool control inputs. They are
         // not allocated heap objects and must not renumber the RC oracle.
         // Other annotated parameter families still model unknown heap values.
@@ -423,7 +421,7 @@ pub(super) fn execute(
         path.bindings.insert(parameter.id, Binding::Object(object));
     }
     for _ in 0..10_000 {
-        let body = &func.blocks[&current];
+        let body = func.block(current);
         let mut raised = None;
         for op in &body.ops {
             for &operand in &op.operands {
@@ -552,7 +550,7 @@ pub(super) fn execute(
             .iter()
             .map(|&value| path.read(value))
             .collect::<Result<Vec<_>, _>>()?;
-        let entered = &func.blocks[&target];
+        let entered = func.block(target);
         if entered.args.len() != incoming.len() {
             return Err(format!(
                 "{target:?} binds {} arguments to {} values",

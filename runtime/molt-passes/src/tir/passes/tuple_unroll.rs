@@ -104,8 +104,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         ..Default::default()
     };
     if !func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .any(|op| op.opcode == OpCode::IterNextUnboxed)
     {
@@ -163,7 +162,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
 }
 
 fn source_line(func: &TirFunction, step: &StepLoop) -> String {
-    match func.blocks[&step.step_block].ops[step.step_index]
+    match func.block(step.step_block).ops[step.step_index]
         .attrs
         .get("_source_line")
     {
@@ -201,7 +200,7 @@ fn plan(
     let region = facts.body(header).clone();
     let ops: usize = region
         .iter()
-        .map(|block| func.blocks[block].ops.len())
+        .map(|block| func.block(*block).ops.len())
         .sum();
     let total = ops * (items.len() + 1);
     if total > MAX_UNROLLED_OPS {
@@ -214,7 +213,7 @@ fn plan(
         return Err(Refusal::ExceptionTarget);
     }
     if region.iter().any(|block| {
-        func.blocks[block].ops.iter().any(|op| {
+        func.block(*block).ops.iter().any(|op| {
             opcode_is_exception_handler_region_table(op.opcode)
                 || opcode_is_state_machine_table(op.opcode)
         })
@@ -251,8 +250,8 @@ fn plan(
     {
         return Err(Refusal::NestedLoopMetadata);
     }
-    for (id, block) in &func.blocks {
-        if region.contains(id) || Some(*id) == end_marker {
+    for (id, block) in func.block_entries() {
+        if region.contains(&id) || Some(id) == end_marker {
             continue;
         }
         if block
@@ -291,9 +290,8 @@ fn unpack_items(func: &mut TirFunction, iterator: ValueId, items: &[ValueId]) ->
         return Vec::new();
     }
     let (block, index, tuple) = func
-        .blocks
-        .iter()
-        .find_map(|(&id, body)| {
+        .block_entries()
+        .find_map(|(id, body)| {
             body.ops
                 .iter()
                 .position(|op| op.results == [iterator])
@@ -312,7 +310,7 @@ fn unpack_items(func: &mut TirFunction, iterator: ValueId, items: &[ValueId]) ->
         .collect();
     let mut unpack = TirOp::new(OpCode::UnpackSequence, vec![tuple], results.clone());
     unpack.mark_proof(ProofKind::Nothrow);
-    let ops = &mut func.blocks.get_mut(&block).expect("constructor block").ops;
+    let ops = &mut func.get_block_mut(block).expect("constructor block").ops;
     let mut at = index + 1;
     while ops.get(at).is_some_and(|op| {
         op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFramePop)
@@ -350,8 +348,7 @@ fn unroll_from(
         let item = copy.value(step.item);
         let done = copy.value(step.done);
         let ops = &mut func
-            .blocks
-            .get_mut(&copy.blocks[&step.step_block])
+            .get_block_mut(copy.blocks[&step.step_block])
             .expect("cloned step block")
             .ops;
         replacements.record(&ops[step.step_index]);
@@ -372,8 +369,7 @@ fn unroll_from(
         func.value_types.insert(done, TirType::Bool);
 
         let test = func
-            .blocks
-            .get_mut(&copy.blocks[&step.test])
+            .get_block_mut(copy.blocks[&step.test])
             .expect("cloned test block");
         let Terminator::CondBranch {
             then_block,
@@ -400,8 +396,7 @@ fn unroll_from(
             let from = copy.blocks[&step.header];
             let to = copies[k + 1].blocks[&step.header];
             for latch in &step.latches {
-                func.blocks
-                    .get_mut(&copy.blocks[latch])
+                func.get_block_mut(copy.blocks[latch])
                     .expect("cloned latch")
                     .terminator
                     .for_each_edge_mut(|target, _| {
@@ -415,12 +410,11 @@ fn unroll_from(
 
     // Every entry of the loop enters the first copy.
     let first = copies[0].blocks[&step.header];
-    for id in snapshot.blocks.keys() {
-        if plan.region.contains(id) || Some(*id) == plan.end_marker {
+    for id in snapshot.block_ids() {
+        if plan.region.contains(&id) || Some(id) == plan.end_marker {
             continue;
         }
-        func.blocks
-            .get_mut(id)
+        func.get_block_mut(id)
             .expect("snapshot block")
             .terminator
             .for_each_edge_mut(|target, _| {
@@ -460,9 +454,7 @@ fn unroll_from(
         .flat_map(|copy| copy.blocks.values().copied())
         .collect();
     let retained: HashSet<BlockId> = func
-        .blocks
-        .keys()
-        .copied()
+        .block_ids()
         .filter(|id| {
             !plan.region.contains(id)
                 && Some(*id) != plan.end_marker
@@ -472,8 +464,7 @@ fn unroll_from(
     // A dead block outside the loop may still name a retired value: the
     // updater renames only executable uses.
     let retired: HashSet<ValueId> = func
-        .blocks
-        .iter()
+        .block_entries()
         .filter(|(id, _)| !retained.contains(id))
         .flat_map(|(_, block)| {
             block
@@ -484,7 +475,7 @@ fn unroll_from(
         })
         .collect();
     let dangling = retained.iter().any(|id| {
-        let block = &func.blocks[id];
+        let block = func.block(*id);
         let mut named = block
             .ops
             .iter()

@@ -27,7 +27,7 @@ fn target_lift_exposes_only_initialized_immutable_cells() {
         TargetInfo::mlir_release_fast(),
     ] {
         let tir = lower_to_tir_for_target(&input, &target);
-        for op in tir.blocks.values().flat_map(|block| &block.ops) {
+        for op in tir.blocks().flat_map(|block| &block.ops) {
             let Some(slot) = op.global_slot() else {
                 continue;
             };
@@ -40,8 +40,7 @@ fn target_lift_exposes_only_initialized_immutable_cells() {
             }
         }
         assert_eq!(
-            tir.blocks
-                .values()
+            tir.blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.global_slot().is_some())
                 .count(),
@@ -86,7 +85,7 @@ fn extern_declarations_keep_authored_return_contract_without_a_body() {
         assert_eq!(tir.param_names, ir.params);
         assert_eq!(tir.param_types, vec![TirType::DynBox]);
         assert!(
-            tir.blocks.is_empty(),
+            tir.block_count() == 0,
             "declaration must not acquire a synthetic body"
         );
         assert!(tir.value_types.is_empty());
@@ -594,14 +593,14 @@ fn trivial_function_lowering() {
     let tir = lower_to_tir(&func_ir);
 
     assert_eq!(tir.name, "test_add");
-    assert!(!tir.blocks.is_empty(), "should have at least one block");
-    assert!(tir.blocks.contains_key(&tir.entry_block));
+    assert!(tir.block_count() != 0, "should have at least one block");
+    assert!(tir.contains_block(tir.entry_block));
 
     // Should have exactly 1 block for straight-line code.
-    assert_eq!(tir.blocks.len(), 1);
+    assert_eq!(tir.block_count(), 1);
 
     // Entry block should have 2 ops (const + add; ret is structural).
-    let entry = &tir.blocks[&tir.entry_block];
+    let entry = tir.block(tir.entry_block);
     // Only the authored ConstInt and Add; no unused SSA undef materialization.
     assert_eq!(
         entry.ops.len(),
@@ -640,12 +639,12 @@ fn if_else_control_flow() {
 
     assert_eq!(tir.name, "test_branch");
     assert!(
-        tir.blocks.len() >= 3,
+        tir.block_count() >= 3,
         "if/else should produce at least 3 blocks"
     );
 
     // Find the join block — it should have a block argument for `x`.
-    let join_block = tir.blocks.values().find(|b| !b.args.is_empty());
+    let join_block = tir.blocks().find(|b| !b.args.is_empty());
     assert!(
         join_block.is_some(),
         "should have a join block with block arguments"
@@ -661,8 +660,7 @@ fn if_else_control_flow() {
     // containing the `if` op — which may or may not be the entry block,
     // depending on how the CFG splits).
     let has_cond_branch = tir
-        .blocks
-        .values()
+        .blocks()
         .any(|b| matches!(b.terminator, Terminator::CondBranch { .. }));
     assert!(
         has_cond_branch,
@@ -715,8 +713,7 @@ fn module_import_preserves_operand_through_lower_to_tir() {
 
     let tir = lower_to_tir(&func_ir);
     let import_op = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter())
         .find(|op| op.opcode == crate::tir::ops::OpCode::ModuleImportClosed)
         .expect("expected import op");
@@ -740,8 +737,7 @@ fn gpu_thread_id_lowers_to_runtime_backed_call_in_tir() {
 
     let tir = lower_to_tir(&func_ir);
     let call_op = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter())
         .find(|op| op.opcode == crate::tir::ops::OpCode::Call)
         .expect("expected gpu_thread_id to lower to a call op");
@@ -770,8 +766,7 @@ fn source_origins_survive_removed_markers_without_mutating_the_input() {
         );
         let tir = lower_to_tir(&func);
         let constant = tir
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .find(|op| op.opcode == OpCode::ConstInt)
             .unwrap();
@@ -901,8 +896,7 @@ fn a_pending_exception_exit_does_not_widen_a_successful_return() {
     let body = lower_to_tir(&ir);
     assert_eq!(body.return_type, TirType::I64);
     assert!(
-        body.blocks
-            .values()
+        body.blocks()
             .any(|block| matches!(block.terminator, Terminator::Unwind))
     );
     ir.ops.last_mut().unwrap().unwind = false;
@@ -949,7 +943,7 @@ fn empty_function() {
 
     assert_eq!(tir.name, "empty");
     // Empty ops → empty CFG → no blocks from SSA.
-    assert!(tir.blocks.is_empty());
+    assert!(tir.block_count() == 0);
     assert!(crate::tir::type_refine::extract_exact_scalar_map(&tir).is_empty());
     assert!(crate::tir::type_refine::extract_proven_map(&tir).is_empty());
 }
@@ -979,7 +973,7 @@ fn phase_only_functions_preserve_markers_without_phantom_exact_facts() {
             markers.iter().map(|(kind, _)| op(*kind)).collect(),
         );
         let tir = lower_to_tir(&func_ir);
-        assert!(tir.blocks.is_empty());
+        assert!(tir.block_count() == 0);
         assert!(crate::tir::type_refine::extract_exact_scalar_map(&tir).is_empty());
         assert!(crate::tir::type_refine::extract_proven_map(&tir).is_empty());
         for (_, marker) in markers {
@@ -1022,7 +1016,7 @@ fn param_types_from_annotation() {
     assert_eq!(tir.param_types.len(), 2);
     assert_eq!(tir.param_types[0], TirType::I64);
     assert_eq!(tir.param_types[1], TirType::F64);
-    let entry = &tir.blocks[&tir.entry_block];
+    let entry = tir.block(tir.entry_block);
     assert_eq!(
         tir.value_types.get(&entry.args[0].id),
         Some(&TirType::I64),
@@ -1072,7 +1066,7 @@ fn compound_param_types_from_annotation() {
     let expected = TirType::List(Box::new(TirType::I64));
 
     assert_eq!(tir.param_types, vec![expected.clone()]);
-    let entry = &tir.blocks[&tir.entry_block];
+    let entry = tir.block(tir.entry_block);
     assert_eq!(
         tir.value_types.get(&entry.args[0].id),
         Some(&expected),
@@ -1107,7 +1101,7 @@ fn abi_i64_param_type_is_not_a_semantic_int_fact() {
     let tir = lower_to_tir(&func_ir);
 
     assert_eq!(tir.param_types, vec![TirType::DynBox]);
-    let entry = &tir.blocks[&tir.entry_block];
+    let entry = tir.block(tir.entry_block);
     assert_eq!(
         tir.value_types.get(&entry.args[0].id),
         Some(&TirType::DynBox),
@@ -1151,7 +1145,7 @@ fn exception_region_drop_marker_round_trips_without_full_drop_gate() {
         "exception-only marker must not be promoted to the native full-RC gate"
     );
     assert!(
-        tir.blocks[&tir.entry_block]
+        tir.block(tir.entry_block)
             .ops
             .iter()
             .all(|op| op.opcode != OpCode::Copy),
@@ -1247,7 +1241,7 @@ fn parameter_custody_survives_tir_artifact_roundtrip() {
             crate::tir::serialize::serialize_tir_function(&tir, &Default::default()).unwrap();
         let restored = crate::tir::serialize::deserialize_tir_function(&bytes, &|_| None);
         if source.is_extern {
-            assert!(tir.blocks.is_empty(), "a declaration must remain bodyless");
+            assert!(tir.block_count() == 0, "a declaration must remain bodyless");
             assert!(
                 restored.is_none(),
                 "the executable TIR cache must reject a declaration without an entry block"
@@ -1313,8 +1307,7 @@ fn tir_lift_sets_the_typed_runtime_field() {
     };
     let lifted = crate::tir::lower_from_simple::lower_to_tir(&function);
     let runtimes: Vec<_> = lifted
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(|op| op.runtime)
         .collect();
@@ -1349,8 +1342,7 @@ fn a_spilled_int_reloads_as_an_int_after_the_split() {
     let mut tir = lower_to_tir(&make_func("poll", &["self"], ops));
     crate::tir::type_refine::refine_types(&mut tir);
     let reloads: Vec<_> = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::ClosureLoad)
         .collect();

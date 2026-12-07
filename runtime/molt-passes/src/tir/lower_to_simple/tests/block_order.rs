@@ -53,8 +53,8 @@ fn suffix_first_exception_cleanup_is_forward_and_preserves_each_release_route() 
     ] {
         func.label_id_map.insert(id.0, label);
     }
-    let values: Vec<_> = func.blocks[&entry].args.iter().map(|arg| arg.id).collect();
-    let entry_block = func.blocks.get_mut(&entry).unwrap();
+    let values: Vec<_> = func.block(entry).args.iter().map(|arg| arg.id).collect();
+    let entry_block = func.block_mut(entry);
     entry_block.ops = vec![
         operation(OpCode::CheckException, vec![], Some(300)),
         operation(OpCode::CheckException, vec![], Some(400)),
@@ -65,18 +65,14 @@ fn suffix_first_exception_cleanup_is_forward_and_preserves_each_release_route() 
         (left, values[0], shared),
         (right, values[2], shared),
     ] {
-        func.blocks.insert(
+        func.insert_block(block(
             id,
-            block(
-                id,
-                vec![operation(OpCode::DecRef, vec![value], None)],
-                branch(target),
-            ),
-        );
+            vec![operation(OpCode::DecRef, vec![value], None)],
+            branch(target),
+        ));
     }
     for id in [handler, normal] {
-        func.blocks
-            .insert(id, block(id, vec![], Terminator::Return { values: vec![] }));
+        func.insert_block(block(id, vec![], Terminator::Return { values: vec![] }));
     }
 
     let order = lowering_block_order(&func, &HashMap::default());
@@ -151,8 +147,8 @@ fn ordinary_cycle_keeps_its_real_backward_transfer() {
     let body = func.fresh_block();
     func.label_id_map.insert(entry.0, 10);
     func.label_id_map.insert(body.0, 20);
-    func.blocks.get_mut(&entry).unwrap().terminator = branch(body);
-    func.blocks.insert(body, block(body, vec![], branch(entry)));
+    func.block_mut(entry).terminator = branch(body);
+    func.insert_block(block(body, vec![], branch(entry)));
     assert_eq!(
         lowering_block_order(&func, &HashMap::default()),
         vec![entry, body]
@@ -193,8 +189,8 @@ fn suspension_chain(cyclic: bool) -> (TirFunction, Vec<BlockId>, HashMap<BlockId
     if !cyclic {
         func.label_id_map.insert(final_resume.0, 133);
     }
-    let payload = func.blocks[&entry].args[0].id;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::StateDispatch {
+    let payload = func.block(entry).args[0].id;
+    func.block_mut(entry).terminator = Terminator::StateDispatch {
         cases: vec![
             (5, first, vec![]),
             (9, second, vec![]),
@@ -204,31 +200,26 @@ fn suspension_chain(cyclic: bool) -> (TirFunction, Vec<BlockId>, HashMap<BlockId
         default_args: vec![],
     };
     for (id, state) in [(initial, 5), (first, 9), (second, 12)] {
-        func.blocks.insert(
+        func.insert_block(block(
             id,
-            block(
-                id,
-                vec![operation(OpCode::StateYield, vec![payload], Some(state))],
-                Terminator::Unreachable,
-            ),
-        );
+            vec![operation(OpCode::StateYield, vec![payload], Some(state))],
+            Terminator::Unreachable,
+        ));
     }
     if !cyclic {
-        func.blocks.insert(
+        func.insert_block(block(
             final_resume,
-            block(
-                final_resume,
-                vec![],
-                Terminator::Return {
-                    values: vec![payload],
-                },
-            ),
-        );
+            vec![],
+            Terminator::Return {
+                values: vec![payload],
+            },
+        ));
     }
-    func.blocks.insert(
+    func.insert_block(block(
         metadata,
-        block(metadata, vec![], Terminator::Return { values: vec![] }),
-    );
+        vec![],
+        Terminator::Return { values: vec![] },
+    ));
     let mut expected = vec![entry, initial, first, second];
     if !cyclic {
         expected.push(final_resume);
@@ -275,7 +266,7 @@ fn shared_cyclic_resume_targets_keep_explicit_identity_without_duplicate_blocks(
     assert_eq!(order, expected);
     assert_eq!(
         order.iter().copied().collect::<HashSet<_>>().len(),
-        func.blocks.len()
+        func.block_count()
     );
     let ops = lower_to_simple_ir(&func);
     molt_ir::ir_schema::validate_state_dispatch(&ops).unwrap();

@@ -83,7 +83,7 @@ fn packed_accesses_keep_their_cell_dependence_and_leave_inline_fields_available(
         molt_ir::FunctionReturnAbi::Value,
     );
     let block = func.entry_block;
-    let buffer = func.blocks[&block].args[0].id;
+    let buffer = func.block(block).args[0].id;
     let object = func.fresh_value();
     let zero = func.fresh_value();
     let committed = func.fresh_value();
@@ -93,7 +93,7 @@ fn packed_accesses_keep_their_cell_dependence_and_leave_inline_fields_available(
     let opaque = func.fresh_value();
     let after = func.fresh_value();
     let after_hit = func.fresh_value();
-    let entry = func.blocks.get_mut(&block).unwrap();
+    let entry = func.block_mut(block);
     entry.ops = vec![
         allocation(object, 8),
         const_int(0, zero),
@@ -137,8 +137,8 @@ fn packed_accesses_keep_their_cell_dependence_and_leave_inline_fields_available(
 
     let mut analysis = crate::tir::analysis::AnalysisManager::new();
     super::super::mem_gvn::run(&mut func, &mut analysis);
-    assert_eq!(func.blocks[&block].ops[5].opcode, OpCode::Copy);
-    assert_eq!(func.blocks[&block].ops[5].operands, vec![zero]);
+    assert_eq!(func.block(block).ops[5].opcode, OpCode::Copy);
+    assert_eq!(func.block(block).ops[5].operands, vec![zero]);
 }
 
 // ── Test 1: straight-line def-use forwarding ───────────────────────────
@@ -156,7 +156,7 @@ fn single_block_store_then_load_has_direct_reaching_def() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(allocation(obj, 8));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -199,7 +199,7 @@ fn check_exception_between_store_and_load_does_not_clobber() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(allocation(obj, 8));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -241,7 +241,7 @@ fn analysis_manager_registration_matches_compute_standalone() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(allocation(obj, 8));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -279,7 +279,7 @@ fn store_store_kills_earlier_version_for_load() {
     let v2 = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(allocation(obj, 8));
         entry.ops.push(const_int(1, v1));
         entry.ops.push(store(obj, v1, 0));
@@ -322,7 +322,7 @@ fn distinct_offsets_have_independent_reaching_defs() {
     let r0 = func.fresh_value();
     let r8 = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(allocation(obj, 16));
         entry.ops.push(const_str("left", v1));
         entry.ops.push(store(obj, v1, 0));
@@ -374,7 +374,7 @@ fn unproved_replacing_store_clobbers_another_object() {
     let v2 = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         let mut construct = op(OpCode::ObjectNewBound, vec![ValueId(1)], vec![l]);
         construct.attrs.insert("value".into(), AttrValue::Int(16));
         entry.ops.push(construct);
@@ -408,7 +408,7 @@ fn distinct_fresh_roots_at_same_offset_do_not_clobber() {
     let pv = func.fresh_value();
     let qv = func.fresh_value();
     let r = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         allocation(p, 8),
         allocation(q, 8),
@@ -438,7 +438,7 @@ fn distinct_offset_replacement_keeps_its_finalizer_clobber() {
     );
     let object = func.fresh_value();
     let r = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         allocation(object, 16),
         store(object, ValueId(0), 0),
@@ -479,7 +479,7 @@ fn same_offset_store_on_possibly_aliased_object_clobbers() {
     let v2 = ValueId(3);
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(store(a, v1, 0)); // op 0
         entry.ops.push(store(b, v2, 0)); // op 1 — same offset
         entry.ops.push(load(a, 0, r)); // op 2
@@ -511,7 +511,7 @@ fn replacing_store_remains_a_generic_heap_clobber() {
     let v2 = ValueId(2);
     let r0 = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(store(obj, v1, 0)); // op 0 — GenericHeap
         entry.ops.push(store(obj, v2, 8)); // op 1 — GenericHeap
         entry.ops.push(load(obj, 0, r0)); // op 2 — physical Field
@@ -541,7 +541,7 @@ fn unknown_value_store_does_not_prove_inline_load_presence() {
     let unknown = ValueId(0);
     let object = func.fresh_value();
     let loaded = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         allocation(object, 8),
         store(object, unknown, 0),
@@ -584,7 +584,7 @@ fn phi_placed_at_join_of_two_stores() {
     let bb3 = func.fresh_block();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::CondBranch {
             cond,
             then_block: bb1,
@@ -593,39 +593,30 @@ fn phi_placed_at_join_of_two_stores() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        bb1,
-        TirBlock {
-            id: bb1,
+    func.insert_block(TirBlock {
+        id: bb1,
+        args: vec![],
+        ops: vec![store(obj, v1, 0)],
+        terminator: Terminator::Branch {
+            target: bb3,
             args: vec![],
-            ops: vec![store(obj, v1, 0)],
-            terminator: Terminator::Branch {
-                target: bb3,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        bb2,
-        TirBlock {
-            id: bb2,
+    });
+    func.insert_block(TirBlock {
+        id: bb2,
+        args: vec![],
+        ops: vec![store(obj, v2, 0)],
+        terminator: Terminator::Branch {
+            target: bb3,
             args: vec![],
-            ops: vec![store(obj, v2, 0)],
-            terminator: Terminator::Branch {
-                target: bb3,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        bb3,
-        TirBlock {
-            id: bb3,
-            args: vec![],
-            ops: vec![load(obj, 0, r)],
-            terminator: Terminator::Return { values: vec![r] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: bb3,
+        args: vec![],
+        ops: vec![load(obj, 0, r)],
+        terminator: Terminator::Return { values: vec![r] },
+    });
     let mem = run(&func);
     let phi = mem
         .block_phis
@@ -678,7 +669,7 @@ fn generic_heap_call_kills_typed_field_load_reaching_def() {
     let call_r = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(store(obj, v1, 0)); // op 0
         entry.ops.push(call(vec![obj], call_r)); // op 1 — GenericHeap def
         entry.ops.push(load(obj, 0, r)); // op 2
@@ -729,7 +720,7 @@ fn callback_effects_without_root_operands_are_memory_defs() {
         let callback_result = func.fresh_value();
         let loaded = func.fresh_value();
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(store(obj, val, 0));
             entry.ops.push(op(
                 opcode,
@@ -743,7 +734,7 @@ fn callback_effects_without_root_operands_are_memory_defs() {
         }
         let alias = alias_of(&func);
         assert_eq!(
-            alias.region_of(&func.blocks[&func.entry_block].ops[1]),
+            alias.region_of(&func.block(func.entry_block).ops[1]),
             MemRegion::GenericHeap,
             "{opcode:?}"
         );
@@ -782,7 +773,7 @@ fn exact_integer_add_does_not_clobber_typed_field() {
     let sum = func.fresh_value();
     let loaded = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(allocation(obj, 8));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -798,7 +789,7 @@ fn exact_integer_add_does_not_clobber_typed_field() {
     }
     let alias = alias_of(&func);
     assert_eq!(
-        alias.region_of(&func.blocks[&func.entry_block].ops[5]),
+        alias.region_of(&func.block(func.entry_block).ops[5]),
         MemRegion::ScalarRegister
     );
     let mem = compute_standalone(&func, &alias);
@@ -822,7 +813,7 @@ fn marked_async_work_check_exception_clobbers_memory() {
     let mut poll = op(OpCode::CheckException, vec![], vec![]);
     assert!(poll.mark_async_work_poll());
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(store(ValueId(0), ValueId(1), 0));
         entry.ops.push(poll);
         entry.ops.push(load(ValueId(0), 0, loaded));
@@ -858,36 +849,30 @@ fn loop_back_edge_places_memory_phi_at_header() {
     let header = func.fresh_block();
     let exit = func.fresh_block();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::Branch {
             target: header,
             args: vec![],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![],
-            ops: vec![store(obj, v, 0)],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: header,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![],
+        ops: vec![store(obj, v, 0)],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: header,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mem = run(&func);
@@ -940,8 +925,7 @@ fn empty_function_has_no_memory_accesses() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
     let mem = run(&func);
     assert!(mem.defs.is_empty(), "no memory ops ⇒ no Def/Phi nodes");
     assert!(mem.block_op_to_def.is_empty());
@@ -982,7 +966,7 @@ fn use_node_carries_region_and_reaching_def() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(allocation(obj, 8));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -1032,20 +1016,17 @@ fn exception_join_phi_numbers_preserve_memory_ssa_order() {
         molt_ir::FunctionReturnAbi::Void,
     );
     for id in 1..6 {
-        func.blocks.insert(
-            BlockId(id),
-            TirBlock {
-                id: BlockId(id),
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: BlockId(id),
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     func.label_id_map.insert(4, 40);
     func.label_id_map.insert(5, 50);
     for id in 0..4 {
-        let block = func.blocks.get_mut(&BlockId(id)).unwrap();
+        let block = func.block_mut(BlockId(id));
         if id == 1 || id == 3 {
             block.ops.push(store(ValueId(0), ValueId(1), 0));
         }
@@ -1072,11 +1053,7 @@ fn exception_join_phi_numbers_preserve_memory_ssa_order() {
         // Fresh maps vary hash seeds. Numeric identities and incoming versions
         // must stay exact, rather than comparing modulo a version renaming.
         let mut copy = func.clone();
-        copy.blocks = func
-            .blocks
-            .iter()
-            .map(|(&id, block)| (id, block.clone()))
-            .collect();
+        copy.replace_blocks(func.blocks().cloned());
         copy.label_id_map = func
             .label_id_map
             .iter()

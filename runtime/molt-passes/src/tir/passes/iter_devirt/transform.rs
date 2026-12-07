@@ -20,7 +20,7 @@ pub(super) fn apply_transform(
     func.value_types.insert(len_val, TirType::I64);
     let mut len_op =
         TirOp::new(OpCode::Copy, vec![c.list_val], vec![len_val]).with_origin(molt_ir::OpKind::Len);
-    len_op.inherit_source_from(&func.blocks[&c.setup_block].ops[c.get_iter_idx]);
+    len_op.inherit_source_from(&func.block(c.setup_block).ops[c.get_iter_idx]);
 
     // Materialize ConstInt(0) for the initial index.
     let zero_val = func.fresh_value();
@@ -32,7 +32,7 @@ pub(super) fn apply_transform(
     func.value_types.insert(one_val, TirType::I64);
     let one_op = make_const_int(one_val, 1);
 
-    if let Some(block) = func.blocks.get_mut(&c.setup_block) {
+    if let Some(block) = func.get_block_mut(c.setup_block) {
         // Replace GetIter with len + constants.
         // Insert len_op at the GetIter position, then constants after.
         block.ops[c.get_iter_idx] = len_op;
@@ -43,7 +43,7 @@ pub(super) fn apply_transform(
 
     // 2. Modify setup block terminator to pass zero_val (initial index) as
     //    block argument to the header.
-    if let Some(block) = func.blocks.get_mut(&c.setup_block) {
+    if let Some(block) = func.get_block_mut(c.setup_block) {
         block.terminator.for_each_edge_mut(|target, args| {
             if *target == c.header_block {
                 args.push(zero_val);
@@ -59,7 +59,7 @@ pub(super) fn apply_transform(
     let idx_var = func.fresh_value();
     func.value_types.insert(idx_var, TirType::I64);
 
-    if let Some(header) = func.blocks.get_mut(&c.header_block) {
+    if let Some(header) = func.get_block_mut(c.header_block) {
         // Add block argument for index variable.
         header.args.push(TirValue {
             id: idx_var,
@@ -68,7 +68,6 @@ pub(super) fn apply_transform(
 
         // Replace IterNextUnboxed with Lt comparison.
         let cond_val = c.done_val; // Reuse done_val as the comparison result.
-        func.value_types.insert(cond_val, TirType::Bool);
         let cmp_op = TirOp::new(OpCode::Lt, vec![idx_var, len_val], vec![cond_val]);
 
         header.ops[c.iter_next_idx] = cmp_op;
@@ -83,6 +82,7 @@ pub(super) fn apply_transform(
             else_block: c.exit_block,
             else_args: vec![],
         };
+        func.value_types.insert(cond_val, TirType::Bool);
     }
 
     // 4. Insert Index(list_val, idx_var) -> elem_val at the start of the body
@@ -95,7 +95,7 @@ pub(super) fn apply_transform(
             ..OpRouting::EMPTY
         });
 
-    if let Some(body) = func.blocks.get_mut(&c.body_block) {
+    if let Some(body) = func.get_block_mut(c.body_block) {
         body.ops.insert(0, index_op);
         stats.ops_added += 1;
     }
@@ -104,7 +104,7 @@ pub(super) fn apply_transform(
     //    the incremented value to the header as a block argument.
     let back_edge_blocks: Vec<BlockId> = {
         let mut result = Vec::new();
-        for (&bid, block) in &func.blocks {
+        for (bid, block) in func.block_entries() {
             if bid == c.header_block {
                 continue;
             }
@@ -125,7 +125,7 @@ pub(super) fn apply_transform(
         let next_val = func.fresh_value();
         func.value_types.insert(next_val, TirType::I64);
 
-        if let Some(block) = func.blocks.get_mut(&back_bid) {
+        if let Some(block) = func.get_block_mut(back_bid) {
             // Insert Add(idx_var, 1) -> next_val at end of block (before terminator).
             //
             // This `+1` index counter provably cannot overflow a signed i64:

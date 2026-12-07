@@ -16,9 +16,7 @@ fn simple_value_names_use_entry_param_names() {
     );
     func.param_names = vec!["lhs".into(), "flag".into()];
     for opcode in [OpCode::ScfFor, OpCode::ScfWhile] {
-        func.blocks
-            .get_mut(&func.entry_block)
-            .unwrap()
+        func.block_mut(func.entry_block)
             .ops
             .push(TirOp::new(opcode, vec![], vec![]).with_dialect(Dialect::Scf));
     }
@@ -40,18 +38,15 @@ fn simple_value_names_record_block_arg_slots_without_shadowing_values() {
     );
     let join = func.fresh_block();
     let arg_id = func.fresh_value();
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: arg_id,
-                ty: TirType::I64,
-            }],
-            ops: Vec::new(),
-            terminator: Terminator::Unreachable,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: arg_id,
+            ty: TirType::I64,
+        }],
+        ops: Vec::new(),
+        terminator: Terminator::Unreachable,
+    });
 
     let names = SimpleValueNames::for_function(&func);
 
@@ -76,7 +71,7 @@ fn block_argument_roundtrip_uses_valid_local_slot_transport() {
     let join = func.fresh_block();
     let joined = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let mut value = AttrDict::default();
     value.insert("value".into(), AttrValue::Int(42));
     entry
@@ -86,20 +81,17 @@ fn block_argument_roundtrip_uses_valid_local_slot_transport() {
         target: join,
         args: vec![incoming],
     };
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: joined,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![joined],
-            },
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: joined,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![joined],
         },
-    );
+    });
 
     let ops = lower_to_simple_ir(&func);
     assert!(
@@ -157,7 +149,7 @@ fn canonical_name_collision_with_override_is_resolved() {
     let mut b_attrs = AttrDict::from_iter([("value".into(), AttrValue::Int(11))]);
     b_attrs.insert("_simple_out".into(), AttrValue::Str("_v2".into()));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     // A is a const result (canonical-named).
     entry.ops.push(
         TirOp::new(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
@@ -200,7 +192,7 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
         molt_ir::FunctionReturnAbi::Value,
     );
     func.param_names = vec!["value".into()];
-    let parameter = func.blocks[&func.entry_block].args[0].id;
+    let parameter = func.block(func.entry_block).args[0].id;
     let first = func.fresh_value();
     let second = func.fresh_value();
     let third = func.fresh_value();
@@ -218,7 +210,7 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
     let mut store_attrs = AttrDict::default();
 
     store_attrs.insert("_var".into(), AttrValue::Str("value".into()));
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![
+    func.block_mut(func.entry_block).ops = vec![
         TirOp::new(OpCode::ConstNone, vec![], vec![first]).with_attrs(single_attrs),
         TirOp::new(OpCode::CheckedAdd, vec![first, first], vec![second, third])
             .with_attrs(multi_attrs),
@@ -226,20 +218,17 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
             .with_origin(molt_ir::OpKind::StoreVar)
             .with_attrs(store_attrs),
     ];
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: joined,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![joined],
-            },
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: joined,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![joined],
         },
-    );
+    });
     let names = SimpleValueNames::for_function(&func);
     let values = [parameter, first, second, third, slot_value, joined];
     let transports: molt_ir::deterministic_hash::HashSet<_> =
@@ -268,11 +257,7 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
 
     // Definition movement does not change allocation priority or consumer
     // identity: names are allocated from ValueIds, not current textual order.
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
-        .ops
-        .swap(0, 1);
+    func.block_mut(func.entry_block).ops.swap(0, 1);
     assert_eq!(SimpleValueNames::for_function(&func), names);
 }
 
@@ -369,10 +354,9 @@ fn fused_item_shadowing_preserves_the_opaque_parameter_at_lowering_consumer() {
         ops: lowered,
         ..func
     });
-    let parameter = relifted.blocks[&relifted.entry_block].args[1].id;
+    let parameter = relifted.block(relifted.entry_block).args[1].id;
     let effect = relifted
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::ModuleCacheSet)
         .unwrap();
@@ -391,8 +375,8 @@ fn local_rebind_and_delete_cannot_overwrite_a_live_abi_parameter() {
         molt_ir::FunctionReturnAbi::Value,
     );
     func.param_names = vec!["value".into(), "replacement".into()];
-    let old = func.blocks[&func.entry_block].args[0].id;
-    let replacement = func.blocks[&func.entry_block].args[1].id;
+    let old = func.block(func.entry_block).args[0].id;
+    let replacement = func.block(func.entry_block).args[1].id;
     let stored = func.fresh_value();
     let missing = func.fresh_value();
     let mut store_attrs = AttrDict::default();
@@ -400,7 +384,7 @@ fn local_rebind_and_delete_cannot_overwrite_a_live_abi_parameter() {
     store_attrs.insert("_var".into(), AttrValue::Str("value".into()));
     let mut delete_attrs = AttrDict::default();
     delete_attrs.insert("_var".into(), AttrValue::Str("value".into()));
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         TirOp::new(OpCode::Copy, vec![replacement], vec![stored])
             .with_origin(molt_ir::OpKind::StoreVar)
@@ -427,7 +411,7 @@ fn local_rebind_and_delete_cannot_overwrite_a_live_abi_parameter() {
         .unwrap();
     assert_eq!(effect.args.as_ref().unwrap()[0], "value");
     assert_eq!(
-        func.blocks[&func.entry_block].ops[0].attrs.get("_var"),
+        func.block(func.entry_block).ops[0].attrs.get("_var"),
         Some(&AttrValue::Str("value".into())),
         "authored binding metadata is not rewritten in TIR"
     );
@@ -468,8 +452,7 @@ fn result_carrying_local_store_lifts_and_lowers_one_stable_snapshot() {
     };
     let tir = lower_to_tir(&source);
     let stores: Vec<_> = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.origin == Some(molt_ir::OpKind::StoreVar))
         .collect();
@@ -481,8 +464,7 @@ fn result_carrying_local_store_lifts_and_lowers_one_stable_snapshot() {
     let first_result = stores[0].results[0];
     let second_result = stores[1].results[0];
     let effect = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::ModuleCacheSet)
         .unwrap();
@@ -548,15 +530,13 @@ fn passthrough_var_read_uses_its_resolved_ssa_operand_after_renaming() {
     let tir = lower_to_tir(&source);
     let names = SimpleValueNames::for_function(&tir);
     let produced = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::ConstBool)
         .unwrap()
         .results[0];
     let probe = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.origin == Some(molt_ir::OpKind::Cast))
         .unwrap();
@@ -578,15 +558,13 @@ fn passthrough_var_read_uses_its_resolved_ssa_operand_after_renaming() {
         ..source
     });
     let produced = relifted
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::ConstBool)
         .unwrap()
         .results[0];
     let probe = relifted
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.origin == Some(molt_ir::OpKind::Cast))
         .unwrap();
@@ -628,8 +606,7 @@ fn passthrough_unresolved_var_preserves_metadata_and_all_positional_arguments() 
             for roundtrip in 0..3 {
                 let case = format!("var={raw:?} args={args:?} pass={roundtrip}");
                 let probe = tir
-                    .blocks
-                    .values()
+                    .blocks()
                     .flat_map(|block| &block.ops)
                     .find(|op| op.origin == Some(molt_ir::OpKind::Cast))
                     .unwrap();
@@ -644,7 +621,7 @@ fn passthrough_unresolved_var_preserves_metadata_and_all_positional_arguments() 
                     if expected == "none" {
                         assert_authored_none_definition(&tir, operand, 701, &case);
                     } else {
-                        assert_eq!(operand, tir.blocks[&tir.entry_block].args[0].id, "{case}");
+                        assert_eq!(operand, tir.block(tir.entry_block).args[0].id, "{case}");
                     }
                 }
                 let names = SimpleValueNames::for_function(&tir);
@@ -680,8 +657,7 @@ fn assert_authored_none_definition(
     case: &str,
 ) {
     let definition = tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.results.contains(&operand))
         .unwrap_or_else(|| panic!("None operand has no defining operation: {case}"));
@@ -743,8 +719,7 @@ fn mapped_binding_reads_materialize_none_in_var_and_argument_forms() {
             for roundtrip in 0..3 {
                 let case = format!("{kind} var={var:?} args={args:?} pass={roundtrip}");
                 let copy = tir
-                    .blocks
-                    .values()
+                    .blocks()
                     .flat_map(|block| &block.ops)
                     .find(|op| op.opcode == OpCode::Copy)
                     .unwrap();
@@ -754,8 +729,7 @@ fn mapped_binding_reads_materialize_none_in_var_and_argument_forms() {
                 };
                 assert_authored_none_definition(&tir, *operand, 701, &case);
                 let returned = tir
-                    .blocks
-                    .values()
+                    .blocks()
                     .find_map(|block| match &block.terminator {
                         Terminator::Return { values } => Some(values),
                         _ => None,
@@ -827,7 +801,7 @@ fn type_propagation_types_integer_arithmetic_as_i64() {
     let mut attrs1 = AttrDict::default();
     attrs1.insert("value".into(), AttrValue::Int(20));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs(attrs0));
@@ -884,7 +858,7 @@ fn type_propagation_types_float_arithmetic_as_f64() {
     let mut attrs1 = AttrDict::default();
     attrs1.insert("f_value".into(), AttrValue::Float(2.5));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::ConstFloat, vec![], vec![v0]).with_attrs(attrs0));
@@ -932,7 +906,7 @@ fn type_propagation_does_not_emit_type_hint_for_bool() {
     let mut attrs1 = AttrDict::default();
     attrs1.insert("value".into(), AttrValue::Int(2));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs(attrs0));
@@ -973,7 +947,7 @@ fn type_propagation_does_not_emit_scalar_type_hint_for_call_result() {
     let result = ValueId(func.next_value);
     func.next_value += 1;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::CallMethod, vec![], vec![result]));
@@ -1061,11 +1035,7 @@ fn tir_round_trip_preserves_method_loads_as_first_class_ops() {
     };
 
     let tir_func = lower_to_tir(&func_ir);
-    let tir_ops: Vec<&TirOp> = tir_func
-        .blocks
-        .values()
-        .flat_map(|block| &block.ops)
-        .collect();
+    let tir_ops: Vec<&TirOp> = tir_func.blocks().flat_map(|block| &block.ops).collect();
     for (opcode, name, operands) in [
         (OpCode::LoadMethod, "f", 1),
         (OpCode::LoadSuperMethod, "g", 2),
@@ -1398,8 +1368,7 @@ fn tir_round_trip_preserves_fused_iter_next_output_names() {
         execution_context: Default::default(),
     });
     let relowered_op = relowered
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter())
         .find(|op| op.opcode == OpCode::IterNextUnboxed)
         .expect("round-tripped iter_next_unboxed must relower canonically");
@@ -1645,8 +1614,7 @@ fn guarded_load_uses_field_custody_and_preserves_its_offset() {
     };
     let tir = lower_to_tir(&source);
     assert!(
-        tir.blocks
-            .values()
+        tir.blocks()
             .flat_map(|block| &block.ops)
             .any(|op| op.opcode == OpCode::LoadAttr)
     );

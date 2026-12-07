@@ -44,7 +44,7 @@ fn caller(names: &[&str], positional: usize, carried: Option<&PythonSignature>) 
     custody[0] = Borrowed;
     call.set_argument_custody(&custody);
     let entry = caller.entry_block;
-    caller.blocks.get_mut(&entry).unwrap().ops.push(call);
+    caller.block_mut(entry).ops.push(call);
     caller
 }
 
@@ -71,13 +71,13 @@ fn module(names: &[&str], positional: usize, publish: bool) -> TirModule {
         func_new.set_python_signature(Some(&two_args()));
     }
     let entry = chunk.entry_block;
-    chunk.blocks.get_mut(&entry).unwrap().ops.push(func_new);
+    chunk.block_mut(entry).ops.push(func_new);
     TirModule::with_own_table("m", vec![callee, chunk, caller(names, positional, None)])
 }
 
 fn the_call(module: &TirModule, function: usize) -> &TirOp {
     let caller = &module.functions[function];
-    &caller.blocks[&caller.entry_block].ops[0]
+    &caller.block(caller.entry_block).ops[0]
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn unproven_and_builder_keyword_calls_are_counted() {
     let mut module = module(&["memo"], 1, true);
     let caller = &mut module.functions[2];
     let entry = caller.entry_block;
-    caller.blocks.get_mut(&entry).unwrap().ops[0].set_proven_target(false);
+    caller.block_mut(entry).ops[0].set_proven_target(false);
     let builder = caller.fresh_value();
     let pushed = caller.fresh_value();
     let mut push = TirOp::new(
@@ -189,7 +189,7 @@ fn unproven_and_builder_keyword_calls_are_counted() {
         vec![pushed],
     );
     push.origin = Some(OpKind::CallargsPushKw);
-    caller.blocks.get_mut(&entry).unwrap().ops.push(push);
+    caller.block_mut(entry).ops.push(push);
     let report = run(&mut module, None);
     assert_eq!(
         (
@@ -222,7 +222,7 @@ fn collecting_module(names: &[&str], positional: usize, observed: bool) -> TirMo
         // A call's check is also its async poll (the frontend's shape).
         check.mark_async_work_poll();
         let entry = body.entry_block;
-        body.blocks.get_mut(&entry).unwrap().ops.push(check);
+        body.block_mut(entry).ops.push(check);
     }
     TirModule::from_document(
         "m",
@@ -253,7 +253,7 @@ fn surplus_arguments_and_unmatched_keywords_are_collected_before_the_call() {
     let report = run(&mut module, Some(&linkage(3)));
     assert_eq!((report.bound, report.refused.len()), (1, 0), "{report:?}");
     let caller = &module.functions[0];
-    let ops = &caller.blocks[&caller.entry_block].ops;
+    let ops = &caller.block(caller.entry_block).ops;
     let opcodes: Vec<OpCode> = ops.iter().map(|op| op.opcode).collect();
     assert_eq!(
         opcodes,
@@ -306,7 +306,7 @@ fn a_collecting_call_without_its_exception_check_stays_generic() {
         "{report:?}"
     );
     let caller = &module.functions[0];
-    let ops = &caller.blocks[&caller.entry_block].ops;
+    let ops = &caller.block(caller.entry_block).ops;
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0].origin, Some(OpKind::CallKeywords));
     assert!(!ops[0].proven_target());
@@ -359,7 +359,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     call.set_source_site(site);
     call.set_argument_custody(&[Transferred, Transferred]);
     let entry = body.entry_block;
-    let block = body.blocks.get_mut(&entry).unwrap();
+    let block = body.block_mut(entry);
     block.ops.extend([read, call]);
     block.terminator = Terminator::Return {
         values: vec![result],
@@ -367,7 +367,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     let mut rows = vec![(true, callee), (false, body)];
     let mut open = rows.clone();
     slot.init_once = false;
-    open[1].1.blocks.get_mut(&entry).unwrap().ops[0].set_global_slot(Some(&slot));
+    open[1].1.block_mut(entry).ops[0].set_global_slot(Some(&slot));
     assert!(bind_captured_calls(&mut open).is_empty());
     let mut different_custody = rows.clone();
     different_custody[0]
@@ -375,11 +375,11 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
         .set_parameter_custody(&[Borrowed, Transferred]);
     assert!(bind_captured_calls(&mut different_custody).is_empty());
     let mut guarded = rows.clone();
-    let guarded_call = &mut guarded[1].1.blocks.get_mut(&entry).unwrap().ops[1];
+    let guarded_call = &mut guarded[1].1.block_mut(entry).ops[1];
     guarded_call.origin = Some(OpKind::CallGuarded);
     guarded_call.callee = Some(FunctionId(1));
     assert!(bind_captured_calls(&mut guarded).is_empty());
-    guarded[1].1.blocks.get_mut(&entry).unwrap().ops[1].callee = Some(FunctionId(0));
+    guarded[1].1.block_mut(entry).ops[1].callee = Some(FunctionId(0));
     assert_eq!(
         bind_captured_calls(&mut guarded).iter().collect::<Vec<_>>(),
         [FunctionId(1)]
@@ -388,8 +388,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     molt_ir::tir::verify::verify_function(guarded_body).unwrap();
     molt_ir::tir::verify::verify_operation_shapes(guarded_body).unwrap();
     let guarded_calls: Vec<_> = guarded_body
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.origin == Some(OpKind::CallGuarded))
         .collect();
@@ -406,7 +405,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     let body = &rows[1].1;
     molt_ir::tir::verify::verify_function(body).unwrap();
     molt_ir::tir::verify::verify_operation_shapes(body).unwrap();
-    let ops = || body.blocks.values().flat_map(|b| &b.ops);
+    let ops = || body.blocks().flat_map(|b| &b.ops);
     let probe = ops()
         .find(|op| op.runtime == Some(RuntimeFn::FunctionPositionalDefaultOrCallable))
         .unwrap();
@@ -476,23 +475,20 @@ fn observed_captured_call(observation_in_next_block: bool) -> Vec<(bool, TirFunc
     };
     if observation_in_next_block {
         let next = body.fresh_block();
-        body.blocks.insert(
-            next,
-            TirBlock {
-                id: next,
-                args: vec![],
-                ops: vec![check],
-                terminator: ret,
-            },
-        );
-        let block = body.blocks.get_mut(&entry).unwrap();
+        body.insert_block(TirBlock {
+            id: next,
+            args: vec![],
+            ops: vec![check],
+            terminator: ret,
+        });
+        let block = body.block_mut(entry);
         block.ops.extend([read, call]);
         block.terminator = Terminator::Branch {
             target: next,
             args: vec![],
         };
     } else {
-        let block = body.blocks.get_mut(&entry).unwrap();
+        let block = body.block_mut(entry);
         block.ops.extend([read, call, check]);
         block.terminator = ret;
     }
@@ -511,7 +507,7 @@ fn each_captured_call_arm_keeps_its_own_async_work_observation() {
     );
     let body = &rows[1].1;
     let mut arms = 0;
-    for block in body.blocks.values() {
+    for block in body.blocks() {
         let calls: Vec<_> = block
             .ops
             .iter()
@@ -544,5 +540,5 @@ fn a_captured_call_whose_observation_lies_past_its_block_stays_generic() {
     let mut rows = observed_captured_call(true);
     let before = rows[1].1.clone();
     assert!(bind_captured_calls(&mut rows).is_empty());
-    assert_eq!(rows[1].1.blocks.len(), before.blocks.len());
+    assert_eq!(rows[1].1.block_count(), before.block_count());
 }

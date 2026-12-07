@@ -371,7 +371,7 @@ pub fn run_inliner(
                             caller.execution_kind, module.functions[index].execution_kind,
                         ).is_none().then_some(budget)
                     });
-                    let op = &caller.blocks[&site.block].ops[site.op_index];
+                    let op = &caller.block(site.block).ops[site.op_index];
                     // A recognized packed read is the leaf a composed wrapper
                     // projects; splicing its body would erase the call the
                     // wrapper's proof names.

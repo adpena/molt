@@ -17,8 +17,7 @@ fn call_argument_form_survives_tir_roundtrip() {
         .unwrap();
         let tir = lower_to_tir(&simple);
         let builder = tir
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .find(|op| op.origin == Some(molt_ir::OpKind::CallargsNew))
             .expect("builder survives lifting");

@@ -69,7 +69,7 @@ pub(super) fn promote_loop(
     dbg: &mut DebugLog,
 ) -> bool {
     if !lp.linear_order.iter().any(|bid| {
-        func.blocks[bid].ops.iter().any(|op| {
+        func.block(*bid).ops.iter().any(|op| {
             opcode_module_slot_access_role_table(op.opcode) == ModuleSlotAccessRole::KeyedAttr
         })
     }) {
@@ -85,7 +85,7 @@ pub(super) fn promote_loop(
     let polls = lp
         .linear_order
         .iter()
-        .any(|bid| func.blocks[bid].ops.iter().any(TirOp::is_async_work_poll));
+        .any(|bid| func.block(*bid).ops.iter().any(TirOp::is_async_work_poll));
     if polls {
         // Before any op index is recorded: versioning needs every loop value
         // that code after the loop reads to be defined once, above both copies.
@@ -95,7 +95,7 @@ pub(super) fn promote_loop(
     // ---- legality + classification (no mutation of the original) -----------
     let mut accesses_by_slot: HashMap<String, Vec<SlotAccess>> = HashMap::default();
     for &bid in &lp.linear_order {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (op_index, op) in block.ops.iter().enumerate() {
             match opcode_module_slot_access_role_table(op.opcode) {
                 ModuleSlotAccessRole::KeyedAttr => {
@@ -149,8 +149,8 @@ pub(super) fn promote_loop(
         .filter(|a| !a.is_set)
         .map(|a| a.value)
         .collect();
-    for (bid, block) in &func.blocks {
-        if lp.blocks.contains(bid) {
+    for (bid, block) in func.block_entries() {
+        if lp.blocks.contains(&bid) {
             continue;
         }
         let uses_outside = block
@@ -189,7 +189,7 @@ pub(super) fn promote_loop(
     // block or two back). Chain membership: walk back while the current block
     // has exactly one predecessor and that predecessor unconditionally falls
     // through (single successor). Ops are cloned so the per-slot walk below
-    // can allocate fresh ids on `func` without a live borrow of `func.blocks`.
+    // can allocate fresh ids on `func` without a live borrow of the blocks.
     let preheader_ops: Vec<(typed_slot_access::AccessSite, TirOp)> = {
         let pred_map = build_pred_map_with(func, CfgEdgePolicy::TerminatorOnly);
         let mut chain = vec![lp.preheader];
@@ -197,7 +197,7 @@ pub(super) fn promote_loop(
         loop {
             let preds = pred_map.get(&cur).map(Vec::as_slice).unwrap_or(&[]);
             let [single] = preds else { break };
-            if terminator_successors(&func.blocks[single].terminator).len() != 1 {
+            if terminator_successors(&func.block(*single).terminator).len() != 1 {
                 break;
             }
             chain.push(*single);
@@ -208,7 +208,7 @@ pub(super) fn promote_loop(
         chain
             .iter()
             .flat_map(|&b| {
-                func.blocks[&b]
+                func.block(b)
                     .ops
                     .iter()
                     .cloned()
@@ -304,7 +304,7 @@ pub(super) fn promote_loop(
                 let mut guaranteed: HashSet<BlockId> = HashSet::default();
                 for &b in &lp.linear_order {
                     guaranteed.insert(b);
-                    let succs = terminator_successors(&func.blocks[&b].terminator);
+                    let succs = terminator_successors(&func.block(b).terminator);
                     let conditional =
                         succs.len() > 1 || succs.iter().any(|s| !lp.blocks.contains(s));
                     if conditional {
@@ -384,8 +384,8 @@ pub(super) fn promote_loop(
 /// built, so one definition above the loop serves both copies and every exit.
 fn hoist_escaping_literals(func: &mut TirFunction, lp: &LoopInfo) {
     let mut read_outside: HashSet<ValueId> = HashSet::default();
-    for (bid, block) in &func.blocks {
-        if lp.blocks.contains(bid) {
+    for (bid, block) in func.block_entries() {
+        if lp.blocks.contains(&bid) {
             continue;
         }
         read_outside.extend(block.ops.iter().flat_map(|op| op.operands.iter().copied()));
@@ -395,7 +395,7 @@ fn hoist_escaping_literals(func: &mut TirFunction, lp: &LoopInfo) {
     }
     let mut hoisted = Vec::new();
     for bid in &lp.linear_order {
-        let block = func.blocks.get_mut(bid).expect("loop block");
+        let block = func.get_block_mut(*bid).expect("loop block");
         let (escaping, kept): (Vec<TirOp>, Vec<TirOp>) =
             std::mem::take(&mut block.ops).into_iter().partition(|op| {
                 op.operands.is_empty()
@@ -409,8 +409,7 @@ fn hoist_escaping_literals(func: &mut TirFunction, lp: &LoopInfo) {
         block.ops = kept;
         hoisted.extend(escaping);
     }
-    func.blocks
-        .get_mut(&lp.preheader)
+    func.get_block_mut(lp.preheader)
         .expect("preheader")
         .ops
         .extend(hoisted);
@@ -451,7 +450,7 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
         .blocks
         .iter()
         .flat_map(|bid| {
-            let block = &func.blocks[bid];
+            let block = func.block(*bid);
             block
                 .args
                 .iter()
@@ -459,8 +458,8 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
                 .chain(block.ops.iter().flat_map(|op| op.results.iter().copied()))
         })
         .collect();
-    for (bid, block) in &func.blocks {
-        if !lp.blocks.contains(bid)
+    for (bid, block) in func.block_entries() {
+        if !lp.blocks.contains(&bid)
             && (block
                 .ops
                 .iter()
@@ -471,8 +470,7 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
         }
     }
     let targeted: HashSet<i64> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(crate::tir::clone_support::exception_label_of)
         .collect();
@@ -487,10 +485,10 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
         .linear_order
         .iter()
         .copied()
-        .filter(|b| terminator_successors(&func.blocks[b].terminator).contains(&lp.header))
+        .filter(|b| terminator_successors(&func.block(*b).terminator).contains(&lp.header))
         .collect();
     if latches.iter().any(|latch| {
-        !matches!(&func.blocks[latch].terminator, Terminator::Branch { target, .. } if *target == lp.header)
+        !matches!(&func.block(*latch).terminator, Terminator::Branch { target, .. } if *target == lp.header)
     }) {
         return Err("a back edge is conditional");
     }
@@ -513,7 +511,7 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
     }
     let value = |v: ValueId| value_map.get(&v).copied().unwrap_or(v);
     for &bid in &lp.linear_order {
-        let source = &func.blocks[&bid];
+        let source = func.block(bid);
         let mut terminator = source.terminator.clone();
         terminator.for_each_value_mut(|v| *v = value(*v));
         terminator.for_each_edge_mut(|target, _| {
@@ -543,12 +541,12 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
                 .collect(),
             terminator,
         };
-        func.blocks.insert(copy.id, copy);
+        func.insert_block(copy);
     }
 
     // The promotable loop: no poll, one pending-work test per back edge.
     for bid in &lp.linear_order {
-        for op in &mut func.blocks.get_mut(bid).expect("loop block").ops {
+        for op in &mut func.get_block_mut(*bid).expect("loop block").ops {
             op.clear_async_work_poll();
         }
     }
@@ -557,7 +555,7 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
         let pending = func.fresh_value();
         func.value_types
             .insert(pending, crate::tir::types::TirType::Bool);
-        let block = func.blocks.get_mut(&latch).expect("latch");
+        let block = func.get_block_mut(latch).expect("latch");
         let Terminator::Branch { args, .. } = &block.terminator else {
             unreachable!("latches were checked above");
         };
@@ -566,25 +564,22 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
             .ops
             .push(TirOp::new(OpCode::AsyncWorkPending, vec![], vec![pending]));
         let back = func.fresh_block();
-        func.blocks.get_mut(&latch).expect("latch").terminator = Terminator::CondBranch {
+        func.get_block_mut(latch).expect("latch").terminator = Terminator::CondBranch {
             cond: pending,
             then_block: slow_header,
             then_args: args.clone(),
             else_block: back,
             else_args: vec![],
         };
-        func.blocks.insert(
-            back,
-            TirBlock {
-                id: back,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: lp.header,
-                    args,
-                },
+        func.insert_block(TirBlock {
+            id: back,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: lp.header,
+                args,
             },
-        );
+        });
         lp.blocks.insert(back);
         let at = lp
             .linear_order
@@ -646,7 +641,7 @@ fn candidate_is_legal(
     // phis. Exact Add/Lt now use the shared instance-effects authority; opaque
     // callbacks, unknown writers, and marked async polls remain barriers.
     for &bid in &lp.linear_order {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (op_index, op) in block.ops.iter().enumerate() {
             if opcode_module_slot_access_role_table(op.opcode) != ModuleSlotAccessRole::None {
                 dbg.note(format!(
@@ -708,7 +703,7 @@ fn candidate_is_legal(
     // compensation blocks. Pin their complete shape so no inserted callback or
     // unproved value can escape the candidate validation above.
     for &bid in &evidence.inserted_blocks {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         if !matches!(&block.terminator, Terminator::Branch { .. })
             || block.ops.is_empty()
             || !block.ops.len().is_multiple_of(2)
@@ -776,7 +771,7 @@ fn apply_promotion(
                 .with_attrs(crate::tir::ops::AttrDict::default()),
             );
         }
-        let pre = func.blocks.get_mut(&lp.preheader).expect("preheader");
+        let pre = func.get_block_mut(lp.preheader).expect("preheader");
         pre.ops.extend(hoist_ops);
     }
 
@@ -792,14 +787,14 @@ fn apply_promotion(
             .cloned()
             .unwrap_or(crate::tir::types::TirType::DynBox);
         func.value_types.insert(cv, ty.clone());
-        let header = func.blocks.get_mut(&lp.header).expect("header");
+        let header = func.get_block_mut(lp.header).expect("header");
         header.args.push(TirValue { id: cv, ty });
     }
 
     // Preheader edge passes the entry values; back edges pass the (renamed)
     // latch values — appended AFTER renaming computes them (step 4).
     {
-        let pre = func.blocks.get_mut(&lp.preheader).expect("preheader");
+        let pre = func.get_block_mut(lp.preheader).expect("preheader");
         append_args_on_edges_to(&mut pre.terminator, lp.header, &plan.entry_values);
     }
 
@@ -848,12 +843,12 @@ fn apply_promotion(
     let dead_names: HashSet<ValueId> = {
         let names: HashSet<ValueId> = slot_index_of_access
             .keys()
-            .map(|(bid, op_index)| func.blocks[bid].ops[*op_index].operands[1])
+            .map(|(bid, op_index)| func.block(*bid).ops[*op_index].operands[1])
             .collect();
         let mut other_use: HashSet<ValueId> = HashSet::default();
-        for (bid, block) in &func.blocks {
+        for (bid, block) in func.block_entries() {
             for (op_index, op) in block.ops.iter().enumerate() {
-                if !slot_index_of_access.contains_key(&(*bid, op_index)) {
+                if !slot_index_of_access.contains_key(&(bid, op_index)) {
                     other_use.extend(op.operands.iter().filter(|v| names.contains(v)));
                 }
             }
@@ -867,7 +862,7 @@ fn apply_promotion(
     };
 
     for &bid in &lp.linear_order {
-        let block = func.blocks.get_mut(&bid).expect("loop block");
+        let block = func.get_block_mut(bid).expect("loop block");
         let mut new_ops: Vec<TirOp> = Vec::with_capacity(block.ops.len());
         for (op_index, op) in block.ops.iter().enumerate() {
             if let Some(&slot) = slot_index_of_access.get(&(bid, op_index)) {
@@ -924,7 +919,7 @@ fn apply_promotion(
         cur
     };
     for &bid in &lp.linear_order {
-        let block = func.blocks.get_mut(&bid).expect("loop block");
+        let block = func.get_block_mut(bid).expect("loop block");
         for op in &mut block.ops {
             for v in &mut op.operands {
                 *v = resolve(*v, &replace);
@@ -964,11 +959,11 @@ fn apply_promotion(
         .linear_order
         .iter()
         .copied()
-        .filter(|b| terminator_successors(&func.blocks[b].terminator).contains(&lp.header))
+        .filter(|b| terminator_successors(&func.block(*b).terminator).contains(&lp.header))
         .collect();
     for pred in &in_loop_header_preds {
         let vals = values_at_block_end[pred].clone();
-        let block = func.blocks.get_mut(pred).expect("latch");
+        let block = func.get_block_mut(*pred).expect("latch");
         append_args_on_edges_to(&mut block.terminator, lp.header, &vals);
     }
 
@@ -984,15 +979,14 @@ fn apply_promotion(
         .chain([lp.preheader])
         .collect();
     let stray_preds: Vec<BlockId> = func
-        .blocks
-        .iter()
+        .block_entries()
         .filter(|(bid, b)| {
             !updated.contains(bid) && terminator_successors(&b.terminator).contains(&lp.header)
         })
-        .map(|(bid, _)| *bid)
+        .map(|(bid, _)| bid)
         .collect();
     for pred in stray_preds {
-        let block = func.blocks.get_mut(&pred).expect("stray pred");
+        let block = func.get_block_mut(pred).expect("stray pred");
         append_args_on_edges_to(&mut block.terminator, lp.header, &plan.entry_values);
     }
 
@@ -1002,7 +996,7 @@ fn apply_promotion(
         .linear_order
         .iter()
         .flat_map(|&b| {
-            terminator_successors(&func.blocks[&b].terminator)
+            terminator_successors(&func.block(b).terminator)
                 .into_iter()
                 .filter(|s| !lp.blocks.contains(s))
                 .map(move |s| (b, s))
@@ -1017,20 +1011,17 @@ fn apply_promotion(
         // The new edge block forwards the original edge args unchanged.
         let edge_block = func.fresh_block();
         inserted_blocks.insert(edge_block);
-        let original_args = edge_args(&func.blocks[&from].terminator, to);
-        func.blocks.insert(
-            edge_block,
-            TirBlock {
-                id: edge_block,
-                args: vec![],
-                ops: store_ops,
-                terminator: Terminator::Branch {
-                    target: to,
-                    args: original_args,
-                },
+        let original_args = edge_args(&func.block(from).terminator, to);
+        func.insert_block(TirBlock {
+            id: edge_block,
+            args: vec![],
+            ops: store_ops,
+            terminator: Terminator::Branch {
+                target: to,
+                args: original_args,
             },
-        );
-        let from_block = func.blocks.get_mut(&from).expect("exit pred");
+        });
+        let from_block = func.get_block_mut(from).expect("exit pred");
         retarget_edge(&mut from_block.terminator, to, edge_block);
     }
 
@@ -1052,19 +1043,16 @@ fn apply_promotion(
             inserted_blocks.insert(comp_block);
             let fresh_label = labels.fresh();
             func.label_id_map.insert(comp_block.0, fresh_label);
-            func.blocks.insert(
-                comp_block,
-                TirBlock {
-                    id: comp_block,
-                    args: vec![],
-                    ops: comp_ops,
-                    terminator: Terminator::Branch {
-                        target: handler_block,
-                        args: c.original_operands.clone(),
-                    },
+            func.insert_block(TirBlock {
+                id: comp_block,
+                args: vec![],
+                ops: comp_ops,
+                terminator: Terminator::Branch {
+                    target: handler_block,
+                    args: c.original_operands.clone(),
                 },
-            );
-            let block = func.blocks.get_mut(&c.check_block).expect("check block");
+            });
+            let block = func.get_block_mut(c.check_block).expect("check block");
             let op = &mut block.ops[c.check_op_index];
             debug_assert_eq!(op.opcode, OpCode::CheckException);
             op.attrs.insert("value".into(), AttrValue::Int(fresh_label));
@@ -1083,7 +1071,7 @@ fn apply_promotion(
 /// slots back. Fresh ConstStr ops are synthesized per block (the loop's name
 /// consts may not dominate the new blocks; string constants are position-free)
 /// — which requires `&mut func` for the fresh result ids, so call this BEFORE
-/// taking any other borrow of `func.blocks`.
+/// taking a second borrow of the blocks.
 fn alloc_store_back_ops(
     func: &mut TirFunction,
     module_root: ValueId,

@@ -100,7 +100,7 @@ impl Resume<'_, '_> {
         failed.ops.extend(exit);
         let label = self.labels.fresh();
         self.func.label_id_map.insert(failed.id.0, label);
-        self.func.blocks.insert(failed.id, failed);
+        self.func.insert_block(failed);
         let (enter, exit) = spliced_frame::bracket_ops(self.func, levels, self.span);
         ops.extend(enter);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
@@ -305,7 +305,7 @@ pub(super) fn splice(
     {
         return None;
     }
-    let block = caller.blocks.get(&site.block)?;
+    let block = caller.get_block(site.block)?;
     let call = block.ops.get(site.op_index)?.clone();
     let [joined] = call.results[..] else {
         return None;
@@ -335,19 +335,16 @@ pub(super) fn splice(
     }
     let ty = caller.value_types.get(&joined)?.clone();
     let span = call.source_span;
-    let mut original = caller.blocks.remove(&site.block)?;
+    let mut original = caller.remove_block(site.block)?;
     let rest = original.ops.split_off(site.op_index + 1);
     original.ops.pop();
     let ready = caller.fresh_block();
-    caller.blocks.insert(
-        ready,
-        TirBlock {
-            id: ready,
-            args: vec![TirValue { id: joined, ty }],
-            ops: rest,
-            terminator: original.terminator,
-        },
-    );
+    caller.insert_block(TirBlock {
+        id: ready,
+        args: vec![TirValue { id: joined, ty }],
+        ops: rest,
+        terminator: original.terminator,
+    });
     let miss = caller.fresh_block();
     let entry = prefix.emit(caller, miss, |caller, state| {
         let field = word(caller, TirType::DynBox);
@@ -401,7 +398,7 @@ pub(super) fn splice(
         }
     });
     original.terminator = jump(entry);
-    caller.blocks.insert(site.block, original);
+    caller.insert_block(original);
     caller.move_loop_terminator(site.block, ready);
     ordinary_call(caller, miss, ready, call);
     Some(ready)

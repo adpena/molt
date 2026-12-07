@@ -43,7 +43,7 @@ pub(crate) fn compute_scev_with_loop_forest(
 
     // Header args first (recognizes the IVs and populates iv_of_header).
     for &header in &loops.headers {
-        if let Some(block) = func.blocks.get(&header) {
+        if let Some(block) = func.get_block(header) {
             for arg in &block.args {
                 let a = arg.id;
                 let e = builder.scev(a);
@@ -56,7 +56,7 @@ pub(crate) fn compute_scev_with_loop_forest(
 
     // Then every op-defined value, so derived IVs (e.g. `j = i + c`) and
     // affine index expressions get a recurrence too.
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             for &r in &op.results {
                 if exprs.contains_key(&r) {

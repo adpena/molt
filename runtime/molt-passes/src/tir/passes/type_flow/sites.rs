@@ -198,7 +198,7 @@ pub(super) fn sites_of<'a>(
 ) -> Vec<Site<'a>> {
     let mut loads = HashMap::default();
     if members.has_methods() {
-        for op in func.blocks.values().flat_map(|block| &block.ops) {
+        for op in func.blocks().flat_map(|block| &block.ops) {
             if let Some((pair, receiver, lookup)) = method_load(op)
                 && let Some(candidates) = members.candidates(&lookup)
             {
@@ -206,11 +206,11 @@ pub(super) fn sites_of<'a>(
             }
         }
     }
-    let mut blocks: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut blocks: Vec<BlockId> = func.block_ids().collect();
     blocks.sort_unstable();
     let mut sites = Vec::new();
     for block in blocks {
-        for (index, op) in func.blocks[&block].ops.iter().enumerate() {
+        for (index, op) in func.block(block).ops.iter().enumerate() {
             if let Some(site) = static_site(op, block, index, body_index, module) {
                 sites.push(site);
             } else if let Some((pair, args)) = method_call(op)

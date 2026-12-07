@@ -24,7 +24,7 @@ pub(super) fn verify(func: &TirFunction) -> Result<(), UncoveredPoll> {
     let mut pending = vec![func.entry_block];
     let mut reachable = Vec::new();
     while let Some(id) = pending.pop() {
-        let Some(block) = func.blocks.get(&id) else {
+        let Some(block) = func.get_block(id) else {
             continue;
         };
         let Entry::Vacant(entry) = unobserved.entry(id) else {

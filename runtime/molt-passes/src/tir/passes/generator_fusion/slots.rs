@@ -157,7 +157,7 @@ fn frame_access(op: &TirOp, index: usize, frame: ValueId) -> Result<Option<Frame
 /// Plans the promotion of `poll`'s user frame slots, the first `arity` of which
 /// hold the generator's arguments. `None` refuses the fusion.
 pub(super) fn plan_slots(poll: &TirFunction, arity: usize) -> Option<SlotPlan> {
-    let frame = poll.blocks.get(&poll.entry_block)?.args.first()?.id;
+    let frame = poll.get_block(poll.entry_block)?.args.first()?.id;
     let pred_map = build_pred_map_with(poll, CfgEdgePolicy::TerminatorOnly);
     let tree = compute_dominator_tree_with(poll, &pred_map, CfgEdgePolicy::TerminatorOnly);
     // The blocks the poll's own control flow enters, those any edge enters,
@@ -167,14 +167,13 @@ pub(super) fn plan_slots(poll: &TirFunction, arity: usize) -> Option<SlotPlan> {
     let labels = exception_label_to_block(poll);
     let exception_targets: HashSet<BlockId> = executable
         .iter()
-        .flat_map(|block| exception_successors(&poll.blocks[block], &labels))
+        .flat_map(|block| exception_successors(poll.block(*block), &labels))
         .collect();
     // The values the splice drops with their ops: frame bookkeeping results and
     // the exception-stack saves.
     let mut dropped = exception_stack_values(poll);
     dropped.extend(
-        poll.blocks
-            .values()
+        poll.blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| is_bookkeeping_op(op))
             .flat_map(|op| op.results.iter().copied()),
@@ -189,7 +188,7 @@ pub(super) fn plan_slots(poll: &TirFunction, arity: usize) -> Option<SlotPlan> {
     let mut publications = HashMap::default();
     let mut has_observer = false;
     let exact = crate::tir::type_refine::extract_exact_scalar_map(poll);
-    for (&bid, block) in &poll.blocks {
+    for (bid, block) in poll.block_entries() {
         let mut frame_used = false;
         block
             .terminator
@@ -372,7 +371,7 @@ pub(super) fn plan_slots(poll: &TirFunction, arity: usize) -> Option<SlotPlan> {
     for &block in &body {
         let state = &exit_state[&block];
         let mut feeds_join = false;
-        poll.blocks[&block].terminator.for_each_edge(|target, _| {
+        poll.block(block).terminator.for_each_edge(|target, _| {
             for &slot in joins.get(&target).into_iter().flatten() {
                 feeds_join = true;
                 let join = (target, slot);

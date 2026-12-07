@@ -21,7 +21,7 @@ pub(super) struct InlineSiteUses {
 impl InlineSiteUses {
     pub(super) fn of(caller: &TirFunction) -> Self {
         let mut uses = Self::default();
-        for op in caller.blocks.values().flat_map(|block| &block.ops) {
+        for op in caller.blocks().flat_map(|block| &block.ops) {
             if op.opcode == OpCode::Copy && op.origin == Some(molt_ir::OpKind::StringSplitField) {
                 uses.split_fields.extend(op.results.iter().copied());
             }
@@ -54,7 +54,7 @@ impl InlineSiteUses {
         let incomings: HashMap<_, _> = crate::representation_facts::block_arg_incomings_for(caller)
             .into_iter()
             .filter_map(|((block, position), sources)| {
-                Some((caller.blocks[&block].args.get(position)?.id, sources))
+                Some((caller.block(block).args.get(position)?.id, sources))
             })
             .collect();
         let mut pending: Vec<_> = self.numeric_consumers.keys().copied().collect();
@@ -130,7 +130,7 @@ pub(super) fn raises_into_caller_handler(
     call_index: usize,
     callee: &TirFunction,
 ) -> bool {
-    let Some(check) = caller.blocks[&block].ops.get(call_index + 1) else {
+    let Some(check) = caller.block(block).ops.get(call_index + 1) else {
         return false;
     };
     if check.opcode != OpCode::CheckException {
@@ -140,14 +140,14 @@ pub(super) fn raises_into_caller_handler(
     let Some(target) = crate::tir::dominators::exception_transfer_target(check, &labels) else {
         return false;
     };
-    let opens_handler = caller.blocks[&target]
+    let opens_handler = caller
+        .block(target)
         .ops
         .first()
         .is_some_and(|op| op.opcode == OpCode::TryEnd);
     opens_handler
         && callee
-            .blocks
-            .values()
+            .blocks()
             .any(|body| body.ops.iter().any(|op| op.opcode == OpCode::Raise))
 }
 

@@ -27,7 +27,7 @@ fn add_block(func: &mut TirFunction, ops: Vec<TirOp>, terminator: Terminator) ->
         ops,
         terminator,
     };
-    func.blocks.insert(bid, block);
+    func.insert_block(block);
     bid
 }
 
@@ -45,7 +45,7 @@ fn a_word_test_elides_rc_only_on_its_proven_paths() {
                 TirType::None,
                 molt_ir::FunctionReturnAbi::Void,
             );
-            let word = func.blocks[&func.entry_block].args[0].id;
+            let word = func.block(func.entry_block).args[0].id;
             let tested_word = func.fresh_value();
             let forwarded_word = func.fresh_value();
             let tested = func.fresh_value();
@@ -84,7 +84,7 @@ fn a_word_test_elides_rc_only_on_its_proven_paths() {
                 },
             );
             func.label_id_map.insert(fast.0, 23);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry
                 .ops
                 .push(make_op(OpCode::Copy, vec![word], vec![tested_word]));
@@ -115,9 +115,9 @@ fn a_word_test_elides_rc_only_on_its_proven_paths() {
 
             let stats = run_post_drop(&mut func, &mut AnalysisManager::new());
             assert_eq!(stats.ops_removed, 2 * usize::from(!bypass), "{opcode:?}");
-            assert_eq!(func.blocks[&under_guard].ops.len(), 2 * usize::from(bypass));
-            assert_eq!(func.blocks[&slow].ops.len(), 1);
-            assert_eq!(func.blocks[&exit].ops.len(), 1);
+            assert_eq!(func.block(under_guard).ops.len(), 2 * usize::from(bypass));
+            assert_eq!(func.block(slow).ops.len(), 1);
+            assert_eq!(func.block(exit).ops.len(), 1);
         }
     }
 }
@@ -127,7 +127,7 @@ fn adjacent_incref_decref_removed() {
     let mut func = make_func();
     let v = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry.ops.push(make_op(OpCode::DecRef, vec![v], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
@@ -137,7 +137,7 @@ fn adjacent_incref_decref_removed() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 2);
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
+    assert!(func.block(func.entry_block).ops.is_empty());
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn reversed_decref_incref_preserves_zero_transition() {
     let mut func = make_func();
     let v = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::DecRef, vec![v], vec![]));
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
@@ -155,7 +155,7 @@ fn reversed_decref_incref_preserves_zero_transition() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 2);
+    assert_eq!(func.block(func.entry_block).ops.len(), 2);
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn stackalloc_incref_decref_removed() {
     let mut func = make_func();
     let v = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::StackAlloc, vec![], vec![v]));
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry.ops.push(make_op(OpCode::DecRef, vec![v], vec![]));
@@ -174,9 +174,9 @@ fn stackalloc_incref_decref_removed() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 2);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 1);
+    assert_eq!(func.block(func.entry_block).ops.len(), 1);
     assert_eq!(
-        func.blocks[&func.entry_block].ops[0].opcode,
+        func.block(func.entry_block).ops[0].opcode,
         OpCode::StackAlloc
     );
 }
@@ -188,7 +188,7 @@ fn call_barrier_preserves_unpassed_value_refs() {
     let callee = func.fresh_value();
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
         .ops
@@ -201,7 +201,7 @@ fn call_barrier_preserves_unpassed_value_refs() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 3);
+    assert_eq!(func.block(func.entry_block).ops.len(), 3);
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn no_incref_decref_no_changes() {
     let mut func = make_func();
     let v = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![v]));
     entry.terminator = Terminator::Return { values: vec![v] };
 
@@ -218,7 +218,7 @@ fn no_incref_decref_no_changes() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 1);
+    assert_eq!(func.block(func.entry_block).ops.len(), 1);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn different_values_do_not_form_pair() {
     let v1 = func.fresh_value();
     let v2 = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v1], vec![]));
     entry.ops.push(make_op(OpCode::DecRef, vec![v2], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
@@ -237,7 +237,7 @@ fn different_values_do_not_form_pair() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 2);
+    assert_eq!(func.block(func.entry_block).ops.len(), 2);
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn cross_block_incref_decref_sole_pred() {
         Terminator::Return { values: vec![] },
     );
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry.terminator = Terminator::Branch {
         target: succ_bid,
@@ -263,8 +263,8 @@ fn cross_block_incref_decref_sole_pred() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 2);
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
-    assert!(func.blocks[&succ_bid].ops.is_empty());
+    assert!(func.block(func.entry_block).ops.is_empty());
+    assert!(func.block(succ_bid).ops.is_empty());
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn cross_block_multiple_predecessors_preserve_refs() {
     let cond = func.fresh_value();
     // Keep both CFG paths executable; this fixture condition is not a literal.
     let cond_input = crate::fixture_support::append_parameter(&mut func, TirType::Bool);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Copy, vec![cond_input], vec![cond]));
@@ -323,7 +323,7 @@ fn cross_block_trailing_callback_preserves_refs() {
         Terminator::Return { values: vec![] },
     );
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
         .ops
@@ -366,7 +366,7 @@ fn loop_invariant_incref_decref_eliminated() {
         },
     );
 
-    func.blocks.get_mut(&header_bid).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(header_bid).terminator = Terminator::CondBranch {
         cond,
         then_block: header_bid,
         then_args: vec![],
@@ -374,21 +374,21 @@ fn loop_invariant_incref_decref_eliminated() {
         else_args: vec![],
     };
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![v]));
     entry.terminator = Terminator::Branch {
         target: header_bid,
         args: vec![],
     };
 
-    let condition_before = func.blocks[&header_bid].ops[1].clone();
+    let condition_before = func.block(header_bid).ops[1].clone();
     let stats = run(
         &mut func,
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 2);
-    assert_eq!(func.blocks[&header_bid].ops.len(), 1);
-    let condition_after = &func.blocks[&header_bid].ops[0];
+    assert_eq!(func.block(header_bid).ops.len(), 1);
+    let condition_after = &func.block(header_bid).ops[0];
     assert_eq!(condition_after.opcode, condition_before.opcode);
     assert_eq!(condition_after.operands, condition_before.operands);
     assert_eq!(condition_after.results, condition_before.results);
@@ -422,7 +422,7 @@ fn local_pair_inside_loop_header_is_eliminated() {
         },
     );
 
-    func.blocks.get_mut(&header_bid).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(header_bid).terminator = Terminator::CondBranch {
         cond,
         then_block: header_bid,
         then_args: vec![],
@@ -430,7 +430,7 @@ fn local_pair_inside_loop_header_is_eliminated() {
         else_args: vec![],
     };
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::Branch {
         target: header_bid,
         args: vec![],
@@ -441,7 +441,7 @@ fn local_pair_inside_loop_header_is_eliminated() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 2);
-    assert_eq!(func.blocks[&header_bid].ops.len(), 2);
+    assert_eq!(func.block(header_bid).ops.len(), 2);
 }
 
 #[test]
@@ -455,7 +455,7 @@ fn cross_block_reversed_decref_incref() {
         Terminator::Return { values: vec![] },
     );
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::DecRef, vec![v], vec![]));
     entry.terminator = Terminator::Branch {
         target: succ_bid,
@@ -467,8 +467,8 @@ fn cross_block_reversed_decref_incref() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 1);
-    assert_eq!(func.blocks[&succ_bid].ops.len(), 1);
+    assert_eq!(func.block(func.entry_block).ops.len(), 1);
+    assert_eq!(func.block(succ_bid).ops.len(), 1);
 }
 
 #[test]
@@ -487,7 +487,7 @@ fn cross_block_leading_callback_preserves_refs() {
         Terminator::Return { values: vec![] },
     );
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry.terminator = Terminator::Branch {
         target: succ_bid,
@@ -508,7 +508,7 @@ fn generic_operator_preserves_refs() {
     let result = func.fresh_value();
     let const_none = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![v]));
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
@@ -527,7 +527,7 @@ fn generic_operator_preserves_refs() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 5);
+    assert_eq!(func.block(func.entry_block).ops.len(), 5);
 }
 
 #[test]
@@ -537,7 +537,7 @@ fn returned_value_release_is_kept() {
     let callee = func.fresh_value();
     let call_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![v]));
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
@@ -551,7 +551,7 @@ fn returned_value_release_is_kept() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 4);
+    assert_eq!(func.block(func.entry_block).ops.len(), 4);
 }
 
 #[test]
@@ -560,7 +560,7 @@ fn heap_store_retention_is_kept() {
     let target = func.fresh_value();
     let v = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
         .ops
@@ -573,7 +573,7 @@ fn heap_store_retention_is_kept() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 3);
+    assert_eq!(func.block(func.entry_block).ops.len(), 3);
 }
 
 #[test]
@@ -584,7 +584,7 @@ fn unpassed_local_preserves_callback_boundary_refs() {
     let call_result = func.fresh_value();
     let const_none = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![v]));
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
@@ -603,7 +603,7 @@ fn unpassed_local_preserves_callback_boundary_refs() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 5);
+    assert_eq!(func.block(func.entry_block).ops.len(), 5);
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn call_argument_retention_is_kept() {
     let call_result = func.fresh_value();
     let const_none = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
         .ops
@@ -632,7 +632,7 @@ fn call_argument_retention_is_kept() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 4);
+    assert_eq!(func.block(func.entry_block).ops.len(), 4);
 }
 
 #[test]
@@ -643,7 +643,7 @@ fn callback_barrier_preserves_every_value_ref() {
     let target = func.fresh_value();
     let add_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![local_v]));
@@ -674,7 +674,7 @@ fn callback_barrier_preserves_every_value_ref() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 7);
     let remaining_refs: Vec<_> = entry
         .ops
@@ -693,7 +693,7 @@ fn exception_region_drop_marker_protects_lone_decref_without_full_drop_gate() {
         molt_passes::tir::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR.to_string(),
         molt_passes::tir::ops::AttrValue::Bool(true),
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::DecRef, vec![v], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -712,8 +712,8 @@ fn exception_region_drop_marker_protects_lone_decref_without_full_drop_gate() {
             .contains_key(molt_passes::tir::passes::drop_insertion::DROP_INSERTED_ATTR),
         "exception-only protection must not set native's full drop_inserted gate"
     );
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 1);
-    assert_eq!(func.blocks[&func.entry_block].ops[0].opcode, OpCode::DecRef);
+    assert_eq!(func.block(func.entry_block).ops.len(), 1);
+    assert_eq!(func.block(func.entry_block).ops[0].opcode, OpCode::DecRef);
 }
 
 #[test]
@@ -727,7 +727,7 @@ fn post_drop_keeps_check_exception_edge_payload_retain_release() {
     func.has_exception_handling = true;
     func.label_id_map.insert(handler.0, label);
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::IncRef, vec![payload], vec![]));
@@ -743,18 +743,15 @@ fn post_drop_keeps_check_exception_edge_payload_retain_release() {
         .push(make_op(OpCode::DecRef, vec![payload], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
 
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![TirValue {
-                id: handler_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![TirValue {
+            id: handler_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let stats = run_post_drop(
         &mut func,
@@ -766,7 +763,7 @@ fn post_drop_keeps_check_exception_edge_payload_retain_release() {
         "post-drop cleanup must preserve the retain consumed by the handler edge"
     );
     assert_eq!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .map(|op| op.opcode)
@@ -789,7 +786,7 @@ fn post_drop_keeps_rc_pair_across_try_start_registration() {
     func.has_exception_handling = true;
     func.label_id_map.insert(handler.0, label);
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::IncRef, vec![payload], vec![]));
@@ -805,18 +802,15 @@ fn post_drop_keeps_rc_pair_across_try_start_registration() {
         .push(make_op(OpCode::DecRef, vec![payload], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
 
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![TirValue {
-                id: handler_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![TirValue {
+            id: handler_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let stats = run_post_drop(
         &mut func,
@@ -828,7 +822,7 @@ fn post_drop_keeps_rc_pair_across_try_start_registration() {
         "post-drop cleanup must not pair across an impure region registration"
     );
     assert_eq!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .map(|op| op.opcode)
@@ -842,7 +836,7 @@ fn post_drop_keeps_raise_boundary_retain_release() {
     let mut func = make_func();
     let payload = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::IncRef, vec![payload], vec![]));
@@ -864,7 +858,7 @@ fn post_drop_keeps_raise_boundary_retain_release() {
         "post-drop cleanup must not pair across a no-fallthrough raise"
     );
     assert_eq!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .map(|op| op.opcode)
@@ -879,7 +873,7 @@ fn closure_store_retention_is_kept() {
     let v = func.fresh_value();
     let cell = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
         .ops
@@ -902,7 +896,7 @@ fn container_element_retention_is_kept() {
     let call_result = func.fresh_value();
     let list_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![elem], vec![]));
     entry
         .ops
@@ -939,7 +933,7 @@ fn finalizer_release_is_never_replaced_with_free() {
     let callee = func.fresh_value();
     let call_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let mut allocation = make_op(OpCode::ObjectNewBound, vec![], vec![del_obj]);
     allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     entry.ops.push(allocation);
@@ -958,7 +952,7 @@ fn finalizer_release_is_never_replaced_with_free() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
 
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert!(
         ops.iter()
             .any(|op| op.opcode == OpCode::DecRef && op.operands.first() == Some(&del_obj)),
@@ -976,7 +970,7 @@ fn alias_exposure_never_rewrites_release_to_free() {
     let root = func.fresh_value();
     let alias = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![root]));
     entry
         .ops
@@ -993,7 +987,7 @@ fn alias_exposure_never_rewrites_release_to_free() {
     assert_eq!(stats.values_changed, 0);
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(
-        func.blocks[&func.entry_block].ops.last().unwrap().opcode,
+        func.block(func.entry_block).ops.last().unwrap().opcode,
         OpCode::DecRef
     );
 }
@@ -1016,15 +1010,11 @@ fn cfg_forwarded_capture_keeps_original_owner_release() {
             ],
             Terminator::Return { values: vec![] },
         );
-        func.blocks
-            .get_mut(&destination)
-            .unwrap()
-            .args
-            .push(TirValue {
-                id: parameter,
-                ty: TirType::DynBox,
-            });
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        func.block_mut(destination).args.push(TirValue {
+            id: parameter,
+            ty: TirType::DynBox,
+        });
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_op(OpCode::Alloc, vec![], vec![root]));
         entry
             .ops
@@ -1080,15 +1070,11 @@ fn mixed_cfg_value_never_inherits_stack_rc_elision() {
         vec![make_op(OpCode::DecRef, vec![parameter], vec![])],
         Terminator::Return { values: vec![] },
     );
-    func.blocks
-        .get_mut(&destination)
-        .unwrap()
-        .args
-        .push(TirValue {
-            id: parameter,
-            ty: TirType::DynBox,
-        });
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    func.block_mut(destination).args.push(TirValue {
+        id: parameter,
+        ty: TirType::DynBox,
+    });
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::StackAlloc, vec![], vec![stack]));
@@ -1114,7 +1100,7 @@ fn unsupported_stack_alias_does_not_mint_rc_inert_representation() {
     let mut func = make_func();
     let stack = func.fresh_value();
     let alias = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::StackAlloc, vec![], vec![stack]));
@@ -1143,7 +1129,7 @@ fn local_heap_and_unpromotable_layout_keep_destruction() {
     ] {
         let mut func = make_func();
         let root = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_op(opcode, vec![], vec![root]));
         entry.ops.push(make_op(OpCode::DecRef, vec![root], vec![]));
         entry.terminator = Terminator::Return { values: vec![] };
@@ -1158,7 +1144,7 @@ fn local_heap_and_unpromotable_layout_keep_destruction() {
         assert_eq!(stats.ops_removed, 0, "{opcode:?}");
         assert_eq!(stats.values_changed, 0, "{opcode:?}");
         assert_eq!(
-            func.blocks[&func.entry_block].ops.last().unwrap().opcode,
+            func.block(func.entry_block).ops.last().unwrap().opcode,
             OpCode::DecRef
         );
     }
@@ -1191,7 +1177,7 @@ fn rc_pairs_do_not_cross_python_callbacks_or_unrelated_finalizers() {
         if opcode == OpCode::Copy {
             boundary.origin = Some(molt_ir::OpKind::StrFromObj);
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_op(OpCode::IncRef, vec![root], vec![]));
         entry.ops.push(boundary);
         entry.ops.push(make_op(OpCode::DecRef, vec![root], vec![]));
@@ -1215,7 +1201,7 @@ fn cross_block_pair_cannot_remove_retain_from_other_successor() {
         Terminator::Return { values: vec![] },
     );
     let retained_path = add_block(&mut func, vec![], Terminator::Return { values: vec![root] });
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![root], vec![]));
     entry.terminator = Terminator::CondBranch {
         cond: control,
@@ -1255,7 +1241,7 @@ fn cross_block_chain_removes_only_proved_pair_endpoints() {
             args: vec![],
         },
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![root], vec![]));
     entry.terminator = Terminator::Branch {
         target: middle,
@@ -1266,10 +1252,10 @@ fn cross_block_chain_removes_only_proved_pair_endpoints() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 4);
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
-    assert!(func.blocks[&middle].ops.is_empty());
-    assert_eq!(func.blocks[&last].ops.len(), 1);
-    assert_eq!(func.blocks[&last].ops[0].operands, vec![other]);
+    assert!(func.block(func.entry_block).ops.is_empty());
+    assert!(func.block(middle).ops.is_empty());
+    assert_eq!(func.block(last).ops.len(), 1);
+    assert_eq!(func.block(last).ops[0].operands, vec![other]);
 }
 
 #[test]
@@ -1277,7 +1263,7 @@ fn local_pairing_handles_nested_retains_and_exact_aliases() {
     let mut func = make_func();
     let root = func.fresh_value();
     let alias = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Copy, vec![root], vec![alias]));
@@ -1293,7 +1279,7 @@ fn local_pairing_handles_nested_retains_and_exact_aliases() {
     );
     assert_eq!(stats.ops_removed, 4);
     assert_eq!(
-        func.blocks[&func.entry_block].ops.last().unwrap().opcode,
+        func.block(func.entry_block).ops.last().unwrap().opcode,
         OpCode::DecRef
     );
 }
@@ -1302,7 +1288,7 @@ fn local_pairing_handles_nested_retains_and_exact_aliases() {
 fn pre_and_post_drop_paths_share_release_preserving_authority() {
     let mut before = make_func();
     let value = before.fresh_value();
-    before.blocks.get_mut(&before.entry_block).unwrap().ops = vec![
+    before.block_mut(before.entry_block).ops = vec![
         make_op(OpCode::Alloc, vec![], vec![value]),
         make_op(OpCode::DecRef, vec![value], vec![]),
     ];
@@ -1318,7 +1304,7 @@ fn pre_and_post_drop_paths_share_release_preserving_authority() {
     assert_eq!(first.ops_removed, second.ops_removed);
     assert_eq!(first.values_changed, second.values_changed);
     let opcodes = |func: &TirFunction| {
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .map(|op| op.opcode)
@@ -1331,7 +1317,7 @@ fn pre_and_post_drop_paths_share_release_preserving_authority() {
 fn proven_nonheap_carrier_release_is_elided_without_lifetime_inference() {
     let mut func = make_func();
     let value = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op_with_attr(
         OpCode::ConstBool,
         vec![],
@@ -1356,7 +1342,7 @@ fn nominal_float_annotation_is_not_nonheap_release_permission() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::DecRef, vec![ValueId(0)], vec![]));
@@ -1374,7 +1360,7 @@ fn malformed_local_refcount_op_is_a_barrier() {
     let v = func.fresh_value();
     let invalid_result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry
         .ops
@@ -1387,7 +1373,7 @@ fn malformed_local_refcount_op_is_a_barrier() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 3);
+    assert_eq!(func.block(func.entry_block).ops.len(), 3);
 }
 
 #[test]
@@ -1401,7 +1387,7 @@ fn malformed_cross_block_retain_is_not_canceled() {
         Terminator::Return { values: vec![] },
     );
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::IncRef, vec![v], vec![invalid_result]));
@@ -1415,8 +1401,8 @@ fn malformed_cross_block_retain_is_not_canceled() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 1);
-    assert_eq!(func.blocks[&succ_bid].ops.len(), 1);
+    assert_eq!(func.block(func.entry_block).ops.len(), 1);
+    assert_eq!(func.block(succ_bid).ops.len(), 1);
 }
 
 #[test]
@@ -1437,7 +1423,7 @@ fn cross_block_same_predecessor_exception_entry_preserves_refs() {
             let label = 91;
             func.label_id_map.insert(succ.0, label);
             func.has_exception_handling = has_exception_handling;
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(make_op_with_attr(
                 edge,
                 vec![],
@@ -1466,9 +1452,9 @@ fn cross_block_same_predecessor_exception_entry_preserves_refs() {
                 stats.ops_removed, 0,
                 "{edge:?}, EH hint={has_exception_handling}"
             );
-            assert_eq!(func.blocks[&succ].ops[0].opcode, OpCode::DecRef);
+            assert_eq!(func.block(succ).ops[0].opcode, OpCode::DecRef);
             assert_eq!(
-                func.blocks[&func.entry_block].ops.last().unwrap().opcode,
+                func.block(func.entry_block).ops.last().unwrap().opcode,
                 OpCode::IncRef
             );
         }
@@ -1490,7 +1476,7 @@ fn cross_block_backedge_to_function_entry_preserves_initial_release() {
             args: vec![],
         },
     );
-    let entry = func.blocks.get_mut(&entry_id).unwrap();
+    let entry = func.block_mut(entry_id);
     entry.ops = vec![
         make_op(OpCode::DecRef, vec![v], vec![]),
         make_op(OpCode::Call, vec![callee], vec![call_result]),
@@ -1508,8 +1494,8 @@ fn cross_block_backedge_to_function_entry_preserves_initial_release() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&entry_id].ops[0].opcode, OpCode::DecRef);
-    assert_eq!(func.blocks[&backedge].ops[0].opcode, OpCode::IncRef);
+    assert_eq!(func.block(entry_id).ops[0].opcode, OpCode::DecRef);
+    assert_eq!(func.block(backedge).ops[0].opcode, OpCode::IncRef);
 }
 
 #[test]
@@ -1523,7 +1509,7 @@ fn cross_block_exception_to_other_handler_does_not_disable_valid_pair() {
     );
     let handler = add_block(&mut func, vec![], Terminator::Return { values: vec![] });
     func.label_id_map.insert(handler.0, 92);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op_with_attr(
         OpCode::CheckException,
         vec![],
@@ -1541,6 +1527,6 @@ fn cross_block_exception_to_other_handler_does_not_disable_valid_pair() {
         &mut molt_passes::tir::analysis::AnalysisManager::new(),
     );
     assert_eq!(stats.ops_removed, 2);
-    assert!(func.blocks[&succ].ops.is_empty());
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 1);
+    assert!(func.block(succ).ops.is_empty());
+    assert_eq!(func.block(func.entry_block).ops.len(), 1);
 }

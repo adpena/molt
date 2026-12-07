@@ -34,7 +34,7 @@ fn optimize_forwarding_entry(ops: Vec<TirOp>) -> TirFunction {
     let mut func = loop_function(ValueId(0), vec![], ValueId(2));
     func.attrs
         .insert("frame_locals_exposed".into(), AttrValue::Bool(true));
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.truncate(2);
     entry.ops[0]
         .attrs
@@ -75,7 +75,7 @@ fn frame_home_forwarding_uses_the_published_view_before_a_writer() {
         home_load(0, ValueId(15)),
         after,
     ]);
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     let observe = entry
         .ops
         .iter()
@@ -108,7 +108,8 @@ fn frame_home_forwarding_preserves_reentrant_release_on_overwrite() {
             home_load(0, ValueId(12)),
             observe,
         ]);
-        let call = func.blocks[&func.entry_block]
+        let call = func
+            .block(func.entry_block)
             .ops
             .iter()
             .find(|op| op.results == [ValueId(13)])
@@ -158,9 +159,8 @@ fn frame_home_forwarding_follows_the_frame_entry_success_edge() {
     let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
     let is_reload = |op: &TirOp| op.origin == Some(OpKind::FrameHomeLoad);
     assert!(
-        func.blocks
-            .iter()
-            .any(|(id, block)| { *id != func.entry_block && block.ops.iter().any(is_reload) })
+        func.block_entries()
+            .any(|(id, block)| { id != func.entry_block && block.ops.iter().any(is_reload) })
     );
     let stats = crate::tir::pass_manager::build_default_pipeline(target).run(&mut func);
     assert!(
@@ -168,11 +168,7 @@ fn frame_home_forwarding_follows_the_frame_entry_success_edge() {
             .iter()
             .any(|pass| pass.name == "frame_home_forwarding" && pass.values_changed == 1)
     );
-    assert!(
-        func.blocks
-            .values()
-            .all(|block| !block.ops.iter().any(is_reload))
-    );
+    assert!(func.blocks().all(|block| !block.ops.iter().any(is_reload)));
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {
@@ -256,7 +252,7 @@ fn loop_function(first: ValueId, body: Vec<TirOp>, next: ValueId) -> TirFunction
     func.next_block = 10;
     let header_value = ValueId(2);
     func.value_types.insert(header_value, TirType::I64);
-    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
         copy(OpKind::TraceEnterSlot, vec![], vec![]),
         check(),
@@ -267,35 +263,29 @@ fn loop_function(first: ValueId, body: Vec<TirOp>, next: ValueId) -> TirFunction
         target: BlockId(1),
         args: vec![ValueId(1)],
     };
-    func.blocks.insert(
-        BlockId(1),
-        block(
-            1,
-            vec![(header_value, TirType::I64)],
-            vec![const_bool(true, ValueId(3))],
-            Terminator::CondBranch {
-                cond: ValueId(3),
-                then_block: BlockId(2),
-                then_args: vec![],
-                else_block: BlockId(4),
-                else_args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
-        BlockId(2),
-        block(
-            2,
-            vec![],
-            body,
-            Terminator::Branch {
-                target: BlockId(1),
-                args: vec![next],
-            },
-        ),
-    );
-    func.blocks.insert(BlockId(4), exit_block(4));
-    func.blocks.insert(BlockId(9), exit_block(9));
+    func.insert_block(block(
+        1,
+        vec![(header_value, TirType::I64)],
+        vec![const_bool(true, ValueId(3))],
+        Terminator::CondBranch {
+            cond: ValueId(3),
+            then_block: BlockId(2),
+            then_args: vec![],
+            else_block: BlockId(4),
+            else_args: vec![],
+        },
+    ));
+    func.insert_block(block(
+        2,
+        vec![],
+        body,
+        Terminator::Branch {
+            target: BlockId(1),
+            args: vec![next],
+        },
+    ));
+    func.insert_block(exit_block(4));
+    func.insert_block(exit_block(9));
     func.label_id_map.insert(9, HANDLER_LABEL);
     func
 }
@@ -306,7 +296,7 @@ fn place(func: &mut TirFunction) -> PassStats {
 }
 
 fn home_writes_in(func: &TirFunction, bid: BlockId) -> Vec<(i64, ValueId)> {
-    func.blocks[&bid]
+    func.block(bid)
         .ops
         .iter()
         .filter(|op| is_home_store(op))
@@ -321,8 +311,7 @@ fn home_writes_in(func: &TirFunction, bid: BlockId) -> Vec<(i64, ValueId)> {
 
 fn poll_blocks(func: &TirFunction) -> Vec<BlockId> {
     let mut found: Vec<BlockId> = func
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| block.ops.iter().any(TirOp::is_async_work_poll))
         .map(|block| block.id)
         .collect();
@@ -335,13 +324,9 @@ fn call_return_poll_checks_exceptions_even_without_async_work() {
     let mut func = loop_function(ValueId(1), vec![call(ValueId(5)), poll()], ValueId(1));
     let mut location = op(OpCode::FrameSetLocation, vec![], vec![]);
     location.attrs.insert("value".into(), AttrValue::Int(8));
-    func.blocks
-        .get_mut(&BlockId(2))
-        .unwrap()
-        .ops
-        .insert(1, location);
+    func.block_mut(BlockId(2)).ops.insert(1, location);
     place(&mut func);
-    let body = &func.blocks[&BlockId(2)];
+    let body = &func.block(BlockId(2));
     assert!(body.ops.iter().any(TirOp::is_async_work_poll));
     assert!(
         !body
@@ -366,7 +351,7 @@ fn a_loop_writes_its_home_only_at_the_poll_service_and_the_exit() {
     assert!(stats.facts_changed > 0, "{stats:?}");
 
     // The body keeps a pending-work test, not the store or the poll.
-    let body = &func.blocks[&BlockId(2)];
+    let body = &func.block(BlockId(2));
     assert!(home_writes_in(&func, BlockId(2)).is_empty());
     assert!(
         body.ops
@@ -385,7 +370,7 @@ fn a_loop_writes_its_home_only_at_the_poll_service_and_the_exit() {
     assert_eq!(home_writes_in(&func, cold), vec![(0, five)]);
     assert_eq!(poll_blocks(&func), vec![cold]);
     assert!(matches!(
-        func.blocks[&rest].terminator,
+        func.block(rest).terminator,
         Terminator::Branch {
             target: BlockId(1),
             ..
@@ -393,7 +378,7 @@ fn a_loop_writes_its_home_only_at_the_poll_service_and_the_exit() {
     ));
     // The view the store returned now names the value itself.
     assert!(
-        func.blocks[&BlockId(2)]
+        func.block(BlockId(2))
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::Copy
@@ -405,7 +390,7 @@ fn a_loop_writes_its_home_only_at_the_poll_service_and_the_exit() {
     assert_eq!(home_writes_in(&func, BlockId(4)), vec![(0, ValueId(2))]);
     // The store before the loop stays; every home write raises nothing.
     assert_eq!(home_writes_in(&func, BlockId(0)), vec![(0, ValueId(1))]);
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in block.ops.iter().filter(|op| is_home_store(op)) {
             assert!(
                 super::super::effects::op_effects_with_types(op, &HashMap::default()).nothrow,
@@ -425,11 +410,11 @@ fn placement_runs_once() {
         five,
     );
     place(&mut func);
-    let blocks = func.blocks.len();
+    let blocks = func.block_count();
     let stats = place(&mut func);
     assert_eq!(stats.facts_changed, 0);
     assert_eq!(stats.ops_added, 0);
-    assert_eq!(func.blocks.len(), blocks);
+    assert_eq!(func.block_count(), blocks);
 }
 
 /// The loop of [`loop_function`] whose body first takes a conditional arm:
@@ -446,36 +431,29 @@ fn loop_function_with_arm(
     next: ValueId,
 ) -> TirFunction {
     let mut func = loop_function(first, vec![], next);
-    let latch = func.blocks.remove(&BlockId(2)).unwrap().terminator;
-    func.blocks.insert(
-        BlockId(2),
-        block(
-            2,
-            vec![],
-            vec![],
-            Terminator::CondBranch {
-                cond: ValueId(3),
-                then_block: BlockId(5),
-                then_args: vec![],
-                else_block: BlockId(6),
-                else_args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
-        BlockId(5),
-        block(
-            5,
-            vec![],
-            arm,
-            Terminator::Branch {
-                target: BlockId(6),
-                args: vec![],
-            },
-        ),
-    );
-    func.blocks
-        .insert(BlockId(6), block(6, vec![], body, latch));
+    let latch = func.remove_block(BlockId(2)).unwrap().terminator;
+    func.insert_block(block(
+        2,
+        vec![],
+        vec![],
+        Terminator::CondBranch {
+            cond: ValueId(3),
+            then_block: BlockId(5),
+            then_args: vec![],
+            else_block: BlockId(6),
+            else_args: vec![],
+        },
+    ));
+    func.insert_block(block(
+        5,
+        vec![],
+        arm,
+        Terminator::Branch {
+            target: BlockId(6),
+            args: vec![],
+        },
+    ));
+    func.insert_block(block(6, vec![], body, latch));
     func
 }
 
@@ -491,7 +469,7 @@ fn a_call_on_an_arm_reads_the_home() {
         five,
     );
     place(&mut func);
-    let arm = &func.blocks[&BlockId(5)];
+    let arm = &func.block(BlockId(5));
     let at_call = arm
         .ops
         .iter()
@@ -517,7 +495,7 @@ fn a_binding_first_made_in_the_loop_is_written_at_the_exit_only_after_an_iterati
         ValueId(6),
     );
     // No binding before the loop.
-    func.blocks.get_mut(&BlockId(0)).unwrap().ops.pop();
+    func.block_mut(BlockId(0)).ops.pop();
     func.value_types.insert(five, TirType::I64);
     func.value_types.insert(ValueId(6), TirType::I64);
     let stats = place(&mut func);
@@ -525,7 +503,7 @@ fn a_binding_first_made_in_the_loop_is_written_at_the_exit_only_after_an_iterati
     assert!(home_writes_in(&func, BlockId(2)).is_empty());
 
     // The header gains the flag and the carried binding.
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     let [_, flag, carried] = header.args.as_slice() else {
         panic!("the header carries a flag and a binding: {:?}", header.args);
     };
@@ -535,7 +513,7 @@ fn a_binding_first_made_in_the_loop_is_written_at_the_exit_only_after_an_iterati
     // the binding.
     let passed = |bid: BlockId| -> Vec<ValueId> {
         let mut found = Vec::new();
-        func.blocks[&bid].terminator.for_each_edge(|to, args| {
+        func.block(bid).terminator.for_each_edge(|to, args| {
             if to == BlockId(1) {
                 found = args.to_vec();
             }
@@ -543,7 +521,7 @@ fn a_binding_first_made_in_the_loop_is_written_at_the_exit_only_after_an_iterati
         found
     };
     let flag_const = |bid: BlockId, value: ValueId| -> Option<bool> {
-        func.blocks[&bid].ops.iter().find_map(|op| {
+        func.block(bid).ops.iter().find_map(|op| {
             (op.results == vec![value] && op.opcode == OpCode::ConstBool)
                 .then(|| matches!(op.attrs.get("value"), Some(AttrValue::Bool(true))))
         })
@@ -553,7 +531,7 @@ fn a_binding_first_made_in_the_loop_is_written_at_the_exit_only_after_an_iterati
     assert_eq!(flag_const(BlockId(0), entry_args[1]), Some(false));
     let Terminator::CondBranch {
         else_block: rest, ..
-    } = func.blocks[&BlockId(2)].terminator
+    } = func.block(BlockId(2)).terminator
     else {
         panic!("the poll split the body");
     };
@@ -573,15 +551,15 @@ fn a_binding_first_made_in_the_loop_is_written_at_the_exit_only_after_an_iterati
         then_block: write,
         else_block: exit,
         ..
-    } = func.blocks[&split].terminator
+    } = func.block(split).terminator
     else {
-        panic!("the exit edge tests the flag: {:?}", func.blocks[&split]);
+        panic!("the exit edge tests the flag: {:?}", func.block(split));
     };
     assert_eq!((cond, exit), (flag.id, BlockId(4)));
     assert!(home_writes_in(&func, split).is_empty());
     assert_eq!(home_writes_in(&func, write), vec![(0, carried.id)]);
     assert!(matches!(
-        func.blocks[&write].terminator,
+        func.block(write).terminator,
         Terminator::Branch {
             target: BlockId(4),
             ..
@@ -622,7 +600,7 @@ fn a_home_load_reads_the_home() {
         five,
     );
     place(&mut func);
-    let arm = &func.blocks[&BlockId(5)];
+    let arm = &func.block(BlockId(5));
     assert!(is_home_store(&arm.ops[0]));
     assert_eq!(arm.ops[0].operands, vec![ValueId(2)]);
     assert_eq!(arm.ops[1].origin, Some(OpKind::FrameHomeLoad));
@@ -650,7 +628,7 @@ fn a_binding_that_may_finalize_keeps_its_store() {
 fn a_home_store_is_nothrow() {
     let mut func = loop_function(ValueId(0), vec![poll()], ValueId(1));
     place(&mut func);
-    let entry = &func.blocks[&BlockId(0)];
+    let entry = &func.block(BlockId(0));
     let first = entry.ops.iter().find(|op| is_home_store(op)).unwrap();
     assert!(
         !first.has_proof(ProofKind::Nothrow),
@@ -683,7 +661,7 @@ fn publication(id: i64) -> TirOp {
 }
 
 fn publications_in(func: &TirFunction, bid: BlockId) -> Vec<i64> {
-    func.blocks[&bid]
+    func.block(bid)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::FrameSetLocation)
@@ -708,11 +686,7 @@ fn a_loop_publishes_its_location_only_where_a_reader_can_run() {
         ],
         five,
     );
-    func.blocks
-        .get_mut(&BlockId(1))
-        .unwrap()
-        .ops
-        .insert(0, publication(7));
+    func.block_mut(BlockId(1)).ops.insert(0, publication(7));
     place(&mut func);
     assert!(publications_in(&func, BlockId(1)).is_empty());
     assert!(publications_in(&func, BlockId(6)).is_empty());
@@ -720,7 +694,7 @@ fn a_loop_publishes_its_location_only_where_a_reader_can_run() {
     assert_eq!(publications_in(&func, BlockId(5)), vec![7]);
     let Terminator::CondBranch {
         then_block: cold, ..
-    } = func.blocks[&BlockId(6)].terminator
+    } = func.block(BlockId(6)).terminator
     else {
         panic!("the poll split the latch");
     };
@@ -742,14 +716,14 @@ fn a_reader_on_an_arm_writes_a_carried_binding_under_the_flag() {
         ValueId(6),
     );
     // No binding before the loop: only the carried binding holds it at the arm.
-    func.blocks.get_mut(&BlockId(0)).unwrap().ops.pop();
+    func.block_mut(BlockId(0)).ops.pop();
     func.value_types.insert(five, TirType::I64);
     func.value_types.insert(ValueId(6), TirType::I64);
     let stats = place(&mut func);
     assert!(stats.facts_changed > 0, "{stats:?}");
     assert!(home_writes_in(&func, BlockId(6)).is_empty());
 
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     let [_, flag, carried] = header.args.as_slice() else {
         panic!("the header carries a flag and a binding: {:?}", header.args);
     };
@@ -758,20 +732,20 @@ fn a_reader_on_an_arm_writes_a_carried_binding_under_the_flag() {
         then_block: write,
         else_block: cont,
         ..
-    } = func.blocks[&BlockId(5)].terminator
+    } = func.block(BlockId(5)).terminator
     else {
         panic!(
             "the arm tests the flag before its reader: {:?}",
-            func.blocks[&BlockId(5)]
+            func.block(BlockId(5))
         );
     };
     assert_eq!(cond, flag.id);
     assert_eq!(home_writes_in(&func, write), vec![(0, carried.id)]);
     assert!(matches!(
-        func.blocks[&write].terminator,
+        func.block(write).terminator,
         Terminator::Branch { target, .. } if target == cont
     ));
-    assert_eq!(func.blocks[&cont].ops[0].opcode, OpCode::Call);
+    assert_eq!(func.block(cont).ops[0].opcode, OpCode::Call);
 }
 
 /// A strip-mined counted loop (`poll_strip_mining`): the body has no poll;
@@ -814,94 +788,79 @@ fn strip_mined_loop(for_style: bool) -> TirFunction {
     ] {
         func.value_types.insert(value, ty);
     }
-    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    let entry = func.block_mut(BlockId(0));
     entry.ops.push(const_int(1000, bound));
     entry.terminator = Terminator::Branch {
         target: BlockId(1),
         args: vec![ValueId(1), ValueId(1)],
     };
-    func.blocks.insert(
-        BlockId(1),
-        block(
-            1,
-            vec![(i, TirType::I64), (limit, TirType::I64)],
-            vec![op(OpCode::Lt, vec![i, limit], vec![cond])],
-            Terminator::CondBranch {
-                cond,
-                then_block: BlockId(2),
-                then_args: vec![],
-                else_block: BlockId(5),
-                else_args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
-        BlockId(2),
-        block(
-            2,
-            vec![],
-            if for_style {
-                vec![store(i, Some(view), 0), const_int(1, one), {
-                    let mut add = op(OpCode::Add, vec![view, one], vec![sum]);
+    func.insert_block(block(
+        1,
+        vec![(i, TirType::I64), (limit, TirType::I64)],
+        vec![op(OpCode::Lt, vec![i, limit], vec![cond])],
+        Terminator::CondBranch {
+            cond,
+            then_block: BlockId(2),
+            then_args: vec![],
+            else_block: BlockId(5),
+            else_args: vec![],
+        },
+    ));
+    func.insert_block(block(
+        2,
+        vec![],
+        if for_style {
+            vec![store(i, Some(view), 0), const_int(1, one), {
+                let mut add = op(OpCode::Add, vec![view, one], vec![sum]);
+                add.mark_proof(ProofKind::InlineInt);
+                add
+            }]
+        } else {
+            vec![
+                const_int(1, one),
+                {
+                    let mut add = op(OpCode::Add, vec![i, one], vec![sum]);
                     add.mark_proof(ProofKind::InlineInt);
                     add
-                }]
-            } else {
-                vec![
-                    const_int(1, one),
-                    {
-                        let mut add = op(OpCode::Add, vec![i, one], vec![sum]);
-                        add.mark_proof(ProofKind::InlineInt);
-                        add
-                    },
-                    store(sum, Some(view), 0),
-                ]
-            },
-            Terminator::Branch {
-                target: BlockId(1),
-                args: vec![if for_style { sum } else { view }, limit],
-            },
-        ),
-    );
-    func.blocks.insert(
-        BlockId(5),
-        block(
-            5,
-            vec![],
-            vec![op(OpCode::Lt, vec![i, bound], vec![real])],
-            Terminator::CondBranch {
-                cond: real,
-                then_block: BlockId(6),
-                then_args: vec![],
-                else_block: BlockId(4),
-                else_args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
-        BlockId(6),
-        block(
-            6,
-            vec![],
-            vec![poll()],
-            Terminator::Branch {
-                target: BlockId(7),
-                args: vec![bound],
-            },
-        ),
-    );
-    func.blocks.insert(
-        BlockId(7),
-        block(
-            7,
-            vec![(next, TirType::I64)],
-            vec![],
-            Terminator::Branch {
-                target: BlockId(1),
-                args: vec![i, next],
-            },
-        ),
-    );
+                },
+                store(sum, Some(view), 0),
+            ]
+        },
+        Terminator::Branch {
+            target: BlockId(1),
+            args: vec![if for_style { sum } else { view }, limit],
+        },
+    ));
+    func.insert_block(block(
+        5,
+        vec![],
+        vec![op(OpCode::Lt, vec![i, bound], vec![real])],
+        Terminator::CondBranch {
+            cond: real,
+            then_block: BlockId(6),
+            then_args: vec![],
+            else_block: BlockId(4),
+            else_args: vec![],
+        },
+    ));
+    func.insert_block(block(
+        6,
+        vec![],
+        vec![poll()],
+        Terminator::Branch {
+            target: BlockId(7),
+            args: vec![bound],
+        },
+    ));
+    func.insert_block(block(
+        7,
+        vec![(next, TirType::I64)],
+        vec![],
+        Terminator::Branch {
+            target: BlockId(1),
+            args: vec![i, next],
+        },
+    ));
     func
 }
 
@@ -914,15 +873,13 @@ fn a_strip_mined_loop_writes_its_home_at_the_boundary_poll() {
         assert!(
             home_writes_in(&func, BlockId(2)).is_empty(),
             "the poll-free body writes no home: {:?}",
-            func.blocks[&BlockId(2)].ops
+            func.block(BlockId(2)).ops
         );
         // The poll's service (the boundary's split) writes the header's
         // binding: the parameter itself, or the parameter the header gains to
         // carry it.
         let writes: Vec<_> = func
-            .blocks
-            .keys()
-            .copied()
+            .block_ids()
             .filter(|bid| *bid != BlockId(0) && *bid != BlockId(2))
             .filter(|bid| {
                 home_writes_in(&func, *bid)
@@ -1014,7 +971,7 @@ fn versioned_loops(second_body_value: TirOp, second_type: TirType) -> TirFunctio
     ] {
         func.value_types.insert(value, ty);
     }
-    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
         copy(OpKind::TraceEnterSlot, vec![], vec![]),
         check(),
@@ -1044,27 +1001,23 @@ fn versioned_loops(second_body_value: TirOp, second_type: TirType) -> TirFunctio
             },
         )
     };
-    func.blocks
-        .insert(BlockId(1), header(1, ValueId(10), ValueId(11), 2));
-    func.blocks.insert(
-        BlockId(2),
-        block(
-            2,
-            vec![],
-            vec![
-                op(
-                    OpCode::CheckedAdd,
-                    vec![ValueId(10), ValueId(12)],
-                    vec![ValueId(13), ValueId(14)],
-                ),
-                store(ValueId(13), None, 0),
-            ],
-            Terminator::Branch {
-                target: BlockId(1),
-                args: vec![ValueId(13)],
-            },
-        ),
-    );
+    func.insert_block(header(1, ValueId(10), ValueId(11), 2));
+    func.insert_block(block(
+        2,
+        vec![],
+        vec![
+            op(
+                OpCode::CheckedAdd,
+                vec![ValueId(10), ValueId(12)],
+                vec![ValueId(13), ValueId(14)],
+            ),
+            store(ValueId(13), None, 0),
+        ],
+        Terminator::Branch {
+            target: BlockId(1),
+            args: vec![ValueId(13)],
+        },
+    ));
     let mut second = block(
         5,
         vec![],
@@ -1082,21 +1035,18 @@ fn versioned_loops(second_body_value: TirOp, second_type: TirType) -> TirFunctio
         else_block: BlockId(7),
         else_args: vec![],
     };
-    func.blocks.insert(BlockId(5), second);
-    func.blocks.insert(
-        BlockId(6),
-        block(
-            6,
-            vec![],
-            vec![second_body_value, store(ValueId(23), None, 0)],
-            Terminator::Branch {
-                target: BlockId(5),
-                args: vec![ValueId(23)],
-            },
-        ),
-    );
-    func.blocks.insert(BlockId(7), exit_block(7));
-    func.blocks.insert(BlockId(9), exit_block(9));
+    func.insert_block(second);
+    func.insert_block(block(
+        6,
+        vec![],
+        vec![second_body_value, store(ValueId(23), None, 0)],
+        Terminator::Branch {
+            target: BlockId(5),
+            args: vec![ValueId(23)],
+        },
+    ));
+    func.insert_block(exit_block(7));
+    func.insert_block(exit_block(9));
     func.label_id_map.insert(9, HANDLER_LABEL);
     func
 }
@@ -1143,7 +1093,7 @@ fn a_versioned_loop_exit_joins_the_two_values_of_its_counter() {
     let mut placed = func.clone();
     place(&mut placed);
     assert!(
-        placed.blocks[&BlockId(7)].args.is_empty(),
+        placed.block(BlockId(7)).args.is_empty(),
         "placement adds no parameter for a join"
     );
 }
@@ -1189,36 +1139,28 @@ fn nested_frame_home_joins_require_one_scalar_type_on_every_edge() {
             else_block: BlockId(b),
             else_args: vec![],
         };
-        let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+        let entry = func.block_mut(BlockId(0));
         entry.ops.push(copy(OpKind::TraceEnterSlot, vec![], vec![]));
         entry.terminator = choose(1, 4);
-        func.blocks
-            .insert(BlockId(1), block(1, vec![], vec![], choose(2, 3)));
+        func.insert_block(block(1, vec![], vec![], choose(2, 3)));
         for (id, value) in [(2, ValueId(40)), (3, ValueId(41))] {
             func.value_types.insert(value, TirType::I64);
-            func.blocks.insert(
-                BlockId(id),
-                block(
-                    id,
-                    vec![],
-                    vec![const_int(i64::from(id), value), store(value, None, 0)],
-                    branch(5),
-                ),
-            );
+            func.insert_block(block(
+                id,
+                vec![],
+                vec![const_int(i64::from(id), value), store(value, None, 0)],
+                branch(5),
+            ));
         }
         func.value_types.insert(ValueId(42), last_type);
-        func.blocks.insert(
-            BlockId(4),
-            block(
-                4,
-                vec![],
-                vec![last_value, store(ValueId(42), None, 0)],
-                branch(6),
-            ),
-        );
-        func.blocks
-            .insert(BlockId(5), block(5, vec![], vec![], branch(6)));
-        func.blocks.insert(BlockId(6), exit_block(6));
+        func.insert_block(block(
+            4,
+            vec![],
+            vec![last_value, store(ValueId(42), None, 0)],
+            branch(6),
+        ));
+        func.insert_block(block(5, vec![], vec![], branch(6)));
+        func.insert_block(exit_block(6));
         let bindings =
             HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
         assert_eq!(
@@ -1264,9 +1206,7 @@ fn a_quiet_owned_binding_is_written_on_poll_and_exit_paths_only() {
         ],
         ValueId(2),
     );
-    func.blocks
-        .get_mut(&BlockId(0))
-        .unwrap()
+    func.block_mut(BlockId(0))
         .ops
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
     func.value_types.insert(object, TirType::DynBox);
@@ -1280,7 +1220,7 @@ fn a_quiet_owned_binding_is_written_on_poll_and_exit_paths_only() {
         stats.ops_removed > 0 || stats.values_changed > 0,
         "{stats:?}"
     );
-    let body = &func.blocks[&BlockId(2)];
+    let body = &func.block(BlockId(2));
     assert!(
         !body
             .ops
@@ -1292,8 +1232,7 @@ fn a_quiet_owned_binding_is_written_on_poll_and_exit_paths_only() {
     // The allocation sends nothing to the handler: only the poll's cold
     // path and the exit write the slot.
     let writes = func
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| {
             block
                 .ops
@@ -1329,9 +1268,7 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
         vec![allocation, check(), store(object, None, 1), poll()],
         ValueId(2),
     );
-    func.blocks
-        .get_mut(&BlockId(0))
-        .unwrap()
+    func.block_mut(BlockId(0))
         .ops
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
     func.value_types.insert(object, TirType::DynBox);
@@ -1342,7 +1279,7 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
         Bindings::Owned,
     );
     assert!(
-        func.blocks[&BlockId(2)]
+        func.block(BlockId(2))
             .ops
             .iter()
             .any(|op| is_home_store(op) && op.operands == [object])

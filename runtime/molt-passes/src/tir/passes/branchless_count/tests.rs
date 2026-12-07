@@ -31,7 +31,7 @@ fn make_bool_counting_func() -> TirFunction {
     let merge_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             TirOp::new(OpCode::ConstInt, vec![], vec![const_zero_id]).with_attrs({
                 let mut m = AttrDict::default();
@@ -58,50 +58,41 @@ fn make_bool_counting_func() -> TirFunction {
         };
     }
 
-    func.blocks.insert(
-        then_id,
-        TirBlock {
-            id: then_id,
-            args: vec![],
-            ops: vec![TirOp::new(
-                OpCode::Add,
-                vec![const_zero_id, const_one_id],
-                vec![add_result_id],
-            )],
-            terminator: Terminator::Branch {
-                target: merge_id,
-                args: vec![add_result_id],
-            },
+    func.insert_block(TirBlock {
+        id: then_id,
+        args: vec![],
+        ops: vec![TirOp::new(
+            OpCode::Add,
+            vec![const_zero_id, const_one_id],
+            vec![add_result_id],
+        )],
+        terminator: Terminator::Branch {
+            target: merge_id,
+            args: vec![add_result_id],
         },
-    );
+    });
 
-    func.blocks.insert(
-        else_id,
-        TirBlock {
-            id: else_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: merge_id,
-                args: vec![const_zero_id],
-            },
+    func.insert_block(TirBlock {
+        id: else_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: merge_id,
+            args: vec![const_zero_id],
         },
-    );
+    });
 
-    func.blocks.insert(
-        merge_id,
-        TirBlock {
-            id: merge_id,
-            args: vec![TirValue {
-                id: merge_arg_id,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![merge_arg_id],
-            },
+    func.insert_block(TirBlock {
+        id: merge_id,
+        args: vec![TirValue {
+            id: merge_arg_id,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![merge_arg_id],
         },
-    );
+    });
 
     func
 }
@@ -109,14 +100,14 @@ fn make_bool_counting_func() -> TirFunction {
 #[test]
 fn branchless_count_fuses_bool_increment() {
     let mut func = make_bool_counting_func();
-    assert_eq!(func.blocks.len(), 4);
+    assert_eq!(func.block_count(), 4);
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
     assert_eq!(stats.values_changed, 1, "should report one value changed");
-    assert_eq!(func.blocks.len(), 2, "should have bb0 and bb3 only");
+    assert_eq!(func.block_count(), 2, "should have bb0 and bb3 only");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(
         entry.ops.len(),
         4,
@@ -133,7 +124,7 @@ fn branchless_count_fuses_bool_increment() {
 #[test]
 fn branchless_count_skips_non_bool_cond() {
     let mut func = make_bool_counting_func();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.args[0].ty = TirType::I64;
     if let Terminator::CondBranch { cond, .. } = &mut entry.terminator {
         *cond = ValueId(0);
@@ -143,14 +134,14 @@ fn branchless_count_skips_non_bool_cond() {
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
     assert_eq!(stats.values_changed, 0);
-    assert_eq!(func.blocks.len(), 4);
+    assert_eq!(func.block_count(), 4);
 }
 
 #[test]
 fn branchless_count_skips_multi_op_then_block() {
     let mut func = make_bool_counting_func();
     let then_id = BlockId(1);
-    let then_block = func.blocks.get_mut(&then_id).unwrap();
+    let then_block = func.block_mut(then_id);
     then_block.ops.push(
         TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(99)]).with_attrs({
             let mut m = AttrDict::default();
@@ -162,13 +153,13 @@ fn branchless_count_skips_multi_op_then_block() {
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
     assert_eq!(stats.values_changed, 0);
-    assert_eq!(func.blocks.len(), 4);
+    assert_eq!(func.block_count(), 4);
 }
 
 #[test]
 fn branchless_count_skips_non_unit_increment() {
     let mut func = make_bool_counting_func();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     if let Some(AttrValue::Int(v)) = entry.ops[1].attrs.get_mut("value") {
         *v = 2;
     }
@@ -176,20 +167,20 @@ fn branchless_count_skips_non_unit_increment() {
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
     assert_eq!(stats.values_changed, 0);
-    assert_eq!(func.blocks.len(), 4);
+    assert_eq!(func.block_count(), 4);
 }
 
 #[test]
 fn branchless_count_handles_inplace_add() {
     let mut func = make_bool_counting_func();
     let then_id = BlockId(1);
-    let then_block = func.blocks.get_mut(&then_id).unwrap();
+    let then_block = func.block_mut(then_id);
     then_block.ops[0].opcode = OpCode::InplaceAdd;
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
     assert_eq!(stats.values_changed, 1);
-    assert_eq!(func.blocks.len(), 2);
+    assert_eq!(func.block_count(), 2);
 }
 
 #[test]
@@ -212,7 +203,7 @@ fn branchless_count_works_with_comparison_cond() {
     let merge_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             TirOp::new(OpCode::Lt, vec![ValueId(0), ValueId(1)], vec![cmp_result]),
             TirOp::new(OpCode::ConstInt, vec![], vec![counter_val]).with_attrs({
@@ -235,50 +226,41 @@ fn branchless_count_works_with_comparison_cond() {
         };
     }
 
-    func.blocks.insert(
-        then_id,
-        TirBlock {
-            id: then_id,
-            args: vec![],
-            ops: vec![TirOp::new(
-                OpCode::Add,
-                vec![counter_val, const_one],
-                vec![add_result],
-            )],
-            terminator: Terminator::Branch {
-                target: merge_id,
-                args: vec![add_result],
-            },
+    func.insert_block(TirBlock {
+        id: then_id,
+        args: vec![],
+        ops: vec![TirOp::new(
+            OpCode::Add,
+            vec![counter_val, const_one],
+            vec![add_result],
+        )],
+        terminator: Terminator::Branch {
+            target: merge_id,
+            args: vec![add_result],
         },
-    );
+    });
 
-    func.blocks.insert(
-        else_id,
-        TirBlock {
-            id: else_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: merge_id,
-                args: vec![counter_val],
-            },
+    func.insert_block(TirBlock {
+        id: else_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: merge_id,
+            args: vec![counter_val],
         },
-    );
+    });
 
-    func.blocks.insert(
-        merge_id,
-        TirBlock {
-            id: merge_id,
-            args: vec![TirValue {
-                id: merge_arg,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![merge_arg],
-            },
+    func.insert_block(TirBlock {
+        id: merge_id,
+        args: vec![TirValue {
+            id: merge_arg,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![merge_arg],
         },
-    );
+    });
 
     let mut annotated = func.clone();
     assert_eq!(
@@ -288,7 +270,7 @@ fn branchless_count_works_with_comparison_cond() {
     );
     let left = func.fresh_value();
     let right = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops[0].operands = vec![left, right];
     for (value, integer) in [(left, 3), (right, 7)] {
         entry.ops.insert(
@@ -301,7 +283,7 @@ fn branchless_count_works_with_comparison_cond() {
     }
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.values_changed, 1, "exact comparison must fuse");
-    assert_eq!(func.blocks.len(), 2);
+    assert_eq!(func.block_count(), 2);
     crate::tir::verify::verify_function(&func).expect("exact comparison diamond preserves SSA");
 }
 
@@ -310,14 +292,12 @@ fn branchless_count_does_not_trust_bool_annotation_or_dynamic_counter() {
     for dynamic_counter in [false, true] {
         let mut func = make_bool_counting_func();
         if dynamic_counter {
-            func.blocks.get_mut(&BlockId(1)).unwrap().ops[0].operands[0] = ValueId(0);
-            if let Terminator::Branch { args, .. } =
-                &mut func.blocks.get_mut(&BlockId(2)).unwrap().terminator
-            {
+            func.block_mut(BlockId(1)).ops[0].operands[0] = ValueId(0);
+            if let Terminator::Branch { args, .. } = &mut func.block_mut(BlockId(2)).terminator {
                 args[0] = ValueId(0);
             }
         } else if let Terminator::CondBranch { cond, .. } =
-            &mut func.blocks.get_mut(&func.entry_block).unwrap().terminator
+            &mut func.block_mut(func.entry_block).terminator
         {
             *cond = ValueId(0);
         }
@@ -325,7 +305,7 @@ fn branchless_count_does_not_trust_bool_annotation_or_dynamic_counter() {
             run(&mut func, &TargetInfo::native_release_fast()).values_changed,
             0
         );
-        assert_eq!(func.blocks.len(), 4);
+        assert_eq!(func.block_count(), 4);
     }
 }
 
@@ -333,7 +313,7 @@ fn branchless_count_does_not_trust_bool_annotation_or_dynamic_counter() {
 fn branchless_count_preserves_heap_counter_and_shared_arm_custody() {
     for counter in [crate::tir::numeric_facts::INLINE_INT47_HI, i64::MAX] {
         let mut func = make_bool_counting_func();
-        func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
+        func.block_mut(func.entry_block).ops[0]
             .attrs
             .insert("value".into(), AttrValue::Int(counter));
         assert_eq!(
@@ -345,24 +325,21 @@ fn branchless_count_preserves_heap_counter_and_shared_arm_custody() {
     for arm in [BlockId(1), BlockId(2)] {
         let mut func = make_bool_counting_func();
         let other = func.fresh_block();
-        func.blocks.insert(
-            other,
-            TirBlock {
-                id: other,
+        func.insert_block(TirBlock {
+            id: other,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: arm,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: arm,
-                    args: vec![],
-                },
             },
-        );
+        });
         assert_eq!(
             run(&mut func, &TargetInfo::native_release_fast()).values_changed,
             0,
             "a shared arm cannot be deleted"
         );
-        assert!(func.blocks.contains_key(&arm));
+        assert!(func.contains_block(arm));
     }
 }
 
@@ -372,7 +349,7 @@ fn branchless_count_preserves_same_source_exception_and_structural_labels() {
         for arm in [BlockId(1), BlockId(2)] {
             let mut func = make_bool_counting_func();
             func.label_id_map.insert(arm.0, 91);
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+            func.block_mut(func.entry_block).ops.push(
                 TirOp::new(opcode, vec![], vec![])
                     .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(91))])),
             );
@@ -386,7 +363,7 @@ fn branchless_count_preserves_same_source_exception_and_structural_labels() {
                 0,
                 "{opcode:?} still owns the arm's function-local label"
             );
-            assert!(func.blocks.contains_key(&arm));
+            assert!(func.contains_block(arm));
             assert_eq!(func.label_id_map[&arm.0], 91);
         }
     }
@@ -427,7 +404,7 @@ fn branchless_count_preserves_every_loop_metadata_endpoint() {
                 0,
                 "loop metadata endpoint {metadata} must survive"
             );
-            assert!(func.blocks.contains_key(&arm));
+            assert!(func.contains_block(arm));
         }
     }
 }
@@ -456,7 +433,7 @@ fn branchless_count_accepts_nonallocating_inline_endpoints() {
 
     for counter in [INLINE_INT47_LO, INLINE_INT47_HI - 1] {
         let mut func = make_bool_counting_func();
-        func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
+        func.block_mut(func.entry_block).ops[0]
             .attrs
             .insert("value".into(), AttrValue::Int(counter));
         assert_eq!(

@@ -189,7 +189,7 @@ fn narrow_block(result: &mut ValueRangeResult, bid: BlockId, var: ValueId, range
 /// The op that defines each value.
 fn op_definitions(func: &TirFunction) -> HashMap<ValueId, &TirOp> {
     let mut defs = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             for &value in &op.results {
                 defs.insert(value, op);
@@ -301,7 +301,7 @@ pub(super) fn seed_bounded_recurrence_ranges(
     // (header, arg index) -> (source block, value) on every reachable edge.
     let mut incomings: HashMap<(BlockId, usize), Vec<(BlockId, ValueId)>> = HashMap::default();
     let mut invalid: HashSet<BlockId> = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         if !reachable.contains(&block.id) {
             continue;
         }
@@ -310,8 +310,7 @@ pub(super) fn seed_bounded_recurrence_ranges(
                 return;
             }
             if func
-                .blocks
-                .get(&target)
+                .get_block(target)
                 .is_none_or(|header| header.args.len() != args.len())
             {
                 invalid.insert(target);
@@ -337,7 +336,7 @@ pub(super) fn seed_bounded_recurrence_ranges(
             continue;
         }
         let body = &loop_bodies[&header];
-        let Some(header_block) = func.blocks.get(&header) else {
+        let Some(header_block) = func.get_block(header) else {
             continue;
         };
         let mut recurrences: Vec<BoundedRecurrence> = Vec::new();

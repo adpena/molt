@@ -41,7 +41,7 @@ fn frame_region_clear_fact_survives_only_nonraising_backedges() {
     let fallback = func.fresh_block();
     let admitted = func.fresh_value();
     func.value_types.insert(admitted, TirType::Bool);
-    let preheader = func.blocks.get_mut(&entry).unwrap();
+    let preheader = func.block_mut(entry);
     preheader.ops.push(TirOp::new(
         OpCode::FrameRegionAdmits,
         vec![],
@@ -63,15 +63,12 @@ fn frame_region_clear_fact_survives_only_nonraising_backedges() {
         (latch, branch(header)),
         (fallback, Terminator::Return { values: vec![] }),
     ] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator,
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator,
+        });
     }
     let pending = |func: &TirFunction| {
         super::flow::compute_block_entry_pending(func, &RaiseFacts::of(func), &HashMap::default())
@@ -83,9 +80,7 @@ fn frame_region_clear_fact_survives_only_nonraising_backedges() {
 
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::DynBox);
-    func.blocks
-        .get_mut(&latch)
-        .unwrap()
+    func.block_mut(latch)
         .ops
         .push(make_call("callback", result));
     let after = pending(&func);
@@ -115,15 +110,12 @@ fn with_check_handler(mut function: TirFunction) -> TirFunction {
     function.next_block += 1;
     function.has_exception_handling = true;
     function.label_id_map.insert(id.0, 100);
-    function.blocks.insert(
+    function.insert_block(TirBlock {
         id,
-        TirBlock {
-            id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     function
 }
 
@@ -137,22 +129,19 @@ fn make_func_with_block(ops: Vec<TirOp>) -> TirFunction {
     };
     let mut blocks = HashMap::default();
     blocks.insert(entry_id, block);
-    with_check_handler(TirFunction {
-        name: "test".into(),
-        execution_context: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value: 100,
-        next_block: 1,
-        ..TirFunction::new(
+    with_check_handler({
+        let mut function = TirFunction::new(
             "test".into(),
             vec![],
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
-        )
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 100;
+        function.next_block = 1;
+        function
     })
 }
 
@@ -177,7 +166,7 @@ fn fixed_literals_drop_their_checks_and_raising_ones_keep_them() {
             make_check_exception(),
         ]);
         run(&mut function);
-        let ops = &function.blocks[&function.entry_block].ops;
+        let ops = &function.block(function.entry_block).ops;
         let allocation = ops.iter().position(|op| op.opcode == opcode).unwrap();
         assert_eq!(
             ops.get(allocation + 1).map(|op| op.opcode) == Some(OpCode::CheckException),
@@ -209,22 +198,19 @@ fn make_two_block_func(entry_ops: Vec<TirOp>, successor_ops: Vec<TirOp>) -> TirF
     let mut blocks = HashMap::default();
     blocks.insert(entry_id, entry);
     blocks.insert(successor_id, successor);
-    with_check_handler(TirFunction {
-        name: "two_block_test".into(),
-        execution_context: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value: 100,
-        next_block: 2,
-        ..TirFunction::new(
+    with_check_handler({
+        let mut function = TirFunction::new(
             "two_block_test".into(),
             vec![],
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
-        )
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 100;
+        function.next_block = 2;
+        function
     })
 }
 
@@ -234,7 +220,7 @@ fn first_check_kept() {
         make_func_with_block(vec![make_const_int(1, ValueId(0)), make_check_exception()]);
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 2);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 2);
 }
 
 #[test]
@@ -248,7 +234,7 @@ fn redundant_check_after_pure_ops_dropped() {
     ]);
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 1);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 4);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 4);
 }
 
 /// Full-width boxing allocates a fixed-size int: it raises nothing, so the
@@ -278,8 +264,7 @@ fn full_width_boxing_raises_nothing_locally_or_across_cfg() {
         let stats = run(&mut func);
         assert_eq!(stats.ops_removed, 1, "split_block={split_block}");
         assert_eq!(
-            func.blocks
-                .values()
+            func.blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.opcode == OpCode::CheckException)
                 .count(),
@@ -325,8 +310,7 @@ fn untargeted_observers_preserve_poll_failures_and_literals_raise_nothing() {
                 "{literal:?} split_block={split_block}: observation does not clear pending state"
             );
             assert_eq!(
-                func.blocks
-                    .values()
+                func.blocks()
                     .flat_map(|block| &block.ops)
                     .filter(|op| op.opcode == OpCode::CheckException)
                     .count(),
@@ -345,7 +329,7 @@ fn result_bearing_checks_and_untargeted_observers_survive_clean_state() {
             observer.attrs.remove("value");
         }
         let mut func = make_func_with_block(vec![make_check_exception(), observer]);
-        func.blocks.get_mut(&BlockId(0)).unwrap().terminator = Terminator::Return {
+        func.block_mut(BlockId(0)).terminator = Terminator::Return {
             values: vec![ValueId(0)],
         };
         let stats = run(&mut func);
@@ -353,7 +337,7 @@ fn result_bearing_checks_and_untargeted_observers_survive_clean_state() {
             stats.ops_removed, 0,
             "observer result must retain its definition"
         );
-        assert_eq!(func.blocks[&BlockId(0)].ops[1].results, vec![ValueId(0)]);
+        assert_eq!(func.block(BlockId(0)).ops[1].results, vec![ValueId(0)]);
     }
     let mut observer = make_check_exception();
     observer.attrs.remove("value");
@@ -367,7 +351,7 @@ fn result_bearing_checks_and_untargeted_observers_survive_clean_state() {
         stats.ops_removed, 1,
         "passive observer preserves an already clean state"
     );
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 2);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 2);
 }
 
 #[test]
@@ -380,8 +364,8 @@ fn targeted_poll_proves_clean_fallthrough_but_must_execute() {
     );
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 1);
-    assert!(func.blocks[&BlockId(1)].ops.is_empty());
-    assert!(func.blocks[&BlockId(0)].ops[1].is_async_work_poll());
+    assert!(func.block(BlockId(1)).ops.is_empty());
+    assert!(func.block(BlockId(0)).ops[1].is_async_work_poll());
 }
 
 #[test]
@@ -409,7 +393,7 @@ fn preserved_copy_transport_does_not_bypass_shared_effects() {
     ]);
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 4);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 4);
 }
 
 #[test]
@@ -422,7 +406,7 @@ fn check_after_call_kept() {
     ]);
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 4);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 4);
 }
 
 #[test]
@@ -436,7 +420,7 @@ fn check_after_module_get_attr_is_kept() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 3);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 3);
 }
 
 #[test]
@@ -455,7 +439,7 @@ fn many_redundant_checks_collapsed() {
     ]);
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 4);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 6);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 6);
 }
 
 #[test]
@@ -466,8 +450,8 @@ fn first_check_in_normal_successor_dropped_after_checked_predecessor() {
     );
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 1);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 1);
-    assert_eq!(func.blocks[&BlockId(1)].ops.len(), 1);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 1);
+    assert_eq!(func.block(BlockId(1)).ops.len(), 1);
 }
 
 #[test]
@@ -479,15 +463,15 @@ fn checked_loop_entry_through_line_drops_header_observer() {
         ],
         vec![make_check_exception()],
     );
-    func.blocks.get_mut(&BlockId(1)).unwrap().terminator = Terminator::Branch {
+    func.block_mut(BlockId(1)).terminator = Terminator::Branch {
         target: BlockId(1),
         args: vec![],
     };
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 1);
-    assert!(func.blocks[&BlockId(1)].ops.is_empty());
+    assert!(func.block(BlockId(1)).ops.is_empty());
     assert!(
-        func.blocks[&BlockId(0)]
+        func.block(BlockId(0))
             .ops
             .iter()
             .any(|op| op.origin == Some(molt_ir::OpKind::Line))
@@ -502,7 +486,7 @@ fn first_check_in_successor_kept_when_predecessor_may_raise() {
     );
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(1)].ops.len(), 1);
+    assert_eq!(func.block(BlockId(1)).ops.len(), 1);
 }
 
 #[test]
@@ -515,7 +499,7 @@ fn exception_target_entry_remains_conservative() {
     func.label_id_map.insert(1, 100);
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(1)].ops.len(), 2);
+    assert_eq!(func.block(BlockId(1)).ops.len(), 2);
 }
 
 #[test]
@@ -529,7 +513,7 @@ fn explicit_exception_clear_feeds_successor_elision() {
     );
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 1);
-    assert_eq!(func.blocks[&BlockId(1)].ops.len(), 0);
+    assert_eq!(func.block(BlockId(1)).ops.len(), 0);
 }
 
 #[test]
@@ -551,7 +535,7 @@ fn check_after_i64_mod_by_nonzero_const_is_dropped() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 1);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 4);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 4);
 }
 
 #[test]
@@ -570,7 +554,7 @@ fn check_after_i64_floor_div_by_nonzero_const_is_dropped() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 1);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 4);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 4);
 }
 
 #[test]
@@ -593,7 +577,8 @@ fn a_comparison_proven_nothrow_by_exact_types_carries_the_proof() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 1);
-    let compare = func.blocks[&BlockId(0)]
+    let compare = func
+        .block(BlockId(0))
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::Gt)
@@ -611,7 +596,7 @@ fn a_comparison_proven_nothrow_by_exact_types_carries_the_proof() {
     ]);
     let stats = run(&mut unknown);
     assert_eq!(stats.ops_removed, 0);
-    assert!(!unknown.blocks[&BlockId(0)].ops[0].has_proof(ProofKind::Nothrow));
+    assert!(!unknown.block(BlockId(0)).ops[0].has_proof(ProofKind::Nothrow));
 }
 
 #[test]
@@ -636,7 +621,7 @@ fn a_shift_by_a_constant_machine_count_cannot_raise_and_says_so() {
 
             let stats = run(&mut func);
 
-            let ops = &func.blocks[&BlockId(0)].ops;
+            let ops = &func.block(BlockId(0)).ops;
             let shift = ops.iter().find(|op| op.opcode == opcode).unwrap();
             assert_eq!(
                 stats.ops_removed,
@@ -668,7 +653,7 @@ fn check_after_true_div_by_nonzero_integer_const_is_kept() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 5);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 5);
 }
 
 #[test]
@@ -688,7 +673,7 @@ fn malformed_floor_div_result_arity_fails_closed() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 5);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 5);
 }
 
 #[test]
@@ -710,7 +695,7 @@ fn check_after_i64_mod_by_zero_const_is_kept() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 5);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 5);
 }
 
 #[test]
@@ -731,7 +716,7 @@ fn check_after_i64_mod_by_dynamic_rhs_is_kept() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&BlockId(0)].ops.len(), 4);
+    assert_eq!(func.block(BlockId(0)).ops.len(), 4);
 }
 
 #[test]
@@ -761,7 +746,7 @@ fn class_allocation_preserves_pending_exception_checks_across_blocks() {
             vec![make_check_exception()],
         );
         assert_eq!(run(&mut across_blocks).ops_removed, 0);
-        assert_eq!(across_blocks.blocks[&BlockId(1)].ops.len(), 1);
+        assert_eq!(across_blocks.block(BlockId(1)).ops.len(), 1);
     }
 }
 
@@ -792,7 +777,7 @@ fn operator_index_captures_an_exact_int_as_an_owned_alias_only_on_clean_entry() 
         );
         let stats = run(&mut func);
         assert_eq!(stats.values_changed, 1);
-        let ops = &func.blocks[&BlockId(1)].ops;
+        let ops = &func.block(BlockId(1)).ops;
         assert_eq!(ops.len(), 1);
         let alias = &ops[0];
         assert_eq!(
@@ -850,7 +835,7 @@ fn operator_index_preserves_pending_errors_dynamic_dispatch_and_terminal_ownersh
                 func.label_id_map.insert(1, 100);
             }
             "annotation" => {
-                let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+                let entry = func.block_mut(BlockId(0));
                 entry.ops.remove(0);
                 entry.args.push(crate::tir::values::TirValue {
                     id: ValueId(0),
@@ -867,7 +852,7 @@ fn operator_index_preserves_pending_errors_dynamic_dispatch_and_terminal_ownersh
             run(&mut func);
         }
         assert_eq!(
-            func.blocks[&BlockId(1)].ops[0].opcode,
+            func.block(BlockId(1)).ops[0].opcode,
             OpCode::Call,
             "{refusal}"
         );

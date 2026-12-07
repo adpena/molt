@@ -56,28 +56,22 @@ fn exception_label_forwarding_args_widen_downstream_merge_args() {
     );
     let mut label_id_map = HashMap::default();
     label_id_map.insert(handler.0, 10);
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        name: "exception_label_forwarding_args_widen_downstream_merge_args".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::DynBox,
-        blocks,
-        entry_block: entry,
-        next_value: 3,
-        next_block: 3,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: true,
-        label_id_map,
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "exception_label_forwarding_args_widen_downstream_merge_args".into(),
+            vec![],
+            TirType::DynBox,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry;
+        function.next_value = 3;
+        function.next_block = 3;
+        function.value_types = HashMap::default();
+        function.has_exception_handling = true;
+        function.label_id_map = label_id_map;
+        function
     };
 
     refine_types(&mut func);
@@ -90,7 +84,7 @@ fn exception_label_forwarding_args_widen_downstream_merge_args() {
         "merge block args must widen when an exception-label forwarding block can feed DynBox"
     );
     assert_eq!(
-        func.blocks[&merge].args[0].ty,
+        func.block(merge).args[0].ty,
         TirType::DynBox,
         "refine_types must write the widened merge type back into block args"
     );
@@ -180,28 +174,20 @@ fn block_arg_meet_same_types() {
         },
     );
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        name: "join_test".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec!["p0".into()],
-        param_types: vec![TirType::Bool],
-        exact_param_types: Vec::new(),
-        return_type: TirType::I64,
-        blocks,
-        entry_block: entry_id,
-        next_value: 4,
-        next_block: 4,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "join_test".into(),
+            vec![TirType::Bool],
+            TirType::I64,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        function.param_names = vec!["p0".into()];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 4;
+        function.next_block = 4;
+        function.value_types = HashMap::default();
+        function
     };
 
     let refined = refine_types(&mut func);
@@ -209,7 +195,7 @@ fn block_arg_meet_same_types() {
     // ValueId(1), ValueId(2) (const ints) and ValueId(3) (block arg) should
     // all be refined. ValueId(3) should be meet(I64, I64) = I64.
     assert!(refined >= 3);
-    assert_eq!(func.blocks[&join_id].args[0].ty, TirType::I64);
+    assert_eq!(func.block(join_id).args[0].ty, TirType::I64);
 }
 
 #[test]
@@ -292,34 +278,26 @@ fn block_arg_meet_different_types_produces_union() {
         },
     );
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        name: "union_test".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec!["p0".into()],
-        param_types: vec![TirType::Bool],
-        exact_param_types: Vec::new(),
-        return_type: TirType::DynBox,
-        blocks,
-        entry_block: entry_id,
-        next_value: 4,
-        next_block: 4,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "union_test".into(),
+            vec![TirType::Bool],
+            TirType::DynBox,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        function.param_names = vec!["p0".into()];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 4;
+        function.next_block = 4;
+        function.value_types = HashMap::default();
+        function
     };
 
     let refined = refine_types(&mut func);
     assert!(refined >= 3);
 
-    let join_arg_ty = &func.blocks[&join_id].args[0].ty;
+    let join_arg_ty = &func.block(join_id).args[0].ty;
     // Union member order depends on HashMap iteration order; accept either.
     assert!(
         *join_arg_ty == TirType::Union(vec![TirType::I64, TirType::F64])
@@ -383,28 +361,20 @@ fn dynbox_stays_dynbox_for_unknown_operands() {
     };
     let mut blocks = HashMap::default();
     blocks.insert(entry_id, block);
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        name: "dynbox_test".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec!["p0".into(), "p1".into()],
-        param_types: vec![TirType::DynBox, TirType::DynBox],
-        exact_param_types: Vec::new(),
-        return_type: TirType::DynBox,
-        blocks,
-        entry_block: entry_id,
-        next_value: 3,
-        next_block: 1,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "dynbox_test".into(),
+            vec![TirType::DynBox, TirType::DynBox],
+            TirType::DynBox,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        function.param_names = vec!["p0".into(), "p1".into()];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 3;
+        function.next_block = 1;
+        function.value_types = HashMap::default();
+        function
     };
     let refined = refine_types(&mut func);
     assert_eq!(refined, 0);
@@ -481,28 +451,20 @@ fn never_bottom_waits_for_late_dominator_and_drops_stale_result_fact() {
     blocks.insert(body_id, body);
     blocks.insert(entry_id, entry);
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        name: "never_bottom_late_dominator".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::I64,
-        blocks,
-        entry_block: entry_id,
-        next_value: 2,
-        next_block: 2,
-        attrs: AttrDict::default(),
-        value_types: HashMap::from_iter([(alias, TirType::Str)]),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "never_bottom_late_dominator".into(),
+            vec![],
+            TirType::I64,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 2;
+        function.next_block = 2;
+        function.value_types = HashMap::from_iter([(alias, TirType::Str)]);
+        function
     };
 
     refine_types(&mut func);
@@ -574,58 +536,52 @@ fn copy_argument_chain(
     };
     let mut func = single_block_func(vec![], length * 2 + 1);
     func.name = "copy_argument_chain".into();
-    func.blocks.clear();
+    func.clear_blocks();
     func.entry_block = block_id(0);
     func.next_block = length + 1;
     func.param_names = vec!["value".into()];
     func.param_types = vec![parameter_type.clone()];
     func.return_abi = molt_ir::FunctionReturnAbi::Value;
-    func.blocks.insert(
-        block_id(0),
-        TirBlock {
-            id: block_id(0),
-            args: vec![TirValue {
-                id: ValueId(0),
-                ty: parameter_type,
-            }],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: block_id(1),
-                args: vec![ValueId(0)],
-            },
+    func.insert_block(TirBlock {
+        id: block_id(0),
+        args: vec![TirValue {
+            id: ValueId(0),
+            ty: parameter_type,
+        }],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: block_id(1),
+            args: vec![ValueId(0)],
         },
-    );
+    });
     let mut values = Vec::new();
     for position in 1..=length {
         let argument = ValueId(position * 2 - 1);
         let result = ValueId(position * 2);
         values.extend([argument, result]);
-        func.blocks.insert(
-            block_id(position),
-            TirBlock {
-                id: block_id(position),
-                args: vec![TirValue {
-                    id: argument,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![make_op(
-                    OpCode::Copy,
-                    vec![argument],
-                    vec![result],
-                    AttrDict::default(),
-                )],
-                terminator: if position == length {
-                    Terminator::Return {
-                        values: vec![result],
-                    }
-                } else {
-                    Terminator::Branch {
-                        target: block_id(position + 1),
-                        args: vec![result],
-                    }
-                },
+        func.insert_block(TirBlock {
+            id: block_id(position),
+            args: vec![TirValue {
+                id: argument,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![make_op(
+                OpCode::Copy,
+                vec![argument],
+                vec![result],
+                AttrDict::default(),
+            )],
+            terminator: if position == length {
+                Terminator::Return {
+                    values: vec![result],
+                }
+            } else {
+                Terminator::Branch {
+                    target: block_id(position + 1),
+                    args: vec![result],
+                }
             },
-        );
+        });
     }
     (func, values)
 }
@@ -690,51 +646,45 @@ fn recursive_constructor_facts_stabilize_without_growing_nested_bottom() {
             let condition = ValueId(3);
             let mut func = single_block_func(vec![], 5);
             func.name = "recursive_constructor".into();
-            func.blocks.clear();
+            func.clear_blocks();
             func.entry_block = entry;
             func.next_block = 4;
             func.param_names = vec!["seed".into(), "condition".into()];
             func.param_types = vec![seed_type.clone(), TirType::Bool];
             func.return_abi = molt_ir::FunctionReturnAbi::Value;
-            func.blocks.insert(
-                entry,
-                TirBlock {
-                    id: entry,
-                    args: vec![
-                        TirValue {
-                            id: seed,
-                            ty: seed_type.clone(),
-                        },
-                        TirValue {
-                            id: condition,
-                            ty: TirType::Bool,
-                        },
-                    ],
-                    ops: vec![],
-                    terminator: Terminator::Branch {
-                        target: header,
-                        args: vec![seed],
+            func.insert_block(TirBlock {
+                id: entry,
+                args: vec![
+                    TirValue {
+                        id: seed,
+                        ty: seed_type.clone(),
                     },
-                },
-            );
-            func.blocks.insert(
-                header,
-                TirBlock {
-                    id: header,
-                    args: vec![TirValue {
-                        id: argument,
-                        ty: TirType::DynBox,
-                    }],
-                    ops: vec![],
-                    terminator: Terminator::CondBranch {
-                        cond: condition,
-                        then_block: body,
-                        then_args: vec![],
-                        else_block: exit,
-                        else_args: vec![],
+                    TirValue {
+                        id: condition,
+                        ty: TirType::Bool,
                     },
+                ],
+                ops: vec![],
+                terminator: Terminator::Branch {
+                    target: header,
+                    args: vec![seed],
                 },
-            );
+            });
+            func.insert_block(TirBlock {
+                id: header,
+                args: vec![TirValue {
+                    id: argument,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![],
+                terminator: Terminator::CondBranch {
+                    cond: condition,
+                    then_block: body,
+                    then_args: vec![],
+                    else_block: exit,
+                    else_args: vec![],
+                },
+            });
             // GetIter constructs Iterator(T) from a tuple containing T. This
             // exercises the same recursive backedge as Tuple(T) and Box(T).
             let body_ops = if constructor == OpCode::GetIter {
@@ -760,29 +710,23 @@ fn recursive_constructor_facts_stabilize_without_growing_nested_bottom() {
                     AttrDict::default(),
                 )]
             };
-            func.blocks.insert(
-                body,
-                TirBlock {
-                    id: body,
-                    args: vec![],
-                    ops: body_ops,
-                    terminator: Terminator::Branch {
-                        target: header,
-                        args: vec![result],
-                    },
+            func.insert_block(TirBlock {
+                id: body,
+                args: vec![],
+                ops: body_ops,
+                terminator: Terminator::Branch {
+                    target: header,
+                    args: vec![result],
                 },
-            );
-            func.blocks.insert(
-                exit,
-                TirBlock {
-                    id: exit,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return {
-                        values: vec![argument],
-                    },
+            });
+            func.insert_block(TirBlock {
+                id: exit,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return {
+                    values: vec![argument],
                 },
-            );
+            });
 
             refine_types(&mut func);
             if seed_inner == TirType::Never {

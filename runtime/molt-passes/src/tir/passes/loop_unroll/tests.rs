@@ -75,7 +75,7 @@ fn build_test_loop(start: i64, stop: i64, step: i64, body_op_count: usize) -> Te
 
     // Entry/preheader → header(start_val)
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_op(external, 10));
         entry.ops.push(const_int_op(start_val, start));
         entry.ops.push(const_int_op(stop_val, stop));
@@ -88,24 +88,21 @@ fn build_test_loop(start: i64, stop: i64, step: i64, body_op_count: usize) -> Te
 
     // Header: cmp + CondBranch (body-or-exit, no successor args).
     let cmp = if step > 0 { OpCode::Lt } else { OpCode::Gt };
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: ind_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![cmp_op(cmp, ind_var, stop_val, cond)],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: ind_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![cmp_op(cmp, ind_var, stop_val, cond)],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
 
     // Body: user op(s) + increment Add(ind_var, step_val) -> next_ind
     let mut body_ops = vec![add_op(ind_var, external, body_op_result)];
@@ -115,29 +112,23 @@ fn build_test_loop(start: i64, stop: i64, step: i64, body_op_count: usize) -> Te
     }
     body_ops.push(add_op(ind_var, step_val, next_ind));
 
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: body_ops,
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next_ind],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: body_ops,
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next_ind],
         },
-    );
+    });
 
     // Exit
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
@@ -175,11 +166,11 @@ fn unrolls_small_range_loop_into_four_body_copies() {
     // ops_added/values_changed once per cloned body op.
     assert!(stats.ops_added > 0, "loop_unroll should fire");
     assert!(stats.values_changed > 0);
-    assert!(!func.blocks.contains_key(&header));
-    assert!(!func.blocks.contains_key(&body));
+    assert!(!func.contains_block(header));
+    assert!(!func.contains_block(body));
     assert!(!func.loop_roles.contains_key(&header));
 
-    let landing = match &func.blocks[&func.entry_block].terminator {
+    let landing = match &func.block(func.entry_block).terminator {
         Terminator::Branch { target, args } => {
             assert!(args.is_empty(), "entry must drop header arg after redirect");
             *target
@@ -189,7 +180,7 @@ fn unrolls_small_range_loop_into_four_body_copies() {
     assert_ne!(landing, header);
     assert_ne!(landing, body);
 
-    let landing_block = &func.blocks[&landing];
+    let landing_block = func.block(landing);
     let add_count = landing_block
         .ops
         .iter()
@@ -224,9 +215,7 @@ fn unrolled_guarded_calls_keep_their_callee() {
     let argument = func.fresh_value();
     let call_result = func.fresh_value();
     let entry = func.entry_block;
-    func.blocks
-        .get_mut(&entry)
-        .unwrap()
+    func.block_mut(entry)
         .ops
         .extend([const_int_op(callable, 0), const_int_op(argument, 7)]);
     let mut call = TirOp::new(OpCode::Call, vec![callable, argument], vec![call_result])
@@ -234,14 +223,13 @@ fn unrolled_guarded_calls_keep_their_callee() {
     call.callee = Some(molt_ir::FunctionId(4));
     call.attrs
         .insert("_simple_out".into(), AttrValue::Str("v9".into()));
-    func.blocks.get_mut(&body).unwrap().ops.insert(0, call);
+    func.block_mut(body).ops.insert(0, call);
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0, "loop_unroll should fire");
 
     let calls: Vec<&TirOp> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::Call)
         .collect();
@@ -263,11 +251,12 @@ fn unrolls_loop_with_explicit_start_and_step() {
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0);
 
-    let landing = match &func.blocks[&func.entry_block].terminator {
+    let landing = match &func.block(func.entry_block).terminator {
         Terminator::Branch { target, .. } => *target,
         _ => panic!("entry should branch to landing"),
     };
-    let iteration_constants: Vec<_> = func.blocks[&landing]
+    let iteration_constants: Vec<_> = func
+        .block(landing)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
@@ -293,30 +282,30 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
     } = build_test_loop(0, 4, 1, 1);
     func.return_abi = molt_ir::FunctionReturnAbi::Value;
     func.return_type = TirType::I64;
-    let next = func.blocks[&body].ops.last().unwrap().results[0];
+    let next = func.block(body).ops.last().unwrap().results[0];
     let view = func.fresh_value();
     let mut store = cmp_op(OpCode::Copy, next, next, view);
     store.operands.truncate(1);
     store.origin = Some(molt_ir::OpKind::FrameHomeStore);
     store.attrs.insert("value".into(), AttrValue::Int(0));
-    func.blocks.get_mut(&body).unwrap().ops.push(store);
-    if let Terminator::Branch { args, .. } = &mut func.blocks.get_mut(&body).unwrap().terminator {
+    func.block_mut(body).ops.push(store);
+    if let Terminator::Branch { args, .. } = &mut func.block_mut(body).terminator {
         args[0] = view;
     }
-    let iv = func.blocks[&header].args[0].id;
+    let iv = func.block(header).args[0].id;
     let guard_view = func.fresh_value();
     let exit_value = func.fresh_value();
     let mut guard_store = cmp_op(OpCode::Copy, iv, iv, guard_view);
     guard_store.operands.truncate(1);
     guard_store.origin = Some(molt_ir::OpKind::FrameHomeStore);
     guard_store.attrs.insert("value".into(), AttrValue::Int(1));
-    let header_block = func.blocks.get_mut(&header).unwrap();
+    let header_block = func.block_mut(header);
     header_block.ops[0].operands[0] = guard_view;
     header_block.ops.insert(0, guard_store);
     if let Terminator::CondBranch { else_args, .. } = &mut header_block.terminator {
         *else_args = vec![guard_view];
     }
-    let exit_block = func.blocks.get_mut(&exit).unwrap();
+    let exit_block = func.block_mut(exit);
     exit_block.args = vec![TirValue {
         id: exit_value,
         ty: TirType::I64,
@@ -327,8 +316,7 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0);
     let stores: Vec<_> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.origin == Some(molt_ir::OpKind::FrameHomeStore))
         .collect();
@@ -343,8 +331,8 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
             .iter()
             .all(|op| !crate::tir::passes::effects::op_effects_with_types(op, &exact).effect_free)
     );
-    let landing = func.blocks[&func.entry_block].terminator.successors()[0];
-    let Terminator::Branch { args, .. } = &func.blocks[&landing].terminator else {
+    let landing = func.block(func.entry_block).terminator.successors()[0];
+    let Terminator::Branch { args, .. } = &func.block(landing).terminator else {
         panic!("unrolled exit")
     };
     assert!(
@@ -367,11 +355,12 @@ fn unrolls_loop_with_negative_step() {
         "negative-step loop should still unroll"
     );
 
-    let landing = match &func.blocks[&func.entry_block].terminator {
+    let landing = match &func.block(func.entry_block).terminator {
         Terminator::Branch { target, .. } => *target,
         _ => panic!("entry should branch to landing"),
     };
-    let iteration_constants: Vec<_> = func.blocks[&landing]
+    let iteration_constants: Vec<_> = func
+        .block(landing)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
@@ -400,7 +389,7 @@ fn does_not_unroll_body_larger_than_max_unroll_ops() {
         1,
         TargetInfo::native_release_fast().unroll_max_body() + 1,
     );
-    let entry_target_before = match &func.blocks[&func.entry_block].terminator {
+    let entry_target_before = match &func.block(func.entry_block).terminator {
         Terminator::Branch { target, .. } => *target,
         _ => panic!("entry should branch to header"),
     };
@@ -411,11 +400,11 @@ fn does_not_unroll_body_larger_than_max_unroll_ops() {
     assert_eq!(stats.ops_added, 0);
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(entry_target_before, header);
-    assert!(func.blocks.contains_key(&header));
-    assert!(func.blocks.contains_key(&body));
+    assert!(func.contains_block(header));
+    assert!(func.contains_block(body));
     assert!(func.loop_roles.contains_key(&header));
     assert_eq!(
-        func.blocks[&body].ops[0].results,
+        func.block(body).ops[0].results,
         vec![body_op_result],
         "oversized body should remain intact"
     );
@@ -429,7 +418,7 @@ fn does_not_unroll_when_trip_count_exceeds_limit() {
     } = build_test_loop(0, 100, 1, 1);
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.ops_added, 0, "loop with 100 trips should not unroll");
-    assert!(func.blocks.contains_key(&header));
+    assert!(func.contains_block(header));
 }
 
 #[test]
@@ -453,7 +442,7 @@ fn does_not_unroll_when_step_is_zero_step_means_no_loop() {
     let next_ind = func.fresh_value();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_op(start_val, 0));
         entry.ops.push(const_int_op(stop_val, 4));
         entry.ops.push(const_int_op(step_val, 0));
@@ -462,50 +451,41 @@ fn does_not_unroll_when_step_is_zero_step_means_no_loop() {
             args: vec![start_val],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: ind_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![cmp_op(OpCode::Lt, ind_var, stop_val, cond)],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: ind_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![cmp_op(OpCode::Lt, ind_var, stop_val, cond)],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![add_op(ind_var, step_val, next_ind)],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next_ind],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![add_op(ind_var, step_val, next_ind)],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next_ind],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.ops_added, 0, "step=0 loop must never unroll");
-    assert!(func.blocks.contains_key(&header));
+    assert!(func.contains_block(header));
 }
 
 #[test]
@@ -518,7 +498,7 @@ fn does_not_unroll_when_polarity_disagrees_with_step_sign() {
     } = build_test_loop(5, 0, -1, 1);
     // Mutate the comparison from Gt (as built for step=-1) to Lt to break
     // the polarity contract.
-    let header_block = func.blocks.get_mut(&header).unwrap();
+    let header_block = func.block_mut(header);
     for op in header_block.ops.iter_mut() {
         if op.opcode == OpCode::Gt {
             op.opcode = OpCode::Lt;
@@ -529,7 +509,7 @@ fn does_not_unroll_when_polarity_disagrees_with_step_sign() {
         stats.ops_added, 0,
         "polarity/step mismatch must reject the loop"
     );
-    assert!(func.blocks.contains_key(&header));
+    assert!(func.contains_block(header));
 }
 
 /// L4 gate semantics: a function carrying the `has_exception_handling`
@@ -549,7 +529,7 @@ fn unrolls_with_check_exception_observation_in_body() {
     } = build_test_loop(0, 4, 1, 1);
     // Add a CheckException function-exit guard to the body and set the
     // coarse flag, exactly as the production frontend does.
-    func.blocks.get_mut(&body).unwrap().ops.insert(
+    func.block_mut(body).ops.insert(
         0,
         TirOp::new(OpCode::CheckException, vec![], vec![])
             .with_attrs({
@@ -570,7 +550,7 @@ fn unrolls_with_check_exception_observation_in_body() {
         stats.ops_added > 0,
         "CheckException-only function must still unroll"
     );
-    assert!(!func.blocks.contains_key(&header));
+    assert!(!func.contains_block(header));
 }
 
 #[test]
@@ -584,7 +564,7 @@ fn unroll_rejects_external_label_and_loop_metadata_obligations_before_mutation()
         } = build_test_loop(0, 4, 1, 1);
         if label_reference {
             func.label_id_map.insert(header.0, 99);
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+            func.block_mut(func.entry_block).ops.push(
                 TirOp::new(OpCode::CheckException, vec![], vec![])
                     .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(99))]))
                     .with_exception_edge_kind(
@@ -620,16 +600,14 @@ fn does_not_unroll_with_try_handler_in_body() {
         body,
         ..
     } = build_test_loop(0, 4, 1, 1);
-    func.blocks
-        .get_mut(&body)
-        .unwrap()
+    func.block_mut(body)
         .ops
         .insert(0, TirOp::new(OpCode::TryStart, vec![], vec![]));
     func.has_exception_handling = true;
     assert!(func.has_exception_handlers());
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.ops_added, 0, "try-in-body must block unroll");
-    assert!(func.blocks.contains_key(&header));
+    assert!(func.contains_block(header));
 }
 
 #[test]
@@ -644,7 +622,7 @@ fn does_not_unroll_nested_loop_inner_when_body_is_a_header() {
     func.loop_roles.insert(body, LoopRole::LoopHeader);
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.ops_added, 0, "nested loop must be rejected");
-    assert!(func.blocks.contains_key(&header));
+    assert!(func.contains_block(header));
 }
 
 #[test]
@@ -660,14 +638,14 @@ fn rejects_loop_when_body_value_escapes_to_exit() {
         ..
     } = build_test_loop(0, 4, 1, 1);
     let dummy = func.fresh_value();
-    let exit_block = func.blocks.get_mut(&exit).unwrap();
+    let exit_block = func.block_mut(exit);
     exit_block
         .ops
         .push(add_op(body_op_result, body_op_result, dummy));
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.ops_added, 0, "escaping body value must block unroll");
-    assert!(func.blocks.contains_key(&header));
+    assert!(func.contains_block(header));
 }
 
 /// Regression test for the structural detector: loop is built WITHOUT any
@@ -685,7 +663,7 @@ fn structural_detector_unrolls_real_range_devirt_shape() {
     } = build_test_loop(0, 8, 1, 1);
 
     // Sanity: no op in the function carries a `range_role` attribute.
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             assert!(
                 !op.attrs.contains_key("range_role"),
@@ -699,14 +677,14 @@ fn structural_detector_unrolls_real_range_devirt_shape() {
         stats.ops_added > 0 && stats.values_changed > 0,
         "structural detector must fire on real range_devirt CFG shape"
     );
-    assert!(!func.blocks.contains_key(&header), "header must be removed");
-    assert!(!func.blocks.contains_key(&body), "body must be removed");
+    assert!(!func.contains_block(header), "header must be removed");
+    assert!(!func.contains_block(body), "body must be removed");
 
-    let landing = match &func.blocks[&func.entry_block].terminator {
+    let landing = match &func.block(func.entry_block).terminator {
         Terminator::Branch { target, .. } => *target,
         _ => panic!("entry should branch to landing"),
     };
-    let landing_block = &func.blocks[&landing];
+    let landing_block = func.block(landing);
 
     // Eight per-iteration induction-value constants must have been
     // emitted, in the order 0,1,…,7.
@@ -784,7 +762,7 @@ fn build_multiarg_counted_loop(start: i64, stop: i64, step: i64) -> MultiArgLoop
 
     // Entry / preheader.
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_op(start_val, start));
         entry.ops.push(const_int_op(stop_val, stop));
         entry.ops.push(const_int_op(step_val, step));
@@ -796,83 +774,71 @@ fn build_multiarg_counted_loop(start: i64, stop: i64, step: i64) -> MultiArgLoop
     }
 
     // Header: multi-arg phi block, Branch -> cond.
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![
-                TirValue {
-                    id: iv,
-                    ty: TirType::I64,
-                },
-                TirValue {
-                    id: acc,
-                    ty: TirType::I64,
-                },
-            ],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: cond,
-                args: vec![],
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![
+            TirValue {
+                id: iv,
+                ty: TirType::I64,
             },
+            TirValue {
+                id: acc,
+                ty: TirType::I64,
+            },
+        ],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: cond,
+            args: vec![],
         },
-    );
+    });
 
     // Cond block: iv_view = Copy(iv); cmp; CondBranch(cmp, body, exit(acc)).
     let cmp_kind = if step > 0 { OpCode::Lt } else { OpCode::Gt };
-    func.blocks.insert(
-        cond,
-        TirBlock {
-            id: cond,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]),
-                cmp_op(cmp_kind, iv_view, stop_val, cmp),
-            ],
-            terminator: Terminator::CondBranch {
-                cond: cmp,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                // The accumulator (a header arg) escapes through the exit.
-                else_args: vec![acc],
-            },
+    func.insert_block(TirBlock {
+        id: cond,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]),
+            cmp_op(cmp_kind, iv_view, stop_val, cmp),
+        ],
+        terminator: Terminator::CondBranch {
+            cond: cmp,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            // The accumulator (a header arg) escapes through the exit.
+            else_args: vec![acc],
         },
-    );
+    });
 
     // Body: acc_next = Add(acc, iv_view); iv_next = Add(iv_view, step);
     // Branch -> header(iv_next, acc_next).
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                add_op(acc, iv_view, acc_next),
-                add_op(iv_view, step_val, iv_next),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![iv_next, acc_next],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            add_op(acc, iv_view, acc_next),
+            add_op(iv_view, step_val, iv_next),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![iv_next, acc_next],
         },
-    );
+    });
 
     // Exit: Return acc_out.
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![TirValue {
-                id: exit_arg,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![exit_arg],
-            },
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![TirValue {
+            id: exit_arg,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![exit_arg],
         },
-    );
+    });
 
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     func.loop_cond_blocks.insert(header, cond);
@@ -891,7 +857,7 @@ fn build_multiarg_counted_loop(start: i64, stop: i64, step: i64) -> MultiArgLoop
 fn split_with_observation(func: &mut TirFunction, block: BlockId, at: usize) -> BlockId {
     let tail = func.fresh_block();
     let pending = func.fresh_value();
-    let source = func.blocks.get_mut(&block).unwrap();
+    let source = func.block_mut(block);
     let ops = source.ops.split_off(at);
     let terminator = std::mem::replace(
         &mut source.terminator,
@@ -903,15 +869,12 @@ fn split_with_observation(func: &mut TirFunction, block: BlockId, at: usize) -> 
     source
         .ops
         .push(TirOp::new(OpCode::ExceptionPending, vec![], vec![pending]));
-    func.blocks.insert(
-        tail,
-        TirBlock {
-            id: tail,
-            args: vec![],
-            ops,
-            terminator,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: tail,
+        args: vec![],
+        ops,
+        terminator,
+    });
     tail
 }
 
@@ -926,7 +889,7 @@ fn counted_paths_preserve_split_comparison_body_latch_and_final_guard() {
     } = build_multiarg_counted_loop(0, 4, 1);
     let mut guard = cond;
     for _ in 0..10 {
-        let at = func.blocks[&guard].ops.len();
+        let at = func.block(guard).ops.len();
         guard = split_with_observation(&mut func, guard, at);
     }
     let update = split_with_observation(&mut func, body, 1);
@@ -942,7 +905,7 @@ fn counted_paths_preserve_split_comparison_body_latch_and_final_guard() {
     let material = counted_loop::LoopGuardContext::new(&func)
         .material_guard(&func, header, &forest.bodies[&header])
         .unwrap();
-    let Terminator::CondBranch { cond, .. } = &func.blocks[&guard].terminator else {
+    let Terminator::CondBranch { cond, .. } = &func.block(guard).terminator else {
         panic!("guard path must end at its exit condition");
     };
     assert_eq!(material.condition, *cond);
@@ -956,10 +919,9 @@ fn counted_paths_preserve_split_comparison_body_latch_and_final_guard() {
     assert!(ranges.fits_inline_int47(info.back_args[info.iv_arg_index]));
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0);
-    assert!(region.iter().all(|bid| !func.blocks.contains_key(bid)));
+    assert!(region.iter().all(|bid| !func.contains_block(*bid)));
     let polls = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::ExceptionPending)
         .count();
@@ -982,7 +944,7 @@ fn counted_paths_recover_terminal_guard_across_observations() {
     } = build_multiarg_counted_loop(0, 4, 1);
     let guard = split_with_observation(&mut func, cond, 2);
     let latch = split_with_observation(&mut func, body, 2);
-    func.blocks.get_mut(&guard).unwrap().terminator = Terminator::Branch {
+    func.block_mut(guard).terminator = Terminator::Branch {
         target: body,
         args: vec![],
     };
@@ -1012,18 +974,15 @@ fn counted_side_exit_ranges_do_not_authorize_final_carried_state_rewrite() {
     } = build_multiarg_counted_loop(0, 4, 1);
     split_with_observation(&mut func, body, 1);
     let handler = func.fresh_block();
-    let iv = func.blocks[&header].args[0].id;
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![iv] },
-        },
-    );
+    let iv = func.block(header).args[0].id;
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![iv] },
+    });
     func.label_id_map.insert(handler.0, 991);
-    let check = func.blocks.get_mut(&body).unwrap().ops.last_mut().unwrap();
+    let check = func.block_mut(body).ops.last_mut().unwrap();
     check.opcode = OpCode::CheckException;
     check.results.clear();
     check.attrs.insert("value".into(), AttrValue::Int(991));
@@ -1038,10 +997,10 @@ fn counted_side_exit_ranges_do_not_authorize_final_carried_state_rewrite() {
         run(&mut func, &TargetInfo::native_release_fast()).ops_added,
         0
     );
-    assert!(matches!(&func.blocks[&handler].terminator,
+    assert!(matches!(&func.block(handler).terminator,
         Terminator::Return { values } if values == &[iv]));
     // Turning the same exit into handler reentry invalidates the recurrence.
-    func.blocks.get_mut(&handler).unwrap().terminator = Terminator::Branch {
+    func.block_mut(handler).terminator = Terminator::Branch {
         target: body,
         args: vec![],
     };
@@ -1061,7 +1020,7 @@ fn counted_paths_reject_side_entry_and_unmodeled_argument_transport() {
         let guard = split_with_observation(&mut func, cond, 2);
         if side_entry {
             func.label_id_map.insert(body.0, 992);
-            let mut observation = func.blocks[&cond].ops.last().unwrap().clone();
+            let mut observation = func.block(cond).ops.last().unwrap().clone();
             observation.opcode = OpCode::CheckException;
             observation.results.clear();
             observation
@@ -1069,19 +1028,15 @@ fn counted_paths_reject_side_entry_and_unmodeled_argument_transport() {
                 .insert("value".into(), AttrValue::Int(992));
             observation
                 .set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .push(observation);
+            func.block_mut(func.entry_block).ops.push(observation);
         } else {
             let arg = func.fresh_value();
-            let iv = func.blocks[&header].args[0].id;
-            func.blocks.get_mut(&guard).unwrap().args.push(TirValue {
+            let iv = func.block(header).args[0].id;
+            func.block_mut(guard).args.push(TirValue {
                 id: arg,
                 ty: TirType::I64,
             });
-            func.blocks.get_mut(&cond).unwrap().terminator = Terminator::Branch {
+            func.block_mut(cond).terminator = Terminator::Branch {
                 target: guard,
                 args: vec![iv],
             };
@@ -1115,8 +1070,7 @@ fn counted_unroll_checks_final_guard_domain_without_intermediate_overflow() {
     );
     assert!(run(&mut func, &TargetInfo::native_release_fast()).ops_added > 0);
     assert!(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .any(|op| op.opcode == OpCode::ConstInt && attr_int(op, "value") == Some(i64::MAX - 1))
     );
@@ -1149,11 +1103,11 @@ fn unrolls_real_multiarg_header_with_accumulator() {
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0, "multi-arg loop must unroll");
-    assert!(!func.blocks.contains_key(&header), "header retired");
-    assert!(!func.blocks.contains_key(&cond), "cond block retired");
-    assert!(!func.blocks.contains_key(&body), "body retired");
+    assert!(!func.contains_block(header), "header retired");
+    assert!(!func.contains_block(cond), "cond block retired");
+    assert!(!func.contains_block(body), "body retired");
 
-    let landing = match &func.blocks[&func.entry_block].terminator {
+    let landing = match &func.block(func.entry_block).terminator {
         Terminator::Branch { target, args } => {
             assert!(args.is_empty(), "entry drops header args after redirect");
             *target
@@ -1163,7 +1117,7 @@ fn unrolls_real_multiarg_header_with_accumulator() {
 
     // The exit-edge accumulator must be forwarded with a real (non-header)
     // SSA value defined in the landing block.
-    let landing_block = &func.blocks[&landing];
+    let landing_block = func.block(landing);
     let exit_args = match &landing_block.terminator {
         Terminator::Branch { target, args } if *target == exit => args.clone(),
         _ => panic!("landing must branch to exit with the final accumulator"),
@@ -1217,13 +1171,14 @@ fn unrolls_real_multiarg_header_negative_step() {
     assert_eq!(info.step, -1);
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0);
-    assert!(!func.blocks.contains_key(&header));
+    assert!(!func.contains_block(header));
 
-    let landing = match &func.blocks[&func.entry_block].terminator {
+    let landing = match &func.block(func.entry_block).terminator {
         Terminator::Branch { target, .. } => *target,
         _ => panic!("entry should branch to landing"),
     };
-    let consts: Vec<i64> = func.blocks[&landing]
+    let consts: Vec<i64> = func
+        .block(landing)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
@@ -1246,18 +1201,15 @@ fn dead_loop_end_block_is_not_a_second_preheader() {
     let dead = func.fresh_block();
     let d0 = func.fresh_value();
     let d1 = func.fresh_value();
-    func.blocks.insert(
-        dead,
-        TirBlock {
-            id: dead,
-            args: vec![],
-            ops: vec![const_int_op(d0, 0), const_int_op(d1, 0)],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![d0, d1],
-            },
+    func.insert_block(TirBlock {
+        id: dead,
+        args: vec![],
+        ops: vec![const_int_op(d0, 0), const_int_op(d1, 0)],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![d0, d1],
         },
-    );
+    });
     func.loop_roles.insert(dead, LoopRole::LoopEnd);
     // Pair the marker with the header, exactly as the frontend's
     // `loop_pairs` records it.
@@ -1272,11 +1224,11 @@ fn dead_loop_end_block_is_not_a_second_preheader() {
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0, "must still unroll despite dead marker");
-    assert!(!func.blocks.contains_key(&header));
+    assert!(!func.contains_block(header));
     // The orphaned, now-unreachable LoopEnd marker block and its role must be
     // gone so the back-conversion never sees a LoopEnd without a LoopHeader.
     assert!(
-        !func.blocks.contains_key(&dead),
+        !func.contains_block(dead),
         "unreachable LoopEnd marker must be removed after unroll"
     );
     assert!(!func.loop_roles.contains_key(&dead));
@@ -1305,13 +1257,13 @@ fn refuses_non_constant_stop() {
     // unknown value (simulate `range(n)` with a runtime bound).
     let unknown = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.args.push(TirValue {
             id: unknown,
             ty: TirType::I64,
         });
     }
-    let cond_block = func.blocks.get_mut(&cond).unwrap();
+    let cond_block = func.block_mut(cond);
     for op in cond_block.ops.iter_mut() {
         if matches!(op.opcode, OpCode::Lt) {
             op.operands[1] = unknown;
@@ -1323,7 +1275,7 @@ fn refuses_non_constant_stop() {
     );
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.ops_added, 0);
-    assert!(func.blocks.contains_key(&header));
+    assert!(func.contains_block(header));
 }
 
 /// Reproduce the production `for i in range(8): total += i` shape closely:
@@ -1367,7 +1319,7 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
 
     // Entry: consts + a guard CondBranch (models the empty-range check).
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_op(start_val, 0));
         entry.ops.push(const_int_op(stop_val, 8));
         entry.ops.push(const_int_op(step_val, 1));
@@ -1380,135 +1332,114 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
         };
     }
     // Guard: CondBranch → early-return path / preheader.
-    func.blocks.insert(
-        guard,
-        TirBlock {
-            id: guard,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: guard_cond,
-                then_block: exit, // shared merge: non-loop path into the exit
-                then_args: vec![acc0],
-                else_block: preheader,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: guard,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: guard_cond,
+            then_block: exit, // shared merge: non-loop path into the exit
+            then_args: vec![acc0],
+            else_block: preheader,
+            else_args: vec![],
         },
-    );
+    });
     // Preheader → header(start, acc0).
-    func.blocks.insert(
-        preheader,
-        TirBlock {
-            id: preheader,
-            args: vec![],
-            ops: vec![const_int_op(early, 0)],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![start_val, acc0],
-            },
+    func.insert_block(TirBlock {
+        id: preheader,
+        args: vec![],
+        ops: vec![const_int_op(early, 0)],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![start_val, acc0],
         },
-    );
+    });
     // Header (multi-arg) → cond.
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![
-                TirValue {
-                    id: iv,
-                    ty: TirType::I64,
-                },
-                TirValue {
-                    id: acc,
-                    ty: TirType::I64,
-                },
-            ],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: cond,
-                args: vec![],
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![
+            TirValue {
+                id: iv,
+                ty: TirType::I64,
             },
-        },
-    );
-    // Cond: iv_view = Copy(iv); cmp; CondBranch(cmp, body, exit(acc)).
-    func.blocks.insert(
-        cond,
-        TirBlock {
-            id: cond,
+            TirValue {
+                id: acc,
+                ty: TirType::I64,
+            },
+        ],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: cond,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]).with_attrs({
-                    let mut m = AttrDict::default();
-                    m.insert("_simple_out".into(), AttrValue::Str("i".into()));
-                    m
-                }),
-                cmp_op(OpCode::Lt, iv_view, stop_val, cmp),
-            ],
-            terminator: Terminator::CondBranch {
-                cond: cmp,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![acc],
-            },
         },
-    );
+    });
+    // Cond: iv_view = Copy(iv); cmp; CondBranch(cmp, body, exit(acc)).
+    func.insert_block(TirBlock {
+        id: cond,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("_simple_out".into(), AttrValue::Str("i".into()));
+                m
+            }),
+            cmp_op(OpCode::Lt, iv_view, stop_val, cmp),
+        ],
+        terminator: Terminator::CondBranch {
+            cond: cmp,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![acc],
+        },
+    });
     // Body: InplaceAdd(acc, iv_view) -> acc_next; store-to-slot Copy with no
     // result; store_var Copy(acc_next,acc_next) is implicit via back-edge;
     // iv_next = Add(iv_view, step).
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::InplaceAdd, vec![acc, iv_view], vec![acc_next]).with_attrs({
-                    let mut m = AttrDict::default();
-                    m.insert("_simple_out".into(), AttrValue::Str("total".into()));
-                    m
-                }),
-                // store-to-slot: Copy(value, slot) -> () (no result, 2 operands)
-                TirOp::new(OpCode::Copy, vec![acc_next, slot], vec![])
-                    .with_origin(molt_ir::OpKind::Store)
-                    .with_attrs({ AttrDict::default() }),
-                add_op(iv_view, step_val, iv_next),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![iv_next, acc_next],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::InplaceAdd, vec![acc, iv_view], vec![acc_next]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("_simple_out".into(), AttrValue::Str("total".into()));
+                m
+            }),
+            // store-to-slot: Copy(value, slot) -> () (no result, 2 operands)
+            TirOp::new(OpCode::Copy, vec![acc_next, slot], vec![])
+                .with_origin(molt_ir::OpKind::Store)
+                .with_attrs({ AttrDict::default() }),
+            add_op(iv_view, step_val, iv_next),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![iv_next, acc_next],
         },
-    );
+    });
     // Exit: shared merge (from guard's then-edge and the loop). Return.
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![TirValue {
-                id: exit_arg,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![exit_arg],
-            },
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![TirValue {
+            id: exit_arg,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![exit_arg],
         },
-    );
+    });
     // Dead LoopEnd marker (no predecessors) branching to the header.
     let d0 = func.fresh_value();
     let d1 = func.fresh_value();
-    func.blocks.insert(
-        dead_end,
-        TirBlock {
-            id: dead_end,
-            args: vec![],
-            ops: vec![const_int_op(d0, 0), const_int_op(d1, 0)],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![d0, d1],
-            },
+    func.insert_block(TirBlock {
+        id: dead_end,
+        args: vec![],
+        ops: vec![const_int_op(d0, 0), const_int_op(d1, 0)],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![d0, d1],
         },
-    );
+    });
 
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     func.loop_roles.insert(dead_end, LoopRole::LoopEnd);
@@ -1521,7 +1452,7 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
     assert_eq!(info.trip_count, 8);
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0, "repro must unroll");
-    assert!(!func.blocks.contains_key(&header));
+    assert!(!func.contains_block(header));
     assert!(
         !func.loop_roles.values().any(|r| *r == LoopRole::LoopEnd),
         "no orphaned LoopEnd may remain"
@@ -1562,18 +1493,15 @@ fn unroll_rejects_retained_region_entries_without_mutating_ids_or_metadata() {
         } = build_multiarg_counted_loop(0, 4, 1);
         let target = if condition { cond } else { body };
         let outside = func.fresh_block();
-        func.blocks.insert(
-            outside,
-            TirBlock {
-                id: outside,
+        func.insert_block(TirBlock {
+            id: outside,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target,
-                    args: vec![],
-                },
             },
-        );
+        });
         if structural {
             func.loop_cond_blocks.insert(func.entry_block, outside);
         }
@@ -1596,27 +1524,24 @@ fn unroll_rewires_unreachable_header_predecessor_without_losing_its_metadata() {
         mut func, header, ..
     } = build_test_loop(0, 4, 1, 1);
     let outside = func.fresh_block();
-    let entry_edge = func.blocks[&func.entry_block].terminator.clone();
-    func.blocks.insert(
-        outside,
-        TirBlock {
-            id: outside,
-            args: vec![],
-            ops: vec![],
-            terminator: entry_edge,
-        },
-    );
+    let entry_edge = func.block(func.entry_block).terminator.clone();
+    func.insert_block(TirBlock {
+        id: outside,
+        args: vec![],
+        ops: vec![],
+        terminator: entry_edge,
+    });
     func.loop_cond_blocks.insert(func.entry_block, outside);
     crate::tir::verify::verify_function(&func)
         .expect("metadata-retained unreachable header predecessor must be valid input");
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert!(stats.ops_added > 0);
-    assert!(!func.blocks.contains_key(&header));
+    assert!(!func.contains_block(header));
     assert_eq!(func.loop_cond_blocks.get(&func.entry_block), Some(&outside));
-    let Terminator::Branch { target, args } = &func.blocks[&outside].terminator else {
+    let Terminator::Branch { target, args } = &func.block(outside).terminator else {
         panic!("rewired predecessor must retain branch transport");
     };
-    assert!(func.blocks.contains_key(target));
+    assert!(func.contains_block(*target));
     assert!(args.is_empty());
     crate::tir::verify::verify_function(&func).expect("rewired retirement must verify");
 }
@@ -1637,14 +1562,10 @@ fn does_not_unroll_a_body_with_a_conditional_exit() {
     constant
         .attrs
         .insert("value".into(), AttrValue::Bool(false));
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
-        .ops
-        .push(constant);
+    func.block_mut(func.entry_block).ops.push(constant);
     let latch = func.fresh_block();
     let back = std::mem::replace(
-        &mut func.blocks.get_mut(&body).unwrap().terminator,
+        &mut func.block_mut(body).terminator,
         Terminator::CondBranch {
             cond: flag,
             then_block: exit,
@@ -1653,15 +1574,12 @@ fn does_not_unroll_a_body_with_a_conditional_exit() {
             else_args: vec![],
         },
     );
-    func.blocks.insert(
-        latch,
-        TirBlock {
-            id: latch,
-            args: vec![],
-            ops: vec![],
-            terminator: back,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: latch,
+        args: vec![],
+        ops: vec![],
+        terminator: back,
+    });
     let recognized = counted_loop::recognize_counted_loop(&func, header)
         .expect("a conditional exit keeps the loop counted");
     assert!(recognized.has_side_exits);

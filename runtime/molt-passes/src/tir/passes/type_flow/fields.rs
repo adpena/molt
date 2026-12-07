@@ -117,7 +117,7 @@ impl Joins {
 
     fn join_body(&mut self, func: &TirFunction, members: &ExactMembers) {
         let writes = |op: &TirOp| matches!(op.opcode, OpCode::StoreAttr | OpCode::DelAttr);
-        if !func.blocks.values().flat_map(|b| &b.ops).any(writes) {
+        if !func.blocks().flat_map(|b| &b.ops).any(writes) {
             return;
         }
         let exact = exact_facts(func);
@@ -125,10 +125,10 @@ impl Joins {
             Some(TirType::Class(class)) => Some(*class),
             _ => None,
         };
-        let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+        let mut blocks: Vec<_> = func.block_ids().collect();
         blocks.sort_unstable();
         for block in blocks {
-            for op in func.blocks[&block].ops.iter().filter(|op| writes(op)) {
+            for op in func.block(block).ops.iter().filter(|op| writes(op)) {
                 if op.opcode == OpCode::StoreAttr && op.origin == Some(OpKind::Store) {
                     let (Some(offset), [receiver, value]) = (offset(op), op.operands.as_slice())
                     else {
@@ -203,7 +203,7 @@ impl FieldFacts {
         for op in module
             .functions
             .iter()
-            .flat_map(|func| func.blocks.values().flat_map(|b| &b.ops))
+            .flat_map(|func| func.blocks().flat_map(|b| &b.ops))
         {
             if let Some(callee) = op.callee
                 && !matches!(op.origin, Some(OpKind::FuncNew | OpKind::FuncNewClosure))
@@ -223,7 +223,7 @@ impl FieldFacts {
         for op in module
             .functions
             .iter()
-            .flat_map(|func| func.blocks.values().flat_map(|b| &b.ops))
+            .flat_map(|func| func.blocks().flat_map(|b| &b.ops))
             .filter(|op| {
                 matches!(
                     op.opcode,
@@ -370,7 +370,7 @@ pub(super) fn type_field_loads(
     if !module
         .functions
         .iter()
-        .flat_map(|func| func.blocks.values().flat_map(|b| &b.ops))
+        .flat_map(|func| func.blocks().flat_map(|b| &b.ops))
         .any(reads)
     {
         return;
@@ -378,12 +378,12 @@ pub(super) fn type_field_loads(
     let names = &facts.names;
     let mut outcomes: HashMap<Field, Result<TirType, String>> = HashMap::default();
     for (func, &id) in module.functions.iter_mut().zip(&module.ids) {
-        if !func.blocks.values().flat_map(|b| &b.ops).any(reads) {
+        if !func.blocks().flat_map(|b| &b.ops).any(reads) {
             continue;
         }
         let exact = exact_facts(func);
         let mut marked = false;
-        for op in func.blocks.values_mut().flat_map(|b| &mut b.ops) {
+        for op in func.blocks_mut().flat_map(|b| &mut b.ops) {
             if !reads(op) {
                 continue;
             }

@@ -122,10 +122,10 @@ pub(crate) fn analyze(func: &TirFunction) -> (Vec<Plan>, Vec<SiteOutcome>) {
     let uses = use_counts(func);
     let entries = entry_counts(func);
     let mut readers: HashMap<ValueId, At> = HashMap::default();
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = func.block_ids().collect();
     block_ids.sort_by_key(|block| block.0);
     for &block in &block_ids {
-        for (op, tir_op) in func.blocks[&block].ops.iter().enumerate() {
+        for (op, tir_op) in func.block(block).ops.iter().enumerate() {
             if tir_op.opcode == OpCode::UnpackSequence
                 && let Some(&source) = tir_op.operands.first()
             {
@@ -136,7 +136,7 @@ pub(crate) fn analyze(func: &TirFunction) -> (Vec<Plan>, Vec<SiteOutcome>) {
     let mut plans = Vec::new();
     let mut outcomes = Vec::new();
     for &block in &block_ids {
-        for (op, tir_op) in func.blocks[&block].ops.iter().enumerate() {
+        for (op, tir_op) in func.block(block).ops.iter().enumerate() {
             if tir_op.opcode != OpCode::IterNextUnboxed || tir_op.results.len() != 2 {
                 continue;
             }
@@ -172,8 +172,8 @@ fn prove(
     step: At,
     unpack: At,
 ) -> Result<(), Refusal> {
-    let step_op = &func.blocks[&step.block].ops[step.op];
-    let unpack_op = &func.blocks[&unpack.block].ops[unpack.op];
+    let step_op = &func.block(step.block).ops[step.op];
+    let unpack_op = &func.block(unpack.block).ops[unpack.op];
     let [item, done] = [step_op.results[0], step_op.results[1]];
     // P1: the unpack reads the item once and nothing else reads it.
     if uses.get(&item).copied() != Some(1) || unpack_op.operands.len() != 1 {
@@ -184,7 +184,7 @@ fn prove(
         return Err(Refusal::UnpackArity(unpack_op.results.len()));
     }
     // P5, first half: the step's own observation follows it.
-    let step_block = &func.blocks[&step.block];
+    let step_block = func.block(step.block);
     let step_label =
         observation_label(step_block.ops.get(step.op + 1)).ok_or(Refusal::HandlerDiffers)?;
     let location = location_before(&step_block.ops[..step.op]);
@@ -193,7 +193,7 @@ fn prove(
     check_between(&step_block.ops[step.op + 2..], location)?;
     let mut block = step.block;
     let body = loop {
-        match &func.blocks[&block].terminator {
+        match &func.block(block).terminator {
             Terminator::Branch { target, args } if args.is_empty() => {
                 block = enter(func, entries, *target, location)?;
             }
@@ -215,13 +215,13 @@ fn prove(
         return Err(Refusal::UnpackNotOnContinuation);
     }
     loop {
-        let ops = &func.blocks[&block].ops;
+        let ops = &func.block(block).ops;
         if block == unpack.block {
             check_between(&ops[..unpack.op], location)?;
             break;
         }
         check_between(ops, location)?;
-        match &func.blocks[&block].terminator {
+        match &func.block(block).terminator {
             Terminator::Branch { target, args } if args.is_empty() => {
                 if entries.get(target).copied() != Some(1) || *target == body {
                     return Err(Refusal::UnpackNotOnContinuation);
@@ -232,7 +232,7 @@ fn prove(
         }
     }
     // P5, second half: the unpack's observation names the step's handler.
-    let unpack_label = observation_label(func.blocks[&unpack.block].ops.get(unpack.op + 1));
+    let unpack_label = observation_label(func.block(unpack.block).ops.get(unpack.op + 1));
     if unpack_label != Some(step_label) {
         return Err(Refusal::HandlerDiffers);
     }
@@ -250,7 +250,7 @@ fn enter(
     if entries.get(&target).copied() != Some(1) {
         return Err(Refusal::UnpackNotOnContinuation);
     }
-    check_between(&func.blocks[&target].ops, location)?;
+    check_between(&func.block(target).ops, location)?;
     Ok(target)
 }
 
@@ -310,7 +310,7 @@ fn observation_label(
 /// How many times each value is read: op operands and terminator values.
 fn use_counts(func: &TirFunction) -> HashMap<ValueId, usize> {
     let mut uses: HashMap<ValueId, usize> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             for &operand in &op.operands {
                 *uses.entry(operand).or_default() += 1;
@@ -328,7 +328,7 @@ fn use_counts(func: &TirFunction) -> HashMap<ValueId, usize> {
 fn entry_counts(func: &TirFunction) -> HashMap<BlockId, usize> {
     let labels = exception_label_to_block(func);
     let mut entries: HashMap<BlockId, usize> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for target in block.terminator.successors() {
             *entries.entry(target).or_default() += 1;
         }
@@ -347,10 +347,7 @@ fn entry_counts(func: &TirFunction) -> HashMap<BlockId, usize> {
 /// Fuse one proven site: the step becomes `IterNextUnpack2` with the unpack's
 /// results and the step's done flag; the unpack and its observation go.
 fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) {
-    let unpack_block = func
-        .blocks
-        .get_mut(&plan.unpack_block)
-        .expect("unpack block");
+    let unpack_block = func.get_block_mut(plan.unpack_block).expect("unpack block");
     let at = unpack_block
         .ops
         .iter()
@@ -360,8 +357,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) {
     let observation = unpack_block.ops.remove(at);
     debug_assert_eq!(observation.opcode, OpCode::CheckException);
     let step = func
-        .blocks
-        .get_mut(&plan.step_block)
+        .get_block_mut(plan.step_block)
         .expect("step block")
         .ops
         .iter_mut()

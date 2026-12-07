@@ -24,11 +24,11 @@ pub fn extract_proven_map(func: &TirFunction) -> HashMap<ValueId, TirType> {
     // proves a neighboring payload nor changes the producer's effects.
     let mut proven: HashMap<ValueId, TirType> = HashMap::default();
 
-    let mut block_order: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_order: Vec<BlockId> = func.block_ids().collect();
     block_order.sort_by_key(|b| b.0);
 
     for &bid in &block_order {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for op in &block.ops {
             if !op.has_valid_shape() {
                 continue;
@@ -46,7 +46,7 @@ pub fn extract_proven_map(func: &TirFunction) -> HashMap<ValueId, TirType> {
 
     // Propagate through arithmetic chains.
     for &bid in &block_order {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for op in &block.ops {
             if op.results.is_empty() {
                 continue;

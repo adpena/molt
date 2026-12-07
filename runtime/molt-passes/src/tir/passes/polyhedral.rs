@@ -42,7 +42,7 @@ pub fn analyze_loop_nests(
     let mut nests = Vec::new();
 
     for &bid in &loop_forest.headers {
-        let Some(block) = func.blocks.get(&bid) else {
+        let Some(block) = func.get_block(bid) else {
             continue;
         };
         if !block
@@ -75,7 +75,7 @@ fn check_affine_body(func: &TirFunction, body: &HashSet<BlockId>) -> bool {
     // Simplified: check if all loop-body ops are arithmetic, memory,
     // loop control, or constants; no calls, builds, or side effects.
     body.iter().all(|bid| {
-        func.blocks.get(bid).is_some_and(|block| {
+        func.get_block(*bid).is_some_and(|block| {
             block.ops.iter().all(|op| {
                 opcode_is_polyhedral_affine_body_table(op.opcode) || op.is_plain_value_copy()
             })
@@ -92,7 +92,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, tti: &TargetInfo) -
         if nest.is_affine && !nest.tile_sizes.is_empty() {
             // Add polyhedral hints to the loop header block
             for &bid in &nest.loop_blocks {
-                if let Some(block) = func.blocks.get_mut(&bid) {
+                if let Some(block) = func.get_block_mut(bid) {
                     for op in &mut block.ops {
                         if opcode_is_polyhedral_loop_header_table(op.opcode) {
                             op.attrs.insert(
@@ -131,16 +131,13 @@ mod tests {
     fn add_self_backedge(func: &mut TirFunction) {
         let header = func.entry_block;
         let exit = func.fresh_block();
-        func.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::CondBranch {
+        func.insert_block(TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
+        func.block_mut(header).terminator = Terminator::CondBranch {
             cond: ValueId(0),
             then_block: header,
             then_args: vec![],
@@ -168,7 +165,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let bid = func.entry_block;
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         // Add a ForIter op with only affine body ops
         block.ops.push(
             TirOp::new(OpCode::ForIter, vec![], vec![])
@@ -191,7 +188,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let bid = func.entry_block;
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         block.ops.push(
             TirOp::new(OpCode::ForIter, vec![], vec![])
                 .with_dialect(Dialect::Scf)
@@ -230,7 +227,7 @@ mod tests {
         let stats = run_for_test(&mut func);
         assert_eq!(stats.values_changed, 1);
         // Check the annotation was added
-        let block = &func.blocks[&func.entry_block];
+        let block = func.block(func.entry_block);
         let for_op = block
             .ops
             .iter()

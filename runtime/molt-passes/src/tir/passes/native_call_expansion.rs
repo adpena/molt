@@ -62,16 +62,17 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         name: "native_call_expansion",
         ..Default::default()
     };
-    let blocks: Vec<_> = func.blocks.keys().copied().collect();
+    let blocks: Vec<_> = func.block_ids().collect();
     for block in blocks {
-        if !func.blocks[&block]
+        if !func
+            .block(block)
             .ops
             .iter()
             .any(|op| direct_symbol(op).is_some())
         {
             continue;
         }
-        let ops = std::mem::take(&mut func.blocks.get_mut(&block).unwrap().ops);
+        let ops = std::mem::take(&mut func.block_mut(block).ops);
         let mut rewritten = Vec::with_capacity(ops.len() + 1);
         for mut op in ops {
             let Some((symbol, abi)) = direct_symbol(&op) else {
@@ -130,7 +131,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             stats.ops_added += 1;
             stats.values_changed += 1;
         }
-        func.blocks.get_mut(&block).unwrap().ops = rewritten;
+        func.block_mut(block).ops = rewritten;
     }
     stats
 }

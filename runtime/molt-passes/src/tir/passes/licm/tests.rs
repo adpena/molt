@@ -39,63 +39,51 @@ fn build_single_loop(func: &mut TirFunction) -> SingleLoop {
     // Keep both CFG paths executable; this fixture condition is not a literal.
     let cond_input = crate::fixture_support::append_parameter(func, TirType::Bool);
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_const_int(0, seed));
     entry.terminator = Terminator::Branch {
         target: preheader,
         args: vec![],
     };
-    func.blocks.insert(
-        preheader,
-        TirBlock {
-            id: preheader,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![seed],
-            },
+    func.insert_block(TirBlock {
+        id: preheader,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![seed],
         },
-    );
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: loop_arg,
-                ty: TirType::I64,
-            }],
-            ops: vec![TirOp::new(OpCode::Copy, vec![cond_input], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: loop_arg,
+            ty: TirType::I64,
+        }],
+        ops: vec![TirOp::new(OpCode::Copy, vec![cond_input], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![loop_arg],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![loop_arg],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     func.loop_roles.insert(body, LoopRole::LoopEnd);
     func.loop_pairs.insert(header, body);
@@ -118,7 +106,8 @@ fn throw_proof_does_not_use_success_body_range_for_failed_guards() {
             molt_ir::FunctionReturnAbi::Void,
         );
         let region = build_single_loop(&mut func);
-        let seed = func.blocks[&region.preheader]
+        let seed = func
+            .block(region.preheader)
             .terminator
             .first_edge_args_to(region.header)
             .unwrap()[0];
@@ -127,8 +116,8 @@ fn throw_proof_does_not_use_success_body_range_for_failed_guards() {
         let one = func.fresh_value();
         let next = func.fresh_value();
         let result = func.fresh_value();
-        let condition = func.blocks[&region.header].ops[0].results[0];
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let condition = func.block(region.header).ops[0].results[0];
+        let entry = func.block_mut(func.entry_block);
         entry.ops[0] = make_const_int(start, seed);
         entry.ops.extend([
             make_const_int(stop, bound),
@@ -136,11 +125,11 @@ fn throw_proof_does_not_use_success_body_range_for_failed_guards() {
             make_const_int(1, one),
         ]);
         let probe = make_binop(opcode, one, region.loop_arg, result);
-        func.blocks.get_mut(&region.header).unwrap().ops = vec![
+        func.block_mut(region.header).ops = vec![
             probe.clone(),
             make_binop(OpCode::Gt, region.loop_arg, bound, condition),
         ];
-        let body = func.blocks.get_mut(&region.body).unwrap();
+        let body = func.block_mut(region.body);
         body.ops = vec![make_binop(OpCode::Add, region.loop_arg, step, next)];
         body.terminator = Terminator::Branch {
             target: region.header,
@@ -163,7 +152,7 @@ fn throw_proof_does_not_use_success_body_range_for_failed_guards() {
         }
         run(&mut func, &mut AnalysisManager::new());
         assert!(
-            func.blocks[&region.header]
+            func.block(region.header)
                 .ops
                 .iter()
                 .any(|op| op.results == [result])
@@ -198,7 +187,7 @@ fn invariant_add_hoisted_to_preheader() {
     // Entry -> preheader
     {
         let init = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(4, a));
         entry.ops.push(make_const_int(5, b));
         entry.ops.push(make_const_int(0, init));
@@ -209,73 +198,61 @@ fn invariant_add_hoisted_to_preheader() {
     }
 
     // Preheader -> loop_header
-    func.blocks.insert(
-        preheader,
-        TirBlock {
-            id: preheader,
+    func.insert_block(TirBlock {
+        id: preheader,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: loop_header,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![],
-            },
         },
-    );
+    });
 
     // Loop header: CondBranch -> body or exit
-    func.blocks.insert(
-        loop_header,
-        TirBlock {
-            id: loop_header,
-            args: vec![TirValue {
-                id: loop_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_const_int(1, cond)],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: loop_body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: loop_header,
+        args: vec![TirValue {
+            id: loop_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_const_int(1, cond)],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: loop_body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
 
     // Loop body: compute a+b (invariant!), use it locally, and loop back.
     // sum_ab is NOT passed as a branch arg (phi value), so it can be hoisted.
     let use_val = func.fresh_value();
-    func.blocks.insert(
-        loop_body,
-        TirBlock {
-            id: loop_body,
-            args: vec![],
-            ops: vec![
-                make_binop(OpCode::Add, a, b, sum_ab), // invariant - should be hoisted
-                make_binop(OpCode::Add, sum_ab, loop_var, use_val), // uses sum_ab locally
-            ],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![use_val],
-            },
+    func.insert_block(TirBlock {
+        id: loop_body,
+        args: vec![],
+        ops: vec![
+            make_binop(OpCode::Add, a, b, sum_ab), // invariant - should be hoisted
+            make_binop(OpCode::Add, sum_ab, loop_var, use_val), // uses sum_ab locally
+        ],
+        terminator: Terminator::Branch {
+            target: loop_header,
+            args: vec![use_val],
         },
-    );
+    });
 
     // Exit
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![TirValue {
-                id: result,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![result],
-            },
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![TirValue {
+            id: result,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![result],
         },
-    );
+    });
 
     // Mark loop_header as a loop header.
     func.loop_roles.insert(loop_header, LoopRole::LoopHeader);
@@ -284,7 +261,7 @@ fn invariant_add_hoisted_to_preheader() {
 
     // The invariant Add(a, b) -> sum_ab should have been hoisted.
     // The non-invariant Add(sum_ab, loop_var) -> use_val should remain.
-    let body_ops = &func.blocks[&loop_body].ops;
+    let body_ops = &func.block(loop_body).ops;
     let invariant_add_remains = body_ops
         .iter()
         .any(|op| op.opcode == OpCode::Add && op.operands == vec![a, b]);
@@ -293,7 +270,7 @@ fn invariant_add_hoisted_to_preheader() {
         "Invariant Add(a, b) should have been hoisted out of the loop body"
     );
 
-    let preheader_ops = &func.blocks[&preheader].ops;
+    let preheader_ops = &func.block(preheader).ops;
     assert!(
         preheader_ops.iter().any(|op| op.opcode == OpCode::Add),
         "Add should appear in the preheader"
@@ -312,32 +289,27 @@ fn reachable_preheader_ignores_retained_unreachable_predecessor() {
     );
     let loop_shape = build_single_loop(&mut func);
     let invariant = func.fresh_value();
-    func.blocks
-        .get_mut(&loop_shape.body)
-        .unwrap()
+    func.block_mut(loop_shape.body)
         .ops
         .push(make_const_int(41, invariant));
 
     let dead_latch = func.fresh_block();
-    func.blocks.insert(
-        dead_latch,
-        TirBlock {
-            id: dead_latch,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: loop_shape.header,
-                args: vec![loop_shape.loop_arg],
-            },
+    func.insert_block(TirBlock {
+        id: dead_latch,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: loop_shape.header,
+            args: vec![loop_shape.loop_arg],
         },
-    );
+    });
     func.loop_roles.insert(dead_latch, LoopRole::LoopEnd);
     func.loop_pairs.insert(loop_shape.header, dead_latch);
 
     run(&mut func, &mut AnalysisManager::new());
 
     assert!(
-        func.blocks[&loop_shape.preheader]
+        func.block(loop_shape.preheader)
             .ops
             .iter()
             .any(|op| op.results == vec![invariant]),
@@ -356,16 +328,16 @@ fn function_parameter_operand_can_hoist() {
     let parameter = ValueId(0);
     let loop_shape = build_single_loop(&mut func);
     let copied = func.fresh_value();
-    func.blocks
-        .get_mut(&loop_shape.body)
-        .unwrap()
-        .ops
-        .push(TirOp::new(OpCode::Copy, vec![parameter], vec![copied]));
+    func.block_mut(loop_shape.body).ops.push(TirOp::new(
+        OpCode::Copy,
+        vec![parameter],
+        vec![copied],
+    ));
 
     run(&mut func, &mut AnalysisManager::new());
 
     assert!(
-        func.blocks[&loop_shape.preheader]
+        func.block(loop_shape.preheader)
             .ops
             .iter()
             .any(|op| op.results == vec![copied]),
@@ -383,20 +355,16 @@ fn loop_block_argument_operand_cannot_hoist() {
     );
     let loop_shape = build_single_loop(&mut func);
     let copied = func.fresh_value();
-    func.blocks
-        .get_mut(&loop_shape.body)
-        .unwrap()
-        .ops
-        .push(TirOp::new(
-            OpCode::Copy,
-            vec![loop_shape.loop_arg],
-            vec![copied],
-        ));
+    func.block_mut(loop_shape.body).ops.push(TirOp::new(
+        OpCode::Copy,
+        vec![loop_shape.loop_arg],
+        vec![copied],
+    ));
 
     run(&mut func, &mut AnalysisManager::new());
 
     assert!(
-        func.blocks[&loop_shape.body]
+        func.block(loop_shape.body)
             .ops
             .iter()
             .any(|op| op.results == vec![copied]),
@@ -420,7 +388,7 @@ fn sibling_definition_that_does_not_dominate_preheader_cannot_hoist() {
     let sibling_value = func.fresh_value();
     let copied = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(TirOp::new(
             OpCode::Copy,
             vec![entry_cond_input],
@@ -434,25 +402,22 @@ fn sibling_definition_that_does_not_dominate_preheader_cannot_hoist() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        sibling,
-        TirBlock {
-            id: sibling,
-            args: vec![],
-            ops: vec![make_const_int(7, sibling_value)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks
-        .get_mut(&loop_shape.body)
-        .unwrap()
-        .ops
-        .push(TirOp::new(OpCode::Copy, vec![sibling_value], vec![copied]));
+    func.insert_block(TirBlock {
+        id: sibling,
+        args: vec![],
+        ops: vec![make_const_int(7, sibling_value)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.block_mut(loop_shape.body).ops.push(TirOp::new(
+        OpCode::Copy,
+        vec![sibling_value],
+        vec![copied],
+    ));
 
     run(&mut func, &mut AnalysisManager::new());
 
     assert!(
-        func.blocks[&loop_shape.body]
+        func.block(loop_shape.body)
             .ops
             .iter()
             .any(|op| op.results == vec![copied]),
@@ -471,15 +436,13 @@ fn independent_hoists_preserve_source_order() {
     let loop_shape = build_single_loop(&mut func);
     let first = func.fresh_value();
     let second = func.fresh_value();
-    func.blocks
-        .get_mut(&loop_shape.body)
-        .unwrap()
+    func.block_mut(loop_shape.body)
         .ops
         .extend([make_const_int(11, first), make_const_int(22, second)]);
 
     run(&mut func, &mut AnalysisManager::new());
 
-    let preheader_ops = &func.blocks[&loop_shape.preheader].ops;
+    let preheader_ops = &func.block(loop_shape.preheader).ops;
     let first_pos = preheader_ops
         .iter()
         .position(|op| op.results == vec![first])
@@ -504,7 +467,7 @@ fn invariant_dependency_chain_moves_in_definition_order() {
     );
     let loop_shape = build_single_loop(&mut func);
     let values: Vec<_> = (0..24).map(|_| func.fresh_value()).collect();
-    let body = &mut func.blocks.get_mut(&loop_shape.body).unwrap().ops;
+    let body = &mut func.block_mut(loop_shape.body).ops;
     body.push(make_const_int(11, values[0]));
     body.extend(
         values
@@ -514,7 +477,8 @@ fn invariant_dependency_chain_moves_in_definition_order() {
 
     run(&mut func, &mut AnalysisManager::new());
 
-    let hoisted: Vec<_> = func.blocks[&loop_shape.preheader]
+    let hoisted: Vec<_> = func
+        .block(loop_shape.preheader)
         .ops
         .iter()
         .flat_map(|op| op.results.iter().copied())
@@ -545,7 +509,7 @@ fn fallback_semantic_copy_is_not_hoisted() {
 
     {
         let init = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(0, init));
         entry.terminator = Terminator::Branch {
             target: preheader,
@@ -553,71 +517,59 @@ fn fallback_semantic_copy_is_not_hoisted() {
         };
     }
 
-    func.blocks.insert(
-        preheader,
-        TirBlock {
-            id: preheader,
+    func.insert_block(TirBlock {
+        id: preheader,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: loop_header,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![],
-            },
         },
-    );
+    });
 
-    func.blocks.insert(
-        loop_header,
-        TirBlock {
-            id: loop_header,
-            args: vec![TirValue {
-                id: loop_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_const_int(1, cond)],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: loop_body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: loop_header,
+        args: vec![TirValue {
+            id: loop_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_const_int(1, cond)],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: loop_body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
 
-    func.blocks.insert(
-        loop_body,
-        TirBlock {
-            id: loop_body,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::Copy, vec![module, attr_name], vec![lookup])
-                    .with_origin(molt_ir::OpKind::ModuleGetAttr)
-                    .with_attrs({ AttrDict::default() }),
-            ],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![loop_var],
-            },
+    func.insert_block(TirBlock {
+        id: loop_body,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::Copy, vec![module, attr_name], vec![lookup])
+                .with_origin(molt_ir::OpKind::ModuleGetAttr)
+                .with_attrs({ AttrDict::default() }),
+        ],
+        terminator: Terminator::Branch {
+            target: loop_header,
+            args: vec![loop_var],
         },
-    );
+    });
 
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     func.loop_roles.insert(loop_header, LoopRole::LoopHeader);
 
     let _stats = run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
 
     assert!(
-        func.blocks[&loop_body].ops.iter().any(|op| {
+        func.block(loop_body).ops.iter().any(|op| {
             op.opcode == OpCode::Copy
                 && matches!(
                     op.origin,
@@ -627,7 +579,7 @@ fn fallback_semantic_copy_is_not_hoisted() {
         "fallback semantic Copy ops must not be hoisted as pure copies"
     );
     assert!(
-        func.blocks[&preheader]
+        func.block(preheader)
             .ops
             .iter()
             .all(|op| { !(op.opcode == OpCode::Copy && op.origin.is_some()) }),
@@ -686,7 +638,7 @@ fn build_nested_loop(func: &mut TirFunction) -> NestedLoop {
 
     // entry: -> outer_ph (with outer_init)
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(0, outer_init));
         entry.terminator = Terminator::Branch {
             target: outer_ph,
@@ -695,136 +647,112 @@ fn build_nested_loop(func: &mut TirFunction) -> NestedLoop {
     }
 
     // outer_ph: takes the outer-loop seed; -> outer_h
-    func.blocks.insert(
-        outer_ph,
-        TirBlock {
-            id: outer_ph,
-            args: vec![TirValue {
-                id: outer_ph_arg,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: outer_h,
-                args: vec![outer_ph_arg],
-            },
+    func.insert_block(TirBlock {
+        id: outer_ph,
+        args: vec![TirValue {
+            id: outer_ph_arg,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: outer_h,
+            args: vec![outer_ph_arg],
         },
-    );
+    });
 
     // outer_h: outer-loop header; CondBranch -> outer_b or outer_exit
-    func.blocks.insert(
-        outer_h,
-        TirBlock {
-            id: outer_h,
-            args: vec![TirValue {
-                id: outer_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_const_int(1, cond_outer)],
-            terminator: Terminator::CondBranch {
-                cond: cond_outer,
-                then_block: outer_b,
-                then_args: vec![],
-                else_block: outer_exit,
-                else_args: vec![outer_var],
-            },
+    func.insert_block(TirBlock {
+        id: outer_h,
+        args: vec![TirValue {
+            id: outer_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_const_int(1, cond_outer)],
+        terminator: Terminator::CondBranch {
+            cond: cond_outer,
+            then_block: outer_b,
+            then_args: vec![],
+            else_block: outer_exit,
+            else_args: vec![outer_var],
         },
-    );
+    });
 
     // outer_b: -> inner_ph (no ops by default)
-    func.blocks.insert(
-        outer_b,
-        TirBlock {
-            id: outer_b,
-            args: vec![],
-            ops: vec![make_const_int(0, inner_init)],
-            terminator: Terminator::Branch {
-                target: inner_ph,
-                args: vec![inner_init],
-            },
+    func.insert_block(TirBlock {
+        id: outer_b,
+        args: vec![],
+        ops: vec![make_const_int(0, inner_init)],
+        terminator: Terminator::Branch {
+            target: inner_ph,
+            args: vec![inner_init],
         },
-    );
+    });
 
     // inner_ph: takes the inner-loop seed; -> inner_h
-    func.blocks.insert(
-        inner_ph,
-        TirBlock {
-            id: inner_ph,
-            args: vec![TirValue {
-                id: inner_ph_arg,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: inner_h,
-                args: vec![inner_ph_arg],
-            },
+    func.insert_block(TirBlock {
+        id: inner_ph,
+        args: vec![TirValue {
+            id: inner_ph_arg,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: inner_h,
+            args: vec![inner_ph_arg],
         },
-    );
+    });
 
     // inner_h: inner-loop header; CondBranch -> inner_b or inner_exit
-    func.blocks.insert(
-        inner_h,
-        TirBlock {
-            id: inner_h,
-            args: vec![TirValue {
-                id: inner_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_const_int(1, cond_inner)],
-            terminator: Terminator::CondBranch {
-                cond: cond_inner,
-                then_block: inner_b,
-                then_args: vec![],
-                else_block: inner_exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: inner_h,
+        args: vec![TirValue {
+            id: inner_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_const_int(1, cond_inner)],
+        terminator: Terminator::CondBranch {
+            cond: cond_inner,
+            then_block: inner_b,
+            then_args: vec![],
+            else_block: inner_exit,
+            else_args: vec![],
         },
-    );
+    });
 
     // inner_b: -> inner_h (back-edge). Caller fills in ops.
-    func.blocks.insert(
-        inner_b,
-        TirBlock {
-            id: inner_b,
-            args: vec![],
-            ops: vec![make_const_int(1, inner_next)],
-            terminator: Terminator::Branch {
-                target: inner_h,
-                args: vec![inner_next],
-            },
+    func.insert_block(TirBlock {
+        id: inner_b,
+        args: vec![],
+        ops: vec![make_const_int(1, inner_next)],
+        terminator: Terminator::Branch {
+            target: inner_h,
+            args: vec![inner_next],
         },
-    );
+    });
 
     // inner_exit: -> outer_h (outer back-edge), advancing outer_var.
-    func.blocks.insert(
-        inner_exit,
-        TirBlock {
-            id: inner_exit,
-            args: vec![],
-            ops: vec![make_const_int(1, outer_next)],
-            terminator: Terminator::Branch {
-                target: outer_h,
-                args: vec![outer_next],
-            },
+    func.insert_block(TirBlock {
+        id: inner_exit,
+        args: vec![],
+        ops: vec![make_const_int(1, outer_next)],
+        terminator: Terminator::Branch {
+            target: outer_h,
+            args: vec![outer_next],
         },
-    );
+    });
 
     // outer_exit: Return.
-    func.blocks.insert(
-        outer_exit,
-        TirBlock {
-            id: outer_exit,
-            args: vec![TirValue {
-                id: result,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![result],
-            },
+    func.insert_block(TirBlock {
+        id: outer_exit,
+        args: vec![TirValue {
+            id: result,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![result],
         },
-    );
+    });
 
     // Mark both headers as loop headers.
     func.loop_roles.insert(outer_h, LoopRole::LoopHeader);
@@ -869,14 +797,14 @@ fn nested_loop_inner_invariant_hoisted_to_outer_preheader() {
     let b = func.fresh_value();
 
     let nl = build_nested_loop(&mut func);
-    let entry_ops = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops;
+    let entry_ops = &mut func.block_mut(func.entry_block).ops;
     entry_ops.insert(0, make_const_int(5, b));
     entry_ops.insert(0, make_const_int(4, a));
 
     // Place y = a + b inside the inner body.
     let y = func.fresh_value();
     {
-        let inner_b = func.blocks.get_mut(&nl.inner_b).unwrap();
+        let inner_b = func.block_mut(nl.inner_b);
         inner_b.ops.insert(0, make_binop(OpCode::Add, a, b, y));
     }
     // Suppress dead-code warnings on documentation-only struct fields.
@@ -896,7 +824,7 @@ fn nested_loop_inner_invariant_hoisted_to_outer_preheader() {
     let stats = run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
 
     // The inner body must NOT still contain the Add(a, b).
-    let inner_body_ops = &func.blocks[&nl.inner_b].ops;
+    let inner_body_ops = &func.block(nl.inner_b).ops;
     let in_inner_body = inner_body_ops
         .iter()
         .any(|op| op.opcode == OpCode::Add && op.operands == vec![a, b]);
@@ -907,7 +835,7 @@ fn nested_loop_inner_invariant_hoisted_to_outer_preheader() {
 
     // The inner preheader must NOT still contain the Add (it should
     // have been hoisted further to the outer preheader).
-    let inner_ph_ops = &func.blocks[&nl.inner_ph].ops;
+    let inner_ph_ops = &func.block(nl.inner_ph).ops;
     let in_inner_ph = inner_ph_ops
         .iter()
         .any(|op| op.opcode == OpCode::Add && op.operands == vec![a, b]);
@@ -917,7 +845,7 @@ fn nested_loop_inner_invariant_hoisted_to_outer_preheader() {
     );
 
     // The Add must end up in the outer preheader.
-    let outer_ph_ops = &func.blocks[&nl.outer_ph].ops;
+    let outer_ph_ops = &func.block(nl.outer_ph).ops;
     let in_outer_ph = outer_ph_ops
         .iter()
         .any(|op| op.opcode == OpCode::Add && op.operands == vec![a, b]);
@@ -952,14 +880,14 @@ fn nested_loop_outer_invariant_hoisted_via_inner() {
     let b = func.fresh_value();
 
     let nl = build_nested_loop(&mut func);
-    let entry_ops = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops;
+    let entry_ops = &mut func.block_mut(func.entry_block).ops;
     entry_ops.insert(0, make_const_int(5, b));
     entry_ops.insert(0, make_const_int(4, a));
 
     let t = func.fresh_value();
     let y = func.fresh_value();
     {
-        let inner_b = func.blocks.get_mut(&nl.inner_b).unwrap();
+        let inner_b = func.block_mut(nl.inner_b);
         // Two chained invariants. Both end up in outer preheader.
         inner_b.ops.insert(0, make_binop(OpCode::Add, a, b, t));
         inner_b.ops.insert(1, make_binop(OpCode::Mul, t, a, y));
@@ -968,9 +896,9 @@ fn nested_loop_outer_invariant_hoisted_via_inner() {
 
     let _stats = run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
 
-    let outer_ph_ops = &func.blocks[&nl.outer_ph].ops;
-    let inner_ph_ops = &func.blocks[&nl.inner_ph].ops;
-    let inner_body_ops = &func.blocks[&nl.inner_b].ops;
+    let outer_ph_ops = &func.block(nl.outer_ph).ops;
+    let inner_ph_ops = &func.block(nl.inner_ph).ops;
+    let inner_body_ops = &func.block(nl.inner_b).ops;
 
     // Neither op should remain in the inner body.
     assert!(
@@ -1031,16 +959,14 @@ fn nested_loop_partially_invariant_hoists_to_inner_preheader() {
     let a = func.fresh_value();
 
     let nl = build_nested_loop(&mut func);
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
+    func.block_mut(func.entry_block)
         .ops
         .insert(0, make_const_int(4, a));
     let i = nl.outer_var; // outer-loop induction variable
 
     let y = func.fresh_value();
     {
-        let inner_b = func.blocks.get_mut(&nl.inner_b).unwrap();
+        let inner_b = func.block_mut(nl.inner_b);
         inner_b.ops.insert(0, make_binop(OpCode::Add, i, a, y));
     }
     let _ = nl.outer_exit;
@@ -1048,7 +974,7 @@ fn nested_loop_partially_invariant_hoists_to_inner_preheader() {
     let _stats = run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
 
     // Op must leave the inner body.
-    let inner_body_ops = &func.blocks[&nl.inner_b].ops;
+    let inner_body_ops = &func.block(nl.inner_b).ops;
     assert!(
         !inner_body_ops
             .iter()
@@ -1057,7 +983,7 @@ fn nested_loop_partially_invariant_hoists_to_inner_preheader() {
     );
 
     // Op must land in the inner preheader.
-    let inner_ph_ops = &func.blocks[&nl.inner_ph].ops;
+    let inner_ph_ops = &func.block(nl.inner_ph).ops;
     assert!(
         inner_ph_ops
             .iter()
@@ -1066,7 +992,7 @@ fn nested_loop_partially_invariant_hoists_to_inner_preheader() {
     );
 
     // Op must NOT escape to the outer preheader - `i` is not outer-invariant.
-    let outer_ph_ops = &func.blocks[&nl.outer_ph].ops;
+    let outer_ph_ops = &func.block(nl.outer_ph).ops;
     assert!(
         !outer_ph_ops
             .iter()
@@ -1096,80 +1022,68 @@ fn non_invariant_not_hoisted() {
     let result = func.fresh_value();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::Branch {
             target: preheader,
             args: vec![],
         };
     }
 
-    func.blocks.insert(
-        preheader,
-        TirBlock {
-            id: preheader,
+    func.insert_block(TirBlock {
+        id: preheader,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: loop_header,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![],
-            },
         },
-    );
+    });
 
-    func.blocks.insert(
-        loop_header,
-        TirBlock {
-            id: loop_header,
-            args: vec![TirValue {
-                id: loop_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_const_int(1, cond)],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: loop_body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: loop_header,
+        args: vec![TirValue {
+            id: loop_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_const_int(1, cond)],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: loop_body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
 
     // a + loop_var: loop_var is defined inside the loop -> NOT invariant.
-    func.blocks.insert(
-        loop_body,
-        TirBlock {
-            id: loop_body,
-            args: vec![],
-            ops: vec![make_binop(OpCode::Add, a, loop_var, sum)],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![sum],
-            },
+    func.insert_block(TirBlock {
+        id: loop_body,
+        args: vec![],
+        ops: vec![make_binop(OpCode::Add, a, loop_var, sum)],
+        terminator: Terminator::Branch {
+            target: loop_header,
+            args: vec![sum],
         },
-    );
+    });
 
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![TirValue {
-                id: result,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![result],
-            },
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![TirValue {
+            id: result,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![result],
         },
-    );
+    });
 
     func.loop_roles.insert(loop_header, LoopRole::LoopHeader);
 
     let _stats = run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
 
     // The Add uses loop_var (defined in loop header) - should NOT be hoisted.
-    let body_ops = &func.blocks[&loop_body].ops;
+    let body_ops = &func.block(loop_body).ops;
     assert!(
         body_ops.iter().any(|op| op.opcode == OpCode::Add),
         "Add should remain in the loop body (not invariant)"
@@ -1349,7 +1263,7 @@ fn invariant_shift_loop(shift_count: i64) -> (TirFunction, BlockId, ValueId) {
     let result = func.fresh_value();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(7, x));
         entry.terminator = Terminator::Branch {
             target: preheader,
@@ -1357,66 +1271,54 @@ fn invariant_shift_loop(shift_count: i64) -> (TirFunction, BlockId, ValueId) {
         };
     }
     // Preheader defines the invariant shift count `k`.
-    func.blocks.insert(
-        preheader,
-        TirBlock {
-            id: preheader,
+    func.insert_block(TirBlock {
+        id: preheader,
+        args: vec![],
+        ops: vec![make_const_int(shift_count, k)],
+        terminator: Terminator::Branch {
+            target: loop_header,
             args: vec![],
-            ops: vec![make_const_int(shift_count, k)],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        loop_header,
-        TirBlock {
-            id: loop_header,
-            args: vec![TirValue {
-                id: loop_var,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_const_int(1, cond)],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: loop_body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: loop_header,
+        args: vec![TirValue {
+            id: loop_var,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_const_int(1, cond)],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: loop_body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     // Body: y = x << k (invariant!), then use it locally and loop back.
-    func.blocks.insert(
-        loop_body,
-        TirBlock {
-            id: loop_body,
-            args: vec![],
-            ops: vec![
-                make_binop(OpCode::Shl, x, k, y),
-                make_binop(OpCode::Add, y, loop_var, use_val),
-            ],
-            terminator: Terminator::Branch {
-                target: loop_header,
-                args: vec![use_val],
-            },
+    func.insert_block(TirBlock {
+        id: loop_body,
+        args: vec![],
+        ops: vec![
+            make_binop(OpCode::Shl, x, k, y),
+            make_binop(OpCode::Add, y, loop_var, use_val),
+        ],
+        terminator: Terminator::Branch {
+            target: loop_header,
+            args: vec![use_val],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![TirValue {
-                id: result,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![result],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![TirValue {
+            id: result,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![result],
         },
-    );
+    });
     func.loop_roles.insert(loop_header, LoopRole::LoopHeader);
     (func, loop_body, y)
 }
@@ -1427,7 +1329,8 @@ fn invariant_shift_with_proven_count_is_hoisted() {
     // disproven -> the shift is provably nothrow at the hoist site -> hoisted.
     let (mut func, loop_body, _y) = invariant_shift_loop(12);
     run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
-    let body_has_shl = func.blocks[&loop_body]
+    let body_has_shl = func
+        .block(loop_body)
         .ops
         .iter()
         .any(|op| op.opcode == OpCode::Shl);
@@ -1445,7 +1348,8 @@ fn invariant_shift_with_unprovable_count_is_not_hoisted() {
     // guard. It stays in the loop on the boxed lane (BigInt-correct).
     let (mut func, loop_body, _y) = invariant_shift_loop(80);
     run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
-    let body_has_shl = func.blocks[&loop_body]
+    let body_has_shl = func
+        .block(loop_body)
         .ops
         .iter()
         .any(|op| op.opcode == OpCode::Shl);
@@ -1463,7 +1367,8 @@ fn invariant_negative_shift_count_is_not_hoisted() {
     // is NOT disproven (count range [-1,-1] has lo < 0) -> must NOT hoist.
     let (mut func, loop_body, _y) = invariant_shift_loop(-1);
     run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
-    let body_has_shl = func.blocks[&loop_body]
+    let body_has_shl = func
+        .block(loop_body)
         .ops
         .iter()
         .any(|op| op.opcode == OpCode::Shl);

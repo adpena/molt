@@ -51,7 +51,7 @@ fn lattice(func: &TirFunction) -> OwnershipLattice {
 fn direct_finalizer_object_is_sensitive() {
     let mut f = func();
     let a = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(del_op(a));
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -66,7 +66,7 @@ fn iter_next_unboxed_value_result_root_is_conditionally_valid_without_finalizers
     let value = f.fresh_value();
     let value_alias = f.fresh_value();
     let done = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry
         .ops
         .push(op(OpCode::IterNextUnboxed, vec![iter], vec![value, done]));
@@ -118,7 +118,7 @@ fn iter_next_region(
     let body = f.fresh_block();
     let entry = f.entry_block;
     {
-        let head = f.blocks.get_mut(&entry).unwrap();
+        let head = f.block_mut(entry);
         head.ops
             .push(op(OpCode::IterNextUnboxed, vec![iter], vec![value, done]));
         head.ops
@@ -133,7 +133,7 @@ fn iter_next_region(
     }
     let test_block = if split {
         let id = f.fresh_block();
-        let head = f.blocks.get_mut(&entry).unwrap();
+        let head = f.block_mut(entry);
         let test = std::mem::replace(
             &mut head.terminator,
             Terminator::Branch {
@@ -141,15 +141,12 @@ fn iter_next_region(
                 args: vec![],
             },
         );
-        f.blocks.insert(
+        f.insert_block(crate::tir::blocks::TirBlock {
             id,
-            crate::tir::blocks::TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: test,
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: test,
+        });
         id
     } else {
         body
@@ -162,15 +159,12 @@ fn iter_next_region(
         exit_ops.push(check);
     }
     for (id, ops) in [(exit, exit_ops), (body, Vec::new())] {
-        f.blocks.insert(
+        f.insert_block(crate::tir::blocks::TirBlock {
             id,
-            crate::tir::blocks::TirBlock {
-                id,
-                args: vec![],
-                ops,
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops,
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     let aliases = build_alias_union_find(&f);
     let facts = OwnershipRootFacts::compute(&f, &aliases);
@@ -218,15 +212,12 @@ fn pending_step_projection_refuses_a_handler_using_the_item_before_another_step(
     let exit = f.fresh_block();
     let success = f.fresh_block();
     for id in [cold, test, exit, success] {
-        f.blocks.insert(
+        f.insert_block(crate::tir::blocks::TirBlock {
             id,
-            crate::tir::blocks::TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     let branch = |cond, then_block, else_block| Terminator::CondBranch {
         cond,
@@ -235,7 +226,7 @@ fn pending_step_projection_refuses_a_handler_using_the_item_before_another_step(
         else_block,
         else_args: vec![],
     };
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry
         .ops
         .push(op(OpCode::IterNextUnboxed, vec![iter], vec![item, done]));
@@ -243,7 +234,7 @@ fn pending_step_projection_refuses_a_handler_using_the_item_before_another_step(
         .ops
         .push(op(OpCode::ExceptionPending, vec![], vec![pending]));
     entry.terminator = branch(pending, cold, test);
-    f.blocks.get_mut(&test).unwrap().terminator = branch(done, exit, success);
+    f.block_mut(test).terminator = branch(done, exit, success);
     let region = |f: &TirFunction| {
         let aliases = build_alias_union_find(f);
         conditionally_valid_regions(f, &aliases)
@@ -251,11 +242,11 @@ fn pending_step_projection_refuses_a_handler_using_the_item_before_another_step(
             .copied()
     };
     assert_eq!(region(&f), Some(success));
-    f.blocks.get_mut(&cold).unwrap().terminator = Terminator::Branch {
+    f.block_mut(cold).terminator = Terminator::Branch {
         target: exit,
         args: vec![],
     };
-    f.blocks.get_mut(&exit).unwrap().terminator = Terminator::Return { values: vec![item] };
+    f.block_mut(exit).terminator = Terminator::Return { values: vec![item] };
     assert_eq!(region(&f), None);
 }
 
@@ -266,7 +257,7 @@ fn exception_creation_ref_values_select_only_exception_creation_copies() {
     let creation = f.fresh_value();
     let plain_copy = f.fresh_value();
     let direct_exception = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::ExceptionNewBuiltinOne,
         vec![source],
@@ -336,7 +327,7 @@ fn non_owning_copy_result_roots_are_lattice_facts() {
     let bare_passthrough = f.fresh_value();
     let fresh = f.fresh_value();
     let owned_alias = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry
         .ops
         .push(op(OpCode::ObjectNewBound, vec![], vec![source]));
@@ -417,10 +408,10 @@ fn parameter_and_stack_roots_are_lattice_drop_eligibility_facts() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let param = f.blocks[&f.entry_block].args[0].id;
+    let param = f.block(f.entry_block).args[0].id;
     let stack = f.fresh_value();
     let heap = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(op(OpCode::StackAlloc, vec![], vec![stack]));
     entry
         .ops
@@ -455,13 +446,13 @@ fn drop_eligibility_combines_root_facts_and_raw_scalar_filter() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let param = f.blocks[&f.entry_block].args[0].id;
+    let param = f.block(f.entry_block).args[0].id;
     let stack = f.fresh_value();
     let heap = f.fresh_value();
     let heap_alias = f.fresh_value();
     let raw = f.fresh_value();
     let borrowed_observation = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(op(OpCode::StackAlloc, vec![], vec![stack]));
     entry
         .ops
@@ -535,7 +526,7 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
     let conditional_value = f.fresh_value();
     let conditional_done = f.fresh_value();
     let conditional_stored = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     let mut bound_op = op(OpCode::ObjectNewBound, vec![], vec![bound]);
     bound_op.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     entry.ops.push(bound_op);
@@ -688,7 +679,7 @@ fn statement_release_plan_filters_and_sorts_boundary_roots() {
     let explicit_list = f.fresh_value();
     let explicit = f.fresh_value();
     let entry_id = f.entry_block;
-    let entry = f.blocks.get_mut(&entry_id).unwrap();
+    let entry = f.block_mut(entry_id);
     entry
         .ops
         .push(op(OpCode::BuildList, vec![], vec![statement_list]));
@@ -763,7 +754,7 @@ fn container_absorbing_finalizer_object_is_sensitive() {
     let mut f = func();
     let a = f.fresh_value();
     let list = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(del_op(a));
     entry.ops.push(op(OpCode::BuildList, vec![a], vec![list]));
     entry.terminator = Terminator::Return { values: vec![] };
@@ -793,7 +784,7 @@ fn copy_list_new_absorbing_finalizer_object_is_sensitive() {
     let mut f = func();
     let a = f.fresh_value();
     let list = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(del_op(a));
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::ListNew,
@@ -823,7 +814,7 @@ fn copy_class_def_absorbs_descriptor_into_class_owner() {
     let descriptor = f.fresh_value();
     let class_obj = f.fresh_value();
     let entry_id = f.entry_block;
-    let entry = f.blocks.get_mut(&entry_id).unwrap();
+    let entry = f.block_mut(entry_id);
     entry.ops.push(del_op(descriptor));
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::ClassDef,
@@ -860,7 +851,7 @@ fn call_bind_defines_del_into_list_new_is_sensitive() {
     let mut f = func();
     let a = f.fresh_value();
     let list = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(del_call_bind(a));
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::ListNew,
@@ -897,7 +888,7 @@ fn slice_construction_absorbs_finalizer_bounds_in_both_spellings() {
         let slice = f.fresh_value();
         let stop = f.fresh_value();
         let step = f.fresh_value();
-        let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+        let entry = f.block_mut(f.entry_block);
         entry.ops.push(del_op(a));
         entry.ops.push(if first_class {
             op(OpCode::BuildSlice, vec![a], vec![slice])
@@ -927,7 +918,7 @@ fn list_append_absorbs_producer_into_existing_container() {
     let list = f.fresh_value();
     let a = f.fresh_value();
     let a_alias = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(op(OpCode::BuildList, vec![], vec![list]));
     entry.ops.push(del_op(a));
     entry.ops.push(original_kind_copy(
@@ -974,7 +965,7 @@ fn module_set_attr_absorbs_value_into_module_storage() {
     let a = f.fresh_value();
     let list = f.fresh_value();
     let entry_id = f.entry_block;
-    let entry = f.blocks.get_mut(&entry_id).unwrap();
+    let entry = f.block_mut(entry_id);
     entry.ops.push(del_op(a));
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::ListNew,
@@ -1012,7 +1003,7 @@ fn list_pop_result_inherits_finalizer_sensitivity_from_container() {
     let a = f.fresh_value();
     let list = f.fresh_value();
     let popped = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(del_op(a));
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::ListNew,
@@ -1040,7 +1031,7 @@ fn non_finalizer_function_has_empty_set() {
     let mut f = func();
     let a = f.fresh_value();
     let list = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     // A plain object with no __del__ + a list of it: nothing is sensitive.
     entry.ops.push(op(OpCode::ObjectNewBound, vec![], vec![a]));
     entry.ops.push(op(OpCode::BuildList, vec![a], vec![list]));
@@ -1057,7 +1048,7 @@ fn nested_container_propagates() {
     let a = f.fresh_value();
     let inner = f.fresh_value();
     let outer = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(del_op(a));
     entry.ops.push(op(OpCode::BuildList, vec![a], vec![inner]));
     entry
@@ -1079,11 +1070,11 @@ fn declared_custody_owns_transferred_parameters_and_adopts_operands() {
         molt_ir::FunctionReturnAbi::Void,
     );
     f.set_parameter_custody(&[ParameterCustody::Borrowed, ParameterCustody::Transferred]);
-    let borrowed = f.blocks[&f.entry_block].args[0].id;
-    let transferred = f.blocks[&f.entry_block].args[1].id;
+    let borrowed = f.block(f.entry_block).args[0].id;
+    let transferred = f.block(f.entry_block).args[1].id;
     let value = f.fresh_value();
     let builder = f.fresh_value();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry
         .ops
         .push(op(OpCode::ObjectNewBound, vec![], vec![value]));
@@ -1209,7 +1200,7 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
             );
         }
     }
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(string);
     entry.ops.extend(replaced.iter().cloned());
     entry.ops.push(op(
@@ -1232,14 +1223,14 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
     }
 
     let mut owners = Replacements::new(&f);
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     for index in 1..=replaced.len() {
         owners.record(&entry.ops[index]);
         let result = entry.ops[index].results[0];
         entry.ops[index] = op(OpCode::Copy, vec![text], vec![result]);
     }
     owners.finish(&mut f, None);
-    let kinds: Vec<Option<molt_ir::OpKind>> = f.blocks[&f.entry_block].ops[1..=replaced.len()]
+    let kinds: Vec<Option<molt_ir::OpKind>> = f.block(f.entry_block).ops[1..=replaced.len()]
         .iter()
         .map(original_kind)
         .collect();
@@ -1258,7 +1249,8 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
         &mut f,
         &mut crate::tir::analysis::AnalysisManager::new(),
     );
-    let mut released: Vec<ValueId> = f.blocks[&f.entry_block]
+    let mut released: Vec<ValueId> = f
+        .block(f.entry_block)
         .ops
         .iter()
         .filter(|operation| operation.opcode == OpCode::DecRef)
@@ -1271,7 +1263,7 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
         "the string and both kept owners, once each"
     );
     assert!(
-        !f.blocks[&f.entry_block]
+        !f.block(f.entry_block)
             .ops
             .iter()
             .any(|operation| operation.opcode == OpCode::IncRef),
@@ -1292,7 +1284,7 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
         TirType::Bool,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let branch = f.blocks[&f.entry_block].args[0].id;
+    let branch = f.block(f.entry_block).args[0].id;
     let join = f.fresh_block();
     let [text, bytes, big, owned, joined, equals_literal] =
         std::array::from_fn(|_| f.fresh_value());
@@ -1320,7 +1312,7 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
     f.label_id_map.insert(join.0, 17);
     f.has_exception_handling = true;
 
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops = vec![
         literal(
             OpCode::ConstStr,
@@ -1352,31 +1344,28 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
         else_block: join,
         else_args: vec![text],
     };
-    f.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: joined,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![op(OpCode::Is, vec![joined, text], vec![equals_literal])],
-            terminator: Terminator::Return {
-                values: vec![equals_literal],
-            },
+    f.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: joined,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![op(OpCode::Is, vec![joined, text], vec![equals_literal])],
+        terminator: Terminator::Return {
+            values: vec![equals_literal],
         },
-    );
+    });
 
     crate::tir::passes::drop_insertion::run(
         &mut f,
         &mut crate::tir::analysis::AnalysisManager::new(),
     );
-    assert!(!f.blocks.values().flat_map(|block| &block.ops).any(|op| {
+    assert!(!f.blocks().flat_map(|block| &block.ops).any(|op| {
         matches!(op.opcode, OpCode::IncRef | OpCode::DecRef)
             && op.operands.iter().any(|id| [text, bytes, big].contains(id))
     }));
     assert_eq!(
-        f.blocks[&join]
+        f.block(join)
             .ops
             .iter()
             .filter(|op| op.opcode == OpCode::DecRef && op.operands == [joined])
@@ -1437,7 +1426,7 @@ fn binding_views_join_through_block_arguments() {
     check.attrs.insert("value".into(), AttrValue::Int(61));
     let mut constant = op(OpCode::ConstInt, vec![], vec![raw]);
     constant.attrs.insert("value".into(), AttrValue::Int(3));
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops = vec![
         op(OpCode::Call, vec![], vec![value]),
         store.clone(),
@@ -1457,51 +1446,39 @@ fn binding_views_join_through_block_arguments() {
         id,
         ty: TirType::DynBox,
     };
-    f.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![argument(looped)],
-            ops: vec![op(OpCode::Copy, vec![loop_cond_input], vec![loop_cond])],
-            terminator: Terminator::CondBranch {
-                cond: loop_cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: join,
-                else_args: vec![looped, looped],
-            },
+    f.insert_block(TirBlock {
+        id: header,
+        args: vec![argument(looped)],
+        ops: vec![op(OpCode::Copy, vec![loop_cond_input], vec![loop_cond])],
+        terminator: Terminator::CondBranch {
+            cond: loop_cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: join,
+            else_args: vec![looped, looped],
         },
-    );
-    f.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![load],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![rebound],
-            },
+    });
+    f.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![load],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![rebound],
         },
-    );
-    f.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![argument(mixed), argument(with_raw)],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    f.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![argument(handled)],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    f.insert_block(TirBlock {
+        id: join,
+        args: vec![argument(mixed), argument(with_raw)],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    f.insert_block(TirBlock {
+        id: handler,
+        args: vec![argument(handled)],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let aliases = build_alias_union_find(&f);
     let root_facts = OwnershipRootFacts::compute(&f, &aliases);
@@ -1538,13 +1515,11 @@ fn explicit_release_projection_selects_operands_and_canonicalizes_roots_once() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let first = function.blocks[&function.entry_block].args[0].id;
-    let second = function.blocks[&function.entry_block].args[1].id;
+    let first = function.block(function.entry_block).args[0].id;
+    let second = function.block(function.entry_block).args[1].id;
     let alias = function.fresh_value();
     function
-        .blocks
-        .get_mut(&function.entry_block)
-        .unwrap()
+        .block_mut(function.entry_block)
         .ops
         .push(original_kind_copy(
             molt_ir::OpKind::Copy,
@@ -1565,12 +1540,7 @@ fn explicit_release_projection_selects_operands_and_canonicalizes_roots_once() {
             expected,
             "{opcode:?}"
         );
-        function
-            .blocks
-            .get_mut(&function.entry_block)
-            .unwrap()
-            .ops
-            .push(release);
+        function.block_mut(function.entry_block).ops.push(release);
     }
     let aliases = build_alias_union_find(&function);
     assert_eq!(aliases.root(alias), aliases.root(first));
@@ -1593,7 +1563,7 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
         molt_ir::FunctionReturnAbi::Void,
     );
     function.set_parameter_custody(&[molt_ir::ParameterCustody::Transferred]);
-    let parameter = function.blocks[&function.entry_block].args[0].id;
+    let parameter = function.block(function.entry_block).args[0].id;
     let temporary = function.fresh_value();
     let deleted = function.fresh_value();
     let replaced = function.fresh_value();
@@ -1604,14 +1574,9 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
         if value == named {
             producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
         }
-        function
-            .blocks
-            .get_mut(&function.entry_block)
-            .unwrap()
-            .ops
-            .push(producer);
+        function.block_mut(function.entry_block).ops.push(producer);
     }
-    let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+    let entry = function.block_mut(function.entry_block);
     entry.ops.extend([
         op(OpCode::DecRef, vec![temporary], vec![]),
         op(OpCode::DelBoundary, vec![deleted], vec![]),
@@ -1632,9 +1597,7 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
     // Physical normalization must not erase source deletion provenance; a
     // deleted release must also stop claiming a physical release obligation.
     function
-        .blocks
-        .get_mut(&function.entry_block)
-        .unwrap()
+        .block_mut(function.entry_block)
         .ops
         .retain(|op| op.opcode != OpCode::DelBoundary);
     facts.refresh_explicit_release_roots(&function, &aliases);
@@ -1664,7 +1627,7 @@ fn static_cell_views_are_retained_at_each_escape() {
 
     fn run(f: &mut TirFunction) -> (Vec<ValueId>, Vec<ValueId>) {
         drop_insertion::run(f, &mut crate::tir::analysis::AnalysisManager::new());
-        let ops: Vec<&TirOp> = f.blocks.values().flat_map(|block| &block.ops).collect();
+        let ops: Vec<&TirOp> = f.blocks().flat_map(|block| &block.ops).collect();
         let of = |opcode: OpCode| -> Vec<ValueId> {
             ops.iter()
                 .filter(|op| op.opcode == opcode)
@@ -1683,7 +1646,7 @@ fn static_cell_views_are_retained_at_each_escape() {
     );
     let view = f.fresh_value();
     f.value_types.insert(view, TirType::DynBox);
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.push(load(view));
     entry.terminator = Terminator::Return { values: vec![view] };
     let aliases = build_alias_union_find(&f);
@@ -1706,7 +1669,7 @@ fn static_cell_views_are_retained_at_each_escape() {
     let mut adopting = op(OpCode::Call, vec![view], vec![]);
     adopting.set_argument_custody(&[ParameterCustody::Transferred]);
     let borrowing = op(OpCode::Call, vec![view], vec![]);
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.extend([load(view), adopting, borrowing]);
     entry.terminator = Terminator::Return { values: vec![] };
     assert_eq!(
@@ -1728,7 +1691,7 @@ fn static_cell_views_are_retained_at_each_escape() {
     }
     let store = original_kind_copy(molt_ir::OpKind::FrameHomeStore, vec![view], vec![home]);
     let namespace_store = op(OpCode::ModuleSetAttr, vec![module, name, view], vec![]);
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.ops.extend([
         op(OpCode::ObjectNewBound, vec![], vec![module]),
         op(OpCode::ObjectNewBound, vec![], vec![name]),

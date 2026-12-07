@@ -78,7 +78,7 @@ fn private_inline_var_name(
 
 fn collect_local_var_attrs(func: &TirFunction) -> HashSet<String> {
     let mut vars = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if let Some(AttrValue::Str(var)) = op.attrs.get("_var") {
                 vars.insert(var.clone());
@@ -170,7 +170,7 @@ fn dead_initial_missing_store_indices(block: &TirBlock) -> HashSet<usize> {
 ///
 /// Returns the cloned-entry block id (which the splice's pre-call half branches
 /// into) and the list of fresh block ids. The caller is responsible for actually
-/// inserting the resulting blocks (they are inserted into `caller.blocks` here)
+/// inserting the resulting blocks (they are inserted into the caller here)
 /// and for wiring the pre/cont split + rewriting cloned `Return`s - that is
 /// [`splice_call_site`]'s job.
 ///
@@ -207,7 +207,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
     // Value remap: callee ValueId -> caller ValueId. Pre-seed the parameters to
     // bind directly to the call's argument values.
     let mut value_map: HashMap<ValueId, ValueId> = HashMap::default();
-    let entry = &callee.blocks[&callee.entry_block];
+    let entry = callee.block(callee.entry_block);
     debug_assert_eq!(
         entry.args.len(),
         arg_values.len(),
@@ -222,7 +222,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
 
     // Block remap: callee BlockId -> fresh caller BlockId. Deterministic order
     // (sorted by callee block id) so the fresh-id assignment is reproducible.
-    let mut callee_block_ids: Vec<BlockId> = callee.blocks.keys().copied().collect();
+    let mut callee_block_ids: Vec<BlockId> = callee.block_ids().collect();
     callee_block_ids.sort_by_key(|b| b.0);
     let mut block_map: HashMap<BlockId, BlockId> = HashMap::default();
     for &bid in &callee_block_ids {
@@ -248,7 +248,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
     };
 
     for &bid in &callee_block_ids {
-        let block = &callee.blocks[&bid];
+        let block = callee.block(bid);
         // Entry-block args are the parameters - already bound to arg_values, so
         // do NOT mint fresh ids for them. Non-entry block args get fresh ids.
         if bid != callee.entry_block {
@@ -286,7 +286,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
     // Build the cloned blocks.
     let mut sources: HashMap<BlockId, Vec<usize>> = HashMap::default();
     for &bid in &callee_block_ids {
-        let src = &callee.blocks[&bid];
+        let src = callee.block(bid);
         let new_bid = remap_block(bid);
 
         // Cloned block arguments: empty for the entry (params bound to args),
@@ -350,15 +350,12 @@ pub(super) fn clone_function_body_with_fresh_ids(
         // block targets and value args remap.
         let new_term = remap_terminator(&src.terminator, &value_map, &block_map, &callee.name);
 
-        caller.blocks.insert(
-            new_bid,
-            TirBlock {
-                id: new_bid,
-                args: new_args,
-                ops: new_ops,
-                terminator: new_term,
-            },
-        );
+        caller.insert_block(TirBlock {
+            id: new_bid,
+            args: new_args,
+            ops: new_ops,
+            terminator: new_term,
+        });
     }
 
     // Transfer value_types for every cloned value (remapped key). Skip params

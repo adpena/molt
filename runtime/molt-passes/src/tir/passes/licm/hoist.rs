@@ -92,7 +92,7 @@ pub(super) fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats
     // Collect all values used as block arguments in terminators.
     // These participate in phi resolution and must not be hoisted.
     let mut phi_values: HashSet<ValueId> = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         block
             .terminator
             .for_each_edge(|_, args| phi_values.extend(args.iter().copied()));
@@ -119,7 +119,7 @@ pub(super) fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats
         // with source order within each block. Marking moves as they are
         // extracted lets dependent operations hoist in this same traversal.
         for &(_, loop_block) in &sorted_loop_blocks {
-            let block = func.blocks.get_mut(&loop_block).unwrap();
+            let block = func.block_mut(loop_block);
             hoisted.extend(block.ops.extract_if(.., |op| {
                 if op.results.is_empty()
                     || op.results.iter().any(|result| phi_values.contains(result))
@@ -144,11 +144,7 @@ pub(super) fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats
             if !hoisted.is_empty() {
                 stats.ops_removed += hoisted.len();
                 stats.ops_added += hoisted.len();
-                func.blocks
-                    .get_mut(&preheader)
-                    .unwrap()
-                    .ops
-                    .append(&mut hoisted);
+                func.block_mut(preheader).ops.append(&mut hoisted);
             }
         }
     }

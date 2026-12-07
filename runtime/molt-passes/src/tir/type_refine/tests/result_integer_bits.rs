@@ -162,14 +162,10 @@ fn integer_bitwise_result_rules_reject_unknown_domains_and_invalid_shapes() {
                 ],
                 3,
             );
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .args
-                .push(TirValue {
-                    id: ValueId(0),
-                    ty: annotation.clone(),
-                });
+            func.block_mut(func.entry_block).args.push(TirValue {
+                id: ValueId(0),
+                ty: annotation.clone(),
+            });
             func.value_types.insert(ValueId(0), annotation);
             func.value_types.insert(ValueId(2), TirType::I64);
             for refined in [false, true] {
@@ -220,14 +216,14 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
             if count < 0 {
                 crate::tir::passes::check_exception_elim::run(&mut func);
                 assert!(
-                    func.blocks[&func.entry_block]
+                    func.block(func.entry_block)
                         .ops
                         .iter()
                         .any(|op| op.opcode == OpCode::CheckException)
                 );
                 crate::tir::passes::dce::run(&mut func);
                 assert!(
-                    func.blocks[&func.entry_block]
+                    func.block(func.entry_block)
                         .ops
                         .iter()
                         .any(|op| op.opcode == opcode)
@@ -283,22 +279,19 @@ fn checked_runtime_integer(runtime: molt_ir::runtime_fn_generated::RuntimeFn) ->
     );
     func.return_abi = molt_ir::FunctionReturnAbi::Value;
     func.return_type = TirType::DynBox;
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Return {
+    func.block_mut(func.entry_block).terminator = Terminator::Return {
         values: vec![ValueId(2)],
     };
     let handler = BlockId(1);
     func.has_exception_handling = true;
     func.next_block = 2;
     func.label_id_map.insert(handler.0, 70);
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func
 }
 
@@ -335,10 +328,10 @@ fn checked_runtime_integer_requires_the_actual_target_check_and_only_successful_
         "compiled target",
     ] {
         let mut func = checked_runtime_integer(RuntimeFn::OperatorIndex);
-        let body = func.blocks.get_mut(&func.entry_block).unwrap();
+        let body = func.block_mut(func.entry_block);
         match change {
             "handler use" => {
-                func.blocks.get_mut(&BlockId(1)).unwrap().terminator = Terminator::Return {
+                func.block_mut(BlockId(1)).terminator = Terminator::Return {
                     values: vec![ValueId(1)],
                 }
             }
@@ -363,7 +356,7 @@ fn compiled_return_evidence_requires_successful_uses_in_checked_bodies() {
         for mode in ["success", "handler", "before check", "no observer"] {
             let mut func =
                 checked_runtime_integer(molt_ir::runtime_fn_generated::RuntimeFn::OperatorIndex);
-            let ops = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops;
+            let ops = &mut func.block_mut(func.entry_block).ops;
             let mut call = TirOp::new(opcode, vec![ValueId(0)], vec![result]);
             call.callee = Some(molt_ir::FunctionId(0));
             assert!(call.mark_exact_result_proof(&TirType::F64));
@@ -377,7 +370,7 @@ fn compiled_return_evidence_requires_successful_uses_in_checked_bodies() {
                 ops.insert(2, TirOp::new(OpCode::RecursionRelease, vec![], vec![]));
             }
             if mode == "handler" {
-                func.blocks.get_mut(&BlockId(1)).unwrap().terminator = Terminator::Return {
+                func.block_mut(BlockId(1)).terminator = Terminator::Return {
                     values: vec![result],
                 };
             }
@@ -392,7 +385,7 @@ fn compiled_return_evidence_requires_successful_uses_in_checked_bodies() {
                 "{opcode:?} {mode}"
             );
             if opcode == OpCode::Call {
-                func.blocks.get_mut(&func.entry_block).unwrap().ops[1].clear_exact_result_proof();
+                func.block_mut(func.entry_block).ops[1].clear_exact_result_proof();
                 let sites = HashMap::from_iter([(result, 0)]);
                 let seeds = ExactSeeds {
                     call_results: Some(ExactCallResults {
@@ -421,9 +414,9 @@ fn checked_compiled_success_keeps_physical_handler_values_and_specializes_normal
     let mut call = TirOp::new(OpCode::Call, vec![ValueId(0)], vec![word]);
     call.callee = Some(molt_ir::FunctionId(0));
     call.mark_exact_result_proof(&TirType::I64);
-    func.blocks.get_mut(&func.entry_block).unwrap().ops[1] = call;
+    func.block_mut(func.entry_block).ops[1] = call;
     let handler_arg = func.fresh_value();
-    let landing = func.blocks.get_mut(&handler).unwrap();
+    let landing = func.block_mut(handler);
     landing.args.push(TirValue {
         id: handler_arg,
         ty: TirType::DynBox,
@@ -431,13 +424,13 @@ fn checked_compiled_success_keeps_physical_handler_values_and_specializes_normal
     landing.terminator = Terminator::Return {
         values: vec![handler_arg],
     };
-    func.blocks.get_mut(&func.entry_block).unwrap().ops[2].operands = vec![word];
+    func.block_mut(func.entry_block).ops[2].operands = vec![word];
 
     assert!(checked_successful_call_results(&func).is_empty());
     assert!(project_checked_call_results(&mut func, |_| true));
     assert!(!project_checked_call_results(&mut func, |_| true));
     copy_prop::run(&mut func);
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     let success = ops[4].operands[1];
     assert_ne!(word, success);
     assert_eq!(ops[2].operands, [word]);
@@ -451,7 +444,7 @@ fn checked_compiled_success_keeps_physical_handler_values_and_specializes_normal
     assert!(!ScalarFacts::new(&func).forwarding().contains_key(&success));
 
     let sites = HashMap::from_iter([(word, 0)]);
-    func.blocks.get_mut(&func.entry_block).unwrap().ops[1].clear_exact_result_proof();
+    func.block_mut(func.entry_block).ops[1].clear_exact_result_proof();
     let facts = solve_exact_scalars(
         &func,
         ExactSeeds {
@@ -474,9 +467,9 @@ fn marked_copy_and_malformed_observers_cannot_prove_success() {
     let mut call = TirOp::new(OpCode::Call, vec![], vec![word]);
     call.callee = Some(molt_ir::FunctionId(0));
     call.mark_exact_result_proof(&TirType::Bool);
-    base.blocks.get_mut(&base.entry_block).unwrap().ops[1] = call;
+    base.block_mut(base.entry_block).ops[1] = call;
     let forged = base.fresh_value();
-    let landing = base.blocks.get_mut(&handler).unwrap();
+    let landing = base.block_mut(handler);
     landing.ops.push(TirOp::checked_call_result(word, forged));
     landing.terminator = Terminator::Return {
         values: vec![forged],
@@ -494,12 +487,12 @@ fn marked_copy_and_malformed_observers_cannot_prove_success() {
         "result",
     ] {
         let mut func = base.clone();
-        let body = func.blocks.get_mut(&func.entry_block).unwrap();
+        let body = func.block_mut(func.entry_block);
         let success = body.ops[3].results[0];
         match mode {
             "poll" => body.ops[2].origin = Some(molt_ir::OpKind::AsyncWorkPoll),
             "missing block" => {
-                func.blocks.remove(&handler);
+                func.remove_block(handler);
             }
             "duplicate label" => {
                 func.label_id_map.insert(99, 70);
@@ -525,14 +518,14 @@ fn bound_invocation_identity_is_not_a_physical_use_or_an_extra_handler_argument(
     use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
     let word = ValueId(1);
     let mut func = checked_runtime_integer(molt_ir::runtime_fn_generated::RuntimeFn::OperatorIndex);
-    let ops = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops;
+    let ops = &mut func.block_mut(func.entry_block).ops;
     let mut call = TirOp::new(OpCode::Call, vec![], vec![word]);
     call.callee = Some(molt_ir::FunctionId(0));
     ops[1] = call;
     ops[2].set_exception_edge_kind(ExceptionEdgeKind::Unwind);
     assert!(bind_checked_invocations(&mut func));
     assert!(!bind_checked_invocations(&mut func));
-    let check = &func.blocks[&func.entry_block].ops[2];
+    let check = &func.block(func.entry_block).ops[2];
     assert_eq!(check.checked_invocation_source(), Some(word));
     assert!(check.exception_payload().is_empty());
     assert!(checked_successful_call_results(&func).contains(&word));
@@ -540,36 +533,26 @@ fn bound_invocation_identity_is_not_a_physical_use_or_an_extra_handler_argument(
     let mut scheduled = func.clone();
     let local = scheduled.fresh_value();
     scheduled
-        .blocks
-        .get_mut(&scheduled.entry_block)
-        .unwrap()
+        .block_mut(scheduled.entry_block)
         .ops
         .insert(2, TirOp::new(OpCode::Copy, vec![ValueId(0)], vec![local]));
     assert!(checked_successful_call_results(&scheduled).contains(&word));
-    let ops = &mut scheduled
-        .blocks
-        .get_mut(&scheduled.entry_block)
-        .unwrap()
-        .ops;
+    let ops = &mut scheduled.block_mut(scheduled.entry_block).ops;
     ops[3].operands[0] = local;
     assert!(!checked_successful_call_results(&scheduled).contains(&word));
 
     let arg = func.fresh_value();
-    func.blocks
-        .get_mut(&BlockId(1))
-        .unwrap()
-        .args
-        .push(TirValue {
-            id: arg,
-            ty: TirType::DynBox,
-        });
+    func.block_mut(BlockId(1)).args.push(TirValue {
+        id: arg,
+        ty: TirType::DynBox,
+    });
     // A handler can independently receive exactly the same SSA value.
-    func.blocks.get_mut(&func.entry_block).unwrap().ops[2]
+    func.block_mut(func.entry_block).ops[2]
         .operands
         .insert(0, word);
     assert!(!checked_successful_call_results(&func).contains(&word));
     assert!(project_checked_call_results(&mut func, |_| true));
-    let body = &func.blocks[&func.entry_block];
+    let body = func.block(func.entry_block);
     assert_eq!(body.ops[2].exception_payload(), &[word]);
     assert_eq!(body.ops[3].checked_call_result_source(), Some(word));
     assert_ne!(body.ops[3].results[0], word);

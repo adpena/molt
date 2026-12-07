@@ -123,7 +123,7 @@ fn lane_category(ty: &TirType) -> Option<LaneCategory> {
 fn collect_types(func: &TirFunction, body: &HashSet<BlockId>) -> HashMap<ValueId, TirType> {
     let mut ty_map: HashMap<ValueId, TirType> = HashMap::default();
     for bid in body {
-        if let Some(block) = func.blocks.get(bid) {
+        if let Some(block) = func.get_block(*bid) {
             for arg in &block.args {
                 ty_map.insert(arg.id, arg.ty.clone());
             }
@@ -160,15 +160,14 @@ pub(super) fn analyse_loop(func: &TirFunction, body: &HashSet<BlockId>) -> Vecto
     let acc_candidates: HashSet<ValueId> = body
         .iter()
         .flat_map(|bid| {
-            func.blocks
-                .get(bid)
+            func.get_block(*bid)
                 .map(|b| b.args.iter().map(|a| a.id).collect::<Vec<_>>())
                 .unwrap_or_default()
         })
         .collect();
 
     for bid in body {
-        let block = match func.blocks.get(bid) {
+        let block = match func.get_block(*bid) {
             Some(b) => b,
             None => continue,
         };

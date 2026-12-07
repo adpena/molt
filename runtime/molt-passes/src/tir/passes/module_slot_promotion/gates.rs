@@ -20,7 +20,7 @@ use super::super::alias_analysis::AliasAnalysisResult;
 
 pub(super) fn module_has_concurrency_markers(module: &TirModule) -> bool {
     for func in &module.functions {
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for op in &block.ops {
                 let role = opcode_module_concurrency_marker_source_role_table(op.opcode);
                 if role == ModuleConcurrencyMarkerSourceRole::None {
@@ -76,7 +76,7 @@ pub(super) fn single_module_root(
     alias: &AliasAnalysisResult,
 ) -> Option<ValueId> {
     let mut root: Option<ValueId> = None;
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if opcode_module_slot_access_role_table(op.opcode) == ModuleSlotAccessRole::KeyedAttr {
                 let m = alias.root(*op.operands.first()?);
@@ -89,7 +89,7 @@ pub(super) fn single_module_root(
         }
     }
     let root = root?;
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     entry.args.iter().any(|a| a.id == root).then_some(root)
 }
 
@@ -97,7 +97,7 @@ pub(super) fn single_module_root(
 /// names are `ConstStr` operands).
 pub(super) fn const_str_defs(func: &TirFunction) -> HashMap<ValueId, String> {
     let mut map = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ConstStr
                 && let (Some(&r), Some(AttrValue::Str(s))) =

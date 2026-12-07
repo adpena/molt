@@ -54,7 +54,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     // Build a ValueId → TirType map so we can check operand types.
     let mut type_map: HashMap<ValueId, TirType> = HashMap::default();
 
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         // Block arguments carry explicit types.
         for arg in &block.args {
             type_map.insert(arg.id, arg.ty.clone());
@@ -73,9 +73,9 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     }
 
     // Walk all ops and annotate eligible floating-point arithmetic.
-    let block_ids: Vec<_> = func.blocks.keys().copied().collect();
+    let block_ids: Vec<_> = func.block_ids().collect();
     for bid in block_ids {
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         for op in &mut block.ops {
             if !FP_ARITH_OPS.contains(&op.opcode) {
                 continue;
@@ -146,12 +146,12 @@ mod tests {
             func.attrs.insert("fast_math".into(), AttrValue::Bool(true));
         }
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops = ops;
             entry.terminator = Terminator::Return { values: vec![] };
         }
         run(&mut func);
-        func.blocks[&func.entry_block].ops.clone()
+        func.block(func.entry_block).ops.clone()
     }
 
     #[test]

@@ -48,7 +48,7 @@ impl<'a> Sources<'a> {
         let mut ops = HashMap::default();
         let mut joins = HashMap::default();
         for &id in plan.block_order() {
-            let block = &func.blocks[&id];
+            let block = func.block(id);
             for op in &block.ops {
                 for &result in &op.results {
                     ops.insert(result, op);
@@ -67,7 +67,7 @@ impl<'a> Sources<'a> {
             }
         }
         let mut non_none: HashMap<ValueId, Vec<BlockId>> = HashMap::default();
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             let Terminator::CondBranch {
                 cond,
                 then_block,
@@ -237,8 +237,7 @@ pub(super) fn callback_free_steps_and_scalars(
 ) -> (HashSet<ValueId>, HashMap<ValueId, TirType>) {
     let plan = ExactScalarPlan::new(func);
     let mut candidates = func
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| {
             block.ops.iter().any(|op| {
                 op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFrameLink)
@@ -276,7 +275,7 @@ pub(super) fn callback_free_steps_and_scalars(
 /// the builtin one, so a spliced frame needs no publication around them.
 pub(super) fn callback_free_constructors(func: &TirFunction) -> HashSet<ValueId> {
     let mut producers: HashMap<ValueId, &TirOp> = HashMap::default();
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         for &result in &op.results {
             producers.insert(result, op);
         }
@@ -326,8 +325,7 @@ pub(super) fn callback_free_constructors(func: &TirFunction) -> HashSet<ValueId>
         }
         false
     };
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| is_get_iter_op(op))
         .filter_map(|op| match (op.operands.as_slice(), op.results.as_slice()) {
@@ -349,7 +347,7 @@ pub(super) fn project_successful_items(func: &mut TirFunction, items: &HashSet<V
     let regions = conditionally_valid_regions(func, &aliases);
     let dominance = ProgramPointDominance::compute_executable(func);
     let mut sites = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, op) in block.ops.iter().enumerate() {
             let [item] = op.operands.as_slice() else {
                 continue;
@@ -372,13 +370,13 @@ pub(super) fn project_successful_items(func: &mut TirFunction, items: &HashSet<V
     sites.sort_unstable_by_key(|&(block, index, _)| (block, index));
     for (block, index, item) in sites.into_iter().rev() {
         let raw = func.fresh_value();
-        let ops = &mut func.blocks.get_mut(&block).expect("binding block").ops;
+        let ops = &mut func.get_block_mut(block).expect("binding block").ops;
         let mut projection = TirOp::new(OpCode::UnboxInlineInt, vec![item], vec![raw]);
         projection.source_span = ops[index].source_span;
-        func.value_types
-            .insert(raw, crate::tir::types::TirType::I64);
         ops[index].operands[0] = raw;
         ops.insert(index, projection);
+        func.value_types
+            .insert(raw, crate::tir::types::TirType::I64);
     }
 }
 
@@ -391,7 +389,7 @@ pub(super) fn seed_projection_ranges(
 ) {
     let mut steps = HashMap::default();
     let mut projections = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, op) in block.ops.iter().enumerate() {
             let operands = op.operands.as_slice();
             let results = op.results.as_slice();
@@ -442,7 +440,7 @@ mod tests {
                 molt_ir::FunctionReturnAbi::Void,
             );
             let entry = func.entry_block;
-            let unknown = func.blocks[&entry].args[0].id;
+            let unknown = func.block(entry).args[0].id;
             let [start, stop, step, range, tuple, item, iter, none, missing] =
                 std::array::from_fn(|_| func.fresh_value());
             let success = func.fresh_block();
@@ -460,7 +458,7 @@ mod tests {
                 unknown
             };
             let selector = if selector_is_integer { start } else { unknown };
-            let block = func.blocks.get_mut(&entry).unwrap();
+            let block = func.block_mut(entry);
             block.ops = vec![
                 lit(start, 0),
                 lit(stop, 5),
@@ -480,15 +478,12 @@ mod tests {
                 else_args: vec![],
             };
             for id in [success, failure] {
-                func.blocks.insert(
+                func.insert_block(crate::tir::blocks::TirBlock {
                     id,
-                    crate::tir::blocks::TirBlock {
-                        id,
-                        args: vec![],
-                        ops: vec![],
-                        terminator: Terminator::Return { values: vec![] },
-                    },
-                );
+                    args: vec![],
+                    ops: vec![],
+                    terminator: Terminator::Return { values: vec![] },
+                });
             }
             let plan = ExactScalarPlan::new(&func);
             let sources = Sources::new(&func, &plan);
@@ -508,7 +503,7 @@ mod tests {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        let param = func.blocks[&func.entry_block].args[0].id;
+        let param = func.block(func.entry_block).args[0].id;
         let [
             start,
             stop,
@@ -529,7 +524,7 @@ mod tests {
         range_op.origin = Some(OpKind::RangeNew);
         range_op.set_name(Some("range".into()));
         let entry = func.entry_block;
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![
             konst(start, 0),
             konst(stop, 5),

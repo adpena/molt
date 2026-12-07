@@ -32,7 +32,7 @@ pub(in crate::tir::passes::generator_fusion) fn poll_fusion_refusal(
     let mut has_yield = false;
     let mut rejected = None;
     let mut frame_writer = None;
-    for block in poll.blocks.values() {
+    for block in poll.blocks() {
         for op in &block.ops {
             let role = opcode_generator_fusion_poll_role_table(op.opcode);
             if role.rejects_fusion() && rejected.is_none() {
@@ -154,7 +154,7 @@ impl std::fmt::Display for PollRefusal {
 /// True if any terminator targets `func`'s entry block.
 fn entry_has_predecessor(func: &TirFunction) -> bool {
     let entry = func.entry_block;
-    func.blocks.values().any(|b| match &b.terminator {
+    func.blocks().any(|b| match &b.terminator {
         Terminator::Branch { target, .. } => *target == entry,
         Terminator::CondBranch {
             then_block,
@@ -178,7 +178,7 @@ fn build_use_counts(func: &TirFunction) -> HashMap<ValueId, usize> {
     let bump = |v: ValueId, c: &mut HashMap<ValueId, usize>| {
         *c.entry(v).or_insert(0) += 1;
     };
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             for &v in &op.operands {
                 bump(v, &mut counts);
@@ -269,18 +269,17 @@ pub(in crate::tir::passes::generator_fusion) fn next_fusion_candidate(
     // An Is use is an identity observation unless its other value is None.
     // The splice replaces each non-escaping iterator with the same sentinel.
     let none_values: HashSet<_> = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::ConstNone)
         .flat_map(|op| op.results.iter().copied())
         .collect();
 
-    let mut block_ids: Vec<BlockId> = caller.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
 
     for &alloc_block in &block_ids {
-        let block = &caller.blocks[&alloc_block];
+        let block = caller.block(alloc_block);
         for (alloc_idx, op) in block.ops.iter().enumerate() {
             if op.opcode != OpCode::AllocTask
                 || op.task_kind() != Some(molt_ir::task_kind::TaskKind::Generator)
@@ -377,10 +376,10 @@ fn find_single_get_iter_use(
     caller: &TirFunction,
     frame_val: ValueId,
 ) -> Option<(BlockId, ValueId)> {
-    let mut block_ids: Vec<BlockId> = caller.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
     for bid in block_ids {
-        for op in caller.blocks[&bid].ops.iter() {
+        for op in caller.block(bid).ops.iter() {
             if op.operands.first() == Some(&frame_val) && is_get_iter_op(op) {
                 let iter_val = *op.results.first()?;
                 return Some((bid, iter_val));
@@ -403,7 +402,7 @@ fn accepted_iter_uses(
     none_values: &HashSet<ValueId>,
 ) -> Result<bool, PollRefusal> {
     let mut saw_next = false;
-    for block in caller.blocks.values() {
+    for block in caller.blocks() {
         for op in &block.ops {
             let uses_it = op.operands.contains(&iter_val);
             // The defining GetIter/iter op has iter_val in `results`, not a use.
@@ -491,10 +490,11 @@ struct Iteration {
 ///   cond_br %done, exit, body                 ; in an empty chain block
 /// ```
 fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iteration> {
-    let mut block_ids: Vec<BlockId> = caller.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = caller.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
     let (block, index) = block_ids.iter().find_map(|&bid| {
-        caller.blocks[&bid]
+        caller
+            .block(bid)
             .ops
             .iter()
             .position(|op| {
@@ -504,7 +504,7 @@ fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iterat
             })
             .map(|index| (bid, index))
     })?;
-    let ops = &caller.blocks[&block].ops;
+    let ops = &caller.block(block).ops;
     let step = &ops[index];
     let [elem, done] = step.results[..] else {
         return None;
@@ -526,9 +526,9 @@ fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iterat
     let mut chain = Vec::new();
     let mut current = block;
     loop {
-        match &caller.blocks[&current].terminator {
+        match &caller.block(current).terminator {
             Terminator::Branch { target, args } if args.is_empty() => {
-                let next = &caller.blocks.get(target)?;
+                let next = &caller.get_block(*target)?;
                 if !next.ops.is_empty() || !next.args.is_empty() || chain.contains(target) {
                     return None;
                 }

@@ -24,9 +24,9 @@ fn entry_reentry_seeds_once_and_reloads_parallel_arguments_in_both_lowering_form
         let body = func.fresh_block();
         let exit = func.fresh_block();
         let stop = func.fresh_value();
-        let args: Vec<_> = func.blocks[&entry].args.iter().map(|arg| arg.id).collect();
+        let args: Vec<_> = func.block(entry).args.iter().map(|arg| arg.id).collect();
         func.label_id_map.insert(entry.0, 7);
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+        func.block_mut(entry).terminator = Terminator::CondBranch {
             cond: args[0],
             then_block: body,
             then_args: vec![],
@@ -46,16 +46,13 @@ fn entry_reentry_seeds_once_and_reloads_parallel_arguments_in_both_lowering_form
                 ("_simple_out".into(), AttrValue::Str("stop".into())),
             ])),
         );
-        func.blocks.insert(body, body_block);
-        func.blocks.insert(
+        func.insert_block(body_block);
+        func.insert_block(block(
             exit,
-            block(
-                exit,
-                Terminator::Return {
-                    values: vec![args[1]],
-                },
-            ),
-        );
+            Terminator::Return {
+                values: vec![args[1]],
+            },
+        ));
         if structured {
             func.loop_roles.insert(entry, LoopRole::LoopHeader);
             func.loop_break_kinds
@@ -132,39 +129,33 @@ fn implicit_invocation_prevents_consuming_entry_as_an_if_arm_or_loop_body() {
         let entry = func.entry_block;
         let cond = func.fresh_block();
         let other = func.fresh_block();
-        let flag = func.blocks[&entry].args[0].id;
+        let flag = func.block(entry).args[0].id;
         func.label_id_map.insert(entry.0, 7);
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+        func.block_mut(entry).terminator = Terminator::Branch {
             target: cond,
             args: vec![],
         };
-        func.blocks.insert(
+        func.insert_block(block(
             cond,
-            block(
-                cond,
-                Terminator::CondBranch {
-                    cond: flag,
-                    then_block: entry,
-                    then_args: vec![flag],
-                    else_block: other,
-                    else_args: vec![],
-                },
-            ),
-        );
-        func.blocks.insert(
+            Terminator::CondBranch {
+                cond: flag,
+                then_block: entry,
+                then_args: vec![flag],
+                else_block: other,
+                else_args: vec![],
+            },
+        ));
+        func.insert_block(block(
             other,
-            block(
-                other,
-                if structured_loop {
-                    Terminator::Return { values: vec![] }
-                } else {
-                    Terminator::Branch {
-                        target: cond,
-                        args: vec![],
-                    }
-                },
-            ),
-        );
+            if structured_loop {
+                Terminator::Return { values: vec![] }
+            } else {
+                Terminator::Branch {
+                    target: cond,
+                    args: vec![],
+                }
+            },
+        ));
         if structured_loop {
             func.loop_roles.insert(cond, LoopRole::LoopHeader);
             func.loop_break_kinds
@@ -196,41 +187,35 @@ fn entry_join_and_structured_loop_exit_keep_explicit_backedges() {
         let entry = func.entry_block;
         let first = func.fresh_block();
         let second = func.fresh_block();
-        let flag = func.blocks[&entry].args[0].id;
+        let flag = func.block(entry).args[0].id;
         func.label_id_map.insert(entry.0, 7);
         if structured_loop {
-            func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+            func.block_mut(entry).terminator = Terminator::Branch {
                 target: first,
                 args: vec![],
             };
-            func.blocks.insert(
+            func.insert_block(block(
                 first,
-                block(
-                    first,
-                    Terminator::CondBranch {
-                        cond: flag,
-                        then_block: second,
-                        then_args: vec![],
-                        else_block: entry,
-                        else_args: vec![flag],
-                    },
-                ),
-            );
-            func.blocks.insert(
+                Terminator::CondBranch {
+                    cond: flag,
+                    then_block: second,
+                    then_args: vec![],
+                    else_block: entry,
+                    else_args: vec![flag],
+                },
+            ));
+            func.insert_block(block(
                 second,
-                block(
-                    second,
-                    Terminator::Branch {
-                        target: first,
-                        args: vec![],
-                    },
-                ),
-            );
+                Terminator::Branch {
+                    target: first,
+                    args: vec![],
+                },
+            ));
             func.loop_roles.insert(first, LoopRole::LoopHeader);
             func.loop_break_kinds
                 .insert(first, LoopBreakKind::BreakIfFalse);
         } else {
-            func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+            func.block_mut(entry).terminator = Terminator::CondBranch {
                 cond: flag,
                 then_block: first,
                 then_args: vec![],
@@ -238,16 +223,13 @@ fn entry_join_and_structured_loop_exit_keep_explicit_backedges() {
                 else_args: vec![],
             };
             for arm in [first, second] {
-                func.blocks.insert(
+                func.insert_block(block(
                     arm,
-                    block(
-                        arm,
-                        Terminator::Branch {
-                            target: entry,
-                            args: vec![flag],
-                        },
-                    ),
-                );
+                    Terminator::Branch {
+                        target: entry,
+                        args: vec![flag],
+                    },
+                ));
             }
         }
         let ops = lower_to_simple_ir(&func);
@@ -287,8 +269,8 @@ fn inlined_if_arms_preserve_incoming_and_join_argument_transport() {
     let left_value = func.fresh_value();
     let right_value = func.fresh_value();
     let result = func.fresh_value();
-    let args: Vec<_> = func.blocks[&entry].args.iter().map(|arg| arg.id).collect();
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    let args: Vec<_> = func.block(entry).args.iter().map(|arg| arg.id).collect();
+    func.block_mut(entry).terminator = Terminator::CondBranch {
         cond: args[0],
         then_block: left,
         then_args: vec![args[1]],
@@ -307,7 +289,7 @@ fn inlined_if_arms_preserve_incoming_and_join_argument_transport() {
             id: value,
             ty: TirType::F64,
         });
-        func.blocks.insert(id, arm);
+        func.insert_block(arm);
     }
     let mut join_block = block(
         join,
@@ -319,7 +301,7 @@ fn inlined_if_arms_preserve_incoming_and_join_argument_transport() {
         id: result,
         ty: TirType::F64,
     });
-    func.blocks.insert(join, join_block);
+    func.insert_block(join_block);
     let names = SimpleValueNames::for_function(&func);
     let ops = lower_to_simple_ir(&func);
     let if_index = ops
@@ -398,7 +380,7 @@ fn missing_label_after_lowering_is_never_an_optional_warning() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+    func.block_mut(func.entry_block).ops.push(
         TirOp::new(OpCode::CheckException, vec![], vec![])
             .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(999))])),
     );

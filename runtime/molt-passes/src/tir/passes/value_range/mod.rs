@@ -199,7 +199,7 @@ fn compute_seeded(
         }
         // Find the header's IV: the header block-arg whose SCEV is an AddRec
         // over this header.
-        let Some(header_block) = func.blocks.get(&header) else {
+        let Some(header_block) = func.get_block(header) else {
             continue;
         };
         for arg in &header_block.args {

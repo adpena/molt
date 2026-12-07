@@ -38,8 +38,8 @@ pub(crate) fn framed_add(name: &str, exact: bool) -> TirFunction {
         f.exact_param_types = vec![TirType::I64, TirType::I64];
     }
     let entry = f.entry_block;
-    let a = f.blocks[&entry].args[0].id;
-    let b = f.blocks[&entry].args[1].id;
+    let a = f.block(entry).args[0].id;
+    let b = f.block(entry).args[1].id;
     let home_a = f.fresh_value();
     let home_b = f.fresh_value();
     let sum = f.fresh_value();
@@ -69,33 +69,28 @@ pub(crate) fn framed_add(name: &str, exact: bool) -> TirFunction {
         check(),
         copy_carrier(OpKind::TraceExit, vec![], vec![]),
     ];
-    let body = f.blocks.get_mut(&entry).unwrap();
+    let body = f.block_mut(entry);
     body.ops = ops;
     body.terminator = Terminator::Return { values: vec![sum] };
-    f.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![copy_carrier(OpKind::TraceExit, vec![], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    f.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![copy_carrier(OpKind::TraceExit, vec![], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     f.label_id_map.insert(exit.0, EXIT_LABEL);
     crate::tir::type_refine::refine_types(&mut f);
     f
 }
 
 fn has_frame_op(func: &TirFunction) -> bool {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .any(|op| frame_op(op).is_some())
 }
 
 fn count(func: &TirFunction, opcode: OpCode) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == opcode)
         .count()
@@ -112,7 +107,7 @@ fn a_leaf_over_exact_ints_links_no_record() {
     let _ = crate::tir::passes::reoptimize(&mut f, &TargetInfo::from_llvm_feature_string(""));
     crate::tir::verify::verify_function(&f).expect("an elided body verifies");
     assert_eq!(
-        f.blocks.len(),
+        f.block_count(),
         1,
         "the exception exit lost its only edge and is deleted"
     );
@@ -133,7 +128,7 @@ fn a_poll_keeps_its_record() {
     // A signal handler the poll runs may call `sys._getframe()`.
     let mut f = framed_add("add__tf_ii", true);
     let entry = f.entry_block;
-    let poll = f.blocks.get_mut(&entry).unwrap().ops.get_mut(1).unwrap();
+    let poll = f.block_mut(entry).ops.get_mut(1).unwrap();
     assert!(poll.mark_async_work_poll());
     assert!(!run(&mut f));
     assert_eq!(f.execution_context, ExecutionContextPolicy::Local);
@@ -146,7 +141,7 @@ fn an_unknown_formal_needs_its_home_only_if_the_call_can_own_its_last_reference(
     let mut f = framed_add("f__tf_id", true);
     f.exact_param_types[1] = TirType::DynBox;
     let entry = f.entry_block;
-    let body = f.blocks.get_mut(&entry).unwrap();
+    let body = f.block_mut(entry);
     let home_a = body.ops[2].results[0];
     let sum = body
         .ops

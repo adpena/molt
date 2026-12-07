@@ -53,13 +53,13 @@ pub(super) fn propagate_op_ranges(func: &TirFunction, result: &mut ValueRangeRes
     // Iterate to additive closure, assigning a range only to results that have none.
     // Bound the iteration count defensively by the op count (the additive
     // monotonicity already guarantees termination; this is a hard ceiling).
-    let max_iters = func.blocks.values().map(|b| b.ops.len()).sum::<usize>() + 1;
-    let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+    let max_iters = func.blocks().map(|b| b.ops.len()).sum::<usize>() + 1;
+    let mut blocks: Vec<_> = func.block_ids().collect();
     blocks.sort_unstable_by_key(|bid| bid.0);
     for _ in 0..max_iters {
         let mut changed = false;
         for bid in &blocks {
-            let block = &func.blocks[bid];
+            let block = func.block(*bid);
             for op in &block.ops {
                 // Single-result integer ops only, and a checked op's first
                 // result, the value it yields where no overflow left the
@@ -200,15 +200,14 @@ pub(super) fn narrow_loop_header_phis(
     let labels = dominators::exception_label_to_block(func);
     let mut invalid_headers = HashSet::default();
     let mut incomings: HashMap<(BlockId, usize), Vec<ValueId>> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         if !reachable.contains(&block.id) {
             continue;
         }
         let mut add = |target: BlockId, args: &[ValueId]| {
             if loop_bodies.contains_key(&target)
                 && func
-                    .blocks
-                    .get(&target)
+                    .get_block(target)
                     .is_none_or(|block| block.args.len() != args.len())
             {
                 invalid_headers.insert(target);
@@ -234,7 +233,7 @@ pub(super) fn narrow_loop_header_phis(
         if invalid_headers.contains(&header) {
             continue;
         }
-        let Some(header_block) = func.blocks.get(&header) else {
+        let Some(header_block) = func.get_block(header) else {
             continue;
         };
         for (index, arg) in header_block.args.iter().enumerate() {

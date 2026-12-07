@@ -31,7 +31,7 @@ pub fn run(func: &mut TirFunction, tti: &TargetInfo) -> PassStats {
 }
 
 fn collect_rewrites(func: &TirFunction, facts: &BranchlessFacts) -> Vec<Rewrite> {
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = func.block_ids().collect();
     block_ids.sort_unstable();
     let predecessors = crate::tir::dominators::build_pred_map(func);
     let Ok(mut protected_roots) = func.block_retirement_metadata_roots(&HashSet::default()) else {
@@ -46,7 +46,7 @@ fn collect_rewrites(func: &TirFunction, facts: &BranchlessFacts) -> Vec<Rewrite>
     let mut rewrites = Vec::new();
 
     for &bid in &block_ids {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
 
         let (cond, then_blk, else_blk) = match &block.terminator {
             Terminator::CondBranch {
@@ -73,7 +73,7 @@ fn collect_rewrites(func: &TirFunction, facts: &BranchlessFacts) -> Vec<Rewrite>
             continue;
         }
 
-        let Some(then_block) = func.blocks.get(&then_blk) else {
+        let Some(then_block) = func.get_block(then_blk) else {
             continue;
         };
         if !then_block.args.is_empty() || then_block.ops.len() != 1 {
@@ -111,7 +111,7 @@ fn collect_rewrites(func: &TirFunction, facts: &BranchlessFacts) -> Vec<Rewrite>
             continue;
         }
 
-        let Some(else_block) = func.blocks.get(&else_blk) else {
+        let Some(else_block) = func.get_block(else_blk) else {
             continue;
         };
         if !else_block.args.is_empty() || !else_block.ops.is_empty() {
@@ -128,7 +128,7 @@ fn collect_rewrites(func: &TirFunction, facts: &BranchlessFacts) -> Vec<Rewrite>
             continue;
         }
 
-        let Some(merge_block) = func.blocks.get(&merge_blk) else {
+        let Some(merge_block) = func.get_block(merge_blk) else {
             continue;
         };
         if merge_block.args.len() != 1 {
@@ -162,7 +162,7 @@ fn apply_rewrites(func: &mut TirFunction, rewrites: Vec<Rewrite>, stats: &mut Pa
             vec![new_counter],
         );
 
-        let cond_block = func.blocks.get_mut(&rw.cond_block).unwrap();
+        let cond_block = func.block_mut(rw.cond_block);
         cond_block.ops.push(add_op);
         cond_block.terminator = Terminator::Branch {
             target: rw.merge_block_id,
@@ -177,9 +177,7 @@ fn apply_rewrites(func: &mut TirFunction, rewrites: Vec<Rewrite>, stats: &mut Pa
         stats.ops_added += 1;
     }
     let retained = func
-        .blocks
-        .keys()
-        .copied()
+        .block_ids()
         .filter(|block| !retired.contains(block))
         .collect();
     func.retain_blocks(&retained)

@@ -304,7 +304,7 @@ impl FactGraph {
 }
 
 fn sorted_blocks(func: &TirFunction) -> Vec<(BlockId, &super::blocks::TirBlock)> {
-    let mut blocks: Vec<_> = func.blocks.iter().map(|(&id, block)| (id, block)).collect();
+    let mut blocks: Vec<_> = func.block_entries().collect();
     blocks.sort_by_key(|(id, _)| id.0);
     blocks
 }
@@ -892,7 +892,7 @@ mod tests {
         let sum = func.fresh_value();
         func.value_types.insert(c, TirType::I64);
         func.value_types.insert(sum, TirType::I64);
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops.push(
             op(OpCode::ConstInt, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
@@ -981,7 +981,7 @@ mod tests {
         func.value_types.insert(call_result, TirType::I64);
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str("callee".into()));
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block
             .ops
             .push(TirOp::new(OpCode::Call, vec![], vec![call_result]).with_attrs(attrs));
@@ -1040,7 +1040,7 @@ mod tests {
             col: Some(8),
             end_col: Some(15),
         });
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block.ops.push(alloc);
         block.ops.push(release);
         block.terminator = Terminator::Return { values: Vec::new() };
@@ -1104,21 +1104,18 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let target = BlockId(1);
-        func.blocks.insert(
-            target,
-            TirBlock {
-                id: target,
-                args: vec![TirValue {
-                    id: ValueId(1),
-                    ty: TirType::Bool,
-                }],
-                ops: Vec::new(),
-                terminator: Terminator::Return {
-                    values: vec![ValueId(1)],
-                },
+        func.insert_block(TirBlock {
+            id: target,
+            args: vec![TirValue {
+                id: ValueId(1),
+                ty: TirType::Bool,
+            }],
+            ops: Vec::new(),
+            terminator: Terminator::Return {
+                values: vec![ValueId(1)],
             },
-        );
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        });
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target,
             args: vec![ValueId(0)],
         };
@@ -1142,26 +1139,23 @@ mod tests {
         let root = func.fresh_value();
         let parameter = func.fresh_value();
         let target = func.fresh_block();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(op(OpCode::Alloc, vec![], vec![root]));
         entry.terminator = Terminator::Branch {
             target,
             args: vec![root],
         };
-        func.blocks.insert(
-            target,
-            TirBlock {
-                id: target,
-                args: vec![TirValue {
-                    id: parameter,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![parameter],
-                },
+        func.insert_block(TirBlock {
+            id: target,
+            args: vec![TirValue {
+                id: parameter,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![parameter],
             },
-        );
+        });
         let graph = FactGraph::build_local(&func);
         for value in [root, parameter] {
             let node = graph

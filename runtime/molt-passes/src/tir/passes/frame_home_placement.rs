@@ -158,7 +158,7 @@ pub fn forward_loads(func: &mut TirFunction, am: &mut AnalysisManager) -> PassSt
     let Some((block, reads)) = HomeBindings::forwardable_entry_loads(func, am) else {
         return stats;
     };
-    let entry = func.blocks.get_mut(&block).expect("analyzed block");
+    let entry = func.get_block_mut(block).expect("analyzed block");
     for (index, view) in reads {
         let load = &mut entry.ops[index];
         let mut forward = TirOp::new(OpCode::Copy, vec![view], load.results.clone());
@@ -309,12 +309,12 @@ impl HomeBindings {
         use super::release_observability::{release_runs_no_code, release_unobservable_instances};
 
         let shape = Self::entry_shape(func)?;
-        let (entry, start) = if func.blocks[&func.entry_block].ops.iter().any(is_home_load) {
+        let (entry, start) = if func.block(func.entry_block).ops.iter().any(is_home_load) {
             (func.entry_block, 1)
         } else {
             (Self::entry_successor(func, am)?, 0)
         };
-        let ops = &func.blocks[&entry].ops;
+        let ops = &func.block(entry).ops;
         let last_load = ops.iter().rposition(is_home_load)?;
         let mut exact = crate::tir::type_refine::extract_exact_scalar_map(func);
         crate::tir::type_refine::with_builtin_scalar_joins(func, &mut exact);
@@ -383,7 +383,7 @@ impl HomeBindings {
         use crate::tir::op_kinds_generated::ExceptionEdgeKind;
         use molt_ir::ParameterCustody;
 
-        let entry = &func.blocks[&func.entry_block];
+        let entry = func.block(func.entry_block);
         let [_, check] = entry.ops.as_slice() else {
             return None;
         };
@@ -400,7 +400,7 @@ impl HomeBindings {
         {
             return None;
         }
-        let successor = func.blocks.get(target)?;
+        let successor = func.get_block(*target)?;
         if !successor.args.is_empty() || !successor.ops.iter().any(is_home_load) {
             return None;
         }
@@ -430,7 +430,7 @@ impl HomeBindings {
     /// as unbound. A runtime-linked frame or task has different custody.
     pub(crate) fn entry_shape(func: &TirFunction) -> Option<molt_ir::frame_entry::FrameShape> {
         use molt_ir::frame_entry::FrameEntryKind;
-        let entry = func.blocks.get(&func.entry_block)?.ops.first()?;
+        let entry = func.get_block(func.entry_block)?.ops.first()?;
         if entry.opcode != OpCode::Copy
             || entry.origin != Some(OpKind::TraceEnterSlot)
             || !entry.operands.is_empty()
@@ -464,7 +464,7 @@ impl HomeBindings {
         let mut planner = Planner::new(func, forest, doms, &repr, false, Bindings::Unowned);
         if policy == JoinPolicy::Materialize {
             let mut structural: HashMap<BlockId, usize> = HashMap::default();
-            for block in func.blocks.values() {
+            for block in func.blocks() {
                 block
                     .terminator
                     .for_each_edge(|target, _| *structural.entry(target).or_default() += 1);
@@ -824,7 +824,7 @@ impl<'a> Planner<'a> {
         let mut slots = 0;
         let mut excluded_slots = HashSet::default();
         for bid in &order {
-            for op in &func.blocks[bid].ops {
+            for op in &func.block(*bid).ops {
                 if let Some(source) = value_source(op) {
                     canon.insert(op.results[0], source);
                 }
@@ -870,7 +870,7 @@ impl<'a> Planner<'a> {
             .or_default()
             .push(Incoming::Entry);
         for bid in &order {
-            let block = &func.blocks[bid];
+            let block = func.block(*bid);
             for op in &block.ops {
                 if dominators::is_exception_transfer_edge(op.opcode)
                     && let Some(AttrValue::Int(label)) = op.attrs.get("value")
@@ -923,7 +923,7 @@ impl<'a> Planner<'a> {
         let quiet_regions = if bindings == Bindings::Owned {
             let mut owned_values: HashMap<BlockId, Vec<ValueId>> = HashMap::default();
             for (&bid, header) in &region {
-                let block = &func.blocks[&bid];
+                let block = func.block(bid);
                 owned_values.entry(*header).or_default().extend(
                     block
                         .args
@@ -992,7 +992,7 @@ impl<'a> Planner<'a> {
             if !self.region.contains_key(bid) {
                 continue;
             }
-            for (index, op) in self.func.blocks[bid].ops.iter().enumerate() {
+            for (index, op) in self.func.block(*bid).ops.iter().enumerate() {
                 if self.is_candidate(*bid, index, op) {
                     candidates.insert((*bid, index));
                 }
@@ -1105,9 +1105,8 @@ impl<'a> Planner<'a> {
                     carries,
                 });
             }
-            let ops = &self.func.blocks;
             candidates.retain(|(bid, index)| {
-                self.word_of(&ops[bid].ops[*index])
+                self.word_of(&self.func.block(*bid).ops[*index])
                     .is_none_or(|word| !events.failed.contains(&word))
             });
         }
@@ -1142,11 +1141,11 @@ impl<'a> Planner<'a> {
             // Every structural edge gains the arguments, including one from a
             // block the analysis found unreachable.
             let mut into_header = Vec::new();
-            let mut preds: Vec<BlockId> = self.func.blocks.keys().copied().collect();
+            let mut preds: Vec<BlockId> = self.func.block_ids().collect();
             preds.sort_unstable();
             for pred in preds {
                 let mut index = 0;
-                self.func.blocks[&pred].terminator.for_each_edge(|to, _| {
+                self.func.block(pred).terminator.for_each_edge(|to, _| {
                     if to == header {
                         into_header.push((pred, index));
                     }
@@ -1305,7 +1304,7 @@ impl<'a> Planner<'a> {
                 entry.insert(bid, state.clone());
                 // Optimistic parameter matching and carried homes both read
                 // the previous entry as well as the incoming edges.
-                if !self.func.blocks[&bid].args.is_empty() || self.region.get(&bid) == Some(&bid) {
+                if !self.func.block(bid).args.is_empty() || self.region.get(&bid) == Some(&bid) {
                     next.insert(index);
                 }
                 for (edge_index, target, edge) in self.transfer(bid, state, candidates, None, None)
@@ -1377,7 +1376,7 @@ impl<'a> Planner<'a> {
         if states.is_empty() {
             return None;
         }
-        let params = &self.func.blocks[&bid].args;
+        let params = &self.func.block(bid).args;
         let mut merged = State::clean(self.words());
         for slot in 0..self.words() {
             merged.dirty[slot] = states.iter().any(|arrival| arrival.state.dirty[slot]);
@@ -1497,7 +1496,7 @@ impl<'a> Planner<'a> {
         mut events: Option<&mut Events>,
         mut before: Option<&mut Vec<Box<[Known]>>>,
     ) -> Vec<(usize, BlockId, State)> {
-        let block = &self.func.blocks[&bid];
+        let block = self.func.block(bid);
         let location = self.slots;
         for (index, op) in block.ops.iter().enumerate() {
             if let Some(points) = before.as_deref_mut() {
@@ -1675,7 +1674,7 @@ impl<'a> Planner<'a> {
                     at,
                     Point::Edge(..) | Point::PollCold(..) | Point::ExceptionEdge(..)
                 ) || matches!(at, Point::BeforeOp(bid, index)
-                        if index < self.func.blocks[&bid].ops.len() && self.splittable(bid)) =>
+                        if index < self.func.block(bid).ops.len() && self.splittable(bid)) =>
             {
                 events
                     .writes
@@ -1821,8 +1820,7 @@ fn add_carry_params(
                 ty: ty.clone(),
             });
         }
-        func.blocks
-            .get_mut(&header)
+        func.get_block_mut(header)
             .expect("carrying header")
             .args
             .extend(added);
@@ -1845,7 +1843,7 @@ fn add_carry_params(
                 }
             }
             stats.ops_added += consts.len();
-            let block = func.blocks.get_mut(&edge.pred).expect("carry edge");
+            let block = func.get_block_mut(edge.pred).expect("carry edge");
             let len = block.ops.len();
             grown.entry(edge.pred).or_insert((len, len)).1 = len + consts.len();
             block.ops.extend(consts);
@@ -1883,7 +1881,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
     // when the edge is the target's only way in.
     let labels = dominators::exception_label_to_block(func);
     let mut ways_in: HashMap<BlockId, usize> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         block
             .terminator
             .for_each_edge(|target, _| *ways_in.entry(target).or_default() += 1);
@@ -1949,7 +1947,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
     for (pred, index, ops, carried) in edges {
         let mut target = None;
         let mut seen = 0;
-        func.blocks[&pred].terminator.for_each_edge(|to, _| {
+        func.block(pred).terminator.for_each_edge(|to, _| {
             if seen == index {
                 target = Some(to);
             }
@@ -1966,8 +1964,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
         let split = func.fresh_block();
         let mut seen = 0;
         let mut args = Vec::new();
-        func.blocks
-            .get_mut(&pred)
+        func.get_block_mut(pred)
             .expect("planned block")
             .terminator
             .for_each_edge_mut(|to, edge_args| {
@@ -1984,18 +1981,15 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
             None => Terminator::Branch { target, args },
             Some((flag, carried_ops)) => {
                 let write = func.fresh_block();
-                func.blocks.insert(
-                    write,
-                    TirBlock {
-                        id: write,
-                        args: vec![],
-                        ops: carried_ops,
-                        terminator: Terminator::Branch {
-                            target,
-                            args: args.clone(),
-                        },
+                func.insert_block(TirBlock {
+                    id: write,
+                    args: vec![],
+                    ops: carried_ops,
+                    terminator: Terminator::Branch {
+                        target,
+                        args: args.clone(),
                     },
-                );
+                });
                 Terminator::CondBranch {
                     cond: flag,
                     then_block: write,
@@ -2005,15 +1999,12 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
                 }
             }
         };
-        func.blocks.insert(
-            split,
-            TirBlock {
-                id: split,
-                args: vec![],
-                ops,
-                terminator,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: split,
+            args: vec![],
+            ops,
+            terminator,
+        });
     }
 
     // A failure's writes run between its check and the handler, in a cold
@@ -2021,7 +2012,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
     // payload through.
     let mut fresh_labels = molt_ir::tir::clone_support::LabelAllocator::for_function(func);
     for (bid, index, ops, carried) in failures {
-        let check = &func.blocks[&bid].ops[index];
+        let check = &func.block(bid).ops[index];
         let handler = dominators::exception_transfer_target(check, &labels)
             .expect("a planned failure check has a handler");
         // The check's payload binds the cold block's parameters, which it
@@ -2047,18 +2038,15 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
             },
             Some((flag, carried_ops)) => {
                 let write = func.fresh_block();
-                func.blocks.insert(
-                    write,
-                    TirBlock {
-                        id: write,
-                        args: vec![],
-                        ops: carried_ops,
-                        terminator: Terminator::Branch {
-                            target: handler,
-                            args: args.clone(),
-                        },
+                func.insert_block(TirBlock {
+                    id: write,
+                    args: vec![],
+                    ops: carried_ops,
+                    terminator: Terminator::Branch {
+                        target: handler,
+                        args: args.clone(),
                     },
-                );
+                });
                 Terminator::CondBranch {
                     cond: flag,
                     then_block: write,
@@ -2068,27 +2056,24 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
                 }
             }
         };
-        func.blocks.insert(
-            cold,
-            TirBlock {
-                id: cold,
-                args: params,
-                ops,
-                terminator,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: cold,
+            args: params,
+            ops,
+            terminator,
+        });
         let label = fresh_labels.fresh();
         func.label_id_map.insert(cold.0, label);
-        func.blocks.get_mut(&bid).expect("planned block").ops[index]
+        func.get_block_mut(bid).expect("planned block").ops[index]
             .attrs
             .insert("value".into(), AttrValue::Int(label));
         stats.ops_added += 1;
     }
 
     let mut splits = Vec::new();
-    let block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let block_ids: Vec<BlockId> = func.block_ids().collect();
     for bid in block_ids {
-        let block = func.blocks.get_mut(&bid).expect("listed block");
+        let block = func.get_block_mut(bid).expect("listed block");
         let len = block.ops.len();
         let has_work = plan
             .candidates
@@ -2176,7 +2161,7 @@ fn split_carried_reader(
 ) -> BlockId {
     let write = func.fresh_block();
     let cont = func.fresh_block();
-    let block = func.blocks.get_mut(&bid).expect("reader block");
+    let block = func.get_block_mut(bid).expect("reader block");
     let tail = block.ops.split_off(at);
     let terminator = std::mem::replace(
         &mut block.terminator,
@@ -2188,27 +2173,21 @@ fn split_carried_reader(
             else_args: vec![],
         },
     );
-    func.blocks.insert(
-        write,
-        TirBlock {
-            id: write,
+    func.insert_block(TirBlock {
+        id: write,
+        args: vec![],
+        ops: writes,
+        terminator: Terminator::Branch {
+            target: cont,
             args: vec![],
-            ops: writes,
-            terminator: Terminator::Branch {
-                target: cont,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        cont,
-        TirBlock {
-            id: cont,
-            args: vec![],
-            ops: tail,
-            terminator,
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: cont,
+        args: vec![],
+        ops: tail,
+        terminator,
+    });
     cont
 }
 
@@ -2234,7 +2213,7 @@ fn split_poll(
     func.value_types.insert(pending, TirType::Bool);
     let cold = func.fresh_block();
     let rest = func.fresh_block();
-    let block = func.blocks.get_mut(&bid).expect("poll block");
+    let block = func.get_block_mut(bid).expect("poll block");
     let tail = block.ops.split_off(at + 1);
     let poll = block.ops.pop().expect("the poll");
     debug_assert!(poll.is_async_work_poll());
@@ -2253,27 +2232,21 @@ fn split_poll(
     );
     let mut cold_ops = writes;
     cold_ops.push(poll);
-    func.blocks.insert(
-        cold,
-        TirBlock {
-            id: cold,
+    func.insert_block(TirBlock {
+        id: cold,
+        args: vec![],
+        ops: cold_ops,
+        terminator: Terminator::Branch {
+            target: rest,
             args: vec![],
-            ops: cold_ops,
-            terminator: Terminator::Branch {
-                target: rest,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        rest,
-        TirBlock {
-            id: rest,
-            args: vec![],
-            ops: tail,
-            terminator,
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: rest,
+        args: vec![],
+        ops: tail,
+        terminator,
+    });
     (cold, rest)
 }
 

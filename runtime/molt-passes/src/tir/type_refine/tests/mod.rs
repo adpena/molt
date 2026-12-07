@@ -17,28 +17,20 @@ fn single_block_func(ops: Vec<TirOp>, next_value: u32) -> TirFunction {
     };
     let mut blocks = HashMap::default();
     blocks.insert(entry_id, block);
-    TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Void,
-        name: "test".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value,
-        next_block: 1,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    {
+        let mut function = TirFunction::new(
+            "test".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = next_value;
+        function.next_block = 1;
+        function.value_types = HashMap::default();
+        function
     }
 }
 

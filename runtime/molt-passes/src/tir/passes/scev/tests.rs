@@ -52,7 +52,7 @@ fn range_loop(stop: i64, nsw: bool) -> (TirFunction, BlockId, ValueId, BlockId) 
     let exit = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             const_int(start, 0),
             const_int(stop_v, stop),
@@ -64,24 +64,21 @@ fn range_loop(stop: i64, nsw: bool) -> (TirFunction, BlockId, ValueId, BlockId) 
         };
     }
 
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: iv,
-                ty: TirType::I64,
-            }],
-            ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: iv,
+            ty: TirType::I64,
+        }],
+        ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let add = if nsw {
@@ -89,27 +86,21 @@ fn range_loop(stop: i64, nsw: bool) -> (TirFunction, BlockId, ValueId, BlockId) 
     } else {
         op(OpCode::Add, vec![iv, step], vec![next])
     };
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![add],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![add],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
 
     (func, header, iv, body)
@@ -151,7 +142,7 @@ fn distinct_edges_from_one_predecessor_must_agree_on_the_start() {
     let (mut func, header, iv, _body) = range_loop(10, true);
     let selector = func.fresh_value();
     func.param_types.push(TirType::I64);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.args.push(TirValue {
         id: selector,
         ty: TirType::I64,
@@ -207,20 +198,20 @@ fn degree_two_recurrence_is_unknown() {
 
     // total_start = const 0 in entry; pass to header as 2nd arg.
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(total_start, 0));
         if let Terminator::Branch { args, .. } = &mut entry.terminator {
             args.push(total_start);
         }
     }
     // header gets a 2nd block arg `total`.
-    func.blocks.get_mut(&header).unwrap().args.push(TirValue {
+    func.block_mut(header).args.push(TirValue {
         id: total,
         ty: TirType::I64,
     });
     // body: total_next = Add(total, iv) [nsw]; pass back as 2nd arg.
     {
-        let b = func.blocks.get_mut(&body).unwrap();
+        let b = func.block_mut(body);
         b.ops
             .push(op_nsw(OpCode::Add, vec![total, iv], vec![total_next]));
         if let Terminator::Branch { args, .. } = &mut b.terminator {
@@ -249,7 +240,7 @@ fn loopless_function_has_no_scev() {
     );
     let v = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![const_int(v, 5)];
         entry.terminator = Terminator::Return { values: vec![] };
     }
@@ -266,7 +257,7 @@ fn non_unit_step_constant_trip_count() {
     // guard bounds it; for the unit test we trust the nsw attr).
     // Find the step const op in entry and set it to 2.
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         for o in entry.ops.iter_mut() {
             if o.opcode == OpCode::ConstInt && o.attrs.get("value") == Some(&AttrValue::Int(1)) {
                 o.attrs.insert("value".into(), AttrValue::Int(2));
@@ -298,11 +289,7 @@ fn hundred_thousand_arithmetic_operands_fit_two_mib_stack() {
                 ops.push(op(OpCode::Add, vec![tail, one], vec![next]));
                 tail = next;
             }
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .extend(ops);
+            func.block_mut(func.entry_block).ops.extend(ops);
             let loops = LoopForest::compute(&func);
             let headers = loops.headers.iter().copied().collect();
             let facts = super::super::value_identity::ScalarFacts::new(&func);
@@ -328,9 +315,9 @@ fn nested_header_starts_keep_direct_query_and_memo_order() {
     let inner_iv = func.fresh_value();
     let cond = func.fresh_value();
     let next = func.fresh_value();
-    let step = func.blocks[&func.entry_block].ops[2].results[0];
-    let stop = func.blocks[&func.entry_block].ops[1].results[0];
-    let pre = func.blocks.get_mut(&preheader).unwrap();
+    let step = func.block(func.entry_block).ops[2].results[0];
+    let stop = func.block(func.entry_block).ops[1].results[0];
+    let pre = func.block_mut(preheader);
     let latch_ops = std::mem::take(&mut pre.ops);
     let latch_term = std::mem::replace(
         &mut pre.terminator,
@@ -339,45 +326,36 @@ fn nested_header_starts_keep_direct_query_and_memo_order() {
             args: vec![outer_iv],
         },
     );
-    func.blocks.insert(
-        latch,
-        TirBlock {
-            id: latch,
-            args: vec![],
-            ops: latch_ops,
-            terminator: latch_term,
+    func.insert_block(TirBlock {
+        id: latch,
+        args: vec![],
+        ops: latch_ops,
+        terminator: latch_term,
+    });
+    func.insert_block(TirBlock {
+        id: inner,
+        args: vec![TirValue {
+            id: inner_iv,
+            ty: TirType::I64,
+        }],
+        ops: vec![op(OpCode::Lt, vec![inner_iv, stop], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: latch,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        inner,
-        TirBlock {
-            id: inner,
-            args: vec![TirValue {
-                id: inner_iv,
-                ty: TirType::I64,
-            }],
-            ops: vec![op(OpCode::Lt, vec![inner_iv, stop], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: latch,
-                else_args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![op_nsw(OpCode::Add, vec![inner_iv, step], vec![next])],
+        terminator: Terminator::Branch {
+            target: inner,
+            args: vec![next],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![op_nsw(OpCode::Add, vec![inner_iv, step], vec![next])],
-            terminator: Terminator::Branch {
-                target: inner,
-                args: vec![next],
-            },
-        },
-    );
+    });
     let loops = LoopForest::compute(&func);
     let facts = super::super::value_identity::ScalarFacts::new(&func);
     let defs = build_def_index(&facts, &loops.headers.iter().copied().collect());

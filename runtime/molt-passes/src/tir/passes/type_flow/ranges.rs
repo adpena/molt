@@ -116,7 +116,7 @@ fn summarize(
     // A loop phi with an as-yet unproved latch cannot seed its own bound.
     let exact = OnceCell::new();
     for &bid in plan.block_order() {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         if let Some(edges) = plan.normal_incoming_edges(bid) {
             for (i, arg) in block.args.iter().enumerate() {
                 let mut incoming = edges

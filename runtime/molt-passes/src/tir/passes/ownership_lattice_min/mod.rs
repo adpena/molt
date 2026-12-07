@@ -151,7 +151,7 @@ pub(crate) fn copy_transparent_alias(op: &TirOp) -> Option<NoHeapCopyAlias> {
 /// transfer at `Raise`.
 pub(crate) fn exception_creation_ref_values(func: &TirFunction) -> HashSet<ValueId> {
     let mut values = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode != OpCode::Copy {
                 continue;
@@ -276,7 +276,7 @@ fn conditionally_valid_result_roots(
     aliases: &AliasUnionFind,
 ) -> HashSet<ValueId> {
     let mut roots = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             for (result_idx, &result) in op.results.iter().enumerate() {
                 if opcode_result_is_conditionally_valid_only_on_edge(op.opcode, result_idx) {
@@ -313,7 +313,7 @@ pub(super) fn conditionally_valid_regions(
     // The initial invocation is also an entry, even when a backedge targets
     // the function entry block.
     entries.insert(func.entry_block, 1);
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for target in block.terminator.successors() {
             *entries.entry(target).or_default() += 1;
         }
@@ -327,15 +327,15 @@ pub(super) fn conditionally_valid_regions(
         }
     }
     let mut regions: HashMap<ValueId, Option<BlockId>> = HashMap::default();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         // Optimized generator splices can leave empty blocks between the
         // checked step and its completion test. Each must be uniquely entered,
         // including exceptional predecessors; none may bind an argument.
         let continuation = |root| {
             let mut current = block;
-            for _ in 0..func.blocks.len() {
+            for _ in 0..func.block_count() {
                 if let Some((pending, clear)) = current.current_exception_branch() {
-                    let cold = func.blocks.get(&pending)?;
+                    let cold = func.get_block(pending)?;
                     let rejoins = matches!(&cold.terminator, Terminator::Branch {target, args}
                         if *target == clear && args.is_empty());
                     if clear == bid
@@ -356,7 +356,7 @@ pub(super) fn conditionally_valid_regions(
                         if next == bid || next == clear || !seen.insert(next) {
                             continue;
                         }
-                        let body = func.blocks.get(&next)?;
+                        let body = func.get_block(next)?;
                         let mut used = false;
                         body.terminator
                             .for_each_value(|v| used |= aliases.root(v) == root);
@@ -371,7 +371,7 @@ pub(super) fn conditionally_valid_regions(
                         todo.extend(body.terminator.successors());
                         todo.extend(crate::tir::dominators::exception_successors(body, &labels));
                     }
-                    current = func.blocks.get(&clear)?;
+                    current = func.get_block(clear)?;
                     if !current.args.is_empty() || !current.ops.is_empty() {
                         return None;
                     }
@@ -392,7 +392,7 @@ pub(super) fn conditionally_valid_regions(
                     Terminator::Branch { target, args }
                         if args.is_empty() && *target != bid && entries.get(target) == Some(&1) =>
                     {
-                        current = func.blocks.get(target)?;
+                        current = func.get_block(*target)?;
                         if !current.args.is_empty() || !current.ops.is_empty() {
                             return None;
                         }
@@ -441,8 +441,7 @@ pub(super) fn conditionally_valid_regions(
 /// borrows otherwise. Only `Transferred` custody hands the activation a
 /// reference; every other declared custody leaves the parameter borrowed.
 fn parameter_roots(func: &TirFunction, aliases: &AliasUnionFind, owned: bool) -> HashSet<ValueId> {
-    func.blocks
-        .get(&func.entry_block)
+    func.get_block(func.entry_block)
         .into_iter()
         .flat_map(|entry| entry.args.iter().enumerate())
         .filter(|&(position, _)| {
@@ -479,8 +478,7 @@ fn copy_results_hold_no_reference(op: &TirOp) -> bool {
 }
 
 fn non_owning_copy_result_roots(func: &TirFunction, aliases: &AliasUnionFind) -> HashSet<ValueId> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| copy_results_hold_no_reference(op))
         .flat_map(|op| op.results.iter().copied())
@@ -490,8 +488,7 @@ fn non_owning_copy_result_roots(func: &TirFunction, aliases: &AliasUnionFind) ->
 
 /// The held-view results that are their own alias roots.
 fn held_view_roots(func: &TirFunction, aliases: &AliasUnionFind) -> HashSet<ValueId> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| opcode_is_ownership_held_view_table(op.opcode))
         .flat_map(|op| op.results.iter().copied())
@@ -512,8 +509,7 @@ fn held_view_roots(func: &TirFunction, aliases: &AliasUnionFind) -> HashSet<Valu
 /// view, so a local that starts as `0` or `None` still joins as one.
 pub(crate) fn binding_view_roots(func: &TirFunction, aliases: &AliasUnionFind) -> HashSet<ValueId> {
     let mut views: HashSet<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| {
             op.opcode == OpCode::Copy && original_kind(op).is_some_and(is_binding_view_kind)
@@ -528,7 +524,7 @@ pub(crate) fn binding_view_roots(func: &TirFunction, aliases: &AliasUnionFind) -
     let labels = crate::tir::dominators::exception_label_to_block(func);
     let mut inputs: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
     let mut bind = |target: BlockId, values: &[ValueId]| {
-        if let Some(block) = func.blocks.get(&target) {
+        if let Some(block) = func.get_block(target) {
             for (argument, &value) in block.args.iter().zip(values) {
                 inputs
                     .entry(argument.id)
@@ -537,7 +533,7 @@ pub(crate) fn binding_view_roots(func: &TirFunction, aliases: &AliasUnionFind) -
             }
         }
     };
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if crate::tir::dominators::exception_edge_binds_handler_arguments(op.opcode)
                 && let Some(AttrValue::Int(label)) = op.attrs.get("value")
@@ -595,8 +591,7 @@ impl OwnershipRootFacts {
             binding_view_roots: binding_view_roots(func, aliases),
             held_view_roots: held_view_roots(func, aliases),
             immortal_literal_roots: func
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| opcode_owned_literal_payload_kind_table(op.opcode).is_some())
                 .flat_map(|op| op.results.iter().copied())
@@ -817,7 +812,7 @@ impl PythonLifetimeFacts {
             parameter_binding_roots: parameter_roots(func, aliases, true),
             ..Self::default()
         };
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for op in &block.ops {
                 if op.has_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal) {
                     facts.bound_local_roots.extend(
@@ -909,8 +904,7 @@ impl PythonLifetimeFacts {
         aliases: &AliasUnionFind,
     ) {
         self.explicit_release_roots = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .flat_map(explicit_release_values)
             .map(|value| aliases.root(value))
@@ -1057,7 +1051,7 @@ impl OwnershipLattice {
         let mut changed = true;
         while changed {
             changed = false;
-            for (&block_id, block) in &func.blocks {
+            for (block_id, block) in func.block_entries() {
                 for (op_index, op) in block.ops.iter().enumerate() {
                     if op_result_absorbs_operand_ownership(op) {
                         let absorbed_sensitive: Vec<ValueId> = op

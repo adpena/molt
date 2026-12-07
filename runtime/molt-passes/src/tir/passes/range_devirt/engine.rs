@@ -26,8 +26,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         .map(|candidate| apply_transform(func, candidate, &mut stats))
         .collect();
     for (block, increment) in increments {
-        func.blocks
-            .get_mut(&block)
+        func.get_block_mut(block)
             .expect("body entry")
             .ops
             .insert(0, increment);

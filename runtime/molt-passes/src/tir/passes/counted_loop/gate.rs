@@ -27,7 +27,7 @@ pub(super) fn loop_gate(
     loop_body: &HashSet<BlockId>,
 ) -> Option<LoopGate> {
     let cond_block_id = *guard_path.last()?;
-    let cond_block = func.blocks.get(&cond_block_id)?;
+    let cond_block = func.get_block(cond_block_id)?;
     match &cond_block.terminator {
         Terminator::CondBranch {
             cond,
@@ -112,7 +112,7 @@ fn structured_terminal_loop_gate(
 
 fn unique_loop_guard_cmp_cond(func: &TirFunction, guard_path: &[BlockId]) -> Option<ValueId> {
     let mut guard: Option<ValueId> = None;
-    for op in guard_path.iter().flat_map(|bid| &func.blocks[bid].ops) {
+    for op in guard_path.iter().flat_map(|bid| &func.block(*bid).ops) {
         if opcode_counted_loop_comparison_role_table(op.opcode).is_ordered()
             && op.results.len() == 1
             && guard.replace(op.results[0]).is_some()

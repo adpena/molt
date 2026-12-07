@@ -107,7 +107,7 @@ struct HandlerPrologue {
 
 fn local_raises(func: &TirFunction) -> Vec<LocalRaise> {
     let mut prepared: HashSet<ValueId> = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::Call && op.runtime == Some(RuntimeFn::ExceptionPrepareRaise) {
                 prepared.extend(op.results.iter().copied());
@@ -115,7 +115,7 @@ fn local_raises(func: &TirFunction) -> Vec<LocalRaise> {
         }
     }
     let mut found = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         let ops = &block.ops;
         let Some(raise) = ops.len().checked_sub(2) else {
             continue;
@@ -180,7 +180,7 @@ fn transfer_local_raises(func: &mut TirFunction, stats: &mut PassStats) {
     for site in sites {
         let continuation = continuations.entry(site.label).or_insert_with(|| {
             let handler = label_blocks.get(&site.label).copied().flatten()?;
-            let block = func.blocks.get(&handler)?;
+            let block = func.get_block(handler)?;
             let prologue = handler_pending_read(block, site.label)?;
             let arity = block.args.len();
             let continuation = func.fresh_block();
@@ -205,7 +205,7 @@ fn transfer_local_raises(func: &mut TirFunction, stats: &mut PassStats) {
         moved.insert(handler, continuation);
     }
     func.remap_loop_terminators(&moved);
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         let rename = |value: &mut ValueId| {
             if let Some(&(handler, replacement)) = replacements.get(value)
                 && block.id != handler
@@ -229,7 +229,7 @@ fn split_handler(
     replacements: &mut HashMap<ValueId, (BlockId, ValueId)>,
 ) {
     let pending = prologue.pending;
-    let old_args: Vec<TirValue> = func.blocks[&handler].args.clone();
+    let old_args: Vec<TirValue> = func.block(handler).args.clone();
     let mut new_args = Vec::with_capacity(old_args.len() + 1);
     for arg in &old_args {
         let fresh = func.fresh_value();
@@ -253,7 +253,7 @@ fn split_handler(
         ty: exception_ty,
     });
 
-    let block = func.blocks.get_mut(&handler).expect("handler block");
+    let block = func.get_block_mut(handler).expect("handler block");
     let rest = block.ops.split_off(3 + usize::from(prologue.pushes));
     let terminator = std::mem::replace(
         &mut block.terminator,
@@ -266,21 +266,18 @@ fn split_handler(
                 .collect(),
         },
     );
-    func.blocks.insert(
-        continuation,
-        TirBlock {
-            id: continuation,
-            args: new_args,
-            ops: rest,
-            terminator,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: continuation,
+        args: new_args,
+        ops: rest,
+        terminator,
+    });
 }
 
 fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize, pushes: bool) {
     let chained = func.fresh_value();
     func.value_types.insert(chained, TirType::DynBox);
-    let block = func.blocks.get_mut(&site.block).expect("raise block");
+    let block = func.get_block_mut(site.block).expect("raise block");
     let handler_args = block.ops[site.raise + 1].operands.clone();
     debug_assert_eq!(
         handler_args.len(),
@@ -345,7 +342,7 @@ mod tests {
         let entry = func.entry_block;
         let inner = func.fresh_block();
         let outer = func.fresh_block();
-        let seed = func.blocks[&entry].args[0].id;
+        let seed = func.block(entry).args[0].id;
         let inner_arg = func.fresh_value();
         let outer_arg = func.fresh_value();
         let inner_pending = func.fresh_value();
@@ -364,8 +361,8 @@ mod tests {
                 check,
             ]
         };
-        func.blocks.get_mut(&entry).unwrap().ops = setup(seed, first, 10, seed).into();
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Unwind;
+        func.block_mut(entry).ops = setup(seed, first, 10, seed).into();
+        func.block_mut(entry).terminator = Terminator::Unwind;
         for (id, label, arg, pending) in [
             (inner, 10, inner_arg, inner_pending),
             (outer, 20, outer_arg, outer_pending),
@@ -386,18 +383,15 @@ mod tests {
                     values: vec![pending],
                 }
             };
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![TirValue {
-                        id: arg,
-                        ty: TirType::DynBox,
-                    }],
-                    ops,
-                    terminator,
-                },
-            );
+                args: vec![TirValue {
+                    id: arg,
+                    ty: TirType::DynBox,
+                }],
+                ops,
+                terminator,
+            });
         }
         for value in [
             inner_arg,
@@ -416,12 +410,12 @@ mod tests {
         let Terminator::Branch {
             target: inner_body,
             args: incoming,
-        } = &func.blocks[&entry].terminator
+        } = &func.block(entry).terminator
         else {
             panic!("local transfer to inner handler");
         };
         assert_eq!(incoming, &[seed, first]);
-        let body = &func.blocks[inner_body];
+        let body = func.block(*inner_body);
         assert_eq!(body.ops[0].operands[0], body.args[1].id);
         assert_eq!(body.ops[1].runtime, Some(RuntimeFn::ExceptionChainContext));
         let Terminator::Branch {
@@ -432,12 +426,12 @@ mod tests {
             panic!("local transfer to outer handler");
         };
         assert_eq!(forwarded, &[body.args[0].id, second]);
-        let Terminator::Branch { target, args } = &func.blocks[&inner].terminator else {
+        let Terminator::Branch { target, args } = &func.block(inner).terminator else {
             panic!("ordinary pending ingress");
         };
         assert_eq!(target, inner_body);
         assert_eq!(args, &[inner_arg, inner_pending]);
-        let body = &func.blocks[outer_body];
+        let body = func.block(*outer_body);
         assert!(
             matches!(&body.terminator, Terminator::Return { values } if values == &[body.args[1].id])
         );

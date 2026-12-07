@@ -76,7 +76,7 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
 
     // Patch entry block.
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = entry_ops;
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -104,7 +104,7 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header_block);
+    func.insert_block(header_block);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     // Body block: use elem, branch back.
@@ -122,7 +122,7 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body_block);
+    func.insert_block(body_block);
 
     // Exit block.
     let exit_block = TirBlock {
@@ -131,7 +131,7 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit_block);
+    func.insert_block(exit_block);
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     func
@@ -150,7 +150,7 @@ fn devirt_list_from_build_list() {
 
     // Header should no longer contain IterNextUnboxed.
     let header_id = BlockId(1);
-    let header = &func.blocks[&header_id];
+    let header = func.block(header_id);
     assert!(
         !header
             .ops
@@ -187,7 +187,7 @@ fn devirt_list_from_build_list() {
     );
 
     // Entry block should not have GetIter.
-    let entry = &func.blocks[&BlockId(0)];
+    let entry = &func.block(BlockId(0));
     assert!(
         !entry.ops.iter().any(|op| op.opcode == OpCode::GetIter),
         "GetIter should be replaced with len"
@@ -204,7 +204,7 @@ fn devirt_list_from_build_list() {
 
     // Body block should have Index op at position 0.
     let body_id = BlockId(2);
-    let body = &func.blocks[&body_id];
+    let body = func.block(body_id);
     assert_eq!(
         body.ops[0].opcode,
         OpCode::Index,
@@ -257,7 +257,7 @@ fn no_devirt_from_container_type_only() {
         "transport-only container_type=list must not prove list iteration"
     );
     assert!(
-        func.blocks[&BlockId(1)]
+        func.block(BlockId(1))
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::IterNextUnboxed),
@@ -279,7 +279,7 @@ fn devirt_list_from_function_value_type() {
         "function-owned TirType::List fact should transform list loop"
     );
 
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     let cmp_op = header
         .ops
         .iter()
@@ -295,7 +295,7 @@ fn devirt_list_from_function_value_type() {
         Some(&TirType::Bool),
         "list compare result must carry a bool type fact"
     );
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert!(
         entry
             .ops
@@ -303,7 +303,7 @@ fn devirt_list_from_function_value_type() {
             .any(|op| op.opcode == OpCode::Copy && op.length_argument().is_some()),
         "typed-list devirt should synthesize the len primitive"
     );
-    let body = &func.blocks[&BlockId(2)];
+    let body = &func.block(BlockId(2));
     let index_op = body
         .ops
         .iter()
@@ -353,7 +353,7 @@ fn no_devirt_from_get_iter_container_type_only() {
 
     // Entry: GetIter with container_type="list" on param (not BuildList).
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![make_op_with_container(
             OpCode::GetIter,
             vec![param],
@@ -384,7 +384,7 @@ fn no_devirt_from_get_iter_container_type_only() {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header);
+    func.insert_block(header);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let body = TirBlock {
@@ -396,7 +396,7 @@ fn no_devirt_from_get_iter_container_type_only() {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body);
+    func.insert_block(body);
 
     let exit = TirBlock {
         id: exit_id,
@@ -404,7 +404,7 @@ fn no_devirt_from_get_iter_container_type_only() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit);
+    func.insert_block(exit);
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     let stats = run(&mut func);
@@ -413,7 +413,7 @@ fn no_devirt_from_get_iter_container_type_only() {
         "GetIter container_type=list must not prove list iteration"
     );
     assert!(
-        func.blocks[&header_id]
+        func.block(header_id)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::IterNextUnboxed),
@@ -438,7 +438,7 @@ fn devirt_list_from_typed_param() {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![make_op(OpCode::GetIter, vec![param], vec![iter_val])];
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -464,7 +464,7 @@ fn devirt_list_from_typed_param() {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header);
+    func.insert_block(header);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let body = TirBlock {
@@ -476,7 +476,7 @@ fn devirt_list_from_typed_param() {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body);
+    func.insert_block(body);
 
     let exit = TirBlock {
         id: exit_id,
@@ -484,7 +484,7 @@ fn devirt_list_from_typed_param() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit);
+    func.insert_block(exit);
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     let stats = run(&mut func);
@@ -515,7 +515,7 @@ fn no_devirt_non_list_loop() {
 
     // Entry: GetIter on parameter (not list, no container_type).
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![make_op(OpCode::GetIter, vec![param], vec![iter_val])];
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -541,7 +541,7 @@ fn no_devirt_non_list_loop() {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header);
+    func.insert_block(header);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let body = TirBlock {
@@ -553,7 +553,7 @@ fn no_devirt_non_list_loop() {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body);
+    func.insert_block(body);
 
     let exit = TirBlock {
         id: exit_id,
@@ -561,7 +561,7 @@ fn no_devirt_non_list_loop() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit);
+    func.insert_block(exit);
 
     let stats = run(&mut func);
     assert_eq!(
@@ -601,7 +601,7 @@ fn no_devirt_dict_with_container_type() {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             make_op(OpCode::BuildDict, vec![], vec![dict_val]),
             make_op_with_container(
@@ -635,7 +635,7 @@ fn no_devirt_dict_with_container_type() {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header);
+    func.insert_block(header);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let body = TirBlock {
@@ -647,7 +647,7 @@ fn no_devirt_dict_with_container_type() {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body);
+    func.insert_block(body);
 
     let exit = TirBlock {
         id: exit_id,
@@ -655,7 +655,7 @@ fn no_devirt_dict_with_container_type() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit);
+    func.insert_block(exit);
 
     let stats = run(&mut func);
     assert_eq!(
@@ -687,7 +687,7 @@ fn devirt_list_repeat_mul_build_list() {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             make_const_int(true_val, 1),
             make_op(OpCode::BuildList, vec![true_val], vec![list_1]),
@@ -719,7 +719,7 @@ fn devirt_list_repeat_mul_build_list() {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header);
+    func.insert_block(header);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let body = TirBlock {
@@ -731,7 +731,7 @@ fn devirt_list_repeat_mul_build_list() {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body);
+    func.insert_block(body);
 
     let exit = TirBlock {
         id: exit_id,
@@ -739,7 +739,7 @@ fn devirt_list_repeat_mul_build_list() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit);
+    func.insert_block(exit);
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     let stats = run(&mut func);
@@ -749,7 +749,7 @@ fn devirt_list_repeat_mul_build_list() {
     );
 
     // The body should now contain an Index op with container_type="list".
-    let body_block = &func.blocks[&body_id];
+    let body_block = func.block(body_id);
     let index_op = body_block.ops.iter().find(|op| op.opcode == OpCode::Index);
     assert!(index_op.is_some(), "Body must contain synthesized Index op");
     let idx_op = index_op.unwrap();
@@ -779,7 +779,7 @@ fn list_source_walk_handles_cycles_and_right_operand_producers() {
     let add = func.fresh_value();
     let malformed_mul = func.fresh_value();
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().ops = vec![
+    func.block_mut(entry).ops = vec![
         make_op(OpCode::BuildList, vec![], vec![list]),
         make_const_int(count, 2),
         // Inference must stop the cycle on the left, then discover the list on
@@ -800,7 +800,7 @@ fn list_source_walk_handles_cycles_and_right_operand_producers() {
         None
     );
 
-    func.blocks.get_mut(&entry).unwrap().ops[3].operands[1] = count;
+    func.block_mut(entry).ops[3].operands[1] = count;
     assert_eq!(infer_list_container_type(&func, a, &[entry]), None);
 
     // A function-owned type fact takes precedence even for an opaque producer.
@@ -838,14 +838,14 @@ fn hundred_thousand_repeat_operands_fit_two_mib_stack() {
                 value = result;
             }
             let entry = func.entry_block;
-            func.blocks.get_mut(&entry).unwrap().ops = ops;
+            func.block_mut(entry).ops = ops;
             assert_eq!(
                 infer_list_container_type(&func, value, &[entry]),
                 Some(ContainerType::List)
             );
 
             // The same depth with no list producer must finish conservatively.
-            func.blocks.get_mut(&entry).unwrap().ops[0] = make_const_int(list, 0);
+            func.block_mut(entry).ops[0] = make_const_int(list, 0);
             assert_eq!(infer_list_container_type(&func, value, &[entry]), None);
         })
         .expect("spawn 2 MiB iterator-source thread")

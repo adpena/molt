@@ -51,16 +51,14 @@ fn run_fresh(func: &mut TirFunction) -> PassStats {
 }
 
 fn n_stores(func: &TirFunction) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|b| &b.ops)
         .filter(|o| o.opcode == OpCode::StoreAttr)
         .count()
 }
 
 fn n_allocs(func: &TirFunction) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|b| &b.ops)
         .filter(|o| o.opcode == OpCode::Alloc)
         .count()
@@ -87,7 +85,7 @@ fn bench_struct_pattern_removes_all_stores() {
     let c1 = func.fresh_value();
     let obj = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(0, c0));
         entry.ops.push(const_int(1, c1));
         entry.ops.push(raw_alloc(obj, 40));
@@ -120,7 +118,7 @@ fn scalar_replacement_erases_owned_candidate_as_one_lifetime_unit() {
         let copied = func.fresh_value();
         let scalar = func.fresh_value();
         let loaded = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             const_int(1, scalar),
             raw_alloc(object, 16),
@@ -135,7 +133,7 @@ fn scalar_replacement_erases_owned_candidate_as_one_lifetime_unit() {
         entry.terminator = Terminator::Return { values: vec![] };
         let stats = run_fresh(&mut func);
         assert_eq!(stats.ops_removed, if observed { 0 } else { 5 });
-        let ops = &func.blocks[&func.entry_block].ops;
+        let ops = &func.block(func.entry_block).ops;
         assert_eq!(ops.iter().any(|op| op.opcode == OpCode::Alloc), observed);
         assert_eq!(ops.iter().any(|op| op.opcode == OpCode::DecRef), observed);
         assert_eq!(ops.iter().any(|op| op.opcode == OpCode::IncRef), observed);
@@ -153,7 +151,7 @@ fn class_allocation_sealing_and_class_release_timing_are_observable() {
     let class = func.fresh_value();
     let object = func.fresh_value();
     let value = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     // The class's defining owner is dropped before the observable call.
     // Its instance hold must keep class-dictionary finalizers alive until
     // the instance's drop. Construction itself may also seal class metadata.
@@ -173,7 +171,7 @@ fn class_allocation_sealing_and_class_release_timing_are_observable() {
     entry.terminator = Terminator::Return { values: vec![] };
     let before = entry.ops.clone();
     assert_eq!(run_fresh(&mut func).ops_removed, 0);
-    let after = &func.blocks[&func.entry_block].ops;
+    let after = &func.block(func.entry_block).ops;
     assert_eq!(after.len(), before.len());
     for (after, before) in after.iter().zip(&before) {
         assert_eq!(after.opcode, before.opcode);
@@ -197,7 +195,7 @@ fn exact_bool_store_value_is_neutral() {
     let b = func.fresh_value();
     let obj = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             op(OpCode::ConstBool, vec![], vec![b]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
@@ -235,7 +233,7 @@ fn blocked_when_object_has_surviving_load() {
     let obj = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(7, c));
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, c, 0));
@@ -265,7 +263,7 @@ fn blocked_when_object_escapes_via_return() {
     let c = func.fresh_value();
     let obj = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(7, c));
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, c, 0));
@@ -291,7 +289,7 @@ fn blocked_when_object_passed_to_call() {
     let obj = func.fresh_value();
     let call_r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(7, c));
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, c, 0));
@@ -324,7 +322,7 @@ fn blocked_when_store_value_is_unproven_int() {
     let x = ValueId(1); // I64 param, unbounded → MaybeBigInt
     let obj = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, x, 0));
         entry.terminator = Terminator::Return { values: vec![] };
@@ -351,7 +349,7 @@ fn blocked_when_store_value_is_bigint_const() {
     let big = func.fresh_value();
     let obj = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(1 << 60, big));
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, big, 0));
@@ -372,7 +370,7 @@ fn range_only_impostor_does_not_prove_refcount_neutrality() {
     let mask = func.fresh_value();
     let narrowed = func.fresh_value();
     let object = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int(1, mask));
     entry
         .ops
@@ -414,7 +412,7 @@ fn blocked_when_object_stored_into_another() {
     let a = func.fresh_value();
     let b = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(raw_alloc(a, 32));
         entry.ops.push(raw_alloc(b, 32));
         entry.ops.push(store(a, b, 0));
@@ -443,7 +441,7 @@ fn run_removes_raw_boxed_stores_without_ambient_disable_path() {
     let c0 = func.fresh_value();
     let obj = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(0, c0));
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, c0, 0));
@@ -477,7 +475,7 @@ fn removes_stores_across_blocks() {
     let obj = func.fresh_value();
     let b1 = func.fresh_block();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int(0, c0));
         entry.ops.push(const_int(1, c1));
         entry.ops.push(raw_alloc(obj, 40));
@@ -487,15 +485,12 @@ fn removes_stores_across_blocks() {
             args: vec![],
         };
     }
-    func.blocks.insert(
-        b1,
-        TirBlock {
-            id: b1,
-            args: vec![],
-            ops: vec![store(obj, c1, 8)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: b1,
+        args: vec![],
+        ops: vec![store(obj, c1, 8)],
+        terminator: Terminator::Return { values: vec![] },
+    });
     let stats = run_fresh(&mut func);
     assert_eq!(
         stats.ops_removed, 3,
@@ -514,7 +509,7 @@ fn annotated_scalar_field_value_does_not_prove_refcount_neutrality() {
             molt_ir::FunctionReturnAbi::Void,
         );
         let object = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(raw_alloc(object, 16));
         entry.ops.push(store(object, ValueId(1), 0));
         entry.terminator = Terminator::Return { values: vec![] };
@@ -547,7 +542,7 @@ fn field_removal_requires_shared_fixed_layout_extent() {
         );
         let constant = func.fresh_value();
         let object = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             const_int(0, constant),
             raw_alloc(object, payload),
@@ -576,7 +571,7 @@ fn nonheap_overwrite_cannot_erase_prior_heap_slot_ownership() {
         let object = func.fresh_value();
         let heap_value = func.fresh_value();
         let scalar = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(raw_alloc(object, 24));
         let mut heap = op(OpCode::ConstBigInt, vec![], vec![heap_value]);
         heap.attrs.insert(
@@ -617,7 +612,7 @@ fn raw_i64_carriers_that_box_to_bigint_retain_slot_ownership() {
         let copied = func.fresh_value();
         let zero = func.fresh_value();
         let object = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             const_int(value, raw),
             op(OpCode::Copy, vec![raw], vec![copied]),
@@ -655,7 +650,7 @@ fn finalizer_bearing_allocation_artifact_cannot_erase_fields() {
     let object = func.fresh_value();
     let mut allocation = raw_alloc(object, 24);
     allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_int(1, value), allocation, store(object, value, 0)]);
@@ -677,7 +672,7 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let opaque = func.blocks[&func.entry_block].args[0].id;
+    let opaque = func.block(func.entry_block).args[0].id;
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 42);
     let zero = func.fresh_value();
@@ -699,7 +694,7 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
     let release = op(OpCode::DecRef, vec![tuple], vec![]);
     let read = |receiver, index, result| op(OpCode::Index, vec![receiver, index], vec![result]);
     let success_read = read(home, minus_one, picked);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         const_int(0, zero),
         const_int(-1, minus_one),
@@ -713,18 +708,15 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
         release.clone(),
     ];
     entry.terminator = Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![read(tuple, minus_one, after_failure)],
-            terminator: Terminator::Unwind,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![read(tuple, minus_one, after_failure)],
+        terminator: Terminator::Unwind,
+    });
     let stats = super::forward_materialized_tuple_fields(&mut func, &mut AnalysisManager::new());
     assert_eq!(stats.values_changed, 2);
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert_eq!(ops[3].origin, constructor.origin);
     assert_eq!(ops[3].operands, constructor.operands);
     assert_eq!(ops[4].exception_edge_kind(), check.exception_edge_kind());
@@ -741,8 +733,8 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
     assert_eq!(ops[9].operands, release.operands);
     assert_eq!(
         (
-            func.blocks[&handler].ops[0].opcode,
-            &func.blocks[&handler].ops[0].operands
+            func.block(handler).ops[0].opcode,
+            &func.block(handler).ops[0].operands
         ),
         (OpCode::Copy, &vec![two])
     );

@@ -21,7 +21,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     // ownership analyses have no consumer in this pass.
     let mut has_rc = false;
     let mut has_tag_test = false;
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         has_rc |= refcount_balance_role(op.opcode).is_refcount_balance();
         has_tag_test |= opcode_proves_immediate_on_true(op.opcode);
         if has_rc && has_tag_test {
@@ -44,7 +44,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     }
     if has_tag_test {
         am.get::<DomChildren>(func);
-    } else if func.blocks.len() > 1 {
+    } else if func.block_count() > 1 {
         am.get::<PredMap>(func);
     }
     let alias = am.cached::<AliasAnalysis>().expect("prepared alias facts");

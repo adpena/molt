@@ -42,14 +42,12 @@ pub fn mark_function(func: &mut TirFunction) -> usize {
     // Each reader, and whether its tee iterates a `range_new` result.
     let readers: HashMap<ValueId, bool> = {
         let producers: HashMap<ValueId, &TirOp> = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .flat_map(|op| op.results.iter().map(move |&result| (result, op)))
             .collect();
         let producer = |value: ValueId| producers.get(&resolve_copy(&copies, value)).copied();
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.opcode == OpCode::UnpackSequence && op.operands.len() == 1)
             .filter_map(|op| {
@@ -74,7 +72,7 @@ pub fn mark_function(func: &mut TirFunction) -> usize {
         return 0;
     }
     let mut marked = 0;
-    for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
         if op.runtime != Some(RuntimeFn::NextBuiltin) || op.operands.len() != 2 {
             continue;
         }
@@ -127,8 +125,7 @@ mod tests {
     }
 
     fn marked(func: &TirFunction) -> usize {
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.attrs.get(INLINE_TEE_STEP) == Some(&AttrValue::Bool(true)))
             .count()
@@ -176,8 +173,7 @@ mod tests {
             ])
         };
         let proofs = |func: &TirFunction| {
-            func.blocks
-                .values()
+            func.blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.runtime == Some(RuntimeFn::NextBuiltin))
                 .map(|op| op.exact_result_proof())

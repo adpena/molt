@@ -9,7 +9,7 @@ use crate::tir::values::ValueId;
 /// Whole-function map of `ValueId -> i64` for every `ConstInt` definition.
 pub(super) fn build_const_int_map(func: &TirFunction) -> HashMap<ValueId, i64> {
     let mut map = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ConstInt
                 && op.results.len() == 1
@@ -24,7 +24,7 @@ pub(super) fn build_const_int_map(func: &TirFunction) -> HashMap<ValueId, i64> {
 
 /// Locate the op defining `value` anywhere in the function (block, op).
 pub(super) fn find_def(func: &TirFunction, value: ValueId) -> Option<(BlockId, &TirOp)> {
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for op in &block.ops {
             if op.results.first() == Some(&value) {
                 return Some((bid, op));

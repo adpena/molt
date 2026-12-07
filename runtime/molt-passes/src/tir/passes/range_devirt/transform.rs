@@ -27,8 +27,7 @@ pub(super) fn apply_transform(
             func.value_types.insert(id, TirType::I64);
             let mut literal = TirOp::new(OpCode::ConstInt, vec![], vec![id]);
             literal.attrs.insert("value".into(), AttrValue::Int(value));
-            func.blocks
-                .get_mut(&func.entry_block)
+            func.get_block_mut(func.entry_block)
                 .expect("function entry")
                 .ops
                 .push(literal);
@@ -50,7 +49,7 @@ pub(super) fn apply_transform(
         OpCode::Lt
     };
     {
-        let block = func.blocks.get_mut(&step.step_block).expect("step block");
+        let block = func.get_block_mut(step.step_block).expect("step block");
         let span = block.ops[step.step_index].source_span;
         block.ops[step.step_index] =
             TirOp::new(cmp_opcode, vec![counter, stop_val], vec![cond]).with_span(span);
@@ -58,7 +57,7 @@ pub(super) fn apply_transform(
     stats.values_changed += 1;
 
     // The test's polarity flips: true now continues into the body.
-    if let Some(test) = func.blocks.get_mut(&step.test)
+    if let Some(test) = func.get_block_mut(step.test)
         && let Terminator::CondBranch {
             then_block,
             then_args,
@@ -77,8 +76,7 @@ pub(super) fn apply_transform(
             .insert(step.header, LoopBreakKind::BreakIfFalse);
     }
 
-    func.blocks
-        .get_mut(&step.header)
+    func.get_block_mut(step.header)
         .expect("loop header")
         .args
         .push(TirValue {
@@ -94,10 +92,9 @@ pub(super) fn apply_transform(
     func.value_types.insert(next, TirType::I64);
     let latches: HashSet<BlockId> = step.latches.iter().copied().collect();
     let mut preds: Vec<BlockId> = func
-        .blocks
-        .iter()
+        .block_entries()
         .filter(|(_, block)| block.terminator.has_successor(step.header))
-        .map(|(&id, _)| id)
+        .map(|(id, _)| id)
         .collect();
     preds.sort_unstable();
     for pred in preds {
@@ -106,8 +103,7 @@ pub(super) fn apply_transform(
         } else {
             start_val
         };
-        func.blocks
-            .get_mut(&pred)
+        func.get_block_mut(pred)
             .expect("header predecessor")
             .terminator
             .for_each_edge_mut(|target, args| {
@@ -131,7 +127,7 @@ pub(super) fn apply_transform(
 
 /// Remove `value`'s producer when no operation or terminator reads `value`.
 pub(super) fn remove_if_unused(func: &mut TirFunction, value: ValueId, stats: &mut PassStats) {
-    let read = func.blocks.values().any(|block| {
+    let read = func.blocks().any(|block| {
         block.ops.iter().any(|op| op.operands.contains(&value)) || {
             let mut used = false;
             block.terminator.for_each_value(|v| used |= v == value);
@@ -141,7 +137,7 @@ pub(super) fn remove_if_unused(func: &mut TirFunction, value: ValueId, stats: &m
     if read {
         return;
     }
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         if let Some(index) = block.ops.iter().position(|op| op.results == [value]) {
             block.ops.remove(index);
             stats.ops_removed += 1;

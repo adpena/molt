@@ -147,8 +147,7 @@ impl ObservableSite {
             let join = self.frame.join(block, slot);
             let target = cloned.block_map[&block];
             caller
-                .blocks
-                .get_mut(&target)
+                .get_block_mut(target)
                 .expect("a cloned join block")
                 .args
                 .push(TirValue {
@@ -167,8 +166,7 @@ impl ObservableSite {
                 let pred = cloned.block_map[&edge.pred];
                 let mut index = 0;
                 caller
-                    .blocks
-                    .get_mut(&pred)
+                    .get_block_mut(pred)
                     .expect("a cloned join predecessor")
                     .terminator
                     .for_each_edge_mut(|_, args| {
@@ -202,14 +200,14 @@ impl ObservableSite {
         let mut ordinary = HashMap::default();
         // The entry block goes first: its marker defines the identity word
         // and the presence value every other block's states read.
-        let mut callee_blocks: Vec<BlockId> = callee.blocks.keys().copied().collect();
+        let mut callee_blocks: Vec<BlockId> = callee.block_ids().collect();
         callee_blocks.sort_unstable_by_key(|&block| (block != callee.entry_block, block));
         let joins = self.materialize_joins(caller, cloned);
         let mut activation: Option<(ValueId, ValueId)> = None;
         let mut polls = Vec::new();
         for source in callee_blocks {
             let target = cloned.block_map[&source];
-            let ops = std::mem::take(&mut caller.blocks.get_mut(&target).expect("clone").ops);
+            let ops = std::mem::take(&mut caller.get_block_mut(target).expect("clone").ops);
             let mut rewritten = Vec::with_capacity(ops.len());
             for (op, &index) in ops.into_iter().zip(&cloned.sources[&target]) {
                 let point = self.frame.point(source, index);
@@ -332,7 +330,7 @@ impl ObservableSite {
                 {
                     rewritten.push(op);
                     rewritten.extend(raise_ops(caller, Some(exception), &[state], span));
-                } else if may_observe_frames(&callee.blocks[&source].ops[index], &exact) {
+                } else if may_observe_frames(&callee.block(source).ops[index], &exact) {
                     let (enter, exit) = bracket_ops(caller, &[state], span);
                     rewritten.extend(enter);
                     rewritten.push(op);
@@ -341,11 +339,11 @@ impl ObservableSite {
                     rewritten.push(op);
                 }
             }
-            caller.blocks.get_mut(&target).expect("clone").ops = rewritten;
+            caller.get_block_mut(target).expect("clone").ops = rewritten;
         }
         for (block, label) in cold_blocks {
             caller.label_id_map.insert(block.id.0, label);
-            caller.blocks.insert(block.id, block);
+            caller.insert_block(block);
         }
         let (identity, _) = activation.expect("the entry marker opens the activation");
         ObservableExits {
@@ -386,7 +384,7 @@ fn exception_only_exits(callee: &TirFunction) -> Option<HashSet<BlockId>> {
             if !seen.insert(block) {
                 continue;
             }
-            if let Some(body) = callee.blocks.get(&block) {
+            if let Some(body) = callee.get_block(block) {
                 stack.extend(terminator_successors(&body.terminator));
             }
         }
@@ -395,14 +393,13 @@ fn exception_only_exits(callee: &TirFunction) -> Option<HashSet<BlockId>> {
     let normal = reach(vec![callee.entry_block]);
     let failure = reach(
         callee
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .filter_map(|op| exception_transfer_target(op, &labels))
             .collect(),
     );
     let mut exceptional = HashSet::default();
-    for (&id, block) in &callee.blocks {
+    for (id, block) in callee.block_entries() {
         let unwind = matches!(block.terminator, crate::tir::blocks::Terminator::Unwind);
         if !block.terminator.exits_activation() {
             continue;

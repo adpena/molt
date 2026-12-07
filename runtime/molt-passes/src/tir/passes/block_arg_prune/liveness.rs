@@ -26,15 +26,14 @@ fn real_uses_in_terminator(term: &Terminator, uses: &mut HashSet<ValueId>) {
 }
 
 fn block_arg_ids(func: &TirFunction) -> HashSet<ValueId> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| block.args.iter().map(|arg| arg.id))
         .collect()
 }
 
 fn real_used_values(func: &TirFunction) -> HashSet<ValueId> {
     let mut uses = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if !dominators::is_exception_transfer_edge(op.opcode) {
                 uses.extend(op.operands.iter().copied());
@@ -51,8 +50,7 @@ fn target_arg_is_live(
     target: BlockId,
     arg_index: usize,
 ) -> bool {
-    func.blocks
-        .get(&target)
+    func.get_block(target)
         .and_then(|block| block.args.get(arg_index))
         .is_some_and(|arg| live.contains(&arg.id))
 }
@@ -125,7 +123,7 @@ fn propagate_exception_liveness(
     label_to_block: &HashMap<i64, BlockId>,
 ) -> bool {
     let mut changed = false;
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             let Some(target) = exception_transfer_target(op.opcode, &op.attrs, label_to_block)
             else {
@@ -147,7 +145,7 @@ fn live_values(func: &TirFunction) -> HashSet<ValueId> {
 
     loop {
         let mut changed = false;
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             changed |= propagate_terminator_liveness(func, &mut live, &block.terminator);
         }
         changed |= propagate_exception_liveness(func, &mut live, &label_to_block);
@@ -160,7 +158,7 @@ fn live_values(func: &TirFunction) -> HashSet<ValueId> {
 pub(super) fn dead_arg_positions(func: &TirFunction) -> BTreeMap<BlockId, Vec<usize>> {
     let live = live_values(func);
     let mut prune = BTreeMap::new();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         if bid == func.entry_block || block.args.is_empty() {
             continue;
         }

@@ -80,7 +80,7 @@ fn twenty_thousand_block_function_compiles_on_a_default_thread() {
         .stack_size(DEFAULT_THREAD_STACK)
         .spawn(|| {
             let mut tir = lower_to_tir(&huge_function());
-            assert!(tir.blocks.len() > 20_000, "{} blocks", tir.blocks.len());
+            assert!(tir.block_count() > 20_000, "{} blocks", tir.block_count());
             let handler = tir
                 .label_id_map
                 .iter()

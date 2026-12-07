@@ -143,12 +143,12 @@ fn object_new_bound_class_statement_is_its_exact_result_type() {
         ..Default::default()
     });
     let mut func = single_block_func(vec![allocation], 1);
-    func.blocks.get_mut(&BlockId(0)).unwrap().terminator = Terminator::Return {
+    func.block_mut(BlockId(0)).terminator = Terminator::Return {
         values: vec![result],
     };
 
     let mut mutable = func.clone();
-    mutable.blocks.get_mut(&BlockId(0)).unwrap().ops[0].set_definition_facts(Default::default());
+    mutable.block_mut(BlockId(0)).ops[0].set_definition_facts(Default::default());
     refine_types(&mut mutable);
     assert!(!matches!(
         extract_type_map(&mutable).get(&result),
@@ -180,7 +180,7 @@ fn legacy_type_hint_does_not_refine_call_return_type() {
         vec![make_op(OpCode::CallMethod, vec![], vec![result], attrs)],
         1,
     );
-    func.blocks.get_mut(&BlockId(0)).unwrap().terminator = Terminator::Return {
+    func.block_mut(BlockId(0)).terminator = Terminator::Return {
         values: vec![result],
     };
 
@@ -204,7 +204,7 @@ fn structural_return_type_refines_call_return_type() {
         vec![make_op(OpCode::CallMethod, vec![], vec![result], attrs)],
         1,
     );
-    func.blocks.get_mut(&BlockId(0)).unwrap().terminator = Terminator::Return {
+    func.block_mut(BlockId(0)).terminator = Terminator::Return {
         values: vec![result],
     };
 

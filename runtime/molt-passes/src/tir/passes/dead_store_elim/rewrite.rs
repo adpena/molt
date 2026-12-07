@@ -16,7 +16,7 @@ pub(super) fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats
     }
     // Ordered site cursors preserve linear stable compaction. HashMap iteration
     // in the analysis cannot affect the emitted instruction order.
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         let mut dead = plan
             .dead_stores
             .range((block.id, 0)..=(block.id, usize::MAX))

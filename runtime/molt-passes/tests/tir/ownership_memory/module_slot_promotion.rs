@@ -49,7 +49,7 @@ fn module_loop_func() -> TirFunction {
     let (n_op, nval) = const_int(&mut f, 100);
     {
         let e = f.entry_block;
-        let entry = f.blocks.get_mut(&e).unwrap();
+        let entry = f.block_mut(e);
         entry.ops = vec![
             ct0,
             zero_op,
@@ -72,27 +72,24 @@ fn module_loop_func() -> TirFunction {
     let (cn1, cn1v) = const_str(&mut f, "N");
     let vn = f.fresh_value();
     let cond = f.fresh_value();
-    f.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![],
-            ops: vec![
-                ci1,
-                op(OpCode::ModuleGetAttr, vec![m, ci1v], vec![vi]),
-                cn1,
-                op(OpCode::ModuleGetAttr, vec![m, cn1v], vec![vn]),
-                op(OpCode::Lt, vec![vi, vn], vec![cond]),
-            ],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    f.insert_block(TirBlock {
+        id: header,
+        args: vec![],
+        ops: vec![
+            ci1,
+            op(OpCode::ModuleGetAttr, vec![m, ci1v], vec![vi]),
+            cn1,
+            op(OpCode::ModuleGetAttr, vec![m, cn1v], vec![vn]),
+            op(OpCode::Lt, vec![vi, vn], vec![cond]),
+        ],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
 
     // Body: vt = get total; sum = Add(vt, vi); CheckException(label 7);
     // set total = sum; ni = Add(vi, 1); set i = ni; Branch header.
@@ -108,53 +105,44 @@ fn module_loop_func() -> TirFunction {
     // Lifted checks name their edge kind; promotion deletes the name constants
     // in front of this one, which were its only untyped source.
     check.set_exception_edge_kind(molt_passes::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
-    f.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
+    f.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            ct1,
+            op(OpCode::ModuleGetAttr, vec![m, ct1v], vec![vt]),
+            op(OpCode::Add, vec![vt, vi], vec![sum]),
+            check,
+            ct2,
+            op(OpCode::ModuleSetAttr, vec![m, ct2v, sum], vec![]),
+            one_op,
+            op(OpCode::Add, vec![vi, one], vec![ni]),
+            ci2,
+            op(OpCode::ModuleSetAttr, vec![m, ci2v, ni], vec![]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
             args: vec![],
-            ops: vec![
-                ct1,
-                op(OpCode::ModuleGetAttr, vec![m, ct1v], vec![vt]),
-                op(OpCode::Add, vec![vt, vi], vec![sum]),
-                check,
-                ct2,
-                op(OpCode::ModuleSetAttr, vec![m, ct2v, sum], vec![]),
-                one_op,
-                op(OpCode::Add, vec![vi, one], vec![ni]),
-                ci2,
-                op(OpCode::ModuleSetAttr, vec![m, ci2v, ni], vec![]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![],
-            },
         },
-    );
+    });
 
     // Exit: r = get total; return r.
     let (ct3, ct3v) = const_str(&mut f, "total");
     let r = f.fresh_value();
-    f.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![ct3, op(OpCode::ModuleGetAttr, vec![m, ct3v], vec![r])],
-            terminator: Terminator::Return { values: vec![r] },
-        },
-    );
+    f.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![ct3, op(OpCode::ModuleGetAttr, vec![m, ct3v], vec![r])],
+        terminator: Terminator::Return { values: vec![r] },
+    });
 
     // Handler (label 7): bare return (the function exception exit).
-    f.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    f.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     f.label_id_map.insert(handler.0, 7);
     f
 }
@@ -163,7 +151,7 @@ fn count_module_ops_in(func: &TirFunction, blocks: &[BlockId]) -> usize {
     blocks
         .iter()
         .map(|b| {
-            func.blocks[b]
+            func.block(*b)
                 .ops
                 .iter()
                 .filter(|o| matches!(o.opcode, OpCode::ModuleGetAttr | OpCode::ModuleSetAttr))
@@ -189,14 +177,14 @@ fn promotes_bench_sum_shaped_loop() {
         0,
         "no module-attr traffic left inside the loop"
     );
-    assert_eq!(f.blocks[&header].args.len(), 3, "carried phis added");
+    assert_eq!(f.block(header).args.len(), 3, "carried phis added");
     // The merged function is structurally valid SSA.
     molt_passes::tir::verify::verify_function(f)
         .unwrap_or_else(|e| panic!("promoted fn invalid: {e:?}"));
     // A compensation block exists: some block (â‰  original handler) carries
     // ModuleSetAttr ops AND branches to the handler block (BlockId(4)).
     let handler = BlockId(4);
-    let comp_exists = f.blocks.values().any(|b| {
+    let comp_exists = f.blocks().any(|b| {
         b.id != handler
             && b.ops.iter().any(|o| o.opcode == OpCode::ModuleSetAttr)
             && matches!(
@@ -208,7 +196,7 @@ fn promotes_bench_sum_shaped_loop() {
     // The exit path stores the dirty slots back (an edge block with sets
     // branching to the original exit block).
     let exit = BlockId(3);
-    let exit_store_exists = f.blocks.values().any(|b| {
+    let exit_store_exists = f.blocks().any(|b| {
         b.id != exit
             && b.ops.iter().any(|o| o.opcode == OpCode::ModuleSetAttr)
             && matches!(
@@ -225,7 +213,7 @@ fn annotation_only_module_arithmetic_refuses_promotion() {
     let annotated_zero = crate::fixture_support::append_parameter(&mut f, TirType::I64);
     let annotated_n = crate::fixture_support::append_parameter(&mut f, TirType::I64);
     {
-        let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+        let entry = f.block_mut(f.entry_block);
         entry.ops[2].operands[2] = annotated_zero;
         entry.ops[4].operands[2] = annotated_zero;
         entry.ops[7].operands[2] = annotated_n;
@@ -247,7 +235,7 @@ fn annotation_only_module_arithmetic_refuses_promotion() {
 fn unknown_loop_writer_refuses_transaction_without_mutation() {
     let mut f = module_loop_func();
     let unknown = crate::fixture_support::append_parameter(&mut f, TirType::DynBox);
-    f.blocks.get_mut(&BlockId(2)).unwrap().ops[5].operands[2] = unknown;
+    f.block_mut(BlockId(2)).ops[5].operands[2] = unknown;
     let before = format!("{f:?}");
     let mut module = TirModule::with_own_table("m", vec![f]);
 
@@ -267,7 +255,7 @@ fn preheader_async_work_poll_refuses_transaction_without_mutation() {
     let mut poll = op(OpCode::CheckException, vec![], vec![]);
     poll.attrs.insert("value".into(), AttrValue::Int(7));
     assert!(poll.mark_async_work_poll());
-    f.blocks.get_mut(&f.entry_block).unwrap().ops.push(poll);
+    f.block_mut(f.entry_block).ops.push(poll);
     molt_passes::tir::verify::verify_function(&f)
         .expect("valid preheader callback-control fixture");
     let before = format!("{f:?}");
@@ -317,7 +305,7 @@ fn threading_import_disables_promotion_module_wide() {
         .insert("s_value".into(), AttrValue::Str("threading".into()));
     {
         let e = g.entry_block;
-        let entry = g.blocks.get_mut(&e).unwrap();
+        let entry = g.block_mut(e);
         entry.ops = vec![imp];
         entry.terminator = Terminator::Return { values: vec![] };
     }
@@ -347,7 +335,7 @@ fn thread_intrinsic_name_string_alone_does_not_refuse() {
     let (marker, _) = const_str(&mut g, "molt_thread_spawn");
     {
         let e = g.entry_block;
-        let entry = g.blocks.get_mut(&e).unwrap();
+        let entry = g.block_mut(e);
         entry.ops = vec![marker];
         entry.terminator = Terminator::Return { values: vec![] };
     }
@@ -366,7 +354,7 @@ fn call_in_loop_refuses_promotion() {
     let mut call = op(OpCode::Call, vec![], vec![]);
     call.attrs
         .insert("s_value".into(), AttrValue::Str("opaque".into()));
-    f.blocks.get_mut(&body).unwrap().ops.insert(0, call);
+    f.block_mut(body).ops.insert(0, call);
     let mut module = TirModule::with_own_table("m", vec![f]);
     let (stats, changed) = run_module_slot_promotion(&mut module);
     assert!(changed.is_empty(), "opaque call in loop => refusal");
@@ -386,9 +374,7 @@ fn typed_field_initialization_loop() -> TirFunction {
     // Every iteration owns fresh storage. The shared exact-site analysis proves
     // this ordinary store release-neutral; no spelling or synthetic class
     // annotation is allowed to assert initialization.
-    f.blocks
-        .get_mut(&body)
-        .unwrap()
+    f.block_mut(body)
         .ops
         .splice(0..0, [allocation, value_op, fset]);
     f
@@ -402,7 +388,7 @@ fn typed_field_initialization_in_loop_does_not_refuse_promotion() {
     let f = typed_field_initialization_loop();
     molt_passes::tir::verify::verify_function(&f).expect("valid fresh-field loop");
     let alias = AliasAnalysisResult::compute(&f);
-    let body = &f.blocks[&BlockId(2)];
+    let body = &f.block(BlockId(2));
     let expected = molt_passes::tir::passes::alias_analysis::MemRegion::LocalAllocation {
         root: body.ops[0].results[0],
     };
@@ -439,11 +425,7 @@ fn unrelated_raw_allocation_after_module_seeds_keeps_them_available() {
     let unrelated = f.fresh_value();
     let mut allocation = op(OpCode::Alloc, vec![], vec![unrelated]);
     allocation.attrs.insert("value".into(), AttrValue::Int(8));
-    f.blocks
-        .get_mut(&f.entry_block)
-        .unwrap()
-        .ops
-        .push(allocation);
+    f.block_mut(f.entry_block).ops.push(allocation);
     molt_passes::tir::verify::verify_function(&f).expect("valid allocation after module seeds");
     let mut module = TirModule::with_own_table("m", vec![f]);
     let (stats, changed) = run_module_slot_promotion(&mut module);
@@ -458,7 +440,7 @@ fn field_initialization_does_not_hide_allocation_or_old_value_callbacks() {
     for boundary in ["object_new_bound", "alloc_class", "guarded_field_set"] {
         let mut f = typed_field_initialization_loop();
         let class = crate::fixture_support::append_parameter(&mut f, TirType::DynBox);
-        let body = f.blocks.get_mut(&BlockId(2)).unwrap();
+        let body = f.block_mut(BlockId(2));
         match boundary {
             "object_new_bound" => {
                 body.ops[0].opcode = OpCode::ObjectNewBound;
@@ -507,7 +489,7 @@ fn polled_module_loop_func() -> TirFunction {
     let mut poll = op(OpCode::CheckException, vec![], vec![]);
     poll.attrs.insert("value".into(), AttrValue::Int(7));
     assert!(poll.mark_async_work_poll());
-    f.blocks.get_mut(&BlockId(2)).unwrap().ops.push(poll);
+    f.block_mut(BlockId(2)).ops.push(poll);
     molt_passes::tir::verify::verify_function(&f).expect("valid polled loop fixture");
     f
 }
@@ -539,10 +521,10 @@ fn a_loop_poll_versions_the_loop_and_promotes_the_copy_without_polls() {
     assert!(
         [header, body]
             .iter()
-            .flat_map(|b| &f.blocks[b].ops)
+            .flat_map(|b| &f.block(*b).ops)
             .all(|o| !o.is_async_work_poll())
     );
-    let fast_body = &f.blocks[&body];
+    let fast_body = f.block(body);
     let adds: Vec<ValueId> = fast_body
         .ops
         .iter()
@@ -567,7 +549,7 @@ fn a_loop_poll_versions_the_loop_and_promotes_the_copy_without_polls() {
     assert_eq!(pending.results, vec![*cond]);
     assert!(then_args.is_empty() && else_args.is_empty());
     // The back edge is unconditional and carries the three slots.
-    let back = &f.blocks[back];
+    let back = f.block(*back);
     assert!(back.ops.is_empty());
     assert!(matches!(
         &back.terminator,
@@ -576,7 +558,7 @@ fn a_loop_poll_versions_the_loop_and_promotes_the_copy_without_polls() {
 
     // On pending work the dirty slots are stored with this iteration's
     // values, then control enters the copy's header.
-    let stores = &f.blocks[stores];
+    let stores = f.block(*stores);
     let stored: Vec<ValueId> = module_ops(stores).iter().map(|o| o.operands[2]).collect();
     assert_eq!(stored.len(), 2, "total and i are dirty; N is not");
     assert!(stored.contains(&sum) && stored.contains(&next_i));
@@ -591,7 +573,7 @@ fn a_loop_poll_versions_the_loop_and_promotes_the_copy_without_polls() {
 
     // The copy is the loop as written: it reads every slot from the module,
     // polls, and returns to its own header.
-    let slow_header_block = &f.blocks[slow_header];
+    let slow_header_block = f.block(*slow_header);
     assert_eq!(module_ops(slow_header_block).len(), 2, "i and N are read");
     let Terminator::CondBranch {
         then_block: slow_body,
@@ -600,7 +582,7 @@ fn a_loop_poll_versions_the_loop_and_promotes_the_copy_without_polls() {
     else {
         panic!("the copy keeps the loop test");
     };
-    let slow_body_block = &f.blocks[slow_body];
+    let slow_body_block = f.block(*slow_body);
     assert_eq!(module_ops(slow_body_block).len(), 3);
     assert_eq!(
         slow_body_block
@@ -620,8 +602,8 @@ fn a_loop_poll_versions_the_loop_and_promotes_the_copy_without_polls() {
 fn a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation() {
     let exit = BlockId(3);
     let escape = |mut f: TirFunction| {
-        let cond = f.blocks[&BlockId(1)].ops[4].results[0];
-        f.blocks.get_mut(&exit).unwrap().terminator = Terminator::Return { values: vec![cond] };
+        let cond = f.block(BlockId(1)).ops[4].results[0];
+        f.block_mut(exit).terminator = Terminator::Return { values: vec![cond] };
         f
     };
     // Without a poll the same escape promotes: one loop needs no merge.
@@ -641,8 +623,8 @@ fn a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation() {
 fn a_polled_loop_with_a_conditional_back_edge_refuses_without_mutation() {
     let (header, body, exit) = (BlockId(1), BlockId(2), BlockId(3));
     let mut f = polled_module_loop_func();
-    let cond = f.blocks[&header].ops[4].results[0];
-    f.blocks.get_mut(&body).unwrap().terminator = Terminator::CondBranch {
+    let cond = f.block(header).ops[4].results[0];
+    f.block_mut(body).terminator = Terminator::CondBranch {
         cond,
         then_block: header,
         then_args: vec![],
@@ -664,11 +646,11 @@ fn a_polled_loop_with_a_conditional_back_edge_refuses_without_mutation() {
 fn a_name_constant_read_after_a_polled_loop_is_hoisted_not_refused() {
     let (header, exit) = (BlockId(1), BlockId(3));
     let mut f = polled_module_loop_func();
-    let shared_name = f.blocks[&header].ops[0].results[0];
-    assert_eq!(f.blocks[&header].ops[0].opcode, OpCode::ConstStr);
+    let shared_name = f.block(header).ops[0].results[0];
+    assert_eq!(f.block(header).ops[0].opcode, OpCode::ConstStr);
     {
         // The exit reads `i` through the header's name constant.
-        let exit_block = f.blocks.get_mut(&exit).unwrap();
+        let exit_block = f.block_mut(exit);
         exit_block.ops.remove(0);
         exit_block.ops[0].operands[1] = shared_name;
     }
@@ -681,7 +663,7 @@ fn a_name_constant_read_after_a_polled_loop_is_hoisted_not_refused() {
     molt_passes::tir::verify::verify_function(f)
         .unwrap_or_else(|e| panic!("versioned fn invalid: {e:?}"));
     let defined_in = |bid: BlockId| {
-        f.blocks[&bid]
+        f.block(bid)
             .ops
             .iter()
             .any(|o| o.results.contains(&shared_name))

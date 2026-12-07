@@ -127,7 +127,7 @@ pub(crate) struct PackedWrapper {
 }
 
 fn frame(func: &TirFunction, id: FunctionId, prefix: FramePrefix) -> Option<Frame> {
-    let entry = func.blocks.get(&func.entry_block)?.ops.first()?;
+    let entry = func.get_block(func.entry_block)?.ops.first()?;
     if !func.return_abi.returns_value()
         || func.has_closure_parameter()
         || entry.origin != Some(OpKind::TraceEnterSlot)
@@ -205,7 +205,7 @@ pub(super) fn is_plain_unwind(func: &TirFunction, mut current: BlockId) -> bool 
     let mut visited = HashSet::default();
     let mut exited = false;
     while visited.insert(current) {
-        let Some(block) = func.blocks.get(&current) else {
+        let Some(block) = func.get_block(current) else {
             return false;
         };
         if !block.args.is_empty() {
@@ -282,7 +282,7 @@ fn trace<'a>(
 ) -> Option<Trace> {
     let state = SyncFrame::analyze(func).ok()?;
     let labels = exception_label_to_block(func);
-    let entry = &func.blocks.get(&func.entry_block)?.args;
+    let entry = &func.get_block(func.entry_block)?.args;
     if entry.len() != frame.formals {
         return None;
     }
@@ -304,7 +304,7 @@ fn trace<'a>(
         if !visited.insert(id) {
             return None;
         }
-        let block = func.blocks.get(&id)?;
+        let block = func.get_block(id)?;
         for (index, op) in block.ops.iter().enumerate() {
             let site = Site {
                 function: frame.entry.function,
@@ -504,7 +504,7 @@ fn trace<'a>(
             | Terminator::Unwind
             | Terminator::Unreachable => return None,
         };
-        let params = &func.blocks.get(&next)?.args;
+        let params = &func.get_block(next)?.args;
         if params.len() != args.len() {
             return None;
         }
@@ -708,9 +708,10 @@ mod tests {
         let class = TirType::Class(ClassId(123));
         body.exact_param_types = vec![TirType::DynBox; formals.len()];
         body.exact_param_types[receiver] = class.clone();
-        let arg = &mut body.blocks.get_mut(&body.entry_block).unwrap().args[receiver];
+        let arg = &mut body.block_mut(body.entry_block).args[receiver];
         arg.ty = class.clone();
-        body.value_types.insert(arg.id, class);
+        let id = arg.id;
+        body.value_types.insert(id, class);
         body
     }
 
@@ -769,7 +770,7 @@ mod tests {
         );
 
         // Install the same typed publications supplied by module integration.
-        for op in wrapper.blocks.values_mut().flat_map(|b| &mut b.ops) {
+        for op in wrapper.blocks_mut().flat_map(|b| &mut b.ops) {
             if op.origin == Some(OpKind::TraceEnterSlot) {
                 op.attrs.insert("value".into(), AttrValue::Int(4));
             } else if op.opcode == OpCode::ConstNone {
@@ -872,8 +873,7 @@ mod tests {
 
         let mut effect = helper.clone();
         let ret = effect
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .find(|b| matches!(b.terminator, Terminator::Return { .. }))
             .unwrap();
         let exit = ret
@@ -893,7 +893,7 @@ mod tests {
         );
         let mut dynamic = wrapper.clone();
         let capture = plan.leaf_call.site;
-        dynamic.blocks.get_mut(&capture.block).unwrap().ops[capture.index].set_proven_target(false);
+        dynamic.block_mut(capture.block).ops[capture.index].set_proven_target(false);
         assert!(summarize(outer_id, &dynamic, resolve).is_none());
         let mut annotated = wrapper.clone();
         annotated.param_types[2] = TirType::Class(plan.class);

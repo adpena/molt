@@ -318,7 +318,7 @@ pub(crate) fn repeated_iterator_bracket(func: &TirFunction, first_new_value: u32
     use crate::tir::analysis::{Analysis, LoopForest};
 
     let mut loops = None;
-    func.blocks.values().any(|block| {
+    func.blocks().any(|block| {
         operation_in_bracket(block, first_new_value, |op| {
             matches!(op.opcode, OpCode::IterNext | OpCode::IterNextUnboxed)
         })
@@ -334,8 +334,7 @@ pub(crate) fn repeated_iterator_bracket(func: &TirFunction, first_new_value: u32
 /// The blocks entered only when asynchronous work is pending: the taken arm
 /// of a branch on an `AsyncWorkPending` test.
 fn pending_work_arms(func: &TirFunction) -> HashSet<BlockId> {
-    func.blocks
-        .values()
+    func.blocks()
         .filter_map(|block| {
             let Terminator::CondBranch {
                 cond, then_block, ..
@@ -357,7 +356,7 @@ fn first_bracketed(
     first_new_value: u32,
     mut considered: impl FnMut(BlockId, &TirOp) -> bool,
 ) -> Option<ObserverPoint> {
-    let mut blocks: Vec<&TirBlock> = func.blocks.values().collect();
+    let mut blocks: Vec<&TirBlock> = func.blocks().collect();
     blocks.sort_unstable_by_key(|block| block.id);
     let op = blocks.into_iter().find_map(|block| {
         operation_in_bracket(block, first_new_value, |op| considered(block.id, op))
@@ -573,9 +572,8 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
     let (native_steps, exact) = super::native_iterator::callback_free_steps_and_scalars(func);
     let native_constructors = super::native_iterator::callback_free_constructors(func);
     let snapshots: HashMap<_, _> = func
-        .blocks
-        .iter()
-        .filter_map(|(&id, block)| {
+        .block_entries()
+        .filter_map(|(id, block)| {
             let Terminator::CondBranch {
                 cond, then_block, ..
             } = block.terminator
@@ -590,13 +588,13 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
         })
         .collect();
     let mut pruned = 0;
-    let mut blocks: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut blocks: Vec<BlockId> = func.block_ids().collect();
     blocks.sort_unstable();
     for block in blocks {
         if snapshots.contains_key(&block) {
             continue;
         }
-        let ops = &func.blocks[&block].ops;
+        let ops = &func.block(block).ops;
         let mut dead: Vec<usize> = Vec::new();
         let mut index = 0;
         while index < ops.len() {
@@ -652,7 +650,7 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
         // A constant of the run that any other operation reads stays.
         let dead_set: molt_ir::deterministic_hash::HashSet<usize> = dead.iter().copied().collect();
         let mut live_reads: molt_ir::deterministic_hash::HashSet<ValueId> = Default::default();
-        for (&id, body) in &func.blocks {
+        for (id, body) in func.block_entries() {
             for (at, op) in body.ops.iter().enumerate() {
                 if id != block || !dead_set.contains(&at) {
                     live_reads.extend(op.operands.iter().copied());
@@ -662,7 +660,7 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
                 live_reads.insert(value);
             });
         }
-        let block_ops = &mut func.blocks.get_mut(&block).expect("block").ops;
+        let block_ops = &mut func.get_block_mut(block).expect("block").ops;
         let mut at = 0usize;
         block_ops.retain(|op| {
             let remove = dead_set.contains(&at)
@@ -673,8 +671,7 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
         });
     }
     let active: HashSet<_> = func
-        .blocks
-        .iter()
+        .block_entries()
         .filter(|(id, _)| !snapshots.contains_key(id))
         .flat_map(|(_, block)| &block.ops)
         .filter(|op| op.runtime == Some(RuntimeFn::SplicedFrameLink))
@@ -684,7 +681,7 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
         if active.contains(&identity) {
             continue;
         }
-        let block = func.blocks.get_mut(&source).unwrap();
+        let block = func.block_mut(source);
         let Terminator::CondBranch {
             else_block,
             else_args,
@@ -701,7 +698,7 @@ pub(crate) fn prune_brackets(func: &mut TirFunction) -> usize {
     }
     // The guards and releases borrow a place only the remaining links can
     // populate. A callback-free splice has no identity instructions at all.
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         block.ops.retain(|op| {
             if op.opcode == OpCode::SplicedFrameSlot {
                 return active.contains(&op.results[0]);
@@ -760,25 +757,22 @@ fn if_frame_observed(
     identity: ValueId,
     ops: Vec<TirOp>,
 ) {
-    let Terminator::Branch { target, args } = caller.blocks[&source].terminator.clone() else {
+    let Terminator::Branch { target, args } = caller.block(source).terminator.clone() else {
         unreachable!("a frame publication continues along one edge");
     };
     let snapshot = caller.fresh_block();
-    caller.blocks.insert(
-        snapshot,
-        TirBlock {
-            id: snapshot,
-            args: Vec::new(),
-            ops,
-            terminator: Terminator::Branch {
-                target,
-                args: args.clone(),
-            },
+    caller.insert_block(TirBlock {
+        id: snapshot,
+        args: Vec::new(),
+        ops,
+        terminator: Terminator::Branch {
+            target,
+            args: args.clone(),
         },
-    );
+    });
     let observed = caller.fresh_value();
     caller.value_types.insert(observed, TirType::Bool);
-    let block = caller.blocks.get_mut(&source).unwrap();
+    let block = caller.block_mut(source);
     block.ops.push(TirOp::new(
         OpCode::SplicedFrameObserved,
         vec![identity],

@@ -93,7 +93,7 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
     func.value_types.insert(ValueId(2), TirType::I64);
     func.value_types.insert(ValueId(10), TirType::DynBox);
     func.value_types.insert(ValueId(11), TirType::I64);
-    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
         copy(OpKind::TraceEnterSlot, vec![], vec![]),
         check(),
@@ -108,24 +108,21 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
     condition
         .attrs
         .insert("value".into(), AttrValue::Bool(true));
-    func.blocks.insert(
-        BlockId(1),
-        block(
-            1,
-            vec![TirValue {
-                id: ValueId(2),
-                ty: TirType::I64,
-            }],
-            vec![condition],
-            Terminator::CondBranch {
-                cond: ValueId(3),
-                then_block: BlockId(2),
-                then_args: vec![],
-                else_block: BlockId(4),
-                else_args: vec![],
-            },
-        ),
-    );
+    func.insert_block(block(
+        1,
+        vec![TirValue {
+            id: ValueId(2),
+            ty: TirType::I64,
+        }],
+        vec![condition],
+        Terminator::CondBranch {
+            cond: ValueId(3),
+            then_block: BlockId(2),
+            then_args: vec![],
+            else_block: BlockId(4),
+            else_args: vec![],
+        },
+    ));
     let mut body = vec![
         // A planned allocation is fixed-size: it raises nothing, so no
         // check follows it.
@@ -136,28 +133,22 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
     ];
     body.extend(extra);
     body.push(poll());
-    func.blocks.insert(
-        BlockId(2),
-        block(
-            2,
-            vec![],
-            body,
-            Terminator::Branch {
-                target: BlockId(1),
-                args: vec![ValueId(2)],
-            },
-        ),
-    );
+    func.insert_block(block(
+        2,
+        vec![],
+        body,
+        Terminator::Branch {
+            target: BlockId(1),
+            args: vec![ValueId(2)],
+        },
+    ));
     for id in [4, 9] {
-        func.blocks.insert(
-            BlockId(id),
-            block(
-                id,
-                vec![],
-                vec![copy(OpKind::TraceExit, vec![], vec![])],
-                Terminator::Return { values: vec![] },
-            ),
-        );
+        func.insert_block(block(
+            id,
+            vec![],
+            vec![copy(OpKind::TraceExit, vec![], vec![])],
+            Terminator::Return { values: vec![] },
+        ));
     }
     func.label_id_map.insert(9, HANDLER_LABEL);
     func
@@ -170,7 +161,7 @@ fn place_and_virtualize(func: &mut TirFunction) -> PassStats {
 }
 
 fn allocations(func: &TirFunction, bid: BlockId) -> usize {
-    func.blocks[&bid]
+    func.block(bid)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ObjectAllocPlanned)
@@ -185,7 +176,8 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
     // The loop's normal path allocates and stores nothing.
     assert_eq!(allocations(&func, BlockId(2)), 0);
     assert!(
-        !func.blocks[&BlockId(2)]
+        !func
+            .block(BlockId(2))
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::StoreAttr)
@@ -193,7 +185,7 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
     // Every allocation left sits right before the home write it feeds, with
     // its field stored first and no check: a fixed allocation raises nothing.
     let mut materialized = 0;
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, op) in block.ops.iter().enumerate() {
             if op.opcode != OpCode::ObjectAllocPlanned {
                 continue;
@@ -216,7 +208,7 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
     );
     // Only writes read the object, so the header carries the field and raw
     // flags (the materialized flag among them), not the object.
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     assert!(
         header.args.iter().all(|arg| arg.ty != TirType::DynBox),
         "{:?}",
@@ -225,8 +217,7 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
     // The exit's write materializes only when the last iteration's poll did
     // not publish the object already.
     let exit_writes: Vec<&TirBlock> = func
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| {
             matches!(&block.terminator, Terminator::CondBranch { cond, .. }
                 if header.args.iter().any(|arg| arg.id == *cond && arg.ty == TirType::Bool))
@@ -245,7 +236,7 @@ fn an_object_passed_to_a_call_is_built_for_the_call() {
     let mut func = point_loop(vec![call]);
     place_and_virtualize(&mut func);
     assert_eq!(allocations(&func, BlockId(2)), 1);
-    let body = &func.blocks[&BlockId(2)].ops;
+    let body = &func.block(BlockId(2)).ops;
     let call = body
         .iter()
         .position(|op| op.opcode == OpCode::Call)
@@ -265,7 +256,7 @@ fn an_object_passed_to_a_call_is_built_for_the_call() {
 #[test]
 fn an_unquiet_class_stays_on_the_heap() {
     let mut func = point_loop(vec![]);
-    func.blocks.get_mut(&BlockId(2)).unwrap().ops[0]
+    func.block_mut(BlockId(2)).ops[0]
         .attrs
         .remove(ProofKind::ReleaseUnobservable.attr());
     let (stats, declined) = run_recording(&mut func);
@@ -311,7 +302,7 @@ fn diamond(writes: [Vec<TirOp>; 3]) -> TirFunction {
     condition
         .attrs
         .insert("value".into(), AttrValue::Bool(true));
-    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
         copy(OpKind::TraceEnterSlot, vec![], vec![]),
         condition,
@@ -329,41 +320,36 @@ fn diamond(writes: [Vec<TirOp>; 3]) -> TirFunction {
     };
     let [first, second, last] = writes;
     for (id, ops) in [(1, first), (2, second)] {
-        func.blocks.insert(
-            BlockId(id),
-            block(
-                id,
-                vec![],
-                ops,
-                Terminator::Branch {
-                    target: BlockId(3),
-                    args: vec![],
-                },
-            ),
-        );
+        func.insert_block(block(
+            id,
+            vec![],
+            ops,
+            Terminator::Branch {
+                target: BlockId(3),
+                args: vec![],
+            },
+        ));
     }
     let mut tail = last;
     tail.push(copy(OpKind::TraceExit, vec![], vec![]));
-    func.blocks.insert(
-        BlockId(3),
-        block(3, vec![], tail, Terminator::Return { values: vec![] }),
-    );
-    func.blocks.insert(
-        BlockId(9),
-        block(
-            9,
-            vec![],
-            vec![copy(OpKind::TraceExit, vec![], vec![])],
-            Terminator::Return { values: vec![] },
-        ),
-    );
+    func.insert_block(block(
+        3,
+        vec![],
+        tail,
+        Terminator::Return { values: vec![] },
+    ));
+    func.insert_block(block(
+        9,
+        vec![],
+        vec![copy(OpKind::TraceExit, vec![], vec![])],
+        Terminator::Return { values: vec![] },
+    ));
     func.label_id_map.insert(9, HANDLER_LABEL);
     func
 }
 
 fn home_writes(func: &TirFunction) -> Vec<(BlockId, ValueId)> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| {
             block
                 .ops
@@ -375,8 +361,7 @@ fn home_writes(func: &TirFunction) -> Vec<(BlockId, ValueId)> {
 }
 
 fn all_allocations(func: &TirFunction) -> Vec<(BlockId, ValueId)> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| {
             block
                 .ops
@@ -391,9 +376,7 @@ fn all_allocations(func: &TirFunction) -> Vec<(BlockId, ValueId)> {
 fn a_write_after_a_publication_reuses_the_published_object() {
     // bb1 publishes the object; bb3 writes it again on that path.
     let mut func = diamond([vec![home_store(ValueId(10), 1)], vec![], vec![]]);
-    func.blocks
-        .get_mut(&BlockId(1))
-        .unwrap()
+    func.block_mut(BlockId(1))
         .ops
         .push(home_store(ValueId(10), 1));
     let stats = run(&mut func);
@@ -439,11 +422,11 @@ fn a_write_after_its_slot_held_another_value_writes_the_object_again() {
         .find(|(bid, _)| *bid == BlockId(1))
         .expect("bb1 builds the object")
         .1;
-    let merge = &func.blocks[&BlockId(3)];
+    let merge = &func.block(BlockId(3));
     let [carried] = merge.args.as_slice() else {
         panic!("bb3 carries the object: {:?}", merge.args);
     };
-    let Terminator::Branch { args, .. } = &func.blocks[&BlockId(1)].terminator else {
+    let Terminator::Branch { args, .. } = &func.block(BlockId(1)).terminator else {
         panic!("bb1 branches to the merge");
     };
     assert_eq!(args, &vec![first]);
@@ -461,12 +444,12 @@ fn a_write_after_its_slot_held_another_value_writes_the_object_again() {
 /// The merge block's guard chain: `%n = is %carried, None; cond_br %n,
 /// ^make, ^join(%carried)`. Returns (make block, join block).
 fn is_none_split(func: &TirFunction, bid: BlockId, carried: ValueId) -> (BlockId, BlockId) {
-    let block = &func.blocks[&bid];
+    let block = func.block(bid);
     let test = block.ops.last().expect("the guard's test");
     assert_eq!(test.opcode, OpCode::Is, "{:?}", block.ops);
     assert_eq!(test.operands[0], carried);
     let none = test.operands[1];
-    let entry = &func.blocks[&func.entry_block].ops;
+    let entry = &func.block(func.entry_block).ops;
     assert!(
         entry
             .iter()
@@ -499,19 +482,19 @@ fn a_write_after_a_mixed_merge_materializes_only_when_still_virtual() {
     ]);
     let stats = run(&mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
-    let merge = &func.blocks[&BlockId(3)];
+    let merge = &func.block(BlockId(3));
     let [carried] = merge.args.as_slice() else {
         panic!("bb3 carries one flag: {:?}", merge.args);
     };
     assert_eq!(carried.ty, TirType::Bool);
     let flag_of = |pred: u32| {
-        let Terminator::Branch { args, .. } = &func.blocks[&BlockId(pred)].terminator else {
+        let Terminator::Branch { args, .. } = &func.block(BlockId(pred)).terminator else {
             panic!("bb{pred} branches to the merge");
         };
         let [flag] = args.as_slice() else {
             panic!("bb{pred} passes one flag: {args:?}");
         };
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .find(|op| op.opcode == OpCode::ConstBool && op.results == vec![*flag])
@@ -537,7 +520,7 @@ fn a_write_after_a_mixed_merge_materializes_only_when_still_virtual() {
     };
     assert_eq!(*cond, carried.id);
     assert!(then_args.is_empty());
-    let make = &func.blocks[else_block];
+    let make = func.block(*else_block);
     assert_eq!(make.ops[0].opcode, OpCode::ObjectAllocPlanned);
     let object = make.ops[0].results[0];
     let write = make.ops.last().expect("the write");
@@ -561,17 +544,17 @@ fn an_escape_after_a_mixed_merge_reads_the_merged_object() {
     let mut func = diamond([vec![home_store(ValueId(10), 1)], vec![], vec![call]]);
     let stats = run(&mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
-    let [carried] = func.blocks[&BlockId(3)].args.as_slice() else {
+    let [carried] = func.block(BlockId(3)).args.as_slice() else {
         panic!("bb3 carries the object");
     };
     let (make, join) = is_none_split(&func, BlockId(3), carried.id);
-    let make = &func.blocks[&make];
+    let make = func.block(make);
     assert_eq!(make.ops[0].opcode, OpCode::ObjectAllocPlanned);
     assert!(
         !make.ops.iter().any(frame_home_placement::is_home_store),
         "an escape writes no home"
     );
-    let join = &func.blocks[&join];
+    let join = func.block(join);
     let [joined] = join.args.as_slice() else {
         panic!("the join takes the object");
     };
@@ -602,7 +585,7 @@ fn tuple_loop_then(exit: Vec<TirOp>) -> TirFunction {
     ] {
         func.value_types.insert(ValueId(value), ty);
     }
-    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
         op(OpCode::ConstNone, vec![], vec![ValueId(5)]),
         const_int(7, ValueId(11)),
@@ -615,53 +598,44 @@ fn tuple_loop_then(exit: Vec<TirOp>) -> TirFunction {
     condition
         .attrs
         .insert("value".into(), AttrValue::Bool(true));
-    func.blocks.insert(
-        BlockId(1),
-        block(
-            1,
-            vec![TirValue {
-                id: ValueId(2),
-                ty: TirType::DynBox,
-            }],
-            vec![condition],
-            Terminator::CondBranch {
-                cond: ValueId(3),
-                then_block: BlockId(2),
-                then_args: vec![],
-                else_block: BlockId(4),
-                else_args: vec![],
-            },
-        ),
-    );
+    func.insert_block(block(
+        1,
+        vec![TirValue {
+            id: ValueId(2),
+            ty: TirType::DynBox,
+        }],
+        vec![condition],
+        Terminator::CondBranch {
+            cond: ValueId(3),
+            then_block: BlockId(2),
+            then_args: vec![],
+            else_block: BlockId(4),
+            else_args: vec![],
+        },
+    ));
     let mut tuple = copy(
         OpKind::TupleNew,
         vec![ValueId(11), ValueId(5)],
         vec![ValueId(10)],
     );
     tuple.mark_proof(ProofKind::ReleaseUnobservable);
-    func.blocks.insert(
-        BlockId(2),
-        block(
-            2,
-            vec![],
-            vec![tuple],
-            Terminator::Branch {
-                target: BlockId(1),
-                args: vec![ValueId(10)],
-            },
-        ),
-    );
-    func.blocks.insert(
-        BlockId(4),
-        block(
-            4,
-            vec![],
-            exit,
-            Terminator::Return {
-                values: vec![ValueId(2)],
-            },
-        ),
-    );
+    func.insert_block(block(
+        2,
+        vec![],
+        vec![tuple],
+        Terminator::Branch {
+            target: BlockId(1),
+            args: vec![ValueId(10)],
+        },
+    ));
+    func.insert_block(block(
+        4,
+        vec![],
+        exit,
+        Terminator::Return {
+            values: vec![ValueId(2)],
+        },
+    ));
     func
 }
 
@@ -675,11 +649,11 @@ fn an_object_returned_after_its_loop_is_built_once_after_it() {
     assert!(stats.ops_removed > 0, "{stats:?}");
     let is_tuple = |op: &TirOp| op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew);
     assert!(
-        !func.blocks[&BlockId(2)].ops.iter().any(is_tuple),
+        !func.block(BlockId(2)).ops.iter().any(is_tuple),
         "the loop builds nothing"
     );
     // The header carries both fields and the presence flag.
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     let flag = header.args.last().expect("the presence flag");
     assert_eq!(flag.ty, TirType::Bool, "{:?}", header.args);
     let Terminator::CondBranch {
@@ -688,15 +662,15 @@ fn an_object_returned_after_its_loop_is_built_once_after_it() {
         else_block,
         else_args,
         ..
-    } = &func.blocks[&BlockId(4)].terminator
+    } = &func.block(BlockId(4)).terminator
     else {
         panic!("the exit tests presence");
     };
     assert_eq!(*cond, flag.id);
-    let make = &func.blocks[then_block];
+    let make = func.block(*then_block);
     assert_eq!(make.ops.iter().filter(|op| is_tuple(op)).count(), 1);
     let object = make.ops[0].results[0];
-    let join = &func.blocks[else_block];
+    let join = func.block(*else_block);
     let [joined] = join.args.as_slice() else {
         panic!("the join takes the object or None");
     };
@@ -707,7 +681,7 @@ fn an_object_returned_after_its_loop_is_built_once_after_it() {
     );
     let none = else_args[0];
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::ConstNone && op.results == vec![none]),
@@ -718,11 +692,11 @@ fn an_object_returned_after_its_loop_is_built_once_after_it() {
     };
     assert_eq!(args, &vec![object]);
     // The entry edge passes no presence; the back edge passes the object's.
-    let Terminator::Branch { args, .. } = &func.blocks[&BlockId(0)].terminator else {
+    let Terminator::Branch { args, .. } = &func.block(BlockId(0)).terminator else {
         panic!("the entry branches to the header");
     };
     let entry_flag = *args.last().unwrap();
-    assert!(func.blocks[&func.entry_block].ops.iter().any(|op| {
+    assert!(func.block(func.entry_block).ops.iter().any(|op| {
         op.results == vec![entry_flag] && op.attrs.get("value") == Some(&AttrValue::Bool(false))
     }));
 }
@@ -756,7 +730,7 @@ fn a_quiet_tuple_whose_writes_are_all_cold_is_built_only_where_written() {
         vec![ValueId(10)],
     );
     tuple.mark_proof(ProofKind::ReleaseUnobservable);
-    func.blocks.get_mut(&BlockId(2)).unwrap().ops = vec![
+    func.block_mut(BlockId(2)).ops = vec![
         const_int(7, ValueId(11)),
         tuple,
         home_store(ValueId(10), 1),
@@ -767,12 +741,12 @@ fn a_quiet_tuple_whose_writes_are_all_cold_is_built_only_where_written() {
     assert!(stats.ops_removed > 0, "{stats:?}");
     let is_tuple = |op: &TirOp| op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew);
     assert!(
-        !func.blocks[&BlockId(2)].ops.iter().any(is_tuple),
+        !func.block(BlockId(2)).ops.iter().any(is_tuple),
         "the loop's normal path builds no tuple: {:?}",
-        func.blocks[&BlockId(2)].ops
+        func.block(BlockId(2)).ops
     );
     let mut rebuilt = 0;
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, op) in block.ops.iter().enumerate() {
             if !is_tuple(op) {
                 continue;
@@ -802,7 +776,7 @@ fn a_tuple_passed_to_a_call_is_built_for_the_call() {
     let mut call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
     call.attrs
         .insert("s_value".into(), AttrValue::Str("work".into()));
-    func.blocks.get_mut(&BlockId(2)).unwrap().ops = vec![
+    func.block_mut(BlockId(2)).ops = vec![
         const_int(7, ValueId(11)),
         tuple,
         home_store(ValueId(10), 1),
@@ -810,7 +784,7 @@ fn a_tuple_passed_to_a_call_is_built_for_the_call() {
         poll(),
     ];
     place_and_virtualize(&mut func);
-    let body = &func.blocks[&BlockId(2)].ops;
+    let body = &func.block(BlockId(2)).ops;
     let is_tuple = |op: &TirOp| op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew);
     assert_eq!(body.iter().filter(|op| is_tuple(op)).count(), 1, "{body:?}");
     let call = body.iter().find(|op| op.opcode == OpCode::Call).unwrap();
@@ -842,54 +816,48 @@ fn a_single_predecessor_alias_reuses_the_materialized_object() {
     let mut call = op(OpCode::Call, vec![tuple], vec![call_result]);
     call.attrs
         .insert("s_value".into(), AttrValue::Str("keep".into()));
-    func.blocks.insert(
-        entry,
-        block(
-            entry.0,
-            vec![],
-            vec![const_int(7, item), build, call],
-            Terminator::Branch {
-                target: exit,
-                args: vec![tuple],
-            },
-        ),
-    );
-    func.blocks.insert(
-        exit,
-        block(
-            exit.0,
-            vec![TirValue {
-                id: forwarded,
-                ty: TirType::DynBox,
-            }],
-            vec![],
-            Terminator::Return {
-                values: vec![forwarded],
-            },
-        ),
-    );
+    func.insert_block(block(
+        entry.0,
+        vec![],
+        vec![const_int(7, item), build, call],
+        Terminator::Branch {
+            target: exit,
+            args: vec![tuple],
+        },
+    ));
+    func.insert_block(block(
+        exit.0,
+        vec![TirValue {
+            id: forwarded,
+            ty: TirType::DynBox,
+        }],
+        vec![],
+        Terminator::Return {
+            values: vec![forwarded],
+        },
+    ));
     crate::tir::verify::verify_function(&func).unwrap();
 
     let stats = run(&mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     crate::tir::verify::verify_function(&func).unwrap();
     let [built]: [_; 1] = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::BuildTuple)
         .map(|op| op.results[0])
         .collect::<Vec<_>>()
         .try_into()
         .expect("one allocation for both escapes");
-    let call = func.blocks[&entry]
+    let call = func
+        .block(entry)
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::Call)
         .unwrap();
     assert_eq!(call.operands, [built]);
     assert!(
-        matches!(&func.blocks[&exit].terminator, Terminator::Return { values } if *values == [built])
+        matches!(&func.block(exit).terminator, Terminator::Return { values } if *values == [built])
     );
 }
 
@@ -905,10 +873,10 @@ fn a_guarded_escape_and_a_later_use_in_its_block_read_one_object() {
     func.value_types.insert(ValueId(30), TirType::DynBox);
     let stats = run(&mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
-    let Terminator::CondBranch { else_block, .. } = &func.blocks[&BlockId(4)].terminator else {
+    let Terminator::CondBranch { else_block, .. } = &func.block(BlockId(4)).terminator else {
         panic!("the exit tests presence at the call");
     };
-    let join = &func.blocks[else_block];
+    let join = func.block(*else_block);
     let [joined] = join.args.as_slice() else {
         panic!("the join takes the object or None");
     };
@@ -925,8 +893,7 @@ fn a_guarded_escape_and_a_later_use_in_its_block_read_one_object() {
     );
     let is_tuple = |op: &TirOp| op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew);
     let built: usize = func
-        .blocks
-        .values()
+        .blocks()
         .map(|block| block.ops.iter().filter(|op| is_tuple(op)).count())
         .sum();
     assert_eq!(built, 1, "one object for both uses");
@@ -954,7 +921,7 @@ fn a_lifetime_boundary_is_no_escape() {
         vec![ValueId(10)],
     );
     tuple.mark_proof(ProofKind::ReleaseUnobservable);
-    let entry = func.blocks.get_mut(&BlockId(0)).unwrap();
+    let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
         op(OpCode::ConstNone, vec![], vec![ValueId(5)]),
         const_int(7, ValueId(11)),
@@ -966,7 +933,7 @@ fn a_lifetime_boundary_is_no_escape() {
     };
     let stats = run(&mut func);
     assert!(stats.ops_removed >= 2, "{stats:?}");
-    let ops = &func.blocks[&BlockId(0)].ops;
+    let ops = &func.block(BlockId(0)).ops;
     assert!(
         !ops.iter().any(|op| op.opcode == OpCode::DelBoundary
             || (op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew))),

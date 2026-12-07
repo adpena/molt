@@ -96,7 +96,7 @@ fn allocates_nothing(
     use crate::tir::ops::OpCode;
     let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
     let mut forwards = false;
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         if crate::tir::op_kinds_generated::opcode_is_escape_alloc_site_table(op.opcode)
             || op.opcode == OpCode::CallRuntime
             || op.runtime.is_some()
@@ -121,7 +121,7 @@ fn allocates_nothing(
     }
     // A result that may own a reference may be a new object.
     let repr = crate::representation_facts::analyze_representations(func);
-    func.blocks.values().flat_map(|block| &block.ops).all(|op| {
+    func.blocks().flat_map(|block| &block.ops).all(|op| {
         op.results.iter().all(|result| {
             repr.get(result)
                 .is_some_and(|carrier| carrier.carrier_refcount_is_noop())
@@ -137,8 +137,7 @@ fn allocates_nothing(
 /// activation owns no frame record (spliced_frames.md 4.5). A frameless
 /// function has no such op, so its count is its op total.
 pub(crate) fn spliced_op_count(func: &TirFunction) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| !super::frame_elision::is_record_bookkeeping(op))
         .count()
@@ -281,7 +280,7 @@ mod tests {
         // Allocate value ids for the extra ConstNone ops up front (mutable
         // borrow of `func` for fresh_value must not overlap the block borrow).
         let extra_vals: Vec<_> = (0..extra_ops).map(|_| func.fresh_value()).collect();
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         for callee in callees {
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str((*callee).to_string()));
@@ -340,11 +339,9 @@ mod tests {
             let mut c = func_calling("c", TirType::None, &[], 0);
             let list = c.fresh_value();
             let entry = c.entry_block;
-            c.blocks.get_mut(&entry).unwrap().ops.push(TirOp::new(
-                OpCode::BuildList,
-                vec![],
-                vec![list],
-            ));
+            c.block_mut(entry)
+                .ops
+                .push(TirOp::new(OpCode::BuildList, vec![], vec![list]));
             vec![
                 func_calling("a", TirType::None, &["b"], 1),
                 func_calling("b", TirType::None, &[], 2),
@@ -404,9 +401,7 @@ mod tests {
         let mut allocating = provider();
         let list = allocating.fresh_value();
         allocating
-            .blocks
-            .get_mut(&allocating.entry_block)
-            .unwrap()
+            .block_mut(allocating.entry_block)
             .ops
             .push(TirOp::new(OpCode::BuildList, vec![], vec![list]));
         let recursive = func_calling("b", TirType::None, &["a"], 0);
@@ -494,7 +489,7 @@ mod tests {
         }))
         .unwrap();
         let func = crate::tir::lower_from_simple::lower_to_tir(&ir);
-        let total: usize = func.blocks.values().map(|block| block.ops.len()).sum();
+        let total: usize = func.blocks().map(|block| block.ops.len()).sum();
         // The entry and exit markers and both publications go with the
         // frame record; the home store and the call reach the caller.
         assert_eq!(spliced_op_count(&func), total - 4);

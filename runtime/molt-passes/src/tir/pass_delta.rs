@@ -155,7 +155,7 @@ impl BranchCensus {
     fn capture(func: &TirFunction) -> Self {
         let mut producers: HashMap<ValueId, &TirOp> = HashMap::default();
         let mut arg_types: HashMap<ValueId, &TirType> = HashMap::default();
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for arg in &block.args {
                 arg_types.insert(arg.id, &arg.ty);
             }
@@ -190,7 +190,7 @@ impl BranchCensus {
 
         let mut census = BranchCensus::default();
         let mut shapes: HashMap<ConditionShape, usize> = HashMap::default();
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             let Terminator::CondBranch { cond, .. } = &block.terminator else {
                 continue;
             };
@@ -252,7 +252,7 @@ impl BranchCensus {
 impl FactProfile {
     pub(crate) fn capture(func: &TirFunction) -> Self {
         let mut profile = FactProfile {
-            blocks: func.blocks.len(),
+            blocks: func.block_count(),
             ops: 0,
             typed_values: 0,
             repr_counts: BTreeMap::new(),
@@ -282,10 +282,10 @@ impl FactProfile {
             profile.note_value(id, ty, &repr_by_value, &mut seen_values);
         }
 
-        let mut block_ids: Vec<_> = func.blocks.keys().copied().collect();
+        let mut block_ids: Vec<_> = func.block_ids().collect();
         block_ids.sort_unstable();
         for block_id in block_ids {
-            let Some(block) = func.blocks.get(&block_id) else {
+            let Some(block) = func.get_block(block_id) else {
                 continue;
             };
             for arg in &block.args {
@@ -665,7 +665,7 @@ mod tests {
         func.value_types.insert(boxed, TirType::DynBox);
         func.value_types.insert(call_result, TirType::Str);
         func.value_types.insert(unboxed, TirType::I64);
-        let block = func.blocks.get_mut(&entry).expect("entry block exists");
+        let block = func.get_block_mut(entry).expect("entry block exists");
         block.ops = vec![
             op(OpCode::BoxVal, vec![ValueId(0)], vec![boxed]),
             op(OpCode::CallBuiltin, vec![boxed], vec![call_result]),
@@ -690,7 +690,7 @@ mod tests {
         func.value_types.insert(value, TirType::I64);
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(1));
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block.ops = vec![TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(attrs)];
         block.terminator = Terminator::Return {
             values: vec![value],
@@ -707,7 +707,7 @@ mod tests {
         );
         let value = func.fresh_value();
         func.value_types.insert(value, TirType::I64);
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block.ops = vec![TirOp::new(OpCode::Call, vec![], vec![value])];
         block.terminator = Terminator::Return {
             values: vec![value],
@@ -752,8 +752,7 @@ mod tests {
         let result = after_func.fresh_value();
         after_func.value_types.insert(result, TirType::DynBox);
         after_func
-            .blocks
-            .get_mut(&after_func.entry_block)
+            .get_block_mut(after_func.entry_block)
             .expect("entry block exists")
             .ops
             .push(op(OpCode::DecRef, vec![result], vec![]));
@@ -794,7 +793,7 @@ mod tests {
         let compare_block = func.fresh_block();
         let exit = func.fresh_block();
         let entry = func.entry_block;
-        let block = func.blocks.get_mut(&entry).expect("entry block exists");
+        let block = func.get_block_mut(entry).expect("entry block exists");
         block.ops = vec![
             op(OpCode::ConstNone, vec![], vec![none]),
             op(OpCode::Is, vec![param, none], vec![is_none]),
@@ -813,39 +812,30 @@ mod tests {
             else_block: exit,
             else_args: vec![],
         };
-        func.blocks.insert(
-            constant_block,
-            TirBlock {
-                id: constant_block,
-                args: vec![],
-                ops: vec![op(OpCode::ConstBool, vec![], vec![truth])],
-                terminator: branch_to_exit(truth),
+        func.insert_block(TirBlock {
+            id: constant_block,
+            args: vec![],
+            ops: vec![op(OpCode::ConstBool, vec![], vec![truth])],
+            terminator: branch_to_exit(truth),
+        });
+        func.insert_block(TirBlock {
+            id: compare_block,
+            args: vec![],
+            ops: vec![
+                op(OpCode::Lt, vec![param, param], vec![less]),
+                op(OpCode::Not, vec![less], vec![negated]),
+                op(OpCode::Copy, vec![negated], vec![copied]),
+            ],
+            terminator: branch_to_exit(copied),
+        });
+        func.insert_block(TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![param],
             },
-        );
-        func.blocks.insert(
-            compare_block,
-            TirBlock {
-                id: compare_block,
-                args: vec![],
-                ops: vec![
-                    op(OpCode::Lt, vec![param, param], vec![less]),
-                    op(OpCode::Not, vec![less], vec![negated]),
-                    op(OpCode::Copy, vec![negated], vec![copied]),
-                ],
-                terminator: branch_to_exit(copied),
-            },
-        );
-        func.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![param],
-                },
-            },
-        );
+        });
         func
     }
 
@@ -927,7 +917,7 @@ mod tests {
         }
         let entry = func.entry_block;
         let first = blocks[0].0;
-        let block = func.blocks.get_mut(&entry).expect("entry block exists");
+        let block = func.get_block_mut(entry).expect("entry block exists");
         block.ops = vec![op(OpCode::ConstNone, vec![], vec![none])];
         block.terminator = Terminator::Branch {
             target: first,
@@ -935,33 +925,27 @@ mod tests {
         };
         for (index, (id, ops, cond)) in blocks.iter().cloned().enumerate() {
             let next = blocks.get(index + 1).map_or(exit, |(next, _, _)| *next);
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops,
-                    terminator: Terminator::CondBranch {
-                        cond,
-                        then_block: next,
-                        then_args: vec![],
-                        else_block: exit,
-                        else_args: vec![],
-                    },
-                },
-            );
-        }
-        func.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![param],
+                ops,
+                terminator: Terminator::CondBranch {
+                    cond,
+                    then_block: next,
+                    then_args: vec![],
+                    else_block: exit,
+                    else_args: vec![],
                 },
+            });
+        }
+        func.insert_block(TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![param],
             },
-        );
+        });
         let census = FactProfile::capture(&func).branch_census;
         let dynamic = OperandFact {
             class: ValueClass::Dynamic,

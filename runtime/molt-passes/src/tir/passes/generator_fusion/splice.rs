@@ -110,7 +110,7 @@ fn preflight_fusion(
     if let Some(header) = candidate.loop_header
         && header != candidate.cond_block
     {
-        let block = caller.blocks.get(&header)?;
+        let block = caller.get_block(header)?;
         if !block.ops.is_empty()
             || !matches!(
                 &block.terminator,
@@ -120,7 +120,7 @@ fn preflight_fusion(
             return None;
         }
     }
-    if !caller.blocks.get(&candidate.cond_block)?.args.is_empty()
+    if !caller.get_block(candidate.cond_block)?.args.is_empty()
         && candidate
             .loop_header
             .is_some_and(|header| header != candidate.cond_block)
@@ -130,8 +130,7 @@ fn preflight_fusion(
 
     // --- Phase-1 gate: exactly one yield site. ---
     let yield_count: usize = poll
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| opcode_generator_fusion_poll_role_table(op.opcode).is_required_yield())
         .count();
@@ -147,7 +146,7 @@ fn preflight_fusion(
     //     slot whose reads cannot be answered soundly bails the whole splice. A
     //     frame state may name any argument a block entry holds. ---
     let (_, payload) = crate::tir::ops::alloc_task_operands(
-        &caller.blocks[&candidate.alloc_block].ops[candidate.alloc_idx].operands,
+        &caller.block(candidate.alloc_block).ops[candidate.alloc_idx].operands,
     );
     let arity = payload.len();
     let mut plan = plan_slots(poll, arity)?;
@@ -171,7 +170,7 @@ fn apply_fusion_staged(
     // dominates every read.
     let bound: Vec<(usize, ValueId)> = {
         let (_, args) = crate::tir::ops::alloc_task_operands(
-            &caller.blocks[&candidate.alloc_block].ops[candidate.alloc_idx].operands,
+            &caller.block(candidate.alloc_block).ops[candidate.alloc_idx].operands,
         );
         plan.arguments
             .iter()

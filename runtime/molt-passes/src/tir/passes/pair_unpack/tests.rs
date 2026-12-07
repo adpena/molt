@@ -65,7 +65,7 @@ fn fixture(shape: Shape) -> Fixture {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let iterator = func.blocks[&func.entry_block].args[0].id;
+    let iterator = func.block(func.entry_block).args[0].id;
     let item = func.fresh_value();
     let done = func.fresh_value();
     let arity = shape.arity.unwrap_or(2);
@@ -79,7 +79,7 @@ fn fixture(shape: Shape) -> Fixture {
     func.label_id_map.insert(handler.0, LABEL);
     func.label_id_map.insert(exit.0, LABEL + 1);
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+    func.block_mut(entry).terminator = Terminator::Branch {
         target: header,
         args: vec![],
     };
@@ -159,19 +159,16 @@ fn fixture(shape: Shape) -> Fixture {
         (handler, vec![], Terminator::Return { values: vec![] }),
     ];
     for (id, ops, terminator) in blocks {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops,
-                terminator,
-            },
-        );
+            args: vec![],
+            ops,
+            terminator,
+        });
     }
     if shape.body_second_entry {
         // The handler re-enters the body: the not-done edge is not its only entry.
-        func.blocks.get_mut(&handler).unwrap().terminator = Terminator::Branch {
+        func.block_mut(handler).terminator = Terminator::Branch {
             target: body,
             args: vec![],
         };
@@ -198,8 +195,7 @@ fn refusal(shape: Shape) -> Option<Refusal> {
 }
 
 fn count(func: &TirFunction, opcode: OpCode) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == opcode)
         .count()
@@ -221,7 +217,8 @@ fn a_sole_use_pair_unpack_becomes_one_step_with_the_unpack_results() {
     assert_eq!(count(&func, OpCode::IterNextUnboxed), 0);
     // The unpack's observation is gone; the step's and the loop's stay.
     assert_eq!(count(&func, OpCode::CheckException), 3);
-    let step = func.blocks[&header]
+    let step = func
+        .block(header)
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::IterNextUnpack2)
@@ -231,8 +228,7 @@ fn a_sole_use_pair_unpack_becomes_one_step_with_the_unpack_results() {
     assert_eq!(func.value_types.get(&targets[0]), Some(&TirType::Str));
     assert!(!func.value_types.contains_key(&item));
     assert!(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .all(|op| !op.operands.contains(&item))
     );
@@ -324,8 +320,8 @@ fn fused_targets_are_initialized_only_on_the_not_done_edge() {
     run(&mut func);
     // The region rule reads the CondBranch in the producer's block; merge the
     // header with its branch block as the pipeline's CFG cleanup does.
-    let branch = func.blocks.remove(&BlockId(header.0 + 1)).unwrap();
-    func.blocks.get_mut(&header).unwrap().terminator = branch.terminator;
+    let branch = func.remove_block(BlockId(header.0 + 1)).unwrap();
+    func.block_mut(header).terminator = branch.terminator;
     let aliases = build_alias_union_find(&func);
     let facts = OwnershipRootFacts::compute(&func, &aliases);
     for target in targets {

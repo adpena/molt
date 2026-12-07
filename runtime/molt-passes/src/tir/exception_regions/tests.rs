@@ -62,11 +62,11 @@ fn exceptional_check_rejects_mixed_origin_and_unwind_predecessors() {
     let unwind = func.fresh_block();
     let join = func.fresh_block();
     let exit = func.fresh_block();
-    let entry_args = &func.blocks[&func.entry_block].args;
+    let entry_args = &func.block(func.entry_block).args;
     let error = entry_args[0].id;
     let cond = entry_args[1].id;
     func.label_id_map.insert(exit.0, 9);
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
         cond,
         then_block: origin,
         then_args: vec![],
@@ -81,37 +81,28 @@ fn exceptional_check_rejects_mixed_origin_and_unwind_predecessors() {
     let mut forwarded = op(OpCode::Raise);
     forwarded.operands.push(error);
     for (block, producer) in [(origin, fresh_error), (unwind, forwarded)] {
-        func.blocks.insert(
-            block,
-            TirBlock {
-                id: block,
+        func.insert_block(TirBlock {
+            id: block,
+            args: vec![],
+            ops: vec![producer],
+            terminator: Terminator::Branch {
+                target: join,
                 args: vec![],
-                ops: vec![producer],
-                terminator: Terminator::Branch {
-                    target: join,
-                    args: vec![],
-                },
             },
-        );
+        });
     }
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![],
-            ops: vec![check_exception(9)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![],
+        ops: vec![check_exception(9)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     let diagnostics = verify_exception_regions(&func).unwrap_err();
     assert!(
         diagnostics.iter().any(
@@ -144,7 +135,7 @@ fn immediate_exception_test_clears_only_its_false_edge() {
                 .insert("callee".into(), AttrValue::Str("source_operation".into()));
             call
         };
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block.ops.push(source());
         block
             .ops
@@ -160,19 +151,16 @@ fn immediate_exception_test_clears_only_its_false_edge() {
             else_args: vec![],
         };
         for id in [yes, no, exit] {
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops: if id == if checked_true { yes } else { no } {
-                        vec![raise_transport_check(9)]
-                    } else {
-                        vec![]
-                    },
-                    terminator: Terminator::Return { values: vec![] },
+                args: vec![],
+                ops: if id == if checked_true { yes } else { no } {
+                    vec![raise_transport_check(9)]
+                } else {
+                    vec![]
                 },
-            );
+                terminator: Terminator::Return { values: vec![] },
+            });
         }
         let diagnostics = verify_exception_regions(&func).err().unwrap_or_default();
         assert_eq!(
@@ -217,41 +205,32 @@ fn split_cleanup_function() -> TirFunction {
     func.label_id_map.insert(handler.0, 4);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![try_start(4)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: clean,
         args: vec![],
     };
-    func.blocks.insert(
-        clean,
-        TirBlock {
-            id: clean,
+    func.insert_block(TirBlock {
+        id: clean,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func
 }
 
@@ -268,34 +247,28 @@ fn ambiguous_depth_function() -> (TirFunction, ValueId) {
     let cond = func.fresh_value();
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
         cond,
         then_block: before_try,
         then_args: vec![],
         else_block: handler,
         else_args: vec![],
     };
-    func.blocks.insert(
-        before_try,
-        TirBlock {
-            id: before_try,
-            args: vec![],
-            ops: vec![try_start(7)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                original(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: before_try,
+        args: vec![],
+        ops: vec![try_start(7)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            original(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -312,31 +285,25 @@ fn mixed_exception_exit_observer_function() -> (TirFunction, ValueId) {
     let cond = func.fresh_value();
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
         cond,
         then_block: before_try,
         then_args: vec![],
         else_block: exit_cleanup,
         else_args: vec![],
     };
-    func.blocks.insert(
-        before_try,
-        TirBlock {
-            id: before_try,
-            args: vec![],
-            ops: vec![try_start(3), check_exception(3)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        exit_cleanup,
-        TirBlock {
-            id: exit_cleanup,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLast, vec![exc])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: before_try,
+        args: vec![],
+        ops: vec![try_start(3), check_exception(3)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: exit_cleanup,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLast, vec![exc])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -356,31 +323,25 @@ fn mixed_pending_exit_observer_without_pop_function(
     let cond = func.fresh_value();
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
         cond,
         then_block: before_try,
         then_args: vec![],
         else_block: exit_cleanup,
         else_args: vec![],
     };
-    func.blocks.insert(
-        before_try,
-        TirBlock {
-            id: before_try,
-            args: vec![],
-            ops: vec![try_start(3), check_exception(3)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        exit_cleanup,
-        TirBlock {
-            id: exit_cleanup,
-            args: vec![],
-            ops: vec![original(source_kind, vec![exc])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: before_try,
+        args: vec![],
+        ops: vec![try_start(3), check_exception(3)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: exit_cleanup,
+        args: vec![],
+        ops: vec![original(source_kind, vec![exc])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -413,58 +374,46 @@ fn same_owner_with_different_outer_prefix_function() -> (TirFunction, ValueId) {
     let cond = func.fresh_value();
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
         cond,
         then_block: direct_inner,
         then_args: vec![],
         else_block: outer_then_inner,
         else_args: vec![],
     };
-    func.blocks.insert(
-        direct_inner,
-        TirBlock {
-            id: direct_inner,
+    func.insert_block(TirBlock {
+        id: direct_inner,
+        args: vec![],
+        ops: vec![try_start(20), try_end(20)],
+        terminator: Terminator::Branch {
+            target: handler_merge,
             args: vec![],
-            ops: vec![try_start(20), try_end(20)],
-            terminator: Terminator::Branch {
-                target: handler_merge,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        outer_then_inner,
-        TirBlock {
-            id: outer_then_inner,
+    });
+    func.insert_block(TirBlock {
+        id: outer_then_inner,
+        args: vec![],
+        ops: vec![try_start(10), try_start(20), try_end(20)],
+        terminator: Terminator::Branch {
+            target: handler_merge,
             args: vec![],
-            ops: vec![try_start(10), try_start(20), try_end(20)],
-            terminator: Terminator::Branch {
-                target: handler_merge,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_merge,
-        TirBlock {
-            id: handler_merge,
+    });
+    func.insert_block(TirBlock {
+        id: handler_merge,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -480,31 +429,23 @@ fn exception_edge_unwinds_to_target_handler_function() -> (TirFunction, ValueId)
     func.label_id_map.insert(handler.0, 10);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops =
-        vec![try_start(10), try_start(20), check_exception(10)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
+    func.block_mut(func.entry_block).ops = vec![try_start(10), try_start(20), check_exception(10)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -520,33 +461,27 @@ fn forced_raise_check_exception_handler_branch_function() -> (TirFunction, Value
     func.label_id_map.insert(handler.0, 57);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops =
+    func.block_mut(func.entry_block).ops =
         vec![try_start(57), op(OpCode::Raise), raise_transport_check(57)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: handler,
         args: vec![],
     };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc, handler_pop)
 }
 
@@ -562,33 +497,27 @@ fn explicit_raise_branch_to_labeled_handler_function() -> (TirFunction, ValueId,
     func.label_id_map.insert(handler.0, 61);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops =
+    func.block_mut(func.entry_block).ops =
         vec![try_start(61), check_exception(61), op(OpCode::Raise)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: handler,
         args: vec![],
     };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc, handler_pop)
 }
 
@@ -604,30 +533,23 @@ fn inactive_check_exception_target_function() -> (TirFunction, ValueId) {
     func.label_id_map.insert(handler.0, 73);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![check_exception(73)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
+    func.block_mut(func.entry_block).ops = vec![check_exception(73)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -644,41 +566,32 @@ fn body_close_to_normal_exit_function() -> (TirFunction, ValueId) {
     func.label_id_map.insert(handler.0, 17);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(17), try_end(17)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![try_start(17), try_end(17)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: normal_exit,
         args: vec![],
     };
-    func.blocks.insert(
-        normal_exit,
-        TirBlock {
-            id: normal_exit,
+    func.insert_block(TirBlock {
+        id: normal_exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -696,34 +609,27 @@ fn split_exit_pops_function() -> (TirFunction, ValueId) {
     let cond = func.fresh_value();
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(11)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: pop_a,
-                then_args: vec![],
-                else_block: pop_b,
-                else_args: vec![],
-            },
+    func.block_mut(func.entry_block).ops = vec![try_start(11)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: pop_a,
+            then_args: vec![],
+            else_block: pop_b,
+            else_args: vec![],
         },
-    );
+    });
     for block in [pop_a, pop_b] {
-        func.blocks.insert(
-            block,
-            TirBlock {
-                id: block,
-                args: vec![],
-                ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: block,
+            args: vec![],
+            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     (func, exc)
 }
@@ -747,44 +653,35 @@ fn finally_cleanup_join_function_with_source(
     func.label_id_map.insert(cleanup.0, 20);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(20)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![try_start(20)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: normal,
         args: vec![],
     };
-    func.blocks.insert(
-        normal,
-        TirBlock {
-            id: normal,
+    func.insert_block(TirBlock {
+        id: normal,
+        args: vec![],
+        ops: vec![try_end(20)],
+        terminator: Terminator::Branch {
+            target: cleanup,
             args: vec![],
-            ops: vec![try_end(20)],
-            terminator: Terminator::Branch {
-                target: cleanup,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        cleanup,
-        TirBlock {
-            id: cleanup,
+    });
+    func.insert_block(TirBlock {
+        id: cleanup,
+        args: vec![],
+        ops: vec![original(source_kind, vec![exc])],
+        terminator: Terminator::Branch {
+            target: pop,
             args: vec![],
-            ops: vec![original(source_kind, vec![exc])],
-            terminator: Terminator::Branch {
-                target: pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        pop,
-        TirBlock {
-            id: pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc, pop)
 }
 
@@ -800,22 +697,18 @@ fn depth_zero_observer_after_pop_function() -> (TirFunction, ValueId) {
     let exc = func.fresh_value();
     let late_observer = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(12)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                original(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-                original(molt_ir::OpKind::ExceptionLast, vec![late_observer]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(func.entry_block).ops = vec![try_start(12)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            original(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+            original(molt_ir::OpKind::ExceptionLast, vec![late_observer]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -834,71 +727,56 @@ fn loop_reentry_after_try_end_and_exception_pop_function() -> (TirFunction, Valu
     func.label_id_map.insert(handler.0, 50);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![op(OpCode::TryStart)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![op(OpCode::TryStart)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: loop_block,
         args: vec![],
     };
-    func.blocks.insert(
-        loop_block,
-        TirBlock {
-            id: loop_block,
+    func.insert_block(TirBlock {
+        id: loop_block,
+        args: vec![],
+        ops: vec![try_start(50)],
+        terminator: Terminator::Branch {
+            target: normal,
             args: vec![],
-            ops: vec![try_start(50)],
-            terminator: Terminator::Branch {
-                target: normal,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        normal,
-        TirBlock {
-            id: normal,
+    });
+    func.insert_block(TirBlock {
+        id: normal,
+        args: vec![],
+        ops: vec![try_end(50)],
+        terminator: Terminator::Branch {
+            target: cleanup,
             args: vec![],
-            ops: vec![try_end(50)],
-            terminator: Terminator::Branch {
-                target: cleanup,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        cleanup,
-        TirBlock {
-            id: cleanup,
+    });
+    func.insert_block(TirBlock {
+        id: cleanup,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Branch {
+            target: loop_block,
             args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Branch {
-                target: loop_block,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            try_end(50),
+            original(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
+        ],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![
-                try_end(50),
-                original(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
-            ],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -917,62 +795,47 @@ fn state_resume_inside_try_function() -> (TirFunction, ValueId) {
     func.label_id_map.insert(handler.0, 94);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(197, resume, vec![])],
         default: initial,
         default_args: vec![],
     };
-    func.blocks.insert(
-        initial,
-        TirBlock {
-            id: initial,
+    func.insert_block(TirBlock {
+        id: initial,
+        args: vec![],
+        ops: vec![try_start(94), state_yield(197)],
+        terminator: Terminator::Unreachable,
+    });
+    func.insert_block(TirBlock {
+        id: resume,
+        args: vec![],
+        ops: vec![check_exception(94)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![try_end(94)],
+        terminator: Terminator::Branch {
+            target: match_block,
             args: vec![],
-            ops: vec![try_start(94), state_yield(197)],
-            terminator: Terminator::Unreachable,
         },
-    );
-    func.blocks.insert(
-        resume,
-        TirBlock {
-            id: resume,
+    });
+    func.insert_block(TirBlock {
+        id: match_block,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![check_exception(94)],
-            terminator: Terminator::Return { values: vec![] },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![try_end(94)],
-            terminator: Terminator::Branch {
-                target: match_block,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        match_block,
-        TirBlock {
-            id: match_block,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -992,60 +855,48 @@ fn repoll_state_resume_inside_try_function() -> (TirFunction, ValueId) {
     let pending = func.fresh_value();
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(47, resume, vec![])],
         default: initial,
         default_args: vec![],
     };
-    func.blocks.insert(
-        initial,
-        TirBlock {
-            id: initial,
+    func.insert_block(TirBlock {
+        id: initial,
+        args: vec![],
+        ops: vec![
+            try_start(46),
+            const_int(pending, 47),
+            state_transition(awaitable, pending),
+        ],
+        terminator: Terminator::Branch {
+            target: resume,
             args: vec![],
-            ops: vec![
-                try_start(46),
-                const_int(pending, 47),
-                state_transition(awaitable, pending),
-            ],
-            terminator: Terminator::Branch {
-                target: resume,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        resume,
-        TirBlock {
-            id: resume,
+    });
+    func.insert_block(TirBlock {
+        id: resume,
+        args: vec![],
+        ops: vec![check_exception(46)],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            try_end(46),
+            original(molt_ir::OpKind::ExceptionLast, vec![exc]),
+        ],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![check_exception(46)],
-            terminator: Terminator::Return { values: vec![] },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                try_end(46),
-                original(molt_ir::OpKind::ExceptionLast, vec![exc]),
-            ],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, exc)
 }
 
@@ -1100,18 +951,14 @@ fn exception_region_reports_match_without_reachable_pop() {
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 9);
     let exc = func.fresh_value();
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(9)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(func.entry_block).ops = vec![try_start(9)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLastPending, vec![exc])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let facts = compute_exception_region_facts(&func);
 
@@ -1132,7 +979,7 @@ fn exception_region_ignores_depth_zero_exception_observer() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let exc = func.fresh_value();
-    func.blocks.get_mut(&func.entry_block).unwrap().ops =
+    func.block_mut(func.entry_block).ops =
         vec![original(molt_ir::OpKind::ExceptionLast, vec![exc])];
 
     let facts = compute_exception_region_facts(&func);
@@ -1154,18 +1001,14 @@ fn exception_region_ignores_owned_exception_last_exit_observer_without_pop() {
     func.label_id_map.insert(cleanup.0, 3);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(3)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        cleanup,
-        TirBlock {
-            id: cleanup,
-            args: vec![],
-            ops: vec![original(molt_ir::OpKind::ExceptionLast, vec![exc])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(func.entry_block).ops = vec![try_start(3)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: cleanup,
+        args: vec![],
+        ops: vec![original(molt_ir::OpKind::ExceptionLast, vec![exc])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let facts = compute_exception_region_facts(&func);
 
@@ -1551,7 +1394,7 @@ fn exception_region_repoll_state_resume_uses_pending_state_depth() {
 #[test]
 fn explicit_activation_save_preserves_suspended_handler_custody() {
     let (mut func, exc) = state_resume_inside_try_function();
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         if let Some(save) = block
             .ops
             .iter_mut()
@@ -1588,26 +1431,23 @@ fn exception_region_state_resume_stacks_are_bounded_by_lexical_try_token() {
         marker.dialect = Dialect::Scf;
         marker
     });
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(7, initial, vec![])],
         default: initial,
         default_args: vec![],
     };
-    func.blocks.insert(
-        initial,
-        TirBlock {
-            id: initial,
+    func.insert_block(TirBlock {
+        id: initial,
+        args: vec![],
+        ops: structured_markers
+            .into_iter()
+            .chain([try_start(99), state_yield(7)])
+            .collect(),
+        terminator: Terminator::Branch {
+            target: func.entry_block,
             args: vec![],
-            ops: structured_markers
-                .into_iter()
-                .chain([try_start(99), state_yield(7)])
-                .collect(),
-            terminator: Terminator::Branch {
-                target: func.entry_block,
-                args: vec![],
-            },
         },
-    );
+    });
 
     let inputs = ExceptionPathInputs::new(&func);
     let stacks =
@@ -1724,20 +1564,17 @@ fn anonymous_try_region_resolves_destination_and_closes_at_unlabeled_end() {
     let entry = func.entry_block;
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 73);
-    func.blocks.get_mut(&entry).unwrap().ops = vec![
+    func.block_mut(entry).ops = vec![
         op(OpCode::TryStart),
         check_exception(73),
         op(OpCode::TryEnd),
     ];
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![op(OpCode::TryEnd)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![op(OpCode::TryEnd)],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let facts = compute_exception_region_facts(&func);
     let owner = ExceptionOpPosition {
@@ -1775,20 +1612,17 @@ fn anonymous_try_exception_edge_enters_owner_and_releases_match_ref() {
     let handler = func.fresh_block();
     let matched = func.fresh_value();
     func.label_id_map.insert(handler.0, 79);
-    func.blocks.get_mut(&entry).unwrap().ops = vec![op(OpCode::TryStart), check_exception(79)];
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                op(OpCode::TryEnd),
-                original(molt_ir::OpKind::ExceptionLastPending, vec![matched]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(entry).ops = vec![op(OpCode::TryStart), check_exception(79)];
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            op(OpCode::TryEnd),
+            original(molt_ir::OpKind::ExceptionLastPending, vec![matched]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let facts = compute_exception_region_facts(&func);
     let owner = ExceptionRegionToken::Anonymous(ExceptionOpPosition {
@@ -1826,7 +1660,7 @@ fn assert_nested_region_pop_order(inner_phase: ExceptionRegionPhase, suspended: 
     }
     let observed = func.fresh_value();
     let restored_outer = func.fresh_value();
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: if suspended {
             vec![(7, cleanup, vec![])]
         } else {
@@ -1835,15 +1669,12 @@ fn assert_nested_region_pop_order(inner_phase: ExceptionRegionPhase, suspended: 
         default: initial,
         default_args: vec![],
     };
-    func.blocks.insert(
-        initial,
-        TirBlock {
-            id: initial,
-            args: vec![],
-            ops: vec![try_start(10), check_exception(10)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: initial,
+        args: vec![],
+        ops: vec![try_start(10), check_exception(10)],
+        terminator: Terminator::Return { values: vec![] },
+    });
     let mut nested_ops = vec![try_end(10), try_start(20)];
     match inner_phase {
         ExceptionRegionPhase::Active => {}
@@ -1852,64 +1683,52 @@ fn assert_nested_region_pop_order(inner_phase: ExceptionRegionPhase, suspended: 
             nested_ops.extend([op(OpCode::Raise), raise_transport_check(20)]);
         }
     }
-    func.blocks.insert(
-        outer_handler,
-        TirBlock {
-            id: outer_handler,
+    func.insert_block(TirBlock {
+        id: outer_handler,
+        args: vec![],
+        ops: nested_ops,
+        terminator: Terminator::Branch {
+            target: before_cleanup,
             args: vec![],
-            ops: nested_ops,
-            terminator: Terminator::Branch {
-                target: before_cleanup,
+        },
+    });
+    func.insert_block(TirBlock {
+        id: inner_handler,
+        args: vec![],
+        ops: vec![try_end(20)],
+        terminator: Terminator::Branch {
+            target: before_cleanup,
+            args: vec![],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: before_cleanup,
+        args: vec![],
+        ops: if suspended {
+            vec![state_yield(7)]
+        } else {
+            vec![]
+        },
+        terminator: if suspended {
+            Terminator::Unreachable
+        } else {
+            Terminator::Branch {
+                target: cleanup,
                 args: vec![],
-            },
+            }
         },
-    );
-    func.blocks.insert(
-        inner_handler,
-        TirBlock {
-            id: inner_handler,
-            args: vec![],
-            ops: vec![try_end(20)],
-            terminator: Terminator::Branch {
-                target: before_cleanup,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        before_cleanup,
-        TirBlock {
-            id: before_cleanup,
-            args: vec![],
-            ops: if suspended {
-                vec![state_yield(7)]
-            } else {
-                vec![]
-            },
-            terminator: if suspended {
-                Terminator::Unreachable
-            } else {
-                Terminator::Branch {
-                    target: cleanup,
-                    args: vec![],
-                }
-            },
-        },
-    );
-    func.blocks.insert(
-        cleanup,
-        TirBlock {
-            id: cleanup,
-            args: vec![],
-            ops: vec![
-                original(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-                original(molt_ir::OpKind::ExceptionActive, vec![restored_outer]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: cleanup,
+        args: vec![],
+        ops: vec![
+            original(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+            original(molt_ir::OpKind::ExceptionActive, vec![restored_outer]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let inner_pop = ExceptionOpPosition {
         block: cleanup,
@@ -2030,45 +1849,36 @@ fn nested_finally_join_uses_inner_custody_on_normal_and_exceptional_paths() {
     let restored_outer = func.fresh_value();
     func.label_id_map.insert(outer_handler.0, 10);
     func.label_id_map.insert(inner_handler.0, 20);
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(10)];
-    func.blocks.insert(
-        outer_handler,
-        TirBlock {
-            id: outer_handler,
+    func.block_mut(func.entry_block).ops = vec![try_start(10)];
+    func.insert_block(TirBlock {
+        id: outer_handler,
+        args: vec![],
+        ops: vec![try_end(10), try_start(20), try_end(20)],
+        terminator: Terminator::Branch {
+            target: cleanup,
             args: vec![],
-            ops: vec![try_end(10), try_start(20), try_end(20)],
-            terminator: Terminator::Branch {
-                target: cleanup,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        inner_handler,
-        TirBlock {
-            id: inner_handler,
+    });
+    func.insert_block(TirBlock {
+        id: inner_handler,
+        args: vec![],
+        ops: vec![try_end(20)],
+        terminator: Terminator::Branch {
+            target: cleanup,
             args: vec![],
-            ops: vec![try_end(20)],
-            terminator: Terminator::Branch {
-                target: cleanup,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        cleanup,
-        TirBlock {
-            id: cleanup,
-            args: vec![],
-            ops: vec![
-                original(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-                original(molt_ir::OpKind::ExceptionCurrent, vec![restored_outer]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: cleanup,
+        args: vec![],
+        ops: vec![
+            original(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+            original(molt_ir::OpKind::ExceptionCurrent, vec![restored_outer]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let facts = compute_exception_region_facts(&func);
     let inner_pop = ExceptionOpPosition {
@@ -2109,35 +1919,29 @@ fn exceptional_transfer_discards_younger_handler_and_normal_custody() {
     let observed = func.fresh_value();
     func.label_id_map.insert(outer_handler.0, 100);
     func.label_id_map.insert(inner_handler.0, 10);
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(100), try_start(10)];
-    func.blocks.insert(
-        inner_handler,
-        TirBlock {
-            id: inner_handler,
-            args: vec![],
-            ops: vec![
-                try_end(10),
-                try_start(20),
-                try_end(20),
-                op(OpCode::Raise),
-                check_exception(100),
-            ],
-            terminator: Terminator::Unreachable,
-        },
-    );
-    func.blocks.insert(
-        outer_handler,
-        TirBlock {
-            id: outer_handler,
-            args: vec![],
-            ops: vec![
-                try_end(100),
-                original(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(func.entry_block).ops = vec![try_start(100), try_start(10)];
+    func.insert_block(TirBlock {
+        id: inner_handler,
+        args: vec![],
+        ops: vec![
+            try_end(10),
+            try_start(20),
+            try_end(20),
+            op(OpCode::Raise),
+            check_exception(100),
+        ],
+        terminator: Terminator::Unreachable,
+    });
+    func.insert_block(TirBlock {
+        id: outer_handler,
+        args: vec![],
+        ops: vec![
+            try_end(100),
+            original(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let facts = compute_exception_region_facts(&func);
     assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
@@ -2170,7 +1974,7 @@ fn try_end_after_nonlocal_pop_does_not_recreate_region_custody() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![
+    func.block_mut(func.entry_block).ops = vec![
         try_start(10),
         original(molt_ir::OpKind::ExceptionPop, vec![]),
         try_end(10),
@@ -2244,8 +2048,7 @@ fn repoll_loop_custody_survives_target_optimization() {
         let facts = compute_exception_region_facts(&func);
         assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
         let resume = func
-            .blocks
-            .values()
+            .blocks()
             .find(|block| {
                 block
                     .ops
@@ -2295,7 +2098,7 @@ fn nested_try_repoll_loop_keeps_saved_inner_handler_at_resume_calls() {
     func.label_id_map.insert(resume.0, 313);
     func.label_id_map.insert(inner_handler.0, 310);
     func.label_id_map.insert(outer_handler.0, 307);
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(313, resume, vec![])],
         default: initial,
         default_args: vec![],
@@ -2389,15 +2192,12 @@ fn nested_try_repoll_loop_keeps_saved_inner_handler_at_resume_calls() {
             Terminator::Return { values: vec![] },
         ),
     ] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops,
-                terminator,
-            },
-        );
+            args: vec![],
+            ops,
+            terminator,
+        });
     }
     let facts = compute_exception_region_facts(&func);
     assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
@@ -2434,9 +2234,9 @@ fn unwitnessed_resume_cases_do_not_enter_any_exception_custody_walker() {
         let exc = func.fresh_value();
         let awaitable = func.fresh_value();
         func.label_id_map.insert(handler.0, 94);
-        func.blocks.get_mut(&func.entry_block).unwrap().ops =
+        func.block_mut(func.entry_block).ops =
             vec![try_start(94), check_exception(94), try_end(94)];
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target: observer,
             args: vec![],
         };
@@ -2472,15 +2272,12 @@ fn unwitnessed_resume_cases_do_not_enter_any_exception_custody_walker() {
                 Terminator::Return { values: vec![] },
             ),
         ] {
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops,
-                    terminator,
-                },
-            );
+                args: vec![],
+                ops,
+                terminator,
+            });
         }
         for (index, id) in [orphan, sibling].into_iter().enumerate() {
             let mut ops = Vec::new();
@@ -2495,18 +2292,15 @@ fn unwitnessed_resume_cases_do_not_enter_any_exception_custody_walker() {
                 ops.push(state_transition(awaitable, pending));
             }
             ops.push(original(molt_ir::OpKind::ExceptionPop, vec![]));
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
+                args: vec![],
+                ops,
+                terminator: Terminator::Branch {
+                    target: observer,
                     args: vec![],
-                    ops,
-                    terminator: Terminator::Branch {
-                        target: observer,
-                        args: vec![],
-                    },
                 },
-            );
+            });
         }
         let inputs = ExceptionPathInputs::new(&func);
         let (stacks, _, anonymous) = exception_region_path_authority(&inputs).unwrap();
@@ -2562,7 +2356,7 @@ fn unwitnessed_resume_cases_do_not_enter_any_exception_custody_walker() {
             );
             let pop = ExceptionOpPosition {
                 block,
-                op_index: func.blocks[&block].ops.len() - 1,
+                op_index: func.block(block).ops.len() - 1,
             };
             assert_eq!(
                 exception_pop_owner_states(&func, pop).unwrap(),
@@ -2587,7 +2381,7 @@ fn reachable_chained_saves_preserve_owned_and_depth_zero_custody() {
         let second = func.fresh_block();
         let awaitable = func.fresh_value();
         let pending = func.fresh_value();
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+        func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
             cases: vec![(7, first, vec![]), (8, second, vec![])],
             default: initial,
             default_args: vec![],
@@ -2608,15 +2402,12 @@ fn reachable_chained_saves_preserve_owned_and_depth_zero_custody() {
                 vec![original(molt_ir::OpKind::ExceptionPop, vec![])],
             ),
         ] {
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops,
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+                args: vec![],
+                ops,
+                terminator: Terminator::Return { values: vec![] },
+            });
         }
         let inputs = ExceptionPathInputs::new(&func);
         let (stacks, _, _) = exception_region_path_authority(&inputs).unwrap();
@@ -2670,25 +2461,21 @@ fn reachable_unresolved_saves_fail_closed_for_every_generated_suspend_kind() {
             );
             let initial = func.fresh_block();
             let resume = func.fresh_block();
-            func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-                Terminator::StateDispatch {
-                    cases: vec![(7, resume, vec![])],
-                    default: initial,
-                    default_args: vec![],
-                };
-            func.blocks.insert(
-                initial,
-                TirBlock {
-                    id: initial,
-                    args: vec![],
-                    ops: if reachable {
-                        vec![state_yield(7)]
-                    } else {
-                        vec![]
-                    },
-                    terminator: Terminator::Return { values: vec![] },
+            func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
+                cases: vec![(7, resume, vec![])],
+                default: initial,
+                default_args: vec![],
+            };
+            func.insert_block(TirBlock {
+                id: initial,
+                args: vec![],
+                ops: if reachable {
+                    vec![state_yield(7)]
+                } else {
+                    vec![]
                 },
-            );
+                terminator: Terminator::Return { values: vec![] },
+            });
             // No saved attribute for pure yield; a nonconstant pending operand
             // for repoll. A ready-state attribute must not hide the latter.
             let mut unresolved = op(opcode);
@@ -2697,15 +2484,12 @@ fn reachable_unresolved_saves_fail_closed_for_every_generated_suspend_kind() {
                 unresolved.operands = vec![unknown, unknown, unknown];
                 unresolved.attrs.insert("value".into(), AttrValue::Int(7));
             }
-            func.blocks.insert(
-                resume,
-                TirBlock {
-                    id: resume,
-                    args: vec![],
-                    ops: vec![unresolved, original(molt_ir::OpKind::ExceptionPop, vec![])],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            func.insert_block(TirBlock {
+                id: resume,
+                args: vec![],
+                ops: vec![unresolved, original(molt_ir::OpKind::ExceptionPop, vec![])],
+                terminator: Terminator::Return { values: vec![] },
+            });
             let position = ExceptionOpPosition {
                 block: resume,
                 op_index: 0,
@@ -2856,29 +2640,25 @@ fn prefixed_lazy_handler_function(declared: bool) -> TirFunction {
             ..Default::default()
         });
     }
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![start, check_exception(21)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
+    func.block_mut(func.entry_block).ops = vec![start, check_exception(21)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
     let none = func.fresh_value();
     let mut release = op(OpCode::ClosureStore);
     release.operands = vec![none];
     let mut constant = op(OpCode::ConstNone);
     constant.results = vec![none];
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                constant,
-                release,
-                try_end(21),
-                original(molt_ir::OpKind::ExceptionPush, vec![]),
-                original(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            constant,
+            release,
+            try_end(21),
+            original(molt_ir::OpKind::ExceptionPush, vec![]),
+            original(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func
 }
 

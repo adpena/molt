@@ -39,21 +39,15 @@ pub(super) fn select_guarded_result<const N: usize>(
             break (guard, branch);
         }
         let at = func.fresh_block();
-        func.blocks.insert(
-            at,
-            TirBlock {
-                id: at,
-                args: vec![],
-                ops: vec![guard],
-                terminator: branch,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: at,
+            args: vec![],
+            ops: vec![guard],
+            terminator: branch,
+        });
         success = at;
     };
-    let source = func
-        .blocks
-        .get_mut(&block)
-        .expect("guarded operation block");
+    let source = func.get_block_mut(block).expect("guarded operation block");
     let tail = source.ops.split_off(index + 1);
     let direct = source.ops.pop().expect("guarded operation");
     let result = direct.results[0];
@@ -76,29 +70,23 @@ pub(super) fn select_guarded_result<const N: usize>(
             }
             ops.push(check);
         }
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops,
-                terminator: Terminator::Branch {
-                    target: join,
-                    args: vec![returned],
-                },
+            args: vec![],
+            ops,
+            terminator: Terminator::Branch {
+                target: join,
+                args: vec![returned],
             },
-        );
+        });
     }
     func.value_types.insert(result, ty.clone());
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue { id: result, ty }],
-            ops: tail,
-            terminator,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue { id: result, ty }],
+        ops: tail,
+        terminator,
+    });
     func.move_loop_terminator(block, join);
     yes
 }

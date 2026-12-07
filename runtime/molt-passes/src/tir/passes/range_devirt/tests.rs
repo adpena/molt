@@ -60,7 +60,7 @@ fn build_range_for_loop(range_args: &[i64]) -> TirFunction {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = entry_ops;
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -87,7 +87,7 @@ fn build_range_for_loop(range_args: &[i64]) -> TirFunction {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header_block);
+    func.insert_block(header_block);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let body_result = func.fresh_value();
@@ -104,7 +104,7 @@ fn build_range_for_loop(range_args: &[i64]) -> TirFunction {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body_block);
+    func.insert_block(body_block);
 
     let exit_block = TirBlock {
         id: exit_id,
@@ -112,7 +112,7 @@ fn build_range_for_loop(range_args: &[i64]) -> TirFunction {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit_block);
+    func.insert_block(exit_block);
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     func
@@ -129,7 +129,7 @@ fn devirt_range_single_arg() {
     );
 
     let header_id = BlockId(1);
-    let header = &func.blocks[&header_id];
+    let header = func.block(header_id);
     assert!(
         !header
             .ops
@@ -166,7 +166,7 @@ fn devirt_range_single_arg() {
         "range comparison result must carry a bool type fact"
     );
 
-    let entry = &func.blocks[&BlockId(0)];
+    let entry = &func.block(BlockId(0));
     assert!(
         !entry.ops.iter().any(|op| op.opcode == OpCode::CallBuiltin),
         "CallBuiltin('range') should be removed"
@@ -177,7 +177,7 @@ fn devirt_range_single_arg() {
     );
 
     let body_id = BlockId(2);
-    let body = &func.blocks[&body_id];
+    let body = func.block(body_id);
     let add_count = body
         .ops
         .iter()
@@ -218,9 +218,7 @@ fn generic_range_lookup_is_not_the_range_new_primitive() {
     for name in ["range", "builtin_range", "molt_range"] {
         let mut func = build_range_for_loop(&[0, 10, 1]);
         let call = func
-            .blocks
-            .get_mut(&func.entry_block)
-            .unwrap()
+            .block_mut(func.entry_block)
             .ops
             .iter_mut()
             .find(|op| op.opcode == OpCode::CallBuiltin)
@@ -229,12 +227,12 @@ fn generic_range_lookup_is_not_the_range_new_primitive() {
         call.set_name(Some(name.into()));
         run(&mut func);
         assert!(
-            func.blocks[&func.entry_block]
+            func.block(func.entry_block)
                 .ops
                 .iter()
                 .any(|op| op.opcode == OpCode::CallBuiltin)
         );
-        assert!(func.blocks.values().any(|block| {
+        assert!(func.blocks().any(|block| {
             block
                 .ops
                 .iter()
@@ -253,7 +251,7 @@ fn devirt_range_two_args() {
         "pass should transform range(start, stop)"
     );
 
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     assert!(header.ops.iter().any(|op| op.opcode == OpCode::Lt));
 
     crate::tir::verify::verify_function(&func).expect("verification should pass");
@@ -269,7 +267,7 @@ fn devirt_range_three_args_positive_step() {
         "pass should transform range(start, stop, step)"
     );
 
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     assert!(header.ops.iter().any(|op| op.opcode == OpCode::Lt));
 
     crate::tir::verify::verify_function(&func).expect("verification should pass");
@@ -285,7 +283,7 @@ fn devirt_range_three_args_negative_step() {
         "pass should transform range with negative step"
     );
 
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     assert!(
         header.ops.iter().any(|op| op.opcode == OpCode::Gt),
         "negative step should use Gt comparison"
@@ -311,7 +309,7 @@ fn no_devirt_non_range_loop() {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![make_op(OpCode::GetIter, vec![param], vec![iter_val])];
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -337,7 +335,7 @@ fn no_devirt_non_range_loop() {
             else_args: vec![],
         },
     };
-    func.blocks.insert(header_id, header);
+    func.insert_block(header);
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let body = TirBlock {
@@ -349,7 +347,7 @@ fn no_devirt_non_range_loop() {
             args: vec![],
         },
     };
-    func.blocks.insert(body_id, body);
+    func.insert_block(body);
 
     let exit = TirBlock {
         id: exit_id,
@@ -357,7 +355,7 @@ fn no_devirt_non_range_loop() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     };
-    func.blocks.insert(exit_id, exit);
+    func.insert_block(exit);
 
     let stats = run(&mut func);
     assert_eq!(
@@ -369,7 +367,7 @@ fn no_devirt_non_range_loop() {
 
 /// The value defining the step (the third range operand) of a fixture.
 fn step_operand(func: &TirFunction) -> ValueId {
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     let call = entry
         .ops
         .iter()
@@ -384,7 +382,7 @@ fn no_devirt_without_a_nonzero_constant_step() {
     let mut dynamic = build_range_for_loop(&[0, 10, 1]);
     let step = step_operand(&dynamic);
     let entry = dynamic.entry_block;
-    for op in &mut dynamic.blocks.get_mut(&entry).unwrap().ops {
+    for op in &mut dynamic.block_mut(entry).ops {
         if op.results == [step] {
             op.opcode = OpCode::Copy;
             op.attrs.clear();
@@ -404,19 +402,19 @@ fn no_devirt_without_a_nonzero_constant_step() {
 fn no_devirt_when_the_iterator_has_another_use() {
     let mut func = build_range_for_loop(&[10]);
     let entry = func.entry_block;
-    let iter_val = func.blocks[&entry]
+    let iter_val = func
+        .block(entry)
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::GetIter)
         .expect("iterator")
         .results[0];
     let exit = func
-        .blocks
-        .iter()
+        .block_entries()
         .find(|(_, block)| matches!(block.terminator, Terminator::Return { .. }))
-        .map(|(id, _)| *id)
+        .map(|(id, _)| id)
         .expect("exit block");
-    func.blocks.get_mut(&exit).unwrap().terminator = Terminator::Return {
+    func.block_mut(exit).terminator = Terminator::Return {
         values: vec![iter_val],
     };
     let stats = run(&mut func);
@@ -461,7 +459,7 @@ fn build_carried_range_loop() -> (TirFunction, ValueId, ValueId) {
     let sum = func.fresh_value();
 
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops = vec![
         make_const(start, 0),
         make_const(stop, 10),
@@ -474,60 +472,48 @@ fn build_carried_range_loop() -> (TirFunction, ValueId, ValueId) {
         target: header,
         args: vec![iter_val],
     };
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![crate::tir::values::TirValue {
-                id: carried,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: stepping,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        stepping,
-        TirBlock {
-            id: stepping,
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![crate::tir::values::TirValue {
+            id: carried,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: stepping,
             args: vec![],
-            ops: vec![
-                make_op(OpCode::Copy, vec![carried], vec![alias]),
-                make_op(OpCode::IterNextUnboxed, vec![alias], vec![elem, done]),
-            ],
-            terminator: Terminator::CondBranch {
-                cond: done,
-                then_block: exit,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![make_op(OpCode::Add, vec![elem, elem], vec![sum])],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![carried],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: stepping,
+        args: vec![],
+        ops: vec![
+            make_op(OpCode::Copy, vec![carried], vec![alias]),
+            make_op(OpCode::IterNextUnboxed, vec![alias], vec![elem, done]),
+        ],
+        terminator: Terminator::CondBranch {
+            cond: done,
+            then_block: exit,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![make_op(OpCode::Add, vec![elem, elem], vec![sum])],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![carried],
         },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, range_obj, iter_val)
 }
 
@@ -536,12 +522,12 @@ fn devirt_follows_the_iterator_through_header_arguments() {
     let (mut func, range_obj, iter_val) = build_carried_range_loop();
     run(&mut func);
     crate::tir::verify::verify_function(&func).expect("devirtualized loop verifies");
-    let ops: Vec<&TirOp> = func.blocks.values().flat_map(|b| &b.ops).collect();
+    let ops: Vec<&TirOp> = func.blocks().flat_map(|b| &b.ops).collect();
     assert!(
         !ops.iter().any(|op| op.opcode == OpCode::IterNextUnboxed),
         "the step becomes the counter test"
     );
-    let header = &func.blocks[&BlockId(1)];
+    let header = &func.block(BlockId(1));
     assert_eq!(header.args.len(), 2, "the header gains the counter");
     let counter = header.args[1].id;
     let test = ops
@@ -554,7 +540,7 @@ fn devirt_follows_the_iterator_through_header_arguments() {
         then_block,
         else_block,
         ..
-    } = &func.blocks[&BlockId(2)].terminator
+    } = &func.block(BlockId(2)).terminator
     else {
         panic!("the test branch");
     };
@@ -578,7 +564,7 @@ fn indexed_ranges_need_uniform_bounds_and_keep_the_index_operation() {
         let second_range = func.fresh_value();
         let index = func.fresh_value();
         let selected = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops[1]
             .attrs
             .insert("value".into(), AttrValue::Int(first_bound));
@@ -605,7 +591,7 @@ fn indexed_ranges_need_uniform_bounds_and_keep_the_index_operation() {
         let stats = run(&mut func);
         crate::tir::verify::verify_function(&func).expect("the indexed range loop verifies");
         assert_eq!(stats.values_changed != 0, devirtualized);
-        let ops = || func.blocks.values().flat_map(|block| block.ops.iter());
+        let ops = || func.blocks().flat_map(|block| block.ops.iter());
         assert_eq!(
             ops().any(|op| op.opcode == OpCode::IterNextUnboxed),
             !devirtualized
@@ -620,7 +606,7 @@ fn no_devirt_when_a_second_step_reads_the_iterator() {
     let (mut func, _, iter_val) = build_carried_range_loop();
     let (item, done) = (func.fresh_value(), func.fresh_value());
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().ops.push(make_op(
+    func.block_mut(entry).ops.push(make_op(
         OpCode::IterNextUnboxed,
         vec![iter_val],
         vec![item, done],

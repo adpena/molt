@@ -71,7 +71,7 @@ pub(super) fn post_operation_observation(
         if !visited.insert(current) {
             return None;
         }
-        let block = func.blocks.get(&current)?;
+        let block = func.get_block(current)?;
         for (index, op) in block.ops.iter().enumerate().skip(start) {
             if op.opcode == OpCode::CheckException {
                 if op.is_async_work_poll() && check_label(op).is_none() {

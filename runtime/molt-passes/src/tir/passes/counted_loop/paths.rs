@@ -43,7 +43,7 @@ impl LoopGuardContext {
             preds.iter().all(|pred| {
                 !self.reachable.contains(pred)
                     || ((!body.contains(pred) || guard.success_blocks.contains(pred))
-                        && !dominators::exception_successors(&func.blocks[pred], &self.labels)
+                        && !dominators::exception_successors(func.block(*pred), &self.labels)
                             .contains(&header))
             })
         })
@@ -62,7 +62,7 @@ impl LoopGuardContext {
             then_block,
             else_block,
             ..
-        } = &func.blocks.get(&guard)?.terminator
+        } = &func.get_block(guard)?.terminator
         else {
             return None;
         };
@@ -81,8 +81,7 @@ impl LoopGuardContext {
             .iter()
             .filter(|pred| self.reachable.contains(pred))
             .all(|pred| *pred == guard)
-            && !dominators::exception_successors(&func.blocks[&guard], &self.labels)
-                .contains(&entry);
+            && !dominators::exception_successors(func.block(guard), &self.labels).contains(&entry);
         let mut success_blocks = Vec::new();
         if edge_is_unique {
             success_blocks.extend(
@@ -118,7 +117,7 @@ pub(crate) fn loop_guard_path(
             return None;
         }
         path.push(current);
-        let block = func.blocks.get(&current)?;
+        let block = func.get_block(current)?;
         match &block.terminator {
             Terminator::CondBranch {
                 then_block,
@@ -161,7 +160,7 @@ pub(super) fn loop_body_path(
             return None;
         }
         path.push(current);
-        match &func.blocks.get(&current)?.terminator {
+        match &func.get_block(current)?.terminator {
             Terminator::Branch { target, .. } => current = *target,
             Terminator::CondBranch {
                 then_block,
@@ -206,15 +205,12 @@ mod tests {
         let exit = func.fresh_block();
         let condition = func.fresh_value();
         for id in [body, exit] {
-            func.blocks.insert(
+            func.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Unreachable,
-                },
-            );
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Unreachable,
+            });
         }
         (func, header, body, exit, condition)
     }
@@ -251,7 +247,7 @@ mod tests {
         // A generic edge follower would accept these single-effective-target
         // dispatches and reach the material guard. Their semantics still differ
         // from the unconditional normal path required by counted recognition.
-        func.blocks.get_mut(&body).unwrap().terminator = Terminator::CondBranch {
+        func.block_mut(body).terminator = Terminator::CondBranch {
             cond: condition,
             then_block: body,
             then_args: vec![],
@@ -259,13 +255,13 @@ mod tests {
             else_args: vec![],
         };
         for terminator in refused_terminators(body, condition) {
-            func.blocks.get_mut(&header).unwrap().terminator = terminator;
+            func.block_mut(header).terminator = terminator;
             assert!(loop_guard_path(&func, header, &region, None).is_none());
         }
         // The same dispatches could structurally reach the header as a latch;
         // the straight-line body contract must reject them rather than follow.
         for terminator in refused_terminators(header, condition) {
-            func.blocks.get_mut(&body).unwrap().terminator = terminator;
+            func.block_mut(body).terminator = terminator;
             assert!(loop_body_path(&func, header, body, &region).is_none());
         }
     }
@@ -274,12 +270,12 @@ mod tests {
     fn path_helpers_preserve_material_and_terminal_guards_and_latches() {
         let (mut func, header, body, exit, condition) = path_fixture();
         let region = HashSet::from_iter([header, body]);
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+        func.block_mut(header).terminator = Terminator::Branch {
             target: body,
             args: vec![],
         };
         for (then_block, else_block) in [(body, exit), (exit, body)] {
-            func.blocks.get_mut(&body).unwrap().terminator = Terminator::CondBranch {
+            func.block_mut(body).terminator = Terminator::CondBranch {
                 cond: condition,
                 then_block,
                 then_args: vec![],
@@ -291,7 +287,7 @@ mod tests {
                 Some(vec![header, body])
             );
         }
-        func.blocks.get_mut(&body).unwrap().terminator = Terminator::Branch {
+        func.block_mut(body).terminator = Terminator::Branch {
             target: header,
             args: vec![],
         };
@@ -304,7 +300,7 @@ mod tests {
             Some(vec![header, body])
         );
         assert!(loop_guard_path(&func, header, &region, None).is_none());
-        func.blocks.get_mut(&body).unwrap().terminator = Terminator::Branch {
+        func.block_mut(body).terminator = Terminator::Branch {
             target: exit,
             args: vec![],
         };

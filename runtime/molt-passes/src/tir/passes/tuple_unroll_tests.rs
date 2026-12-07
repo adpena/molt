@@ -56,88 +56,75 @@ fn tuple_loop(values: &[i64], break_at: Option<i64>) -> Fixture {
     let sum = func.fresh_value();
 
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops = entry_ops;
     block.terminator = Terminator::Branch {
         target: header,
         args: vec![acc0],
     };
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: acc,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![TirOp::new(
-                OpCode::IterNextUnboxed,
-                vec![iterator],
-                vec![item, done],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: done,
-                then_block: exit,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: acc,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![TirOp::new(
+            OpCode::IterNextUnboxed,
+            vec![iterator],
+            vec![item, done],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: done,
+            then_block: exit,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
+    });
     let add_block = match break_at {
         None => body,
         Some(value) => {
             let add_block = func.fresh_block();
             let limit = func.fresh_value();
             let hit = func.fresh_value();
-            func.blocks.insert(
-                body,
-                TirBlock {
-                    id: body,
-                    args: vec![],
-                    ops: vec![
-                        konst(limit, value),
-                        TirOp::new(OpCode::Eq, vec![item, limit], vec![hit]),
-                    ],
-                    terminator: Terminator::CondBranch {
-                        cond: hit,
-                        then_block: exit,
-                        then_args: vec![],
-                        else_block: add_block,
-                        else_args: vec![],
-                    },
+            func.insert_block(TirBlock {
+                id: body,
+                args: vec![],
+                ops: vec![
+                    konst(limit, value),
+                    TirOp::new(OpCode::Eq, vec![item, limit], vec![hit]),
+                ],
+                terminator: Terminator::CondBranch {
+                    cond: hit,
+                    then_block: exit,
+                    then_args: vec![],
+                    else_block: add_block,
+                    else_args: vec![],
                 },
-            );
+            });
             add_block
         }
     };
-    func.blocks.insert(
-        add_block,
-        TirBlock {
-            id: add_block,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::Add, vec![acc, item], vec![sum])],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![sum],
-            },
+    func.insert_block(TirBlock {
+        id: add_block,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::Add, vec![acc, item], vec![sum])],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![sum],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![acc] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![acc] },
+    });
     Fixture { func, items, acc0 }
 }
 
 fn producers(func: &TirFunction) -> HashMap<ValueId, TirOp> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .flat_map(|op| op.results.iter().map(move |&r| (r, op.clone())))
         .collect()
@@ -146,9 +133,9 @@ fn producers(func: &TirFunction) -> HashMap<ValueId, TirOp> {
 /// The one value each block argument receives, where one edge enters.
 fn single_inputs(func: &TirFunction) -> HashMap<ValueId, ValueId> {
     let mut inputs: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         block.terminator.for_each_edge(|target, args| {
-            for (param, &arg) in func.blocks[&target].args.iter().zip(args) {
+            for (param, &arg) in func.block(target).args.iter().zip(args) {
                 inputs.entry(param.id).or_default().push(arg);
             }
         });
@@ -185,8 +172,7 @@ fn source(func: &TirFunction, defs: &HashMap<ValueId, TirOp>, mut value: ValueId
 }
 
 fn count(func: &TirFunction, opcode: OpCode) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == opcode)
         .count()
@@ -197,8 +183,7 @@ fn count(func: &TirFunction, opcode: OpCode) -> usize {
 fn accumulated(func: &TirFunction, start: ValueId) -> Vec<ValueId> {
     let defs = producers(func);
     let ret = func
-        .blocks
-        .values()
+        .blocks()
         .find_map(|block| match &block.terminator {
             Terminator::Return { values } => Some(values[0]),
             _ => None,
@@ -249,8 +234,7 @@ fn a_break_reaches_the_exit_from_every_copy() {
     assert_eq!(count(&func, OpCode::Eq), 3);
     // The exit merges the carried sum from each break and from the end.
     let exit_joins = func
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| matches!(block.terminator, Terminator::Return { .. }))
         .map(|block| block.args.len())
         .sum::<usize>();
@@ -269,14 +253,15 @@ fn a_long_tuple_keeps_its_loop() {
 fn a_second_reader_of_the_iterator_keeps_the_loop() {
     let Fixture { mut func, .. } = tuple_loop(&[1, 2], None);
     let entry = func.entry_block;
-    let iterator = func.blocks[&entry]
+    let iterator = func
+        .block(entry)
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::GetIter)
         .expect("iterator")
         .results[0];
     let (item, done) = (func.fresh_value(), func.fresh_value());
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(TirOp::new(
         OpCode::IterNextUnboxed,
         vec![iterator],
@@ -296,7 +281,7 @@ fn a_second_reader_of_the_iterator_keeps_the_loop() {
 fn a_tuple_the_function_does_not_build_keeps_its_loop() {
     let Fixture { mut func, .. } = tuple_loop(&[1, 2], None);
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     for op in &mut block.ops {
         if op.opcode == OpCode::BuildTuple {
             op.opcode = OpCode::Index;
@@ -317,8 +302,7 @@ fn each_copy_reads_its_item_from_an_unpack_of_the_live_tuple() {
     run(&mut func);
     crate::tir::verify::verify_function(&func).expect("unrolled body verifies");
     let unpacks: Vec<&TirOp> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::UnpackSequence)
         .collect();
@@ -326,8 +310,7 @@ fn each_copy_reads_its_item_from_an_unpack_of_the_live_tuple() {
     assert_eq!(unpacks[0].results.len(), 2);
     assert!(unpacks[0].has_proof(ProofKind::Nothrow));
     let copies_of_items = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::Copy && op.operands.len() == 1)
         .filter(|op| unpacks[0].results.contains(&op.operands[0]))

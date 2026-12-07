@@ -215,28 +215,21 @@ mod tests {
                 terminator: Terminator::Return { values: Vec::new() },
             },
         );
-        TirFunction {
-            return_abi: molt_ir::FunctionReturnAbi::Void,
-            name: "pipeline_shape".into(),
-            execution_context: Default::default(),
-            code_temperature: Default::default(),
-            execution_kind: Default::default(),
-            param_names: Vec::new(),
-            param_types: Vec::new(),
-            exact_param_types: Vec::new(),
-            return_type: TirType::None,
-            blocks,
-            entry_block: entry,
-            next_value: 0,
-            next_block: 1,
-            attrs: HashMap::default(),
-            value_types: HashMap::default(),
-            has_exception_handling: false,
-            label_id_map: HashMap::default(),
-            loop_roles: HashMap::default(),
-            loop_pairs: HashMap::default(),
-            loop_break_kinds: HashMap::default(),
-            loop_cond_blocks: HashMap::default(),
+        {
+            let mut function = TirFunction::new(
+                "pipeline_shape".into(),
+                Vec::new(),
+                TirType::None,
+                molt_ir::FunctionReturnAbi::Void,
+            );
+            function.param_names = Vec::new();
+            function.replace_blocks(blocks.into_values());
+            function.entry_block = entry;
+            function.next_value = 0;
+            function.next_block = 1;
+            function.attrs = HashMap::default();
+            function.value_types = HashMap::default();
+            function
         }
     }
 

@@ -136,7 +136,8 @@ impl<'a> CellRequests<'a> {
             // operations run on that check's normal continuation.
             let (check_block, check) = super::publication_check(f, maker.value)
                 .expect("admitted maker keeps its checked initialization");
-            let creation = f.blocks[&maker.block]
+            let creation = f
+                .block(maker.block)
                 .ops
                 .iter()
                 .find(|op| op.results == [maker.value])
@@ -152,7 +153,7 @@ impl<'a> CellRequests<'a> {
             let mut store = TirOp::new(OpCode::StaticCellSet, vec![base, maker.value], vec![]);
             store.set_global_slot(Some(&slot));
             store.inherit_source_from(&creation);
-            let ops = &mut f.blocks.get_mut(&check_block).unwrap().ops;
+            let ops = &mut f.block_mut(check_block).ops;
             ops.splice(check + 1..check + 1, [address, store]);
             changed.insert(module.ids[maker.body]);
         }
@@ -160,7 +161,7 @@ impl<'a> CellRequests<'a> {
             let f = &mut module.functions[bind.body];
             let count = f.fresh_value();
             f.value_types.insert(count, TirType::I64);
-            let ops = &mut f.blocks.get_mut(&bind.block).unwrap().ops;
+            let ops = &mut f.block_mut(bind.block).ops;
             let at = ops
                 .iter()
                 .position(|op| op.results == [bind.result])
@@ -184,9 +185,8 @@ impl<'a> CellRequests<'a> {
 /// any other producer, or a second bind in this initializer, leaves it closed.
 fn binding(f: &TirFunction, owner: &str, words: u32) -> Option<(BlockId, ValueId, u32)> {
     let mut calls = f
-        .blocks
-        .iter()
-        .flat_map(|(id, b)| b.ops.iter().map(move |op| (*id, op)))
+        .block_entries()
+        .flat_map(|(id, b)| b.ops.iter().map(move |op| (id, op)))
         .filter(|(_, op)| op.runtime == Some(RuntimeFn::StaticCellsBind));
     let (block, call) = calls.next()?;
     let ([_, base, _, count], [result]) = (&call.operands[..], &call.results[..]) else {
@@ -197,7 +197,7 @@ fn binding(f: &TirFunction, owner: &str, words: u32) -> Option<(BlockId, ValueId
     }
     let mut module_base = false;
     let mut function_cells = None;
-    for op in f.blocks.values().flat_map(|b| &b.ops) {
+    for op in f.blocks().flat_map(|b| &b.ops) {
         if op.results == [*base] && op.opcode == OpCode::StaticCellBase {
             module_base =
                 matches!(op.attrs.get("s_value"), Some(AttrValue::Str(name)) if name == owner);

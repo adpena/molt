@@ -87,7 +87,7 @@ impl Body {
         let none = self.value(TirType::None);
         self.ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![none]));
-        let block = self.func.blocks.get_mut(&entry).unwrap();
+        let block = self.func.block_mut(entry);
         block.ops = self.ops;
         block.terminator = Terminator::Return { values: vec![none] };
         let stats = super::run(&mut self.func);
@@ -114,8 +114,7 @@ fn statement(
 
 fn constant(func: &TirFunction, value: ValueId) -> i64 {
     let op = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.results == [value])
         .expect("the constant is defined");
@@ -126,8 +125,7 @@ fn constant(func: &TirFunction, value: ValueId) -> i64 {
 }
 
 fn kernel(func: &TirFunction) -> Option<&TirOp> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::Copy && op.origin == Some(OpKind::ListReverseSlice))
 }
@@ -151,8 +149,7 @@ fn prefix_flip_becomes_an_in_place_reverse_with_the_statement_as_fallback() {
     assert_eq!(constant(&func, op.operands[2]), 0);
     // The slow path keeps the read and the store, so a decline runs them.
     let stores = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::StoreIndex)
         .count();

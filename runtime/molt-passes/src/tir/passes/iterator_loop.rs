@@ -123,7 +123,7 @@ impl DefUse {
         let mut defs = HashMap::default();
         let mut incoming: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
         let mut uses: HashMap<ValueId, Vec<Use>> = HashMap::default();
-        for (&block, body) in &func.blocks {
+        for (block, body) in func.block_entries() {
             for arg in &body.args {
                 defs.insert(arg.id, Def::Arg(block));
             }
@@ -143,7 +143,7 @@ impl DefUse {
                 continue;
             }
             body.terminator.for_each_edge(|target, args| {
-                let params = func.blocks.get(&target).map(|t| t.args.as_slice());
+                let params = func.get_block(target).map(|t| t.args.as_slice());
                 for (index, &arg) in args.iter().enumerate() {
                     uses.entry(arg).or_default().push(Use::Edge {
                         source: block,
@@ -260,7 +260,7 @@ impl DefUse {
 
     fn op<'f>(&self, func: &'f TirFunction, value: ValueId) -> Option<&'f TirOp> {
         match self.defs.get(&value)? {
-            Def::Op { block, index } => func.blocks.get(block)?.ops.get(*index),
+            Def::Op { block, index } => func.get_block(*block)?.ops.get(*index),
             Def::Arg(_) => None,
         }
     }
@@ -307,7 +307,7 @@ impl DefUse {
         let Some(target) = exception_transfer_target(op, &self.labels) else {
             return Vec::new();
         };
-        let params = &func.blocks[&target].args;
+        let params = &func.block(target).args;
         op.exception_payload()
             .iter()
             .zip(params)
@@ -327,14 +327,15 @@ impl DefUse {
             for site in self.uses.get(&value).into_iter().flatten() {
                 let carried: Vec<ValueId> = match *site {
                     Use::Op { block, index } => {
-                        let op = &func.blocks[&block].ops[index];
+                        let op = &func.block(block).ops[index];
                         if forwarded_python_value_source(op) == Some(value) {
                             op.results.first().copied().into_iter().collect()
                         } else {
                             self.payload_params(func, op, value)
                         }
                     }
-                    Use::Edge { target, index, .. } => func.blocks[&target]
+                    Use::Edge { target, index, .. } => func
+                        .block(target)
                         .args
                         .get(index)
                         .map(|param| param.id)
@@ -365,7 +366,7 @@ impl DefUse {
                             steps += 1;
                             continue;
                         }
-                        let op = &func.blocks[&block].ops[index];
+                        let op = &func.block(block).ops[index];
                         // An exception edge's payload moves the object into
                         // a handler argument, itself one of the aliases.
                         let observes = forwarded_python_value_source(op) == Some(value)
@@ -377,7 +378,7 @@ impl DefUse {
                         }
                     }
                     Use::Edge { target, index, .. } => {
-                        let carried = func.blocks[&target].args.get(index).map(|p| p.id);
+                        let carried = func.block(target).args.get(index).map(|p| p.id);
                         if !carried.is_some_and(|param| aliases.contains(&param)) {
                             return false;
                         }
@@ -393,8 +394,7 @@ impl DefUse {
 /// The blocks some exception edge of `func` reaches.
 pub(super) fn exception_targets(func: &TirFunction) -> HashSet<BlockId> {
     let labels = exception_label_to_block(func);
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter_map(|op| exception_transfer_target(op, &labels))
         .collect()
@@ -468,11 +468,11 @@ impl StepLoopFacts {
 
     /// Every step that forms a [`StepLoop`], in block order.
     pub(super) fn step_loops(&self, func: &TirFunction) -> Vec<StepLoop> {
-        let mut blocks: Vec<BlockId> = func.blocks.keys().copied().collect();
+        let mut blocks: Vec<BlockId> = func.block_ids().collect();
         blocks.sort_unstable();
         let mut found = Vec::new();
         for block in blocks {
-            for (index, op) in func.blocks[&block].ops.iter().enumerate() {
+            for (index, op) in func.block(block).ops.iter().enumerate() {
                 if opcode_range_devirt_role_table(op.opcode)
                     == RangeDevirtRole::NextUnboxedCandidate
                     && let Some(step) = self.step_loop(func, block, index)
@@ -485,7 +485,7 @@ impl StepLoopFacts {
     }
 
     fn step_loop(&self, func: &TirFunction, block: BlockId, index: usize) -> Option<StepLoop> {
-        let op = &func.blocks[&block].ops[index];
+        let op = &func.block(block).ops[index];
         let ([iterator_use], [item, done]) = (op.operands.as_slice(), op.results.as_slice()) else {
             return None;
         };
@@ -513,7 +513,7 @@ impl StepLoopFacts {
             then_block: exit,
             else_block: next,
             ..
-        } = &func.blocks[test].terminator
+        } = &func.block(*test).terminator
         else {
             return None;
         };
@@ -539,7 +539,7 @@ impl StepLoopFacts {
         for site in self.def_use.uses.get(item).into_iter().flatten() {
             let at = match *site {
                 Use::Op { block, index } => {
-                    if func.blocks[&block].ops[index].opcode == OpCode::CheckException {
+                    if func.block(block).ops[index].opcode == OpCode::CheckException {
                         continue;
                     }
                     block

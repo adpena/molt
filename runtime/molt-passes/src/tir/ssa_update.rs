@@ -120,7 +120,7 @@ impl Cfg {
         let mut registrations = HashSet::default();
         let mut defs = HashMap::default();
         let mut uses: HashMap<ValueId, Vec<(BlockId, UseSite)>> = HashMap::default();
-        for (&bid, block) in &func.blocks {
+        for (bid, block) in func.block_entries() {
             for arg in &block.args {
                 defs.insert(arg.id, (bid, DefPos::Arg));
             }
@@ -309,8 +309,7 @@ impl RenamePlan {
                 return Err(RepairRefusal::JoinAtExceptionTarget);
             }
             let arg = func.fresh_value();
-            func.blocks
-                .get_mut(&block)
+            func.get_block_mut(block)
                 .expect("join block exists")
                 .args
                 .push(TirValue {
@@ -362,8 +361,7 @@ impl RenamePlan {
                 exception_expected.insert((bid, variable), reaching[variable]);
             }
             let block = func
-                .blocks
-                .get_mut(&bid)
+                .get_block_mut(bid)
                 .expect("dominator tree block exists");
             for arg in &block.args {
                 self.define(arg.id, &mut reaching, &mut undo);
@@ -466,19 +464,18 @@ impl RenamePlan {
         // Unreachable predecessors (for example a vestigial loop-else)
         // need a placeholder to keep the block argument arity consistent.
         let unreachable: Vec<_> = func
-            .blocks
-            .keys()
-            .copied()
+            .block_ids()
             .filter(|bid| !cfg.reachable.contains(bid))
             .collect();
         let labels = exception_label_to_block(func);
         for bid in unreachable {
-            let variables: BTreeSet<_> = func.blocks[&bid]
+            let variables: BTreeSet<_> = func
+                .block(bid)
                 .terminator
                 .successors()
                 .into_iter()
                 .chain(
-                    func.blocks[&bid]
+                    func.block(bid)
                         .ops
                         .iter()
                         .filter_map(|op| exception_transfer_target(op, &labels)),
@@ -496,7 +493,7 @@ impl RenamePlan {
                     (variable, value)
                 })
                 .collect();
-            let block = func.blocks.get_mut(&bid).expect("block exists");
+            let block = func.get_block_mut(bid).expect("block exists");
             for op in &mut block.ops {
                 if let Some(target) = exception_transfer_target(op, &labels)
                     && let Some(joined) = self.joins.get(&target)

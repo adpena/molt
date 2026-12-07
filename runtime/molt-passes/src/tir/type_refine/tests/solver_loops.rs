@@ -82,33 +82,25 @@ fn loop_iv_block_arg_seeded_to_entry_type() {
     blocks.insert(body_id, body);
     blocks.insert(exit_id, exit);
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Void,
-        name: "iv_loop".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value: 5,
-        next_block: 4,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "iv_loop".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 5;
+        function.next_block = 4;
+        function.value_types = HashMap::default();
+        function
     };
 
     let _refined = refine_types(&mut func);
 
-    let header_block = &func.blocks[&header_id];
+    let header_block = func.block(header_id);
     let i_arg_ty = header_block
         .args
         .iter()
@@ -206,28 +198,20 @@ fn loop_iv_seed_widens_to_dynbox_when_backedge_is_dynamic() {
     blocks.insert(exit_id, exit);
     blocks.insert(consumer_id, consumer);
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Void,
-        name: "iv_loop_dynamic_backedge".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value: 5,
-        next_block: 5,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::default(),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "iv_loop_dynamic_backedge".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 5;
+        function.next_block = 5;
+        function.value_types = HashMap::default();
+        function
     };
 
     let facts = crate::tir::type_refine::solve_exact_scalars(
@@ -239,7 +223,7 @@ fn loop_iv_seed_widens_to_dynbox_when_backedge_is_dynamic() {
     refine_types(&mut func);
     let first = func.value_types.clone();
     assert_eq!(
-        func.blocks[&header_id].args[0].ty,
+        func.block(header_id).args[0].ty,
         TirType::DynBox,
         "entry-edge I64 seed must widen when the reachable back-edge is dynamic"
     );
@@ -339,33 +323,26 @@ fn unreachable_loop_end_edge_does_not_widen_reachable_loop_arg() {
     blocks.insert(exit_id, exit);
     blocks.insert(dead_loop_end_id, dead_loop_end);
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Void,
-        name: "unreachable_loop_end_meet".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value: 6,
-        next_block: 5,
-        attrs: AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: HashMap::default(),
-        loop_roles: HashMap::from_iter([(dead_loop_end_id, LoopRole::LoopEnd)]),
-        loop_pairs: HashMap::default(),
-        loop_break_kinds: HashMap::default(),
-        loop_cond_blocks: HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "unreachable_loop_end_meet".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 6;
+        function.next_block = 5;
+        function.value_types = HashMap::default();
+        function.loop_roles = HashMap::from_iter([(dead_loop_end_id, LoopRole::LoopEnd)]);
+        function
     };
 
     refine_types(&mut func);
 
-    let header_block = &func.blocks[&header_id];
+    let header_block = func.block(header_id);
     let i_arg_ty = header_block
         .args
         .iter()

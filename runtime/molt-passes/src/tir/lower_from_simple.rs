@@ -21,10 +21,9 @@ use molt_ir::deterministic_hash::HashMap;
 
 use crate::ir::FunctionIR;
 
-use super::blocks::{BlockId, TirBlock};
+use super::blocks::BlockId;
 use super::cfg::CFG;
 use super::function::{TirFunction, TirModule};
-use super::op_kinds_generated::opcode_sets_exception_handling_table;
 use super::ssa::{SsaOutput, convert_to_ssa_with_name_and_params};
 use super::target_info::TargetInfo;
 use super::types::TirType;
@@ -233,11 +232,7 @@ fn lower_prepared_with_async_work_materialization(
         return lower_prepared_function(ir);
     }
 
-    for op in preview
-        .blocks
-        .values_mut()
-        .flat_map(|block| block.ops.iter_mut())
-    {
+    for op in preview.blocks_mut().flat_map(|block| block.ops.iter_mut()) {
         let Some(prepared_index) = op.source_op_index() else {
             continue;
         };
@@ -287,28 +282,11 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
         }
     }
 
-    // Build the block map keyed by BlockId.
-    let mut block_map: HashMap<BlockId, TirBlock> =
-        HashMap::with_capacity_and_hasher(tir_blocks.len(), Default::default());
-    for block in tir_blocks {
-        block_map.insert(block.id, block);
-    }
-
     let entry_block = if cfg.blocks.is_empty() {
         BlockId(0)
     } else {
         BlockId(cfg.entry as u32)
     };
-
-    let next_block = block_map.len() as u32;
-
-    // Detect whether the function contains exception-handling ops.
-    let has_exception_handling = block_map.values().any(|block| {
-        block
-            .ops
-            .iter()
-            .any(|op| opcode_sets_exception_handling_table(op.opcode))
-    });
 
     // Build label_id_map: for each CFG block that starts with a label/state_label,
     // record the original label value so the back-conversion can emit labels
@@ -338,64 +316,57 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
     let (loop_roles, loop_pairs, loop_break_kinds) = detect_loop_structure(ir, cfg);
     let loop_cond_blocks = detect_loop_cond_blocks(ir, cfg);
 
-    let mut function = TirFunction {
-        return_abi: ir.return_abi,
-        name: ir.name.clone(),
-        execution_context: ir.execution_context,
-        code_temperature: ir.code_temperature,
-        execution_kind: ir.execution_kind,
-        param_names: ir.params.clone(),
-        param_types,
-        exact_param_types: Vec::new(),
-        return_type: TirType::DynBox,
-        blocks: block_map,
-        entry_block,
-        next_value,
-        next_block,
-        attrs: {
-            let mut a = super::ops::AttrDict::default();
-            if ir.codegen_partition {
-                a.insert(
-                    super::function::CODEGEN_PARTITION_ATTR.into(),
-                    super::ops::AttrValue::Bool(true),
-                );
-            }
-            if ir.frame_locals_exposed {
-                a.insert(
-                    super::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
-                    super::ops::AttrValue::Bool(true),
-                );
-            }
-            if ir.entries_resolved {
-                a.insert(
-                    super::function::ENTRIES_RESOLVED_ATTR.into(),
-                    super::ops::AttrValue::Bool(true),
-                );
-            }
-            if let Some(custody) = crate::ir::ParameterCustody::encode(&ir.parameter_custody) {
-                a.insert(
-                    super::function::PARAMETER_CUSTODY_ATTR.into(),
-                    super::ops::AttrValue::Bytes(custody),
-                );
-            }
-            if let Some(source_file) = &ir.source_file
-                && !source_file.is_empty()
-            {
-                a.insert(
-                    super::ops::SOURCE_FILE_ATTR.into(),
-                    super::ops::AttrValue::Str(source_file.clone()),
-                );
-            }
-            a
+    let mut function = TirFunction::from_ssa(
+        ir,
+        SsaOutput {
+            blocks: tir_blocks,
+            types,
+            next_value,
         },
-        value_types: types,
-        has_exception_handling,
-        label_id_map,
-        loop_roles,
-        loop_pairs,
-        loop_break_kinds,
-        loop_cond_blocks,
+        entry_block,
+        param_types,
+    );
+    function.attrs = {
+        let mut a = super::ops::AttrDict::default();
+        if ir.codegen_partition {
+            a.insert(
+                super::function::CODEGEN_PARTITION_ATTR.into(),
+                super::ops::AttrValue::Bool(true),
+            );
+        }
+        if ir.frame_locals_exposed {
+            a.insert(
+                super::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
+                super::ops::AttrValue::Bool(true),
+            );
+        }
+        if ir.entries_resolved {
+            a.insert(
+                super::function::ENTRIES_RESOLVED_ATTR.into(),
+                super::ops::AttrValue::Bool(true),
+            );
+        }
+        if let Some(custody) = crate::ir::ParameterCustody::encode(&ir.parameter_custody) {
+            a.insert(
+                super::function::PARAMETER_CUSTODY_ATTR.into(),
+                super::ops::AttrValue::Bytes(custody),
+            );
+        }
+        if let Some(source_file) = &ir.source_file
+            && !source_file.is_empty()
+        {
+            a.insert(
+                super::ops::SOURCE_FILE_ATTR.into(),
+                super::ops::AttrValue::Str(source_file.clone()),
+            );
+        }
+        a
     };
+    function.label_id_map = label_id_map;
+    function.loop_roles = loop_roles;
+    function.loop_pairs = loop_pairs;
+    function.loop_break_kinds = loop_break_kinds;
+    function.loop_cond_blocks = loop_cond_blocks;
     let exact = super::type_refine::extract_exact_scalar_map(&function);
     function
         .value_types
@@ -406,7 +377,7 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
             molt_ir::FunctionReturnAbi::Void => TirType::None,
         }
     } else {
-        infer_return_type(function.blocks.values(), &exact)
+        infer_return_type(function.blocks(), &exact)
     };
     function
 }

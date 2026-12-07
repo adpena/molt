@@ -53,7 +53,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     let mut int_consts: HashMap<ValueId, i64> = HashMap::default();
     let mut bool_consts: HashMap<ValueId, bool> = HashMap::default();
 
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             match opcode_literal_payload_kind_table(op.opcode) {
                 Some(LiteralPayloadKind::Int) => {
@@ -81,10 +81,10 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     }
 
     // For double negation: map each Not/Neg result → its single operand source.
-    // Pre-built so we don't need to borrow func.blocks during mutation.
+    // Pre-built so we don't need to look up other blocks during mutation.
     let mut not_source: HashMap<ValueId, ValueId> = HashMap::default();
     let mut neg_source: HashMap<ValueId, ValueId> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::Not && op.operands.len() == 1 && op.results.len() == 1 {
                 not_source.insert(op.results[0], op.operands[0]);
@@ -97,10 +97,10 @@ pub fn run(func: &mut TirFunction) -> PassStats {
 
     // A replaced result keeps the owner it had (design 20 §1.2).
     let mut owners = Replacements::new(func);
-    let block_ids: Vec<_> = func.blocks.keys().copied().collect();
+    let block_ids: Vec<_> = func.block_ids().collect();
 
     for bid in block_ids {
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
 
         for op in &mut block.ops {
             if op.results.is_empty() {
@@ -478,7 +478,7 @@ mod tests {
         let zero = func.fresh_value();
         let result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(7, input));
         entry.ops.push(make_const_int(0, zero));
         entry.ops.push(make_binop(OpCode::Add, input, zero, result));
@@ -490,7 +490,7 @@ mod tests {
         assert!(stats.values_changed > 0);
 
         // The Add should be replaced with a Copy from param.
-        let add_op = &func.blocks[&func.entry_block].ops[2];
+        let add_op = &func.block(func.entry_block).ops[2];
         assert_eq!(add_op.opcode, OpCode::Copy);
         assert_eq!(add_op.operands[0], input);
     }
@@ -507,7 +507,7 @@ mod tests {
         let zero = func.fresh_value();
         let result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(7, input));
         entry.ops.push(make_const_int(0, zero));
         entry.ops.push(make_binop(OpCode::Mul, input, zero, result));
@@ -518,7 +518,7 @@ mod tests {
         let stats = run(&mut func);
         assert!(stats.values_changed > 0);
 
-        let mul_op = &func.blocks[&func.entry_block].ops[2];
+        let mul_op = &func.block(func.entry_block).ops[2];
         assert_eq!(mul_op.opcode, OpCode::ConstInt);
     }
 
@@ -534,7 +534,7 @@ mod tests {
         let zero = func.fresh_value();
         let result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(0, zero));
         entry
             .ops
@@ -545,7 +545,7 @@ mod tests {
 
         let stats = run(&mut func);
         assert_eq!(stats.values_changed, 0);
-        assert_eq!(func.blocks[&func.entry_block].ops[1].opcode, OpCode::Add);
+        assert_eq!(func.block(func.entry_block).ops[1].opcode, OpCode::Add);
     }
 
     #[test]
@@ -563,7 +563,7 @@ mod tests {
         let mul_one_result = func.fresh_value();
         let mul_zero_result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(0, zero));
         entry.ops.push(make_const_int(1, one));
         entry
@@ -582,7 +582,7 @@ mod tests {
         let stats = run(&mut func);
         assert_eq!(stats.values_changed, 0);
 
-        let ops = &func.blocks[&func.entry_block].ops;
+        let ops = &func.block(func.entry_block).ops;
         assert_eq!(ops[2].opcode, OpCode::Add);
         assert_eq!(ops[2].operands, vec![param, zero]);
         assert_eq!(ops[3].opcode, OpCode::Mul);
@@ -603,7 +603,7 @@ mod tests {
         let zero = func.fresh_value();
         let result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(0, zero));
         entry.ops.push(make_binop(OpCode::Add, param, zero, result));
         entry.terminator = Terminator::Return {
@@ -613,7 +613,7 @@ mod tests {
         let stats = run(&mut func);
         assert_eq!(stats.values_changed, 0);
 
-        let ops = &func.blocks[&func.entry_block].ops;
+        let ops = &func.block(func.entry_block).ops;
         assert_eq!(ops[1].opcode, OpCode::Add);
         assert_eq!(ops[1].operands, vec![param, zero]);
     }
@@ -629,7 +629,7 @@ mod tests {
         let input = func.fresh_value();
         let result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(7, input));
         entry
             .ops
@@ -641,7 +641,7 @@ mod tests {
         let stats = run(&mut func);
         assert!(stats.values_changed > 0);
 
-        let sub_op = &func.blocks[&func.entry_block].ops[1];
+        let sub_op = &func.block(func.entry_block).ops[1];
         assert_eq!(sub_op.opcode, OpCode::ConstInt);
     }
 
@@ -658,7 +658,7 @@ mod tests {
         let input = func.fresh_value();
         let result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_const_int(1, one));
         entry.ops.push(make_const_int(2, source));
         entry.ops.push(make_copy(source, input));
@@ -671,7 +671,7 @@ mod tests {
         let stats = run(&mut func);
         assert!(stats.values_changed > 0);
 
-        let add_op = &func.blocks[&func.entry_block].ops[3];
+        let add_op = &func.block(func.entry_block).ops[3];
         assert_eq!(add_op.operands[0], input);
         assert_eq!(add_op.operands[1], one);
     }
@@ -687,7 +687,7 @@ mod tests {
         let input = exact.fresh_value();
         let inner = exact.fresh_value();
         let result = exact.fresh_value();
-        let entry = exact.blocks.get_mut(&exact.entry_block).unwrap();
+        let entry = exact.block_mut(exact.entry_block);
         entry.ops.push(make_const_int(7, input));
         entry.ops.push(make_unop(OpCode::Neg, input, inner));
         entry.ops.push(make_unop(OpCode::Neg, inner, result));
@@ -695,7 +695,7 @@ mod tests {
             values: vec![result],
         };
         assert!(run(&mut exact).values_changed > 0);
-        assert_eq!(exact.blocks[&exact.entry_block].ops[2].opcode, OpCode::Copy);
+        assert_eq!(exact.block(exact.entry_block).ops[2].opcode, OpCode::Copy);
 
         let mut annotated = TirFunction::new(
             "annotated".into(),
@@ -706,7 +706,7 @@ mod tests {
         let input = ValueId(0);
         let inner = annotated.fresh_value();
         let result = annotated.fresh_value();
-        let entry = annotated.blocks.get_mut(&annotated.entry_block).unwrap();
+        let entry = annotated.block_mut(annotated.entry_block);
         entry.ops.push(make_unop(OpCode::Neg, input, inner));
         entry.ops.push(make_unop(OpCode::Neg, inner, result));
         entry.terminator = Terminator::Return {
@@ -714,7 +714,7 @@ mod tests {
         };
         assert_eq!(run(&mut annotated).values_changed, 0);
         assert_eq!(
-            annotated.blocks[&annotated.entry_block].ops[1].opcode,
+            annotated.block(annotated.entry_block).ops[1].opcode,
             OpCode::Neg
         );
     }
@@ -730,7 +730,7 @@ mod tests {
         );
         let (lhs, rhs) = (exact.fresh_value(), exact.fresh_value());
         let (less, truth) = (exact.fresh_value(), exact.fresh_value());
-        let entry = exact.blocks.get_mut(&exact.entry_block).unwrap();
+        let entry = exact.block_mut(exact.entry_block);
         entry.ops.push(make_const_int(3, lhs));
         entry.ops.push(make_const_int(7, rhs));
         entry.ops.push(make_binop(OpCode::Lt, lhs, rhs, less));
@@ -739,7 +739,7 @@ mod tests {
             values: vec![truth],
         };
         assert!(run(&mut exact).values_changed > 0);
-        let folded = &exact.blocks[&exact.entry_block].ops[3];
+        let folded = &exact.block(exact.entry_block).ops[3];
         assert_eq!(folded.opcode, OpCode::Copy);
         assert_eq!(folded.operands, vec![less]);
 
@@ -751,14 +751,14 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let truth = annotated.fresh_value();
-        let entry = annotated.blocks.get_mut(&annotated.entry_block).unwrap();
+        let entry = annotated.block_mut(annotated.entry_block);
         entry.ops.push(make_unop(OpCode::Bool, ValueId(0), truth));
         entry.terminator = Terminator::Return {
             values: vec![truth],
         };
         assert_eq!(run(&mut annotated).values_changed, 0);
         assert_eq!(
-            annotated.blocks[&annotated.entry_block].ops[0].opcode,
+            annotated.block(annotated.entry_block).ops[0].opcode,
             OpCode::Bool
         );
     }

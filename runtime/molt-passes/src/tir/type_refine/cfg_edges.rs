@@ -13,7 +13,7 @@ pub(crate) fn handler_entry_blocks(func: &TirFunction) -> HashSet<BlockId> {
     }
     let labels = crate::tir::dominators::exception_label_to_block(func);
     let mut handlers = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         handlers.extend(crate::tir::dominators::exception_successors(block, &labels));
         if block
             .ops
@@ -38,8 +38,7 @@ pub(super) fn collect_branch_edges(block: &TirBlock) -> Vec<(BlockId, Vec<ValueI
 /// Blocks a suspended activation resumes into (`StateBlockStart`): their
 /// arguments come from the resume, not from an edge of this body.
 pub(super) fn resumed_entry_blocks(func: &TirFunction) -> HashSet<BlockId> {
-    func.blocks
-        .values()
+    func.blocks()
         .filter(|block| {
             block
                 .ops

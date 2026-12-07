@@ -98,7 +98,7 @@ impl CheckedScalar {
             return None;
         }
         let formal = ExactScalarPlan::new(body).forwarded_return_parameter()?;
-        let entry = &body.blocks[&body.entry_block];
+        let entry = body.block(body.entry_block);
         let mut inputs = HashSet::default();
         for (i, arg) in entry.args.iter().enumerate() {
             // Nonforwarded formals may not acquire a potentially finalizing
@@ -136,7 +136,7 @@ impl CheckedScalar {
         let mut serviced = false;
         let mut id = body.entry_block;
         while visited.insert(id) {
-            let block = &body.blocks[&id];
+            let block = body.block(id);
             for op in block.ops.iter().skip(usize::from(id == body.entry_block)) {
                 if matches!(scope, Scope::Exited)
                     || op.runtime.is_some()
@@ -263,7 +263,7 @@ impl CheckedScalar {
         {
             return None;
         }
-        let block = caller.blocks.get(&site.block)?;
+        let block = caller.get_block(site.block)?;
         let call = block.ops.get(site.op_index)?.clone();
         let [joined] = call.results[..] else {
             return None;
@@ -287,41 +287,35 @@ impl CheckedScalar {
             return None;
         }
         let ty = caller.value_types.get(&joined)?.clone();
-        let mut original = caller.blocks.remove(&site.block)?;
+        let mut original = caller.remove_block(site.block)?;
         let rest = original.ops.split_off(site.op_index + 1);
         original.ops.pop();
         let ready = caller.fresh_block();
-        caller.blocks.insert(
-            ready,
-            TirBlock {
-                id: ready,
-                args: vec![TirValue { id: joined, ty }],
-                ops: rest,
-                terminator: original.terminator,
-            },
-        );
+        caller.insert_block(TirBlock {
+            id: ready,
+            args: vec![TirValue { id: joined, ty }],
+            ops: rest,
+            terminator: original.terminator,
+        });
         let raw = caller.fresh_value();
         caller.value_types.insert(raw, TirType::I64);
         let hit = caller.fresh_block();
-        caller.blocks.insert(
-            hit,
-            TirBlock {
-                id: hit,
-                args: vec![],
-                ops: vec![TirOp::new(OpCode::UnboxInlineInt, vec![actual], vec![raw])],
-                terminator: Terminator::Branch {
-                    target: ready,
-                    args: vec![raw],
-                },
+        caller.insert_block(TirBlock {
+            id: hit,
+            args: vec![],
+            ops: vec![TirOp::new(OpCode::UnboxInlineInt, vec![actual], vec![raw])],
+            terminator: Terminator::Branch {
+                target: ready,
+                args: vec![raw],
             },
-        );
+        });
         let miss = caller.fresh_block();
         let entry = self.admit(caller, captured, actual, hit, miss);
         original.terminator = Terminator::Branch {
             target: entry,
             args: vec![],
         };
-        caller.blocks.insert(site.block, original);
+        caller.insert_block(original);
         caller.move_loop_terminator(site.block, ready);
         ordinary_call(caller, miss, ready, call);
         Some(ready)

@@ -24,13 +24,12 @@ fn fixture() -> TirFunction {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
     func
 }
 
 fn push(func: &mut TirFunction, op: TirOp) {
-    func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
+    func.block_mut(func.entry_block).ops.push(op);
 }
 
 fn integer(func: &mut TirFunction, value: i64) -> ValueId {
@@ -68,8 +67,7 @@ fn store(
 }
 
 fn stores(func: &TirFunction) -> Vec<&TirOp> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::StoreAttr)
         .collect()
@@ -353,7 +351,7 @@ fn class_object_returned_from_block_keeps_final_store() {
     let value = integer(&mut func, 1);
     let object = allocate(&mut func);
     store(&mut func, object, value, 0, molt_ir::OpKind::Store);
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Return {
+    func.block_mut(func.entry_block).terminator = Terminator::Return {
         values: vec![object],
     };
     assert_eq!(run_fresh(&mut func).ops_removed, 0);
@@ -367,20 +365,17 @@ fn class_object_field_read_in_dominated_block_keeps_stores() {
     store(&mut func, object, value, 0, molt_ir::OpKind::Store);
     store(&mut func, object, value, 8, molt_ir::OpKind::Store);
     let next_id = BlockId(1);
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: next_id,
         args: vec![],
     };
     let load = typed_load(&mut func, object);
-    func.blocks.insert(
-        next_id,
-        TirBlock {
-            id: next_id,
-            args: vec![],
-            ops: vec![load],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: next_id,
+        args: vec![],
+        ops: vec![load],
+        terminator: Terminator::Return { values: vec![] },
+    });
     assert_eq!(run_fresh(&mut func).ops_removed, 0);
     assert_eq!(stores(&func).len(), 2);
 }
@@ -392,22 +387,19 @@ fn unconditional_cross_block_overwrite_consumes_exact_entry_history() {
     let object = allocate(&mut func);
     store(&mut func, object, value, 0, molt_ir::OpKind::Store);
     let next_id = BlockId(1);
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: next_id,
         args: vec![],
     };
-    func.blocks.insert(
-        next_id,
-        TirBlock {
-            id: next_id,
-            args: vec![],
-            ops: vec![make_store(object, value, 0, molt_ir::OpKind::Store)],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: next_id,
+        args: vec![],
+        ops: vec![make_store(object, value, 0, molt_ir::OpKind::Store)],
+        terminator: Terminator::Return { values: vec![] },
+    });
     assert_eq!(run_fresh(&mut func).ops_removed, 1);
     assert_eq!(stores(&func).len(), 1);
-    assert_eq!(func.blocks[&next_id].ops[0].opcode, OpCode::StoreAttr);
+    assert_eq!(func.block(next_id).ops[0].opcode, OpCode::StoreAttr);
 }
 
 #[test]
@@ -415,9 +407,7 @@ fn finalizer_bearing_class_allocation_does_not_erase_final_fields() {
     let mut func = fixture();
     let value = integer(&mut func, 1);
     let object = allocate(&mut func);
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
+    func.block_mut(func.entry_block)
         .ops
         .last_mut()
         .unwrap()
@@ -449,7 +439,7 @@ fn malformed_or_result_producing_store_cannot_orphan_a_definition() {
         let result = op.results.first().copied();
         push(&mut func, op);
         if let Some(value) = result {
-            func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Return {
+            func.block_mut(func.entry_block).terminator = Terminator::Return {
                 values: vec![value],
             };
         }
@@ -530,9 +520,7 @@ fn terminal_fields_survive_unknown_absent_and_positive_finalizer_metadata() {
             let value = integer(&mut func, 7);
             let object = allocate(&mut func);
             if let Some(finalizer) = finalizer {
-                func.blocks
-                    .get_mut(&func.entry_block)
-                    .unwrap()
+                func.block_mut(func.entry_block)
                     .ops
                     .last_mut()
                     .unwrap()

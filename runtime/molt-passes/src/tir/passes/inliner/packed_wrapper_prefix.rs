@@ -459,7 +459,8 @@ pub(super) fn verify_prefix(wrapper: &TirFunction, plan: &PackedWrapper) {
 
     let mut caller = wrapper.clone();
     let captured = caller.fresh_value();
-    let args: Vec<_> = caller.blocks[&caller.entry_block]
+    let args: Vec<_> = caller
+        .block(caller.entry_block)
         .args
         .iter()
         .map(|p| p.id)
@@ -499,7 +500,7 @@ pub(super) fn verify_prefix(wrapper: &TirFunction, plan: &PackedWrapper) {
     let mut slots = Vec::new();
     let mut prefixes = Vec::new();
     while block != hit {
-        let b = &caller.blocks[&block];
+        let b = caller.block(block);
         for op in &b.ops {
             ops.push(op.opcode);
             if let Some(slot) = op.global_slot() {

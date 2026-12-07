@@ -33,14 +33,14 @@ fn straight_line_last_use() {
     func.value_types.insert(v2, TirType::Str);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(v0));
         b.ops.push(op(OpCode::Call, vec![v0], vec![v1]));
         b.ops.push(op(OpCode::Call, vec![v1], vec![v2]));
         b.terminator = Terminator::Return { values: vec![v2] };
     }
     let res = compute_liveness(&func);
-    let block = &func.blocks[&entry];
+    let block = func.block(entry);
     assert_eq!(res.last_use_in_block(block, v1), Some(2));
     // v1 is not live-out of entry (no successors) and dead after op 2.
     assert!(!res.is_live_out(entry, v1));
@@ -74,7 +74,7 @@ fn used_in_both_branches_is_live_out() {
     let then_b = func.fresh_block();
     let else_b = func.fresh_block();
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(x));
         b.ops.push(op(OpCode::Copy, vec![cond_input], vec![cond]));
         b.terminator = Terminator::CondBranch {
@@ -85,24 +85,18 @@ fn used_in_both_branches_is_live_out() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        then_b,
-        TirBlock {
-            id: then_b,
-            args: vec![],
-            ops: vec![op(OpCode::Call, vec![x], vec![r1])],
-            terminator: Terminator::Return { values: vec![r1] },
-        },
-    );
-    func.blocks.insert(
-        else_b,
-        TirBlock {
-            id: else_b,
-            args: vec![],
-            ops: vec![op(OpCode::Call, vec![x], vec![r2])],
-            terminator: Terminator::Return { values: vec![r2] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: then_b,
+        args: vec![],
+        ops: vec![op(OpCode::Call, vec![x], vec![r1])],
+        terminator: Terminator::Return { values: vec![r1] },
+    });
+    func.insert_block(TirBlock {
+        id: else_b,
+        args: vec![],
+        ops: vec![op(OpCode::Call, vec![x], vec![r2])],
+        terminator: Terminator::Return { values: vec![r2] },
+    });
     let res = compute_liveness(&func);
     // x is used in both successors → live-out of entry.
     assert!(res.is_live_out(entry, x));
@@ -135,54 +129,45 @@ fn loop_carried_block_arg_live() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(acc0));
         b.terminator = Terminator::Branch {
             target: header,
             args: vec![acc0],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: acc_phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: acc_phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![op(OpCode::Call, vec![acc_phi], vec![acc_next])],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![acc_next],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![op(OpCode::Call, vec![acc_phi], vec![acc_next])],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![acc_next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![acc_phi],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![acc_phi],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     let res = compute_liveness(&func);
     // acc_phi is a block ARG of the header → defined (killed) at header
@@ -214,7 +199,7 @@ fn raw_i64_excluded_from_live_sets() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         let mut a0 = AttrDict::default();
         a0.insert("value".into(), AttrValue::Int(3));
         b.ops
@@ -246,7 +231,7 @@ fn bool_excluded_from_live_sets() {
     let c = func.fresh_value();
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(
             op(OpCode::ConstBool, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
@@ -269,12 +254,12 @@ fn annotations_and_refined_calls_do_not_erase_heap_liveness() {
             ty.clone(),
             molt_ir::FunctionReturnAbi::Value,
         );
-        let arg = func.blocks[&func.entry_block].args[0].id;
+        let arg = func.block(func.entry_block).args[0].id;
         let copied = func.fresh_value();
         let called = func.fresh_value();
         func.value_types.insert(copied, ty.clone());
         func.value_types.insert(called, ty);
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block.ops.push(op(OpCode::Copy, vec![arg], vec![copied]));
         block.ops.push(op(OpCode::Call, vec![copied], vec![called]));
         block.terminator = Terminator::Return {
@@ -304,7 +289,7 @@ fn stale_never_heap_result_floors_to_boxed_rc_liveness() {
     func.value_types.insert(copied, TirType::Never);
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops.push(const_str(heap));
         block.ops.push(op(OpCode::Copy, vec![heap], vec![copied]));
         block.terminator = Terminator::Return {
@@ -321,10 +306,7 @@ fn stale_never_heap_result_floors_to_boxed_rc_liveness() {
     let result = compute_liveness(&func);
     assert!(!result.is_raw_scalar(heap));
     assert!(!result.is_raw_scalar(copied));
-    assert_eq!(
-        result.last_use_in_block(&func.blocks[&entry], heap),
-        Some(1)
-    );
+    assert_eq!(result.last_use_in_block(func.block(entry), heap), Some(1));
 }
 
 #[test]
@@ -344,27 +326,24 @@ fn stale_never_block_arg_and_copy_retain_heap_liveness() {
     let entry = func.entry_block;
     let body = func.fresh_block();
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops.push(const_str(source));
         block.terminator = Terminator::Branch {
             target: body,
             args: vec![source],
         };
     }
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![TirValue {
-                id: block_arg,
-                ty: TirType::Never,
-            }],
-            ops: vec![op(OpCode::Copy, vec![block_arg], vec![copied])],
-            terminator: Terminator::Return {
-                values: vec![copied],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![TirValue {
+            id: block_arg,
+            ty: TirType::Never,
+        }],
+        ops: vec![op(OpCode::Copy, vec![block_arg], vec![copied])],
+        terminator: Terminator::Return {
+            values: vec![copied],
         },
-    );
+    });
 
     crate::tir::verify::verify_function(&func)
         .expect("the verifier permits stale Never on a reachable block-argument lane");
@@ -377,7 +356,7 @@ fn stale_never_block_arg_and_copy_retain_heap_liveness() {
     assert!(!result.is_raw_scalar(copied));
     assert!(result.is_live_out(entry, source));
     assert_eq!(
-        result.last_use_in_block(&func.blocks[&body], block_arg),
+        result.last_use_in_block(func.block(body), block_arg),
         Some(0)
     );
 }
@@ -400,7 +379,7 @@ fn exact_float_copy_excludes_heap_obligation_without_refinement() {
             func.value_types.insert(constant, ty.clone());
             func.value_types.insert(copied, ty);
         }
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         let mut float_attrs = AttrDict::default();
         float_attrs.insert("f_value".into(), AttrValue::Float(1.0));
         block
@@ -436,7 +415,7 @@ fn none_excluded_from_live_sets() {
     let n = func.fresh_value();
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(op(OpCode::ConstNone, vec![], vec![n]));
         b.terminator = Terminator::Return { values: vec![n] };
     }
@@ -488,7 +467,7 @@ fn exceptional_demand_uses_its_observation_and_normal_arcs_union_payloads() {
         check.attrs.insert("value".into(), AttrValue::Int(label));
         check
     };
-    let entry_block = func.blocks.get_mut(&entry).unwrap();
+    let entry_block = func.block_mut(entry);
     entry_block.ops = [kept, ordinary, payload]
         .into_iter()
         .map(const_str)
@@ -498,42 +477,36 @@ fn exceptional_demand_uses_its_observation_and_normal_arcs_union_payloads() {
         target: dispatch,
         args: vec![],
     };
-    func.blocks.insert(
-        dispatch,
-        TirBlock {
-            id: dispatch,
-            args: vec![],
-            ops: vec![
-                observe(31, vec![]),
-                const_str(late),
-                observe(32, vec![alias, payload]),
-                observe(31, vec![]),
-            ],
-            terminator: Terminator::Switch {
-                value: selector,
-                cases: vec![(1, normal, vec![ordinary]), (2, normal, vec![late])],
-                default: normal,
-                default_args: vec![payload],
-            },
+    func.insert_block(TirBlock {
+        id: dispatch,
+        args: vec![],
+        ops: vec![
+            observe(31, vec![]),
+            const_str(late),
+            observe(32, vec![alias, payload]),
+            observe(31, vec![]),
+        ],
+        terminator: Terminator::Switch {
+            value: selector,
+            cases: vec![(1, normal, vec![ordinary]), (2, normal, vec![late])],
+            default: normal,
+            default_args: vec![payload],
         },
-    );
+    });
     for (block, args, returned) in [
         (a, vec![], kept),
         (b, vec![arg(first_arg), arg(second_arg)], late),
         (normal, vec![arg(phi)], phi),
         (dead, vec![], kept),
     ] {
-        func.blocks.insert(
-            block,
-            TirBlock {
-                id: block,
-                args,
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![returned],
-                },
+        func.insert_block(TirBlock {
+            id: block,
+            args,
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![returned],
             },
-        );
+        });
     }
     func.label_id_map.extend([(a.0, 31), (b.0, 32)]);
 

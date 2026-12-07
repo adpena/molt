@@ -17,7 +17,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         ..Default::default()
     };
 
-    let block_ids: Vec<u32> = func.blocks.keys().map(|b| b.0).collect();
+    let block_ids: Vec<u32> = func.block_ids().map(|b| b.0).collect();
     let use_map = build_use_map(func, &block_ids);
     let nonallocating = crate::representation_facts::analyze_non_heap_boxed(func);
     let types = crate::tir::type_refine::extract_type_map(func);
@@ -27,7 +27,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
 
     for &bid_u32 in &block_ids {
         let bid = BlockId(bid_u32);
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (op_idx, op) in block.ops.iter().enumerate() {
             if op.opcode != OpCode::BoxVal {
                 continue;
@@ -67,7 +67,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             stats.ops_removed += 1;
 
             for (ub_bid, ub_idx) in &unbox_ops {
-                let ub_block = &func.blocks[&BlockId(*ub_bid)];
+                let ub_block = &func.block(BlockId(*ub_bid));
                 let ub_op = &ub_block.ops[*ub_idx];
                 let unbox_result = ub_op.results[0];
                 replacements.insert(unbox_result, pre_box_value);
@@ -93,7 +93,7 @@ fn build_use_map(func: &TirFunction, block_ids: &[u32]) -> HashMap<ValueId, Vec<
 
     for &bid_u32 in block_ids {
         let bid = BlockId(bid_u32);
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (op_idx, op) in block.ops.iter().enumerate() {
             for operand in &op.operands {
                 use_map.entry(*operand).or_default().push((bid_u32, op_idx));
@@ -118,7 +118,7 @@ fn all_uses_are_unboxes(
         if use_op_idx == usize::MAX {
             return None;
         }
-        let use_block = &func.blocks[&BlockId(use_bid)];
+        let use_block = &func.block(BlockId(use_bid));
         let use_op = &use_block.ops[use_op_idx];
         if use_op.opcode != OpCode::UnboxVal {
             return None;
@@ -165,7 +165,7 @@ fn resolve_transitive(replacements: &HashMap<ValueId, ValueId>) -> HashMap<Value
 }
 
 fn apply_replacements(func: &mut TirFunction, replacements: &HashMap<ValueId, ValueId>) {
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for op in &mut block.ops {
             for operand in &mut op.operands {
                 if let Some(&replacement) = replacements.get(operand) {
@@ -178,7 +178,7 @@ fn apply_replacements(func: &mut TirFunction, replacements: &HashMap<ValueId, Va
 }
 
 fn remove_marked_ops(func: &mut TirFunction, ops_to_remove: &HashSet<(u32, usize)>) {
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         let bid_u32 = block.id.0;
         let mut indices: Vec<usize> = ops_to_remove
             .iter()

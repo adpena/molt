@@ -48,14 +48,13 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
 
     // The value-range analysis owns all range/length reasoning (constants,
     // induction-variable ranges from SCEV, container lengths, and edge-sensitive
-    // guard narrowing). Clone it so we can take `&mut func.blocks` below; the
-    // analysis is a pure function of the (here unchanged) function.
+    // guard narrowing). Hold the computed facts while editing the blocks.
     let vr = am.get::<ValueRange>(func).clone();
 
-    let block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let block_ids: Vec<BlockId> = func.block_ids().collect();
 
     for bid in &block_ids {
-        let Some(block) = func.blocks.get_mut(bid) else {
+        let Some(block) = func.get_block_mut(*bid) else {
             continue;
         };
         for op in block.ops.iter_mut() {

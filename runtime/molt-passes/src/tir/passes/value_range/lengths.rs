@@ -10,7 +10,7 @@ use super::ValueRangeResult;
 /// Collect `ConstInt` values, container lengths, and `len(c)` symbols.
 pub(super) fn collect_constants_and_lengths(func: &TirFunction, result: &mut ValueRangeResult) {
     // First pass: literal constants.
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ConstInt
                 && let Some(AttrValue::Int(v)) = op.attrs.get("value")
@@ -37,7 +37,7 @@ pub(super) fn collect_constants_and_lengths(func: &TirFunction, result: &mut Val
     let mut changed = true;
     while changed {
         changed = false;
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for op in &block.ops {
                 let const_fold_rule = opcode_value_range_const_fold_rule_table(op.opcode);
                 if const_fold_rule == ValueRangeConstFoldRule::None || op.operands.len() != 2 {
@@ -88,7 +88,7 @@ pub(super) fn collect_constants_and_lengths(func: &TirFunction, result: &mut Val
         }
     }
     // Second pass: container lengths (depends on constants for list-repeat).
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             match opcode_value_range_container_length_rule_table(op.opcode) {
                 ValueRangeContainerLengthRule::FixedLiteral => {

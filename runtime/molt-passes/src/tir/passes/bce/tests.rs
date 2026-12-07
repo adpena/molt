@@ -76,7 +76,7 @@ fn constant_zero_index_into_nonempty_marked_safe() {
     ops.push(make_const_int(idx, 0));
     ops.push(make_op(OpCode::Index, vec![container, idx], vec![result]));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = ops;
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -84,7 +84,8 @@ fn constant_zero_index_into_nonempty_marked_safe() {
 
     let stats = run_bce(&mut func);
     assert_eq!(stats.values_changed, 1);
-    let index_op = func.blocks[&func.entry_block]
+    let index_op = func
+        .block(func.entry_block)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -114,7 +115,7 @@ fn positive_constant_index_in_bounds_marked_safe() {
     ops.push(make_const_int(idx, 42));
     ops.push(make_op(OpCode::Index, vec![container, idx], vec![result]));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = ops;
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -122,7 +123,8 @@ fn positive_constant_index_in_bounds_marked_safe() {
 
     let stats = run_bce(&mut func);
     assert_eq!(stats.values_changed, 1);
-    let index_op = func.blocks[&func.entry_block]
+    let index_op = func
+        .block(func.entry_block)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -153,7 +155,7 @@ fn constant_index_out_of_bounds_not_marked() {
     ops.push(make_const_int(idx, 5));
     ops.push(make_op(OpCode::Index, vec![container, idx], vec![result]));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = ops;
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -164,7 +166,8 @@ fn constant_index_out_of_bounds_not_marked() {
         stats.values_changed, 0,
         "OOB const index must NOT be marked"
     );
-    let index_op = func.blocks[&func.entry_block]
+    let index_op = func
+        .block(func.entry_block)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -192,7 +195,7 @@ fn negative_constant_index_not_marked() {
     ops.push(make_const_int(idx, -1));
     ops.push(make_op(OpCode::Index, vec![container, idx], vec![result]));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = ops;
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -203,7 +206,8 @@ fn negative_constant_index_not_marked() {
         stats.values_changed, 0,
         "Negative constant must not be marked bce_safe"
     );
-    let index_op = func.blocks[&func.entry_block]
+    let index_op = func
+        .block(func.entry_block)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -231,7 +235,7 @@ fn non_constant_index_not_marked() {
         vec![result],
     ));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = ops;
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -239,7 +243,8 @@ fn non_constant_index_not_marked() {
 
     let stats = run_bce(&mut func);
     assert_eq!(stats.values_changed, 0);
-    let index_op = func.blocks[&func.entry_block]
+    let index_op = func
+        .block(func.entry_block)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -258,7 +263,7 @@ fn no_index_ops_no_changes() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::Return { values: vec![] };
     let stats = run_bce(&mut func);
     assert_eq!(stats.values_changed, 0);
@@ -289,7 +294,7 @@ fn mixed_indices_only_safe_ones_marked() {
     ops.push(make_op(OpCode::Index, vec![container, neg_idx], vec![r1]));
     ops.push(make_op(OpCode::Index, vec![container, param_idx], vec![r2]));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = ops;
     entry.terminator = Terminator::Return {
         values: vec![r0, r1, r2],
@@ -301,7 +306,8 @@ fn mixed_indices_only_safe_ones_marked() {
         "Only the in-bounds const index should be marked bce_safe"
     );
 
-    let index_ops: Vec<_> = func.blocks[&func.entry_block]
+    let index_ops: Vec<_> = func
+        .block(func.entry_block)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::Index)
@@ -362,7 +368,7 @@ fn build_range_loop_func(
     let next = func.fresh_value();
 
     {
-        let entry = func.blocks.get_mut(&entry_block).unwrap();
+        let entry = func.block_mut(entry_block);
         entry.ops = entry_ops;
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -371,24 +377,21 @@ fn build_range_loop_func(
     }
 
     // Header(iv): cond = Lt(iv, stop); condbr cond -> body, exit.
-    func.blocks.insert(
-        header_id,
-        TirBlock {
-            id: header_id,
-            args: vec![TirValue {
-                id: iv,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_op(OpCode::Lt, vec![iv, stop], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body_id,
-                then_args: vec![],
-                else_block: exit_id,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header_id,
+        args: vec![TirValue {
+            id: iv,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_op(OpCode::Lt, vec![iv, stop], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body_id,
+            then_args: vec![],
+            else_block: exit_id,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     // Body: a[index]; next = Add(iv, step) [nsw]; br header(next).
@@ -408,28 +411,22 @@ fn build_range_loop_func(
         vec![r],
     ));
     body_ops.push(make_nsw_add(vec![iv, step], vec![next]));
-    func.blocks.insert(
-        body_id,
-        TirBlock {
-            id: body_id,
-            args: vec![],
-            ops: body_ops,
-            terminator: Terminator::Branch {
-                target: header_id,
-                args: vec![next],
-            },
+    func.insert_block(TirBlock {
+        id: body_id,
+        args: vec![],
+        ops: body_ops,
+        terminator: Terminator::Branch {
+            target: header_id,
+            args: vec![next],
         },
-    );
+    });
 
-    func.blocks.insert(
-        exit_id,
-        TirBlock {
-            id: exit_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     (func, header_id, body_id, exit_id)
@@ -442,7 +439,8 @@ fn build_range_loop_func(
 fn range_loop_index_eliminated() {
     let (mut func, _header, body_id, _exit) = build_range_loop_func(5, 5, false);
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -459,32 +457,24 @@ fn range_loop_index_eliminated() {
 fn guard_index_keeps_bounds_check_while_success_body_elides_it() {
     for nsw in [false, true] {
         let (mut func, header, body, _) = build_range_loop_func(10, 10, false);
-        let mut guard_index = func.blocks[&body].ops[0].clone();
+        let mut guard_index = func.block(body).ops[0].clone();
         guard_index.results = vec![func.fresh_value()];
-        func.blocks
-            .get_mut(&header)
-            .unwrap()
-            .ops
-            .insert(0, guard_index);
-        func.blocks
-            .get_mut(&header)
-            .unwrap()
+        func.block_mut(header).ops.insert(0, guard_index);
+        func.block_mut(header)
             .ops
             .insert(1, make_op(OpCode::CheckException, vec![], vec![]));
         if !nsw {
-            func.blocks.get_mut(&body).unwrap().ops[1]
-                .attrs
-                .remove("no_signed_wrap");
+            func.block_mut(body).ops[1].attrs.remove("no_signed_wrap");
         }
         run_bce(&mut func);
         assert!(
-            !func.blocks[&header].ops[0]
+            !func.block(header).ops[0]
                 .attrs
                 .contains_key(ProofKind::BoundsChecked.attr()),
             "the final guard probes index 10 in a length-10 list"
         );
         assert_eq!(
-            func.blocks[&body].ops[0]
+            func.block(body).ops[0]
                 .attrs
                 .get(ProofKind::BoundsChecked.attr()),
             Some(&AttrValue::Bool(true)),
@@ -500,7 +490,8 @@ fn guard_index_keeps_bounds_check_while_success_body_elides_it() {
 fn range_loop_negative_index_preserved() {
     let (mut func, _header, body_id, _exit) = build_range_loop_func(5, 5, true);
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -536,7 +527,7 @@ fn non_range_loop_index_preserved() {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&entry_block).unwrap();
+        let entry = func.block_mut(entry_block);
         entry.ops = entry_ops;
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -545,56 +536,48 @@ fn non_range_loop_index_preserved() {
     }
 
     // Header: IterNextUnboxed from the parameter iterator (NOT a range IV).
-    func.blocks.insert(
-        header_id,
-        TirBlock {
-            id: header_id,
-            args: vec![],
-            ops: vec![make_op(
-                OpCode::IterNextUnboxed,
-                vec![param_iter],
-                vec![elem_val, done_val],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: done_val,
-                then_block: exit_id,
-                then_args: vec![],
-                else_block: body_id,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header_id,
+        args: vec![],
+        ops: vec![make_op(
+            OpCode::IterNextUnboxed,
+            vec![param_iter],
+            vec![elem_val, done_val],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: done_val,
+            then_block: exit_id,
+            then_args: vec![],
+            else_block: body_id,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
-    func.blocks.insert(
-        body_id,
-        TirBlock {
-            id: body_id,
+    func.insert_block(TirBlock {
+        id: body_id,
+        args: vec![],
+        ops: vec![make_op(
+            OpCode::Index,
+            vec![container, elem_val],
+            vec![index_result],
+        )],
+        terminator: Terminator::Branch {
+            target: header_id,
             args: vec![],
-            ops: vec![make_op(
-                OpCode::Index,
-                vec![container, elem_val],
-                vec![index_result],
-            )],
-            terminator: Terminator::Branch {
-                target: header_id,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        exit_id,
-        TirBlock {
-            id: exit_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -614,7 +597,8 @@ fn range_loop_container_too_small_not_marked() {
     // a has len 3, for i in range(5): a[i] -> i can reach 4 > 2 -> unsafe.
     let (mut func, _header, body_id, _exit) = build_range_loop_func(3, 5, false);
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -633,7 +617,8 @@ fn range_loop_container_too_small_not_marked() {
 fn range_loop_container_larger_than_bound() {
     let (mut func, _header, body_id, _exit) = build_range_loop_func(10, 5, false);
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -684,7 +669,7 @@ fn build_while_guard_func(
     let i_next = func.fresh_value();
 
     {
-        let entry = func.blocks.get_mut(&entry_block).unwrap();
+        let entry = func.block_mut(entry_block);
         let mut ops = vec![make_const_int(n, 100), make_const_int(const_1, 1)];
         ops.extend(container_ops);
         ops.push(make_const_int(i_start, 0));
@@ -696,24 +681,21 @@ fn build_while_guard_func(
     }
 
     let cmp = if is_le { OpCode::Le } else { OpCode::Lt };
-    func.blocks.insert(
-        header_id,
-        TirBlock {
-            id: header_id,
-            args: vec![TirValue {
-                id: i_phi,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_op(cmp, vec![i_phi, n], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body_id,
-                then_args: vec![],
-                else_block: exit_id,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header_id,
+        args: vec![TirValue {
+            id: i_phi,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_op(cmp, vec![i_phi, n], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body_id,
+            then_args: vec![],
+            else_block: exit_id,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
     let access = if store {
@@ -728,28 +710,22 @@ fn build_while_guard_func(
     };
     let mut body_ops = access;
     body_ops.push(make_nsw_add(vec![i_phi, const_1], vec![i_next]));
-    func.blocks.insert(
-        body_id,
-        TirBlock {
-            id: body_id,
-            args: vec![],
-            ops: body_ops,
-            terminator: Terminator::Branch {
-                target: header_id,
-                args: vec![i_next],
-            },
+    func.insert_block(TirBlock {
+        id: body_id,
+        args: vec![],
+        ops: body_ops,
+        terminator: Terminator::Branch {
+            target: header_id,
+            args: vec![i_next],
         },
-    );
+    });
 
-    func.blocks.insert(
-        exit_id,
-        TirBlock {
-            id: exit_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     (func, header_id, body_id)
@@ -783,7 +759,8 @@ fn while_loop_guard_le_store_index_marked_safe() {
     });
 
     let stats = run_bce(&mut func);
-    let store_op = func.blocks[&body_id]
+    let store_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::StoreIndex)
@@ -818,7 +795,8 @@ fn while_loop_guard_le_index_marked_safe() {
     });
 
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -850,7 +828,8 @@ fn while_loop_guard_lt_index_marked_safe() {
     });
 
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)
@@ -896,7 +875,7 @@ fn while_lt_len_container_index_marked_safe() {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&entry_block).unwrap();
+        let entry = func.block_mut(entry_block);
         entry.ops = vec![
             make_const_int(true_val, 1),
             make_op(OpCode::BuildList, vec![true_val], vec![list_1]),
@@ -912,59 +891,48 @@ fn while_lt_len_container_index_marked_safe() {
         };
     }
 
-    func.blocks.insert(
-        header_id,
-        TirBlock {
-            id: header_id,
-            args: vec![TirValue {
-                id: i_phi,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_op(OpCode::Lt, vec![i_phi, len_val], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body_id,
-                then_args: vec![],
-                else_block: exit_id,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header_id,
+        args: vec![TirValue {
+            id: i_phi,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_op(OpCode::Lt, vec![i_phi, len_val], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body_id,
+            then_args: vec![],
+            else_block: exit_id,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
-    func.blocks.insert(
-        body_id,
-        TirBlock {
-            id: body_id,
-            args: vec![],
-            ops: vec![
-                make_op(OpCode::Index, vec![lst, i_phi], vec![elem]),
-                make_nsw_add(vec![i_phi, const_1], vec![i_next]),
-            ],
-            terminator: Terminator::Branch {
-                target: header_id,
-                args: vec![i_next],
-            },
+    func.insert_block(TirBlock {
+        id: body_id,
+        args: vec![],
+        ops: vec![
+            make_op(OpCode::Index, vec![lst, i_phi], vec![elem]),
+            make_nsw_add(vec![i_phi, const_1], vec![i_next]),
+        ],
+        terminator: Terminator::Branch {
+            target: header_id,
+            args: vec![i_next],
         },
-    );
-    func.blocks.insert(
-        exit_id,
-        TirBlock {
-            id: exit_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     for primitive in [true, false] {
         let mut candidate = func.clone();
         if !primitive {
             let lookup = candidate
-                .blocks
-                .get_mut(&entry_block)
-                .unwrap()
+                .block_mut(entry_block)
                 .ops
                 .iter_mut()
                 .find(|op| op.results == vec![len_val])
@@ -974,7 +942,8 @@ fn while_lt_len_container_index_marked_safe() {
             lookup.origin = None;
         }
         let stats = run_bce(&mut candidate);
-        let index = candidate.blocks[&body_id]
+        let index = candidate
+            .block(body_id)
             .ops
             .iter()
             .find(|op| op.opcode == OpCode::Index)
@@ -1015,7 +984,7 @@ fn full_deopt_symbolic_len_index_not_marked_safe() {
     let exit_id = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&entry_block).unwrap();
+        let entry = func.block_mut(entry_block);
         entry.ops = vec![
             make_const_int(true_val, 1),
             make_op(OpCode::BuildList, vec![true_val], vec![list_1]),
@@ -1030,58 +999,50 @@ fn full_deopt_symbolic_len_index_not_marked_safe() {
         };
     }
 
-    func.blocks.insert(
-        header_id,
-        TirBlock {
-            id: header_id,
-            args: vec![TirValue {
-                id: i_phi,
-                ty: TirType::I64,
-            }],
-            ops: vec![make_op(OpCode::Lt, vec![i_phi, len_val], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body_id,
-                then_args: vec![],
-                else_block: exit_id,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header_id,
+        args: vec![TirValue {
+            id: i_phi,
+            ty: TirType::I64,
+        }],
+        ops: vec![make_op(OpCode::Lt, vec![i_phi, len_val], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body_id,
+            then_args: vec![],
+            else_block: exit_id,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header_id, LoopRole::LoopHeader);
 
-    func.blocks.insert(
-        body_id,
-        TirBlock {
-            id: body_id,
-            args: vec![],
-            ops: vec![
-                make_op(OpCode::Index, vec![lst, i_phi], vec![elem]),
-                make_op(
-                    OpCode::CheckedAdd,
-                    vec![i_phi, const_1],
-                    vec![i_next, overflow],
-                ),
-            ],
-            terminator: Terminator::Branch {
-                target: header_id,
-                args: vec![i_next],
-            },
+    func.insert_block(TirBlock {
+        id: body_id,
+        args: vec![],
+        ops: vec![
+            make_op(OpCode::Index, vec![lst, i_phi], vec![elem]),
+            make_op(
+                OpCode::CheckedAdd,
+                vec![i_phi, const_1],
+                vec![i_next, overflow],
+            ),
+        ],
+        terminator: Terminator::Branch {
+            target: header_id,
+            args: vec![i_next],
         },
-    );
-    func.blocks.insert(
-        exit_id,
-        TirBlock {
-            id: exit_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit_id, LoopRole::LoopEnd);
 
     let stats = run_bce(&mut func);
-    let index_op = func.blocks[&body_id]
+    let index_op = func
+        .block(body_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::Index)

@@ -13,7 +13,7 @@ fn call_site_identity_rejects_opaque_gpu_spoofs_and_preserves_internal_calls() {
     ] {
         for symbol in ["molt_gpu_thread_id", "constfn"] {
             let mut caller = caller_calling_const(symbol);
-            caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0].origin = Some(kind);
+            caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             assert!(
                 sites_in(caller.clone(), &[symbol]).1.is_empty(),
                 "{kind}: {symbol}"
@@ -34,25 +34,20 @@ fn call_site_identity_rejects_opaque_gpu_spoofs_and_preserves_internal_calls() {
         ] {
             let mut caller = caller_calling_const(symbol);
             if let Some(kind) = original {
-                caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0].origin = Some(kind);
+                caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             }
             let sites = sites_in(caller.clone(), &[symbol]).1;
             assert_eq!(sites.len(), 1, "{symbol}: {original:?}");
         }
         let mut intrinsic = caller_calling_const(symbol);
-        intrinsic
-            .blocks
-            .get_mut(&intrinsic.entry_block)
-            .unwrap()
-            .ops[0]
-            .origin = Some(gpu_kind);
+        intrinsic.block_mut(intrinsic.entry_block).ops[0].origin = Some(gpu_kind);
         assert!(
             sites_in(intrinsic.clone(), &[symbol]).1.is_empty(),
             "{gpu_kind}"
         );
     }
     let mut caller = caller_calling_const("constfn");
-    let op = &mut caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0];
+    let op = &mut caller.block_mut(caller.entry_block).ops[0];
     op.opcode = OpCode::Copy;
     op.origin = Some(molt_ir::OpKind::CallInternal);
     assert!(sites_in(caller.clone(), &["constfn"]).1.is_empty());
@@ -77,8 +72,7 @@ fn run_inliner_inlines_const_call() {
     // No Call op remains in g.
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();
     let calls: usize = g
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -114,8 +108,7 @@ fn run_inliner_preserves_typed_execution_context_boundaries() {
         let caller = module.functions.iter().find(|f| f.name == "g").unwrap();
         assert!(
             caller
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .any(|op| op.opcode == OpCode::Call),
             "typed execution-context call must survive inlining for {policy:?}"
@@ -142,7 +135,7 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
         let entry = g.entry_block;
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.clone()));
-        let block = g.blocks.get_mut(&entry).unwrap();
+        let block = g.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::Call, vec![p, q], vec![res]).with_attrs(call_attrs));
@@ -174,8 +167,7 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
         assert_eq!(stats.functions_changed, usize::from(inlines));
         let g = m.functions.iter().find(|f| f.name == "g").unwrap();
         let calls: Vec<_> = g
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|b| &b.ops)
             .filter(|op| op.opcode == OpCode::Call)
             .collect();
@@ -183,8 +175,7 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
         crate::tir::verify::verify_function(g).unwrap_or_else(|e| panic!("g invalid: {e:?}"));
         if inlines {
             assert!(
-                g.blocks
-                    .values()
+                g.blocks()
                     .flat_map(|b| &b.ops)
                     .any(|op| op.opcode == OpCode::Is && op.operands == vec![p, q]),
                 "inlined identity uses the caller's two parameters directly"
@@ -211,10 +202,7 @@ fn run_inliner_uses_hot_budget_for_numeric_raw_lane_call_results() {
     let mut forwarding_caller = caller.clone();
     forwarding_caller.name = "forwarding_caller".into();
     forwarding_caller.loop_roles.clear();
-    let block = forwarding_caller
-        .blocks
-        .get_mut(&forwarding_caller.entry_block)
-        .unwrap();
+    let block = forwarding_caller.block_mut(forwarding_caller.entry_block);
     block.ops.truncate(1);
     block.terminator = Terminator::Return {
         values: block.ops[0].results.clone(),
@@ -227,7 +215,7 @@ fn run_inliner_uses_hot_budget_for_numeric_raw_lane_call_results() {
     let copy = caller.fresh_value();
     caller.value_types.insert(merged, TirType::F64);
     caller.value_types.insert(copy, TirType::F64);
-    let entry = caller.blocks.get_mut(&entry_id).unwrap();
+    let entry = caller.block_mut(entry_id);
     let actual = entry.ops[0].results[0];
     let mut tail = entry.ops.split_off(1);
     tail.last_mut().unwrap().operands[0] = copy;
@@ -239,18 +227,15 @@ fn run_inliner_uses_hot_budget_for_numeric_raw_lane_call_results() {
             args: vec![actual],
         },
     );
-    caller.blocks.insert(
-        continuation,
-        TirBlock {
-            id: continuation,
-            args: vec![crate::tir::values::TirValue {
-                id: merged,
-                ty: TirType::F64,
-            }],
-            ops: tail,
-            terminator,
-        },
-    );
+    caller.insert_block(TirBlock {
+        id: continuation,
+        args: vec![crate::tir::values::TirValue {
+            id: merged,
+            ty: TirType::F64,
+        }],
+        ops: tail,
+        terminator,
+    });
     let mut m = module(vec![caller, forwarding_caller, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
@@ -275,8 +260,7 @@ fn run_inliner_uses_hot_budget_for_numeric_raw_lane_call_results() {
         .find(|f| f.name == "numeric_loop_caller")
         .unwrap();
     let calls = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -287,7 +271,7 @@ fn run_inliner_uses_hot_budget_for_numeric_raw_lane_call_results() {
         .find(|f| f.name == "forwarding_caller")
         .unwrap();
     assert_eq!(
-        forwarding_caller.blocks[&forwarding_caller.entry_block].ops[0].opcode,
+        forwarding_caller.block(forwarding_caller.entry_block).ops[0].opcode,
         OpCode::Call,
         "forwarding the same callee's result should retain its call boundary"
     );
@@ -301,15 +285,10 @@ fn split_field_budget_is_local_to_the_consuming_call() {
     let parameter = callee.fresh_value();
     callee.param_types.push(TirType::Str);
     callee.value_types.insert(parameter, TirType::Str);
-    callee
-        .blocks
-        .get_mut(&callee.entry_block)
-        .unwrap()
-        .args
-        .push(TirValue {
-            id: parameter,
-            ty: TirType::Str,
-        });
+    callee.block_mut(callee.entry_block).args.push(TirValue {
+        id: parameter,
+        ty: TirType::Str,
+    });
     let caller = |name: &str, split: bool| {
         let mut caller = TirFunction::new(
             name.into(),
@@ -321,7 +300,7 @@ fn split_field_budget_is_local_to_the_consuming_call() {
         let result = caller.fresh_value();
         caller.value_types.insert(field, TirType::Str);
         caller.value_types.insert(result, TirType::F64);
-        let block = caller.blocks.get_mut(&caller.entry_block).unwrap();
+        let block = caller.block_mut(caller.entry_block);
         if split {
             let mut op = TirOp::new(
                 OpCode::Copy,
@@ -380,8 +359,7 @@ fn run_inliner_uses_hot_budget_for_numeric_return_with_observation_exit() {
         .find(|f| f.name == "numeric_loop_caller")
         .unwrap();
     let calls = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -412,7 +390,7 @@ fn run_inliner_two_sites_same_block_both_inlined() {
         a.insert("s_value".into(), AttrValue::Str(name.to_string()));
         TirOp::new(OpCode::Call, vec![], vec![out]).with_attrs(a)
     };
-    let block = g.blocks.get_mut(&entry).unwrap();
+    let block = g.block_mut(entry);
     block.ops.push(mk_call("constfn", x));
     block.ops.push(mk_call("constfn", y));
     block
@@ -427,8 +405,7 @@ fn run_inliner_two_sites_same_block_both_inlined() {
     assert_eq!(stats.sites_inlined, 2, "both call sites inlined");
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();
     let calls: usize = g
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -455,8 +432,7 @@ fn run_inliner_inlines_observation_callee_end_to_end() {
     assert_eq!(stats.sites_inlined, 1, "obs inlined into c");
     let c = m.functions.iter().find(|f| f.name == "c").unwrap();
     let calls: usize = c
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -489,8 +465,7 @@ fn run_inliner_preserves_tiny_codegen_partitions_on_every_target() {
             let stats = run_inliner(&mut m, &cg, &summaries, &tti, &HashSet::default());
             assert_eq!(stats.sites_inlined, usize::from(!partitioned));
             let calls = m.functions[0]
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.opcode == OpCode::Call)
                 .count();
@@ -512,7 +487,7 @@ fn looped_caller_with_polls(shared_latch_check: bool) -> TirFunction {
         molt_ir::FunctionReturnAbi::Void,
     );
     g.has_exception_handling = true;
-    let flag = g.blocks[&g.entry_block].args[0].id;
+    let flag = g.block(g.entry_block).args[0].id;
     let call_res = g.fresh_value();
     let header = g.fresh_block();
     let body = g.fresh_block();
@@ -536,57 +511,46 @@ fn looped_caller_with_polls(shared_latch_check: bool) -> TirFunction {
         ops,
         terminator,
     };
-    g.blocks.get_mut(&g.entry_block).unwrap().terminator = Terminator::Branch {
+    g.block_mut(g.entry_block).terminator = Terminator::Branch {
         target: header,
         args: vec![],
     };
-    g.blocks.insert(
+    g.insert_block(block(
         header,
-        block(
-            header,
-            vec![],
-            Terminator::CondBranch {
-                cond: flag,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
-        ),
-    );
+        vec![],
+        Terminator::CondBranch {
+            cond: flag,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
+        },
+    ));
     let body_target = if shared_latch_check { header } else { latch };
-    g.blocks.insert(
+    g.insert_block(block(
         body,
-        block(
-            body,
-            vec![call, poll()],
+        vec![call, poll()],
+        Terminator::Branch {
+            target: body_target,
+            args: vec![],
+        },
+    ));
+    if !shared_latch_check {
+        g.insert_block(block(
+            latch,
+            vec![poll()],
             Terminator::Branch {
-                target: body_target,
+                target: header,
                 args: vec![],
             },
-        ),
-    );
-    if !shared_latch_check {
-        g.blocks.insert(
-            latch,
-            block(
-                latch,
-                vec![poll()],
-                Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
-            ),
-        );
+        ));
     }
-    g.blocks.insert(
-        exit,
-        block(exit, vec![], Terminator::Return { values: vec![] }),
-    );
-    g.blocks.insert(
+    g.insert_block(block(exit, vec![], Terminator::Return { values: vec![] }));
+    g.insert_block(block(
         handler,
-        block(handler, vec![], Terminator::Return { values: vec![] }),
-    );
+        vec![],
+        Terminator::Return { values: vec![] },
+    ));
     g.label_id_map.insert(handler.0, label);
     g.loop_roles.insert(header, LoopRole::LoopHeader);
     g.value_types.insert(call_res, TirType::I64);
@@ -594,8 +558,7 @@ fn looped_caller_with_polls(shared_latch_check: bool) -> TirFunction {
 }
 
 fn async_work_polls(f: &TirFunction) -> usize {
-    f.blocks
-        .values()
+    f.blocks()
         .flat_map(|block| block.ops.iter())
         .filter(|op| op.is_async_work_poll())
         .count()
@@ -643,8 +606,7 @@ fn run_inliner_retires_an_inlined_calls_poll_and_keeps_the_back_edge_poll() {
 /// The value of every `ConstInt` in `f`, sorted.
 fn const_ints(f: &TirFunction) -> Vec<i64> {
     let mut values: Vec<i64> = f
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter())
         .filter(|op| op.opcode == OpCode::ConstInt)
         .filter_map(|op| match op.attrs.get("value") {
@@ -671,10 +633,10 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         for _ in 0..35 {
             let result = func.fresh_value();
             let op = TirOp::new(OpCode::Is, vec![compared, ValueId(1)], vec![result]);
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
+            func.block_mut(func.entry_block).ops.push(op);
             compared = result;
         }
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Return {
+        func.block_mut(func.entry_block).terminator = Terminator::Return {
             values: vec![if capture { ValueId(0) } else { compared }],
         };
         func
@@ -696,7 +658,7 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         let mut call = TirOp::new(OpCode::Call, vec![root, ValueId(0)], vec![result]);
         call.attrs
             .insert("s_value".into(), AttrValue::Str(callee.into()));
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             allocation,
             call,
@@ -727,8 +689,7 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         assert_eq!(stats.sites_inlined, 1);
         for (body, preserved) in m.functions.iter().take(3).zip([false, true, true]) {
             let has = |opcode| {
-                body.blocks
-                    .values()
+                body.blocks()
                     .flat_map(|block| &block.ops)
                     .any(|op| op.opcode == opcode)
             };
@@ -780,8 +741,7 @@ fn simple_callee(name: &str, raises: bool) -> TirFunction {
 fn a_raise_into_the_callers_handler_is_an_inline_benefit() {
     let site = |caller: &TirFunction| {
         caller
-            .blocks
-            .values()
+            .blocks()
             .find_map(|block| {
                 block
                     .ops

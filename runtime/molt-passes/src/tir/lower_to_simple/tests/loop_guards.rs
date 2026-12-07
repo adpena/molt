@@ -131,7 +131,7 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
     let mut else_attrs = AttrDict::default();
     else_attrs.insert("value".into(), AttrValue::Int(9));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let mut check_exc_attrs = AttrDict::default();
     check_exc_attrs.insert("value".into(), AttrValue::Int(100));
     entry
@@ -145,32 +145,24 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
         else_args: vec![],
     };
 
-    func.blocks.insert(
-        handler_block,
-        TirBlock {
-            id: handler_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![handler_value]).with_attrs(handler_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![handler_value],
-            },
+    func.insert_block(TirBlock {
+        id: handler_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![handler_value]).with_attrs(handler_attrs),
+        ],
+        terminator: Terminator::Return {
+            values: vec![handler_value],
         },
-    );
-    func.blocks.insert(
-        else_block,
-        TirBlock {
-            id: else_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![else_value]).with_attrs(else_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![else_value],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: else_block,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![else_value]).with_attrs(else_attrs)],
+        terminator: Terminator::Return {
+            values: vec![else_value],
         },
-    );
+    });
     func.label_id_map.insert(handler_block.0, 100);
 
     let ops = lower_to_simple_ir(&func);
@@ -203,37 +195,31 @@ fn emit_guard_raise_path_keeps_cleanup_blocks_after_raise() {
 
     let mut raise_attrs = AttrDict::default();
     raise_attrs.insert("value".into(), AttrValue::Int(7));
-    func.blocks.insert(
-        raise_block,
-        TirBlock {
-            id: raise_block,
+    func.insert_block(TirBlock {
+        id: raise_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
+            TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
+        ],
+        terminator: Terminator::Branch {
+            target: cleanup_block,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
-                TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
-            ],
-            terminator: Terminator::Branch {
-                target: cleanup_block,
-                args: vec![],
-            },
         },
-    );
+    });
 
     let mut cleanup_attrs = AttrDict::default();
     cleanup_attrs.insert("value".into(), AttrValue::Int(2));
-    func.blocks.insert(
-        cleanup_block,
-        TirBlock {
-            id: cleanup_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![cleanup_value],
-            },
+    func.insert_block(TirBlock {
+        id: cleanup_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
+        ],
+        terminator: Terminator::Return {
+            values: vec![cleanup_value],
         },
-    );
+    });
 
     let block_param_vars =
         HashMap::from_iter([(raise_block, Vec::new()), (cleanup_block, Vec::new())]);
@@ -296,102 +282,81 @@ fn explicit_loop_cond_block_is_not_reclassified_as_guard_when_exit_raises() {
         .insert(header, LoopBreakKind::BreakIfTrue);
     func.loop_cond_blocks.insert(header, cond);
 
-    func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+    func.block_mut(header).terminator = Terminator::Branch {
         target: cond,
         args: vec![],
     };
-    func.blocks.insert(
-        cond,
-        TirBlock {
-            id: cond,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(0),
-                then_block: exit_raise,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: cond,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(0),
+            then_block: exit_raise,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        exit_raise,
-        TirBlock {
-            id: exit_raise,
+    });
+    func.insert_block(TirBlock {
+        id: exit_raise,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(
+                AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(8))]),
+            ),
+            TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
+        ],
+        terminator: Terminator::Branch {
+            target: cleanup,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(
-                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(8))]),
-                ),
-                TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
-            ],
-            terminator: Terminator::Branch {
-                target: cleanup,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: nested_cond,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: nested_cond,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        nested_cond,
-        TirBlock {
-            id: nested_cond,
+    });
+    func.insert_block(TirBlock {
+        id: nested_cond,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(1),
+            then_block: nested_then,
+            then_args: vec![],
+            else_block: nested_join,
+            else_args: vec![],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: nested_then,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: nested_join,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(1),
-                then_block: nested_then,
-                then_args: vec![],
-                else_block: nested_join,
-                else_args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        nested_then,
-        TirBlock {
-            id: nested_then,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: nested_join,
-                args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: nested_join,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![ValueId(0), ValueId(1)],
         },
-    );
-    func.blocks.insert(
-        nested_join,
-        TirBlock {
-            id: nested_join,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![ValueId(0), ValueId(1)],
-            },
-        },
-    );
-    func.blocks.insert(
-        cleanup,
-        TirBlock {
-            id: cleanup,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: cleanup,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let ops = lower_to_simple_ir(&func);
 
@@ -443,7 +408,7 @@ fn loop_cond_with_external_reentry_keeps_label_no_dangling() {
 
     // entry: state-dispatch — either fall into the loop header (first poll)
     // or jump to the resume point (re-entry after a suspension).
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(entry).terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: resume,
         then_args: vec![],
@@ -452,69 +417,54 @@ fn loop_cond_with_external_reentry_keeps_label_no_dangling() {
     };
 
     // header → cond (loop entry / back-edge merge point).
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: cond,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: cond,
-                args: vec![],
-            },
         },
-    );
+    });
     // cond: BreakIfTrue → exit on true, body on false.
-    func.blocks.insert(
-        cond,
-        TirBlock {
-            id: cond,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(1),
-                then_block: exit,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: cond,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(1),
+            then_block: exit,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
+    });
     // body → header (back-edge).
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: header,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![],
-            },
         },
-    );
+    });
     // resume: the out-of-region re-entry point — jumps straight to cond.
-    func.blocks.insert(
-        resume,
-        TirBlock {
-            id: resume,
+    func.insert_block(TirBlock {
+        id: resume,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: cond,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: cond,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let ops = lower_to_simple_ir(&func);
 
@@ -574,76 +524,61 @@ fn loop_shared_preheader_latch_body_keeps_label_no_dangling() {
     func.label_id_map.insert(latch.0, 62);
 
     // entry → latch (the external entry edge into the loop's pre-header).
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+    func.block_mut(entry).terminator = Terminator::Branch {
         target: latch,
         args: vec![],
     };
     // latch → header (both the pre-header path and the back-edge funnel
     // through here).
-    func.blocks.insert(
-        latch,
-        TirBlock {
-            id: latch,
+    func.insert_block(TirBlock {
+        id: latch,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: header,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![],
-            },
         },
-    );
+    });
     // header → cond.
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: cond,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: cond,
-                args: vec![],
-            },
         },
-    );
+    });
     // cond: BreakIfFalse → body on true, exit on false.
-    func.blocks.insert(
-        cond,
-        TirBlock {
-            id: cond,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(0),
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: cond,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(0),
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     // body → latch (the back-edge routes through the shared pre-header/latch,
     // pulling `latch` into the body DFS).
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: latch,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: latch,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let ops = lower_to_simple_ir(&func);
 
@@ -691,7 +626,7 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
     let mut handler_attrs = AttrDict::default();
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(handler_attrs.clone()));
@@ -700,149 +635,118 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         args: vec![],
     };
 
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: guard,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: guard,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        guard,
-        TirBlock {
-            id: guard,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(0),
-                then_block: raise_block,
-                then_args: vec![],
-                else_block: cond_block,
-                else_args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: guard,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(0),
+            then_block: raise_block,
+            then_args: vec![],
+            else_block: cond_block,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        cond_block,
-        TirBlock {
-            id: cond_block,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(1),
-                then_block: body_block,
-                then_args: vec![],
-                else_block: exit_block,
-                else_args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: cond_block,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(1),
+            then_block: body_block,
+            then_args: vec![],
+            else_block: exit_block,
+            else_args: vec![],
         },
-    );
+    });
 
     let mut raise_attrs = AttrDict::default();
     raise_attrs.insert("value".into(), AttrValue::Int(7));
-    func.blocks.insert(
-        raise_block,
-        TirBlock {
-            id: raise_block,
+    func.insert_block(TirBlock {
+        id: raise_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
+            TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
+        ],
+        terminator: Terminator::Branch {
+            target: cleanup_block,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
-                TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
-            ],
-            terminator: Terminator::Branch {
-                target: cleanup_block,
-                args: vec![],
-            },
         },
-    );
+    });
 
     let mut exit_attrs = AttrDict::default();
     exit_attrs.insert("value".into(), AttrValue::Int(0));
-    func.blocks.insert(
-        exit_block,
-        TirBlock {
-            id: exit_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![exit_value]).with_attrs(exit_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![exit_value],
-            },
+    func.insert_block(TirBlock {
+        id: exit_block,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![exit_value]).with_attrs(exit_attrs)],
+        terminator: Terminator::Return {
+            values: vec![exit_value],
         },
-    );
+    });
 
-    func.blocks.insert(
-        body_block,
-        TirBlock {
-            id: body_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::CheckException, vec![], vec![])
-                    .with_attrs(handler_attrs.clone()),
-            ],
-            terminator: Terminator::CondBranch {
-                cond: ValueId(2),
-                then_block: return_block,
-                then_args: vec![],
-                else_block: continue_block,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: body_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(handler_attrs.clone()),
+        ],
+        terminator: Terminator::CondBranch {
+            cond: ValueId(2),
+            then_block: return_block,
+            then_args: vec![],
+            else_block: continue_block,
+            else_args: vec![],
         },
-    );
+    });
 
     let mut return_attrs = AttrDict::default();
     return_attrs.insert("value".into(), AttrValue::Int(1));
-    func.blocks.insert(
-        return_block,
-        TirBlock {
-            id: return_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![return_value]).with_attrs(return_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![return_value],
-            },
+    func.insert_block(TirBlock {
+        id: return_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![return_value]).with_attrs(return_attrs),
+        ],
+        terminator: Terminator::Return {
+            values: vec![return_value],
         },
-    );
+    });
 
-    func.blocks.insert(
-        continue_block,
-        TirBlock {
-            id: continue_block,
+    func.insert_block(TirBlock {
+        id: continue_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(handler_attrs.clone()),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::CheckException, vec![], vec![])
-                    .with_attrs(handler_attrs.clone()),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![],
-            },
         },
-    );
+    });
 
     let mut cleanup_attrs = AttrDict::default();
     cleanup_attrs.insert("value".into(), AttrValue::Int(2));
-    func.blocks.insert(
-        cleanup_block,
-        TirBlock {
-            id: cleanup_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![cleanup_value],
-            },
+    func.insert_block(TirBlock {
+        id: cleanup_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
+        ],
+        terminator: Terminator::Return {
+            values: vec![cleanup_value],
         },
-    );
+    });
 
     func.has_exception_handling = true;
     func.label_id_map.insert(cleanup_block.0, 100);

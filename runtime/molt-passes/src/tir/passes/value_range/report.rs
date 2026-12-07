@@ -22,7 +22,7 @@ pub(super) fn emit_vrange_report(
     )];
     for h in scev.headers() {
         lines.push(format!("  header {:?} trip={:?}", h, scev.trip_count(*h)));
-        if let Some(hb) = func.blocks.get(h) {
+        if let Some(hb) = func.get_block(*h) {
             for arg in &hb.args {
                 lines.push(format!(
                     "    arg v{} scev={:?}",

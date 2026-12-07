@@ -19,8 +19,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         ..Default::default()
     };
     let mut allocations = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(|op| boxed_allocation_layout(op).map(|allocation| (op, allocation)))
         .peekable();
@@ -76,7 +75,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     let mut blocked: HashSet<ValueId> = HashSet::default();
     let mut removable_ops: HashMap<ValueId, Vec<(BlockId, usize)>> = HashMap::default();
 
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (op_idx, op) in block.ops.iter().enumerate() {
             let mut touched: HashSet<ValueId> = HashSet::default();
             for &v in op.operands.iter().chain(op.results.iter()) {
@@ -212,8 +211,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     }
     for (bid, indices) in removals_by_block {
         let block = func
-            .blocks
-            .get_mut(&bid)
+            .get_block_mut(bid)
             .expect("SROA planned store block must still exist");
         let mut op_idx = 0;
         block.ops.retain(|_op| {

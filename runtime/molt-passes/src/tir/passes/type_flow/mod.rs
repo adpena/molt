@@ -422,8 +422,7 @@ fn apply(
     for decision in decisions {
         let (block, index) = decision.position;
         let op = &mut func
-            .blocks
-            .get_mut(&block)
+            .get_block_mut(block)
             .expect("a decided site's block exists")
             .ops[index];
         if let Some(clone) = decision.retarget {
@@ -550,7 +549,7 @@ fn merge_identical(
         .functions
         .retain(|_| retained.next().expect("one decision per body"));
     for func in &mut module.functions {
-        for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+        for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
             if let Some(callee) = op.callee {
                 op.callee = Some(remap(callee));
             }
@@ -612,17 +611,18 @@ fn body_digest(func: &TirFunction, table: &molt_ir::FunctionTable) -> Vec<u8> {
     normalized.next_value = 0;
     normalized.next_block = 0;
     let declared = normalized.param_types.clone();
-    if let Some(entry) = normalized.blocks.get_mut(&normalized.entry_block) {
+    if let Some((entry, value_types)) =
+        normalized.get_block_mut_with_value_types(normalized.entry_block)
+    {
         for (arg, ty) in entry.args.iter_mut().zip(&declared) {
             arg.ty = ty.clone();
-            normalized.value_types.insert(arg.id, ty.clone());
+            value_types.insert(arg.id, ty.clone());
         }
     }
     let mut bytes = crate::tir::serialize::serialize_tir_function(&normalized, table)
         .expect("a module body serializes");
     let params: HashSet<ValueId> = func
-        .blocks
-        .get(&func.entry_block)
+        .get_block(func.entry_block)
         .map(|entry| entry.args.iter().map(|arg| arg.id).collect())
         .unwrap_or_default();
     let mut facts: Vec<(ValueId, String)> = crate::tir::type_refine::extract_exact_scalar_map(func)
@@ -749,7 +749,7 @@ fn generic_argument(
 
 /// The operation or block argument that defines `value`.
 fn producer(func: &TirFunction, value: ValueId) -> String {
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         if let Some(position) = block.args.iter().position(|arg| arg.id == value) {
             return if block.id == func.entry_block {
                 format!("parameter {position} of {}", func.name)

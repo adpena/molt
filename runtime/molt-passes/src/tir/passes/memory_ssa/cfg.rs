@@ -20,7 +20,7 @@ pub(super) fn reverse_postorder(func: &TirFunction, reachable: &HashSet<BlockId>
         if !reachable.contains(&bid) || !visited.insert(bid) {
             return false;
         }
-        if let Some(block) = func.blocks.get(&bid) {
+        if let Some(block) = func.get_block(bid) {
             successors.extend(dominators::terminator_successors(&block.terminator));
             successors.extend(dominators::exception_successors(block, &label_to_block));
             successors.retain(|next| !visited.contains(next));

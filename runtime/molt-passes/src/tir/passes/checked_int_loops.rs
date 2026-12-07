@@ -305,8 +305,7 @@ fn plan_version(
         guard.rewrite(&mut candidate, body);
         guard.enter_with_payloads(&mut candidate);
         let preheader = &mut candidate
-            .blocks
-            .get_mut(&guard.preheader)
+            .get_block_mut(guard.preheader)
             .expect("preheader exists")
             .ops;
         let original_len = preheader.len();
@@ -318,9 +317,7 @@ fn plan_version(
         // The unboxes used by analysis become real definitions only after
         // the entry tests. Keep the proved operands and their reserved IDs.
         candidate
-            .blocks
-            .get_mut(&guard.preheader)
-            .unwrap()
+            .block_mut(guard.preheader)
             .ops
             .truncate(original_len);
         return Ok(LoopRewrite::Arithmetic {
@@ -379,8 +376,7 @@ impl LoopRewrite {
             && selection.packed.is_empty()
         {
             for (block, index) in selection.exact {
-                func.blocks
-                    .get_mut(&block)
+                func.get_block_mut(block)
                     .expect("selected block exists")
                     .ops[index]
                     .mark_proof(ProofKind::I64Exact);
@@ -437,8 +433,7 @@ impl InvariantGuard {
     /// Enter the fast loop with each accumulator's payload.
     fn enter_with_payloads(&self, func: &mut TirFunction) {
         let entries = &self.entries;
-        func.blocks
-            .get_mut(&self.preheader)
+        func.get_block_mut(self.preheader)
             .expect("preheader exists")
             .terminator
             .for_each_edge_mut(|target, args| {
@@ -454,7 +449,7 @@ impl InvariantGuard {
     fn rewrite(&self, func: &mut TirFunction, body: &HashSet<BlockId>) {
         let payload = &self.reads;
         for bid in body {
-            let block = func.blocks.get_mut(bid).expect("loop block exists");
+            let block = func.get_block_mut(*bid).expect("loop block exists");
             for op in block
                 .ops
                 .iter_mut()
@@ -475,8 +470,7 @@ impl InvariantGuard {
     /// Returns the operations added.
     fn enter(&self, func: &mut TirFunction, slow_header: BlockId) -> usize {
         let preheader = func
-            .blocks
-            .get_mut(&self.preheader)
+            .get_block_mut(self.preheader)
             .expect("preheader exists");
         let entry = std::mem::replace(&mut preheader.terminator, Terminator::Unreachable);
         let Terminator::Branch { target, args } = entry else {
@@ -501,7 +495,7 @@ impl InvariantGuard {
             let next = func.fresh_block();
             let mut test = TirOp::new(OpCode::IsInlineInt, vec![boxed], vec![inline]);
             test.mark_proof(ProofKind::Nothrow);
-            let block = func.blocks.entry(test_block).or_insert_with(|| TirBlock {
+            let block = func.get_or_insert_block_with(test_block, || TirBlock {
                 id: test_block,
                 args: vec![],
                 ops: vec![],
@@ -522,18 +516,15 @@ impl InvariantGuard {
             op.mark_proof(ProofKind::Nothrow);
         }
         let added = 2 * self.payloads.len();
-        func.blocks.insert(
-            test_block,
-            TirBlock {
-                id: test_block,
-                args: vec![],
-                ops: unbox,
-                terminator: Terminator::Branch {
-                    target: self.header,
-                    args,
-                },
+        func.insert_block(TirBlock {
+            id: test_block,
+            args: vec![],
+            ops: unbox,
+            terminator: Terminator::Branch {
+                target: self.header,
+                args,
             },
-        );
+        });
         added
     }
 
@@ -599,7 +590,7 @@ fn invariant_guard(
     let preheader = entry.preheader;
     let mut defined: HashSet<ValueId> = HashSet::default();
     for bid in body {
-        let block = &func.blocks[bid];
+        let block = func.block(*bid);
         defined.extend(block.args.iter().map(|arg| arg.id));
         defined.extend(block.ops.iter().flat_map(|op| op.results.iter().copied()));
     }
@@ -611,7 +602,7 @@ fn invariant_guard(
     let mut payload_by_invariant = HashMap::default();
     let mut read_payloads = HashMap::default();
     for bid in blocks {
-        for op in &func.blocks[&bid].ops {
+        for op in &func.block(bid).ops {
             if !takes_inline_payload(op.opcode) {
                 continue;
             }
@@ -659,7 +650,7 @@ fn invariant_guard(
     // inline payload, as an invariant does: the entry tests it once.
     let mut entries = Vec::new();
     if let Some(entry_args) = entry_arguments(func, header, preheader) {
-        let params = &func.blocks[&header].args;
+        let params = &func.block(header).args;
         for (index, (param, &first)) in params.iter().zip(&entry_args).enumerate() {
             if carried.contains_key(&param.id)
                 || defined.contains(&first)
@@ -704,7 +695,7 @@ fn entry_arguments(
     header: BlockId,
     preheader: BlockId,
 ) -> Option<Vec<ValueId>> {
-    match &func.blocks[&preheader].terminator {
+    match &func.block(preheader).terminator {
         Terminator::Branch { target, args } if *target == header => Some(args.clone()),
         _ => None,
     }
@@ -738,7 +729,7 @@ pub(super) fn plain_preheader(
             }
         }
     }
-    let block = &func.blocks[&preheader?];
+    let block = func.block(preheader?);
     (matches!(block.terminator, Terminator::Branch { target, .. } if target == header)
         && !crate::tir::dominators::exception_successors(block, labels).contains(&header))
     .then_some(block.id)
@@ -757,11 +748,11 @@ fn header_invariants(
     defined: &HashSet<ValueId>,
 ) -> HashMap<ValueId, ValueId> {
     let root = |value| resolve_copy(guarded_entry.copies, value);
-    let params: Vec<ValueId> = func.blocks[&header].args.iter().map(|arg| arg.id).collect();
+    let params: Vec<ValueId> = func.block(header).args.iter().map(|arg| arg.id).collect();
     let mut entry: Option<Vec<ValueId>> = None;
     let mut back: Vec<Vec<ValueId>> = Vec::new();
     for &bid in guarded_entry.header_preds {
-        func.blocks[&bid].terminator.for_each_edge(|target, args| {
+        func.block(bid).terminator.for_each_edge(|target, args| {
             if target != header {
                 return;
             }
@@ -801,7 +792,7 @@ fn check_loop_shape(
 ) -> Result<(), Refusal> {
     let mut ops = 0usize;
     for bid in body {
-        let block = &func.blocks[bid];
+        let block = func.block(*bid);
         ops += block.ops.len();
         for op in &block.ops {
             if opcode_is_exception_handler_region_table(op.opcode) {
@@ -847,7 +838,7 @@ fn select(
     let func = facts.scalar.body();
     let exact = facts.scalar.types();
     let is_int = |value: &ValueId| exact.get(value) == Some(&TirType::I64);
-    let header_args = &func.blocks[&header].args;
+    let header_args = &func.block(header).args;
     if !header_args.iter().any(|arg| is_int(&arg.id)) {
         return Err(Refusal::NoExactAccumulator);
     }
@@ -855,8 +846,7 @@ fn select(
         .inline_safe
         .get_or_init(|| crate::representation_facts::raw_i64_safe_values_from(&facts.scalar, vr));
     let constants = facts.constants.get_or_init(|| {
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.opcode == OpCode::ConstInt)
             .filter_map(|op| op.results.first().copied())
@@ -870,7 +860,7 @@ fn select(
     let mut copies: Vec<(ValueId, ValueId)> = Vec::new();
     let mut phis: Vec<(BlockId, usize, ValueId)> = Vec::new();
     for &bid in body {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (index, arg) in block.args.iter().enumerate() {
             if is_int(&arg.id) {
                 phis.push((bid, index, arg.id));
@@ -1008,7 +998,7 @@ fn select(
     // residual loop before any cell has changed.
     if !selection.is_empty() {
         for (block, index) in stores {
-            let inputs = &func.blocks[&block].ops[index].operands[1..];
+            let inputs = &func.block(block).ops[index].operands[1..];
             if inputs
                 .iter()
                 .all(|value| is_int(value) && raw(value, &capable))
@@ -1023,7 +1013,7 @@ fn select(
     if !call_results.is_empty() {
         let numeric_only = if !numeric_inputs.is_empty()
             && call_results.values().any(|&(block, index)| {
-                packed_access(&func.blocks[&block].ops[index]) == Some(PackedAccess::Read)
+                packed_access(&func.block(block).ops[index]) == Some(PackedAccess::Read)
             }) {
             packed_numeric_demand(func, body, &capable, &numeric_inputs)
         } else {
@@ -1045,7 +1035,7 @@ fn select(
             }
             if let Some(&site) = call_results.get(&value) {
                 let (block, index) = site;
-                let ops = &func.blocks[&block].ops;
+                let ops = &func.block(block).ops;
                 let call = &ops[index];
                 // An escaped Python reference or a handler payload can observe
                 // the physical boxed result. Only proven numeric uses may
@@ -1120,14 +1110,13 @@ fn packed_numeric_demand(
     }
     let labels = exception_label_to_block(func);
     let exceptional: HashSet<_> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(|op| exception_transfer_target(op, &labels))
         .collect();
     let mut predecessors: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
     for bid in body {
-        let block = &func.blocks[bid];
+        let block = func.block(*bid);
         for op in &block.ops {
             // Value forwarding alone does not remove Python custody or a
             // frame home. Restrict to structural copies, using their shared
@@ -1149,7 +1138,7 @@ fn packed_numeric_demand(
             if !body.contains(&target) || exceptional.contains(&target) {
                 return;
             }
-            let args = &func.blocks[&target].args;
+            let args = &func.block(target).args;
             if args.len() != inputs.len() {
                 return;
             }
@@ -1219,7 +1208,7 @@ pub(super) fn is_checked(opcode: OpCode) -> bool {
 /// proof, and the block goes on to its no-overflow successor. Returns the
 /// flag, or `None` (and changes nothing) for any other shape.
 fn uncheck(func: &mut TirFunction, block: BlockId, index: usize) -> Option<ValueId> {
-    let block = func.blocks.get_mut(&block)?;
+    let block = func.get_block_mut(block)?;
     if index + 1 != block.ops.len() {
         return None;
     }
@@ -1286,8 +1275,7 @@ fn version(
     //    numeric operands already read guarded payloads. Mark the exact ops
     //    before the splits, which move ops between blocks.
     for &(block, index) in &selection.exact {
-        func.blocks
-            .get_mut(&block)
+        func.get_block_mut(block)
             .expect("selected block exists")
             .ops[index]
             .mark_proof(ProofKind::I64Exact);
@@ -1326,7 +1314,7 @@ fn version(
         let slow = block_map[&fast];
         indices.sort_unstable_by_key(|&(index, _)| std::cmp::Reverse(index));
         for (index, check) in indices {
-            let ops = &func.blocks[&fast].ops;
+            let ops = &func.block(fast).ops;
             let original = ops[index].clone();
             // Keep the exception observation adjacent to its call on both
             // paths. The inline lane only speculates on a successful result.
@@ -1353,7 +1341,7 @@ fn version(
             let fast_rest = func.fresh_block();
             let slow_rest = func.fresh_block();
 
-            let slow_block = func.blocks.get_mut(&slow).expect("cloned block exists");
+            let slow_block = func.get_block_mut(slow).expect("cloned block exists");
             let slow_split = if matches!(check, FastCheck::Packed(_)) {
                 index
             } else {
@@ -1367,45 +1355,38 @@ fn version(
                     args: vec![],
                 },
             );
-            func.blocks.insert(
-                slow_rest,
-                TirBlock {
-                    id: slow_rest,
-                    args: vec![],
-                    ops: slow_ops,
-                    terminator: slow_terminator,
-                },
-            );
+            func.insert_block(TirBlock {
+                id: slow_rest,
+                args: vec![],
+                ops: slow_ops,
+                terminator: slow_terminator,
+            });
 
             let (on_true, on_false) = match check {
                 FastCheck::Overflow => {
                     let transfer = func.fresh_block();
-                    func.blocks.insert(
-                        transfer,
-                        TirBlock {
-                            id: transfer,
+                    func.insert_block(TirBlock {
+                        id: transfer,
+                        args: vec![],
+                        ops: vec![
+                            original
+                                .clone()
+                                .with_results(vec![
+                                    alternate.expect("overflow transfer defines an exact result"),
+                                ])
+                                .with_attrs(clone_attrs_without_simple_names(&original.attrs)),
+                        ],
+                        terminator: Terminator::Branch {
+                            target: slow_rest,
                             args: vec![],
-                            ops: vec![
-                                original
-                                    .clone()
-                                    .with_results(vec![
-                                        alternate
-                                            .expect("overflow transfer defines an exact result"),
-                                    ])
-                                    .with_attrs(clone_attrs_without_simple_names(&original.attrs)),
-                            ],
-                            terminator: Terminator::Branch {
-                                target: slow_rest,
-                                args: vec![],
-                            },
                         },
-                    );
+                    });
                     added += 1;
                     (transfer, fast_rest)
                 }
                 FastCheck::CallResult | FastCheck::Packed(_) => (fast_rest, slow_rest),
             };
-            let fast_block = func.blocks.get_mut(&fast).expect("selected block exists");
+            let fast_block = func.get_block_mut(fast).expect("selected block exists");
             let mut rest_ops = fast_block.ops.split_off(split);
             let checked = &mut fast_block.ops[index];
             match check {
@@ -1450,15 +1431,12 @@ fn version(
                     else_args: vec![],
                 },
             );
-            func.blocks.insert(
-                fast_rest,
-                TirBlock {
-                    id: fast_rest,
-                    args: vec![],
-                    ops: rest_ops,
-                    terminator: rest_terminator,
-                },
-            );
+            func.insert_block(TirBlock {
+                id: fast_rest,
+                args: vec![],
+                ops: rest_ops,
+                terminator: rest_terminator,
+            });
             func.move_loop_terminator(fast, fast_rest);
             if let Some(alternate) = alternate {
                 variables

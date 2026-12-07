@@ -184,8 +184,7 @@ fn inline_safety_gate(
         return Some(InlineWhyNot::HasHandlers);
     }
     if callee
-        .blocks
-        .values()
+        .blocks()
         .any(|b| b.ops.iter().any(|op| is_generator_or_async_op(op.opcode)))
     {
         return Some(InlineWhyNot::Generator);
@@ -241,7 +240,7 @@ pub(super) fn is_numeric_raw_lane_return_type(ty: &TirType) -> bool {
 /// hence predecessor-free in the callee.
 fn entry_block_has_predecessor(callee: &TirFunction) -> bool {
     let entry = callee.entry_block;
-    callee.blocks.values().any(|b| match &b.terminator {
+    callee.blocks().any(|b| match &b.terminator {
         Terminator::Branch { target, .. } => *target == entry,
         Terminator::CondBranch {
             then_block,

@@ -80,14 +80,14 @@ pub(super) fn specialize(
     stats: &mut PassStats,
 ) {
     let mut sites = Vec::new();
-    for from in func.blocks.values() {
+    for from in func.blocks() {
         let Terminator::Branch { target, .. } = &from.terminator else {
             continue;
         };
         let Some(exception) = constructed_exception(from) else {
             continue;
         };
-        let Some((index, supplied, cause)) = func.blocks.get(target).and_then(omitted_preparation)
+        let Some((index, supplied, cause)) = func.get_block(*target).and_then(omitted_preparation)
         else {
             continue;
         };
@@ -102,11 +102,11 @@ pub(super) fn specialize(
     let labels = exception_label_to_block(func);
     sites.retain(|(from, target, ..)| {
         preds.get(target).is_some_and(|p| p.as_slice() == [*from])
-            && !exception_successors(&func.blocks[from], &labels).contains(target)
+            && !exception_successors(func.block(*from), &labels).contains(target)
     });
     sites.sort_by_key(|(_, block, ..)| block.0);
     for (_, block, index, exception, cause) in sites {
-        let call = func.blocks[&block].ops[index].clone();
+        let call = func.block(block).ops[index].clone();
         let result = call.results[0];
         let ty = func
             .value_types
@@ -128,7 +128,7 @@ pub(super) fn specialize(
         let mut alias = TirOp::new(OpCode::Copy, vec![exception], vec![result])
             .with_origin(OpKind::BindingAlias);
         alias.inherit_source_from(&call);
-        let ops = &mut func.blocks.get_mut(&block).unwrap().ops;
+        let ops = &mut func.block_mut(block).ops;
         // A common check beyond the result phi has two predecessors. Keep the
         // authored transfer beside each producer so the fallback's call-return
         // service and the original service on the fast arm stay identifiable.
@@ -176,27 +176,26 @@ mod tests {
         let mut base = source();
         let native = TargetInfo::llvm_release_fast();
         let ctor = base
-            .blocks
-            .values()
+            .blocks()
             .find(|b| constructed_exception(b).is_some())
             .expect("checked constructor")
             .id;
-        let Terminator::Branch { target, .. } = base.blocks[&ctor].terminator else {
+        let Terminator::Branch { target, .. } = base.block(ctor).terminator else {
             panic!("normal continuation")
         };
         let (index, exception, cause) =
-            omitted_preparation(&base.blocks[&target]).expect("omitted raise");
+            omitted_preparation(base.block(target)).expect("omitted raise");
         // Transport the operation result itself in the handler environment.
-        let result = base.blocks[&target].ops[index].results[0];
-        let arg = base.blocks[&base.entry_block].args[0].id;
+        let result = base.block(target).ops[index].results[0];
+        let arg = base.block(base.entry_block).args[0].id;
         let handler = exception_label_to_block(&base)[&5];
         let param = base.fresh_value();
         base.value_types.insert(param, TirType::DynBox);
-        base.blocks.get_mut(&handler).unwrap().args.push(TirValue {
+        base.block_mut(handler).args.push(TirValue {
             id: param,
             ty: TirType::DynBox,
         });
-        for block in base.blocks.values_mut() {
+        for block in base.blocks_mut() {
             for check in &mut block.ops {
                 if matches!(check.opcode, OpCode::CheckException | OpCode::TryStart)
                     && label_of(check) == Some(5)
@@ -207,17 +206,17 @@ mod tests {
                 }
             }
         }
-        let original = &base.blocks[&target].ops[index];
+        let original = &base.block(target).ops[index];
         let mut f = base.clone();
         assert_eq!(super::super::run(&mut f, &native).ops_added, 5);
         assert_eq!(
-            serde_json::to_value(&f.blocks[&ctor]).unwrap(),
-            serde_json::to_value(&base.blocks[&ctor]).unwrap()
+            serde_json::to_value(f.block(ctor)).unwrap(),
+            serde_json::to_value(base.block(ctor)).unwrap()
         );
         let mut block = target;
         let mut fallback = None;
         for operand in [exception, cause] {
-            let guard = f.blocks[&block].ops.last().unwrap();
+            let guard = f.block(block).ops.last().unwrap();
             assert_eq!(guard.opcode, OpCode::IsNot);
             assert_eq!(guard.operands[0], operand);
             assert_eq!(f.value_types[&guard.operands[1]], TirType::None);
@@ -226,7 +225,7 @@ mod tests {
                 then_block,
                 else_block,
                 ..
-            } = f.blocks[&block].terminator
+            } = f.block(block).terminator
             else {
                 panic!("guard")
             };
@@ -234,8 +233,8 @@ mod tests {
             assert_eq!(*fallback.get_or_insert(else_block), else_block);
             block = then_block;
         }
-        let fast = &f.blocks[&block];
-        let cold = &f.blocks[&fallback.unwrap()];
+        let fast = f.block(block);
+        let cold = &f.block(fallback.unwrap());
         let owned = &fast.ops[0];
         assert_eq!(owned.origin, Some(OpKind::BindingAlias));
         assert!(
@@ -263,7 +262,7 @@ mod tests {
         };
         assert_eq!(cold_join, join);
         assert_eq!(cold_result, &cold.ops[0].results);
-        let mut expected = base.blocks[&target].ops[index + 1].clone();
+        let mut expected = base.block(target).ops[index + 1].clone();
         assert!(expected.mark_async_work_poll());
         for arm in [fast, cold] {
             assert_eq!(arm.ops.len(), 2);
@@ -273,14 +272,14 @@ mod tests {
                 serde_json::to_value(&expected).unwrap()
             );
         }
-        assert_eq!(f.blocks[join].args[0].id, result);
+        assert_eq!(f.block(*join).args[0].id, result);
         assert_eq!(
-            serde_json::to_value(&f.blocks[join].ops).unwrap(),
-            serde_json::to_value(&base.blocks[&target].ops[index + 2..]).unwrap()
+            serde_json::to_value(&f.block(*join).ops).unwrap(),
+            serde_json::to_value(&base.block(target).ops[index + 2..]).unwrap()
         );
         assert_eq!(
-            serde_json::to_value(&f.blocks[join].terminator).unwrap(),
-            serde_json::to_value(&base.blocks[&target].terminator).unwrap()
+            serde_json::to_value(&f.block(*join).terminator).unwrap(),
+            serde_json::to_value(&base.block(target).terminator).unwrap()
         );
         assert_eq!(super::super::run(&mut f, &native).ops_added, 0);
         molt_ir::tir::verify::verify_function(&f).unwrap();
@@ -295,8 +294,7 @@ mod tests {
         );
         assert!(
             !synchronous
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .any(TirOp::is_async_work_poll)
         );
@@ -304,13 +302,10 @@ mod tests {
             let mut f = base.clone();
             match refusal {
                 0 => {
-                    f.blocks.get_mut(&target).unwrap().ops[0] =
-                        TirOp::new(OpCode::ConstNone, vec![], vec![cause])
+                    f.block_mut(target).ops[0] = TirOp::new(OpCode::ConstNone, vec![], vec![cause])
                 }
                 1 => {
-                    f.blocks
-                        .get_mut(&ctor)
-                        .unwrap()
+                    f.block_mut(ctor)
                         .ops
                         .iter_mut()
                         .find(|op| op.origin == Some(OpKind::ExceptionNewBuiltinOne))
@@ -318,23 +313,19 @@ mod tests {
                         .origin = Some(OpKind::ExceptionNew)
                 }
                 2 => {
-                    f.blocks
-                        .get_mut(&ctor)
-                        .unwrap()
+                    f.block_mut(ctor)
                         .ops
                         .last_mut()
                         .unwrap()
                         .mark_async_work_poll();
                 }
-                3 => f.blocks.get_mut(&target).unwrap().ops[index].set_argument_custody(&[
+                3 => f.block_mut(target).ops[index].set_argument_custody(&[
                     molt_ir::ir::ParameterCustody::Transferred,
                     molt_ir::ir::ParameterCustody::Borrowed,
                 ]),
                 4..=6 => {
                     let constructor = f
-                        .blocks
-                        .get_mut(&ctor)
-                        .unwrap()
+                        .block_mut(ctor)
                         .ops
                         .iter_mut()
                         .find(|op| op.origin == Some(OpKind::ExceptionNewBuiltinOne))
@@ -347,9 +338,7 @@ mod tests {
                 }
                 _ => {
                     f.label_id_map.insert(target.0, 91);
-                    f.blocks
-                        .get_mut(&ctor)
-                        .unwrap()
+                    f.block_mut(ctor)
                         .ops
                         .last_mut()
                         .unwrap()

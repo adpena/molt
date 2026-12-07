@@ -232,7 +232,8 @@ fn run_planned(
     {
         let mut removed = 0usize;
         let mut normalized = 0usize;
-        for block in func.blocks.values_mut() {
+        let (function_name, blocks) = func.blocks_mut_with_name();
+        for block in blocks {
             let had = block.ops.len();
             let mut rewritten: Vec<TirOp> = Vec::with_capacity(had);
             for mut op in block.ops.drain(..) {
@@ -247,7 +248,7 @@ fn run_planned(
                 assert!(
                     !ownership_root_facts.is_binding_view_root(r),
                     "DropInsertion({}): DelBoundary of binding view {:?}; clear the owning home instead",
-                    func.name,
+                    function_name,
                     r
                 );
                 // `DelBoundary` is unconditional. A conditionally-valid result
@@ -351,7 +352,7 @@ fn run_planned(
     };
 
     let block_ids: Vec<BlockId> = {
-        let mut v: Vec<BlockId> = func.blocks.keys().copied().collect();
+        let mut v: Vec<BlockId> = func.block_ids().collect();
         v.sort_unstable_by_key(|b| b.0);
         v
     };
@@ -361,8 +362,7 @@ fn run_planned(
     );
     let exception_labels = crate::tir::dominators::exception_label_to_block(func);
     let exceptional_entries: HashSet<BlockId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| {
             exception_arcs_for_block(&exception_labels, block)
                 .into_iter()
@@ -467,7 +467,7 @@ fn run_planned(
                 if !reachable.contains(&bid) {
                     continue;
                 }
-                let block = &func.blocks[&bid];
+                let block = func.block(bid);
                 for v in terminator_branch_args(&block.terminator) {
                     disqualified.insert(canon(v));
                 }
@@ -510,7 +510,7 @@ fn run_planned(
                 if !reachable.contains(&dblk) {
                     continue;
                 }
-                if !func.blocks[&dblk].terminator.exits_activation() {
+                if !func.block(dblk).terminator.exits_activation() {
                     continue;
                 }
                 accepted.insert(r);
@@ -554,7 +554,7 @@ fn run_planned(
         .copied()
         .filter(|bid| reachable.contains(bid))
         .map(|bid| {
-            let block = &func.blocks[&bid];
+            let block = func.block(bid);
             (
                 bid,
                 points.last_reads(block, bid, &live, &exception_labels, &canon),
@@ -614,7 +614,7 @@ fn run_planned(
         if !reachable.contains(&bid) {
             continue;
         }
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         let exception_arcs = exception_arcs_for_block(&exception_labels, block);
         let mut plan = BlockPlan {
             after_op: HashMap::default(),
@@ -888,7 +888,7 @@ fn run_planned(
         if !reachable.contains(&bid) {
             continue;
         }
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         if block.terminator.exits_activation() {
             let plan = plans
                 .get_mut(&bid)
@@ -907,7 +907,7 @@ fn run_planned(
                 continue;
             }
             let site = ArcSite::Terminator(arc.descriptor);
-            let target = &func.blocks[&arc.target];
+            let target = func.block(arc.target);
             let releases: Vec<ValueId> = lexical
                 .iter()
                 .copied()
@@ -957,7 +957,7 @@ fn run_planned(
             if !reachable.contains(&bid) {
                 continue;
             }
-            let block = &func.blocks[&bid];
+            let block = func.block(bid);
             if !block.terminator.exits_activation() {
                 continue;
             }
@@ -1012,7 +1012,7 @@ fn run_planned(
         if !reachable.contains(&bid) {
             continue;
         }
-        let Some(block) = func.blocks.get(&bid) else {
+        let Some(block) = func.get_block(bid) else {
             continue;
         };
         let Terminator::Return { values } = &block.terminator else {
@@ -1113,7 +1113,7 @@ fn run_planned(
             continue;
         }
         let block_args: HashSet<ValueId> =
-            func.blocks[&bid].args.iter().map(|a| canon(a.id)).collect();
+            func.block(bid).args.iter().map(|a| canon(a.id)).collect();
         // A root that an incoming arc moves into one of THIS block's args is not
         // dying on entry, even though liveness reports it dead-in to `B` (its
         // successor-side identity is the block arg, a distinct SSA value). The
@@ -1238,7 +1238,7 @@ fn run_planned(
         if !reachable.contains(&pred) {
             continue;
         }
-        let Some(pred_block) = func.blocks.get(&pred) else {
+        let Some(pred_block) = func.get_block(pred) else {
             continue;
         };
         let arcs = terminator_arcs(&pred_block.terminator);
@@ -1397,7 +1397,7 @@ fn run_planned(
         }
         // Only successor blocks WITH owned block-arg phis matter.
         // Examine each outgoing arc of this block's terminator.
-        let term = func.blocks[&bid].terminator.clone();
+        let term = func.block(bid).terminator.clone();
         let arcs = terminator_arcs(&term);
         for arc in &arcs {
             // Retain each owned phi binding that cannot take its root's own +1.
@@ -1499,7 +1499,7 @@ fn run_planned(
         .collect();
     release_sites.sort_unstable();
     for (bid, index) in release_sites {
-        let op = &func.blocks[&bid].ops[index];
+        let op = &func.block(bid).ops[index];
         if !raise.op_may_raise(op) || op.opcode == OpCode::CheckException {
             continue;
         }
@@ -1539,7 +1539,7 @@ fn run_planned(
         let Some(plan) = plans.get(&bid) else {
             continue;
         };
-        let Some(block) = func.blocks.get_mut(&bid) else {
+        let Some(block) = func.get_block_mut(bid) else {
             continue;
         };
         // Rebuild the op vector inserting before_op (IncRef) / after_op (DecRef).
@@ -1611,7 +1611,7 @@ fn run_planned(
         Some(plans.len()),
         Some(edge_splits.len()),
         Some(inserted),
-        Some(func.blocks.len()),
+        Some(func.block_count()),
         audit_start.elapsed().as_millis(),
     );
 
@@ -1631,19 +1631,16 @@ fn run_planned(
             ops.push(make_op(OpCode::DecRef, vec![v]));
             inserted += 1;
         }
-        func.blocks.insert(
-            new_bid,
-            crate::tir::blocks::TirBlock {
-                id: new_bid,
-                args: vec![],
-                ops,
-                terminator: Terminator::Branch {
-                    target: split.target,
-                    args: split.args.clone(),
-                },
+        func.insert_block(crate::tir::blocks::TirBlock {
+            id: new_bid,
+            args: vec![],
+            ops,
+            terminator: Terminator::Branch {
+                target: split.target,
+                args: split.args.clone(),
             },
-        );
-        if let Some(pred) = func.blocks.get_mut(&split.pred) {
+        });
+        if let Some(pred) = func.get_block_mut(split.pred) {
             retarget_arc(&mut pred.terminator, &split.arc, new_bid);
         }
     }
@@ -1653,7 +1650,7 @@ fn run_planned(
         Some(plans.len()),
         Some(edge_splits.len()),
         Some(inserted),
-        Some(func.blocks.len()),
+        Some(func.block_count()),
         audit_start.elapsed().as_millis(),
     );
 
@@ -1705,10 +1702,10 @@ fn run_planned(
                     .collect::<Vec<_>>()
             ));
         }
-        let mut bids: Vec<_> = func.blocks.keys().copied().collect();
+        let mut bids: Vec<_> = func.block_ids().collect();
         bids.sort_by_key(|b| b.0);
         for bid in bids {
-            let b = &func.blocks[&bid];
+            let b = func.block(bid);
             let args: Vec<u32> = b.args.iter().map(|a| a.id.0).collect();
             out.push_str(&format!(
                 "  bb{} args={:?} term={:?}\n",

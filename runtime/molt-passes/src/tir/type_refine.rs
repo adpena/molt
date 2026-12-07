@@ -60,11 +60,11 @@ fn extract_type_map_with_exact(
     let mut env: HashMap<ValueId, TirType> = func.value_types.clone();
 
     // Sorted block order for deterministic iteration.
-    let mut block_order: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_order: Vec<BlockId> = func.block_ids().collect();
     block_order.sort_by_key(|b| b.0);
 
     for &bid in &block_order {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
 
         // Block arguments carry their type in-place and mirror it into the
         // function-owned value map for consumers that need a single query
@@ -128,7 +128,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
     let mut defined_values: HashSet<ValueId> = HashSet::default();
     let mut produced_values: HashSet<ValueId> = HashSet::default();
 
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for arg in &block.args {
             all_value_ids.insert(arg.id);
             defined_values.insert(arg.id);
@@ -161,22 +161,15 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
         }
     }
 
-    if let Some(entry) = func.blocks.get_mut(&func.entry_block) {
-        for (index, (arg, param_ty)) in entry
-            .args
-            .iter_mut()
-            .zip(func.param_types.iter())
-            .enumerate()
-        {
-            // A clone's proven entry type is at least as precise as an
-            // annotation (design 78, 3.7).
-            let param_ty = match func.exact_param_types.get(index) {
-                Some(exact) if *exact != TirType::DynBox => exact,
-                _ => param_ty,
-            };
-            arg.ty = param_ty.clone();
-            facts.insert(arg.id, param_ty.clone());
-        }
+    for (arg, declared, exact) in func.entry_arguments_with_types_mut() {
+        // A clone's proven entry type is at least as precise as an
+        // annotation (design 78, 3.7).
+        let param_ty = match exact {
+            Some(exact) if *exact != TirType::DynBox => exact,
+            _ => declared,
+        };
+        arg.ty = param_ty.clone();
+        facts.insert(arg.id, param_ty.clone());
     }
 
     // Track which values started as DynBox so we can count refinements.
@@ -192,7 +185,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
         .collect();
 
     // Sorted block order for deterministic iteration.
-    let mut block_order: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_order: Vec<BlockId> = func.block_ids().collect();
     block_order.sort_by_key(|b| b.0);
 
     // Pre-compute: for each block, collect all incoming edges (predecessor
@@ -205,7 +198,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
     // EH-handler exclusion).
     let mut incoming_edges: HashMap<BlockId, Vec<(BlockId, Vec<ValueId>)>> = HashMap::default();
     for &source_bid in &block_order {
-        let block = &func.blocks[&source_bid];
+        let block = func.block(source_bid);
         let edges = collect_branch_edges(block);
         for (target_id, arg_values) in edges {
             incoming_edges
@@ -229,7 +222,8 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
         block_order
             .iter()
             .map(|&bid| {
-                let ops = func.blocks[&bid]
+                let ops = func
+                    .block(bid)
                     .ops
                     .iter()
                     .map(|op| {
@@ -288,7 +282,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
     let handlers = cfg_edges::handler_entry_blocks(func);
     let mut eh_handler_args: molt_ir::deterministic_hash::HashSet<ValueId> =
         molt_ir::deterministic_hash::HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         if handlers.contains(&block.id) {
             for arg in &block.args {
                 eh_handler_args.insert(arg.id);
@@ -372,7 +366,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
             if !reachable_blocks.contains(&block_id) {
                 continue;
             }
-            let block_args: Vec<(usize, ValueId)> = match func.blocks.get(&block_id) {
+            let block_args: Vec<(usize, ValueId)> = match func.get_block(block_id) {
                 Some(block) => block
                     .args
                     .iter()
@@ -542,9 +536,9 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
         // Recompute block argument types from all incoming edges.
         // Start from Never (bottom) and meet all incoming values.
         if let Some(edge_list) = incoming_edges.get(&block_id) {
-            let arg_count = func.blocks[&block_id].args.len();
+            let arg_count = func.block(block_id).args.len();
             for i in 0..arg_count {
-                let arg_id = func.blocks[&block_id].args[i].id;
+                let arg_id = func.block(block_id).args[i].id;
 
                 // Exception handler block args must stay DynBox —
                 // the exception could come from any type context.
@@ -591,7 +585,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
 
     // Write refined types back into the function-owned map and mirror block
     // argument entries into their in-place `TirValue` records.
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for arg in &mut block.args {
             if let Some(ty) = env.get(&arg.id) {
                 arg.ty = ty.clone();
@@ -599,7 +593,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
         }
     }
     func.value_types = env.clone();
-    func.return_type = infer_return_type(func.blocks.values(), &exact);
+    func.return_type = infer_return_type(func.blocks(), &exact);
 
     // Count refinements: values that started as DynBox and are now concrete.
     initially_dynbox
@@ -626,8 +620,7 @@ fn spill_slot_sources(func: &TirFunction) -> HashMap<ValueId, Vec<ValueId>> {
         return sources;
     };
     let Some(frame) = func
-        .blocks
-        .get(&func.entry_block)
+        .get_block(func.entry_block)
         .and_then(|entry| entry.args.first())
         .map(|arg| arg.id)
     else {
@@ -639,10 +632,10 @@ fn spill_slot_sources(func: &TirFunction) -> HashMap<ValueId, Vec<ValueId>> {
     };
     let mut stores: HashMap<i64, Vec<ValueId>> = HashMap::default();
     let mut loads: Vec<(ValueId, i64)> = Vec::new();
-    let mut block_order: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_order: Vec<BlockId> = func.block_ids().collect();
     block_order.sort_by_key(|block| block.0);
     for block in &block_order {
-        for op in &func.blocks[block].ops {
+        for op in &func.block(*block).ops {
             let Some(offset) = spill_offset(op) else {
                 continue;
             };

@@ -9,7 +9,7 @@ use crate::tir::passes::value_identity::{build_copy_map, resolve_copy};
 use crate::tir::types::TirType;
 
 pub(super) fn fold_exact_isinstance(func: &mut TirFunction) -> bool {
-    let ops = || func.blocks.values().flat_map(|block| &block.ops);
+    let ops = || func.blocks().flat_map(|block| &block.ops);
     if !ops().any(|op| op.origin == Some(OpKind::Isinstance)) {
         return false;
     }
@@ -33,7 +33,7 @@ pub(super) fn fold_exact_isinstance(func: &mut TirFunction) -> bool {
     }
     let copies = build_copy_map(func);
     let mut changed = false;
-    for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
         if op.origin == Some(OpKind::Isinstance)
             && let [instance, classinfo] = op.operands.as_slice()
             && let Some(instance_class) = exact.get(instance)
@@ -84,7 +84,7 @@ mod tests {
             TirType::DynBox,
         ];
         assert!(fold_exact_isinstance(&mut function));
-        let ops = &function.blocks[&function.entry_block].ops;
+        let ops = &function.block(function.entry_block).ops;
         assert_eq!(
             ops.iter()
                 .filter(|op| op.origin == Some(OpKind::Isinstance))

@@ -102,8 +102,7 @@ fn plans(func: &TirFunction, am: &mut AnalysisManager) -> Vec<(BlockId, Result<P
     // A resumable body keeps a poll on every back edge: its loop state lives
     // in the frame across suspensions, and no measurement asks for more.
     if func
-        .blocks
-        .values()
+        .blocks()
         .any(|block| matches!(block.terminator, Terminator::StateDispatch { .. }))
     {
         return loops
@@ -157,7 +156,7 @@ struct Context {
 impl Context {
     fn new(func: &TirFunction) -> Self {
         let mut definitions = HashMap::default();
-        for (&block_id, block) in &func.blocks {
+        for (block_id, block) in func.block_entries() {
             for (index, op) in block.ops.iter().enumerate() {
                 for &result in &op.results {
                     definitions.insert(result, (block_id, index));
@@ -173,7 +172,7 @@ impl Context {
 
     fn defining_op<'f>(&self, func: &'f TirFunction, value: ValueId) -> Option<&'f TirOp> {
         let &(block, index) = self.definitions.get(&value)?;
-        func.blocks.get(&block)?.ops.get(index)
+        func.get_block(block)?.ops.get(index)
     }
 
     /// The late lowering stage proved this value fits the inline-int47 window.
@@ -217,7 +216,7 @@ impl Context {
             else_block,
             else_args,
             ..
-        } = &func.blocks[&guard].terminator
+        } = &func.block(guard).terminator
         else {
             return Err(Refusal::NoExitTest);
         };
@@ -229,14 +228,14 @@ impl Context {
         let compare = path
             .iter()
             .find_map(|block_id| {
-                func.blocks[block_id]
+                func.block(*block_id)
                     .ops
                     .iter()
                     .position(|op| op.results.first() == Some(cond))
                     .map(|index| (*block_id, index))
             })
             .ok_or(Refusal::NotLessThan)?;
-        let compare_op = &func.blocks[&compare.0].ops[compare.1];
+        let compare_op = &func.block(compare.0).ops[compare.1];
         let [induction, bound] = compare_op.operands[..] else {
             return Err(Refusal::NotLessThan);
         };
@@ -245,7 +244,7 @@ impl Context {
         }
         // Re-entering the header re-runs this path: only pure ops may sit on it.
         let pure = path.iter().all(|block_id| {
-            func.blocks[block_id]
+            func.block(*block_id)
                 .ops
                 .iter()
                 .enumerate()
@@ -283,7 +282,7 @@ impl Context {
 
         // The body runs no Python code of its own: one poll, at the latch.
         let poll = self.single_latch_poll(func, latch, body)?;
-        if !func.blocks[&poll.0].ops[poll.1].operands.is_empty() {
+        if !func.block(poll.0).ops[poll.1].operands.is_empty() {
             return Err(Refusal::PollPayload);
         }
         // The boundary polls before the body binds this iteration's values, so
@@ -295,7 +294,7 @@ impl Context {
         // Rematerializing it as `counter - step` is the next slice (A2).
         let Terminator::Branch {
             args: latch_args, ..
-        } = &func.blocks[&latch].terminator
+        } = &func.block(latch).terminator
         else {
             return Err(Refusal::NotOneLatch);
         };
@@ -304,7 +303,7 @@ impl Context {
             .map(|&arg| self.canonical(func, arg))
             .collect();
         let lagged = body.iter().any(|block_id| {
-            func.blocks[block_id].ops.iter().any(|op| {
+            func.block(*block_id).ops.iter().any(|op| {
                 is_home_store(op)
                     && op
                         .operands
@@ -319,7 +318,7 @@ impl Context {
         let handler = |block, op_index| {
             reachable_lexical_handler(regions, func, ExceptionOpPosition { block, op_index })
         };
-        let at_guard = handler(guard, func.blocks[&guard].ops.len());
+        let at_guard = handler(guard, func.block(guard).ops.len());
         if at_guard.is_none() || at_guard != handler(poll.0, poll.1) {
             return Err(Refusal::OtherRegion);
         }
@@ -352,7 +351,7 @@ impl Context {
         if latches.next().is_some() {
             return None;
         }
-        matches!(&func.blocks[&latch].terminator,
+        matches!(&func.block(latch).terminator,
             Terminator::Branch { target, .. } if *target == header)
         .then_some(latch)
     }
@@ -367,7 +366,7 @@ impl Context {
     ) -> Result<(BlockId, usize), Refusal> {
         let mut found = None;
         for block_id in body {
-            for (index, op) in func.blocks[block_id].ops.iter().enumerate() {
+            for (index, op) in func.block(*block_id).ops.iter().enumerate() {
                 if is_call_return_poll(op) || op.opcode == OpCode::AsyncWorkPending {
                     return Err(Refusal::RunsPython);
                 }
@@ -406,7 +405,7 @@ impl Context {
         header: BlockId,
         mut value: ValueId,
     ) -> Option<usize> {
-        let args = &func.blocks[&header].args;
+        let args = &func.block(header).args;
         for _ in 0..=self.definitions.len() {
             if let Some(index) = args.iter().position(|arg| arg.id == value) {
                 return Some(index);
@@ -417,8 +416,7 @@ impl Context {
     }
 
     fn use_count(&self, func: &TirFunction, value: ValueId) -> usize {
-        func.blocks
-            .values()
+        func.blocks()
             .map(|block| {
                 let mut uses = block
                     .ops
@@ -482,27 +480,24 @@ fn insert_block(
     ops: Vec<TirOp>,
     terminator: Terminator,
 ) {
-    func.blocks.insert(
+    func.insert_block(TirBlock {
         id,
-        TirBlock {
-            id,
-            args,
-            ops,
-            terminator,
-        },
-    );
+        args,
+        ops,
+        terminator,
+    });
 }
 
 /// Rewrite one planned loop. Returns the number of ops added.
 fn apply(func: &mut TirFunction, plan: &Plan) -> usize {
-    let header_params: Vec<ValueId> = func.blocks[&plan.header]
+    let header_params: Vec<ValueId> = func
+        .block(plan.header)
         .args
         .iter()
         .map(|arg| arg.id)
         .collect();
     let limit = typed(func, TirType::I64);
-    func.blocks
-        .get_mut(&plan.header)
+    func.get_block_mut(plan.header)
         .expect("planned header exists")
         .args
         .push(TirValue {
@@ -513,17 +508,14 @@ fn apply(func: &mut TirFunction, plan: &Plan) -> usize {
     // Entry edges start with `limit = x`: the first test fails and the
     // boundary decides. The latch carries `limit` unchanged.
     let entries: Vec<BlockId> = func
-        .blocks
-        .iter()
-        .filter(|(id, block)| **id != plan.latch && block.terminator.has_successor(plan.header))
-        .map(|(id, _)| *id)
+        .block_entries()
+        .filter(|(id, block)| *id != plan.latch && block.terminator.has_successor(plan.header))
+        .map(|(id, _)| id)
         .collect();
     for entry in entries {
         let header = plan.header;
         let iv_index = plan.iv_index;
-        func.blocks
-            .get_mut(&entry)
-            .unwrap()
+        func.block_mut(entry)
             .terminator
             .for_each_edge_mut(|target, args| {
                 if *target == header {
@@ -531,7 +523,7 @@ fn apply(func: &mut TirFunction, plan: &Plan) -> usize {
                 }
             });
     }
-    match &mut func.blocks.get_mut(&plan.latch).unwrap().terminator {
+    match &mut func.block_mut(plan.latch).terminator {
         Terminator::Branch { args, .. } => args.push(limit),
         _ => unreachable!("the planned latch ends in a branch to the header"),
     }
@@ -539,7 +531,7 @@ fn apply(func: &mut TirFunction, plan: &Plan) -> usize {
     // The poll moves to the boundary; the latch keeps a plain observation
     // that check elimination may delete.
     let poll = {
-        let check = &mut func.blocks.get_mut(&plan.poll.0).unwrap().ops[plan.poll.1];
+        let check = &mut func.block_mut(plan.poll.0).ops[plan.poll.1];
         let moved = check.clone();
         check.clear_async_work_poll();
         moved
@@ -553,8 +545,8 @@ fn apply(func: &mut TirFunction, plan: &Plan) -> usize {
 
     // G: test against the chunk limit; on failure, go to the boundary.
     {
-        func.blocks.get_mut(&plan.compare.0).unwrap().ops[plan.compare.1].operands[1] = limit;
-        let guard = func.blocks.get_mut(&plan.guard).unwrap();
+        func.block_mut(plan.compare.0).ops[plan.compare.1].operands[1] = limit;
+        let guard = func.block_mut(plan.guard);
         let Terminator::CondBranch {
             else_block,
             else_args,

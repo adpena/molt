@@ -161,7 +161,7 @@ fn promote_function(
     dbg: &mut DebugLog,
 ) -> bool {
     // Cheap pre-filter: nothing to do without module ops.
-    if !func.blocks.values().any(|b| {
+    if !func.blocks().any(|b| {
         b.ops.iter().any(|op| {
             opcode_module_slot_access_role_table(op.opcode) == ModuleSlotAccessRole::KeyedAttr
         })
@@ -170,8 +170,7 @@ fn promote_function(
     }
     // Skip state machines outright.
     if func
-        .blocks
-        .values()
+        .blocks()
         .any(|b| b.ops.iter().any(|op| is_state_machine_op(op.opcode)))
     {
         dbg.note(format!("{}: skip (state-machine ops)", func.name));
@@ -181,8 +180,7 @@ fn promote_function(
     let names = const_str_defs(func);
     // Wildcard module access anywhere → skip the function.
     if let Some(op) = func
-        .blocks
-        .values()
+        .blocks()
         .find_map(|b| b.ops.iter().find(|op| is_wildcard_module_op(op, &names)))
     {
         dbg.note(format!(

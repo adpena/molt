@@ -23,7 +23,7 @@ fn function(name: &str, params: usize) -> TirFunction {
 }
 
 fn push(func: &mut TirFunction, block: crate::tir::blocks::BlockId, op: TirOp) {
-    func.blocks.get_mut(&block).unwrap().ops.push(op);
+    func.block_mut(block).ops.push(op);
 }
 
 fn const_int(func: &mut TirFunction, block: crate::tir::blocks::BlockId, value: i64) -> ValueId {
@@ -94,15 +94,12 @@ fn observe(func: &mut TirFunction, block: crate::tir::blocks::BlockId) {
         .any(|label| *label == EXCEPTION_LABEL)
     {
         let exit = func.fresh_block();
-        func.blocks.insert(
-            exit,
-            crate::tir::blocks::TirBlock {
-                id: exit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unwind,
-            },
-        );
+        func.insert_block(crate::tir::blocks::TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unwind,
+        });
         func.label_id_map.insert(exit.0, EXCEPTION_LABEL);
     }
     func.has_exception_handling = true;
@@ -118,30 +115,27 @@ fn observe(func: &mut TirFunction, block: crate::tir::blocks::BlockId) {
 fn fib() -> TirFunction {
     let mut f = function("fib", 1);
     let entry = f.entry_block;
-    let n = f.blocks[&entry].args[0].id;
+    let n = f.block(entry).args[0].id;
     let two = const_int(&mut f, entry, 2);
     let small = binary(&mut f, entry, OpCode::Lt, n, two);
     let base = f.fresh_block();
     let step = f.fresh_block();
     for id in [base, step] {
-        f.blocks.insert(
+        f.insert_block(crate::tir::blocks::TirBlock {
             id,
-            crate::tir::blocks::TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unreachable,
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unreachable,
+        });
     }
-    f.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    f.block_mut(entry).terminator = Terminator::CondBranch {
         cond: small,
         then_block: base,
         then_args: vec![],
         else_block: step,
         else_args: vec![],
     };
-    f.blocks.get_mut(&base).unwrap().terminator = Terminator::Return { values: vec![n] };
+    f.block_mut(base).terminator = Terminator::Return { values: vec![n] };
     let one = const_int(&mut f, step, 1);
     let n1 = binary(&mut f, step, OpCode::Sub, n, one);
     let two_again = const_int(&mut f, step, 2);
@@ -149,7 +143,7 @@ fn fib() -> TirFunction {
     let a = proven_call(&mut f, step, FunctionId(0), &[n1]);
     let b = proven_call(&mut f, step, FunctionId(0), &[n2]);
     let sum = binary(&mut f, step, OpCode::Add, a, b);
-    f.blocks.get_mut(&step).unwrap().terminator = Terminator::Return { values: vec![sum] };
+    f.block_mut(step).terminator = Terminator::Return { values: vec![sum] };
     f
 }
 
@@ -165,7 +159,7 @@ fn caller(name: &str, callee: FunctionId, literals: &[Literal]) -> TirFunction {
         })
         .collect();
     let result = proven_call(&mut f, entry, callee, &args);
-    f.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    f.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
     f
@@ -178,11 +172,11 @@ enum Literal {
 }
 
 fn calls(func: &TirFunction) -> Vec<&TirOp> {
-    let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+    let mut blocks: Vec<_> = func.block_ids().collect();
     blocks.sort_unstable();
     blocks
         .into_iter()
-        .flat_map(|id| func.blocks[&id].ops.iter())
+        .flat_map(|id| func.block(id).ops.iter())
         .filter(|op| op.opcode == OpCode::Call && op.origin == Some(molt_ir::OpKind::CallGuarded))
         .collect()
 }
@@ -221,7 +215,7 @@ fn factory_result_specializes_a_field_only_clone() {
 
     let mut factory = function("factory", 1);
     let entry = factory.entry_block;
-    let class_object = factory.blocks[&entry].args[0].id;
+    let class_object = factory.block(entry).args[0].id;
     let mut stamp = field_op(OpKind::ClassSetDefinition, vec![class_object], vec![]);
     stamp.set_routing(molt_ir::tir::op_routing::OpRouting {
         class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(symbol)),
@@ -244,28 +238,28 @@ fn factory_result_specializes_a_field_only_clone() {
     });
     push(&mut factory, entry, new);
     observe(&mut factory, entry);
-    factory.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    factory.block_mut(entry).terminator = Terminator::Return {
         values: vec![allocated],
     };
 
     let mut read = function("read", 1);
     let entry = read.entry_block;
-    let point = read.blocks[&entry].args[0].id;
+    let point = read.block(entry).args[0].id;
     let result = read.fresh_value();
     let mut get = field_op(OpKind::GetAttrGenericObj, vec![point], vec![result]);
     get.set_name(Some("x".into()));
     push(&mut read, entry, get);
     observe(&mut read, entry);
-    read.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    read.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
     let mut main = function("main", 1);
     let entry = main.entry_block;
-    let class_object = main.blocks[&entry].args[0].id;
+    let class_object = main.block(entry).args[0].id;
     let point = proven_call(&mut main, entry, FunctionId(0), &[class_object]);
     let result = proven_call(&mut main, entry, FunctionId(1), &[point]);
-    main.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    main.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
@@ -280,8 +274,7 @@ fn factory_result_specializes_a_field_only_clone() {
     assert_eq!(calls[1].callee, Some(clone.id));
     let has_get = |name: &str, kind: OpKind| {
         body(&module, name)
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .any(|op| {
                 op.origin == Some(kind)
@@ -297,7 +290,7 @@ fn generic_contexts_include_resolved_leaf_results_and_skip_isolated_bodies() {
     let mut callee = function("leaf", 0);
     let entry = callee.entry_block;
     let value = const_int(&mut callee, entry, 41);
-    callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    callee.block_mut(entry).terminator = Terminator::Return {
         values: vec![value],
     };
     let mut module = TirModule::with_own_table(
@@ -325,20 +318,20 @@ fn bounded_checked_returns_keep_the_python_hull_across_a_wrapper() {
     // the residues 0..7; the wrapper translates every result by -12.
     let mut leaf = function("residue", 1);
     let entry = leaf.entry_block;
-    let arg = leaf.blocks[&entry].args[0].id;
+    let arg = leaf.block(entry).args[0].id;
     let mask = const_int(&mut leaf, entry, 7);
     let result = binary(&mut leaf, entry, OpCode::BitAnd, arg, mask);
-    leaf.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    leaf.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
     let mut wrapper = function("translate", 1);
     let entry = wrapper.entry_block;
-    let arg = wrapper.blocks[&entry].args[0].id;
+    let arg = wrapper.block(entry).args[0].id;
     let word = proven_call(&mut wrapper, entry, FunctionId(0), &[arg]);
     let twelve = const_int(&mut wrapper, entry, 12);
     let result = binary(&mut wrapper, entry, OpCode::Sub, word, twelve);
-    wrapper.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    wrapper.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
     let main = caller("driver", FunctionId(1), &[Literal::Int(-19)]);
@@ -370,12 +363,12 @@ fn checked_forwarders_preserve_each_actuals_range_on_success() {
 
     let mut identity = function("identity", 1);
     let entry = identity.entry_block;
-    let arg = identity.blocks[&entry].args[0].id;
-    identity.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![arg] };
+    let arg = identity.block(entry).args[0].id;
+    identity.block_mut(entry).terminator = Terminator::Return { values: vec![arg] };
 
     let mut driver = function("driver", 1);
     let entry = driver.entry_block;
-    let external = driver.blocks[&entry].args[0].id;
+    let external = driver.block(entry).args[0].id;
     let left = const_int(&mut driver, entry, -41);
     let right = const_int(&mut driver, entry, 300);
     let first = proven_call(&mut driver, entry, FunctionId(0), &[left]);
@@ -384,9 +377,7 @@ fn checked_forwarders_preserve_each_actuals_range_on_success() {
     let unknown = proven_call(&mut driver, entry, FunctionId(0), &[external]);
     let rebound = proven_call(&mut driver, entry, FunctionId(0), &[right]);
     driver
-        .blocks
-        .get_mut(&entry)
-        .unwrap()
+        .block_mut(entry)
         .ops
         .iter_mut()
         .find(|op| op.results == [rebound])
@@ -400,7 +391,7 @@ fn checked_forwarders_preserve_each_actuals_range_on_success() {
     );
     pack.origin = Some(molt_ir::OpKind::TupleNew);
     push(&mut driver, entry, pack);
-    driver.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    driver.block_mut(entry).terminator = Terminator::Return {
         values: vec![tuple],
     };
 
@@ -437,13 +428,13 @@ fn a_mixed_call_ranges_only_its_checked_success_value() {
 
     let mut func = caller("mixed", FunctionId(0), &[]);
     let entry = func.entry_block;
-    let exit = func.blocks.keys().copied().find(|id| *id != entry).unwrap();
+    let exit = func.block_ids().find(|id| *id != entry).unwrap();
     let argument = func.fresh_value();
-    func.blocks.get_mut(&exit).unwrap().args.push(TirValue {
+    func.block_mut(exit).args.push(TirValue {
         id: argument,
         ty: TirType::DynBox,
     });
-    let ops = &mut func.blocks.get_mut(&entry).unwrap().ops;
+    let ops = &mut func.block_mut(entry).ops;
     let call = ops.iter_mut().find(|op| op.opcode == OpCode::Call).unwrap();
     let word = call.results[0];
     let range = IntRange::point(-17);
@@ -457,7 +448,7 @@ fn a_mixed_call_ranges_only_its_checked_success_value() {
         &mut func,
         |_| true
     ));
-    let [success] = func.blocks[&entry].ops.last().unwrap().results[..] else {
+    let [success] = func.block(entry).ops.last().unwrap().results[..] else {
         unreachable!()
     };
     let after = compute_with_scalar_facts(&ScalarFacts::new(&func));
@@ -467,7 +458,7 @@ fn a_mixed_call_ranges_only_its_checked_success_value() {
 
     // Moving the projection before its observer cannot make the return ABI
     // word safe to unbox on either path.
-    let ops = &mut func.blocks.get_mut(&entry).unwrap().ops;
+    let ops = &mut func.block_mut(entry).ops;
     let last = ops.len() - 1;
     ops.swap(last, last - 1);
     let early = compute_with_scalar_facts(&ScalarFacts::new(&func));
@@ -480,7 +471,7 @@ fn a_discarded_result_still_specializes_its_call() {
     let mut main = caller("main", FunctionId(0), &[Literal::Int(30)]);
     let entry = main.entry_block;
     let answer = const_int(&mut main, entry, 0);
-    main.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    main.block_mut(entry).terminator = Terminator::Return {
         values: vec![answer],
     };
     let mut module = TirModule::with_own_table("m", vec![fib(), main]);
@@ -543,22 +534,19 @@ fn widened_call_does_not_emit_the_unreachable_specialization_tree() {
     // Its generic result initially looks exact while opaque() is unsolved.
     let mut choose = function("choose", 2);
     let entry = choose.entry_block;
-    let flag = choose.blocks[&entry].args[0].id;
-    let value = choose.blocks[&entry].args[1].id;
+    let flag = choose.block(entry).args[0].id;
+    let value = choose.block(entry).args[1].id;
     let int_arm = choose.fresh_block();
     let other_arm = choose.fresh_block();
     for id in [int_arm, other_arm] {
-        choose.blocks.insert(
+        choose.insert_block(crate::tir::blocks::TirBlock {
             id,
-            crate::tir::blocks::TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unreachable,
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unreachable,
+        });
     }
-    choose.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    choose.block_mut(entry).terminator = Terminator::CondBranch {
         cond: flag,
         then_block: int_arm,
         then_args: vec![],
@@ -566,9 +554,9 @@ fn widened_call_does_not_emit_the_unreachable_specialization_tree() {
         else_args: vec![],
     };
     let int = const_int(&mut choose, int_arm, 2);
-    choose.blocks.get_mut(&int_arm).unwrap().terminator = Terminator::Return { values: vec![int] };
+    choose.block_mut(int_arm).terminator = Terminator::Return { values: vec![int] };
     let other = proven_call(&mut choose, other_arm, FunctionId(3), &[value]);
-    choose.blocks.get_mut(&other_arm).unwrap().terminator = Terminator::Return {
+    choose.block_mut(other_arm).terminator = Terminator::Return {
         values: vec![other],
     };
 
@@ -577,30 +565,30 @@ fn widened_call_does_not_emit_the_unreachable_specialization_tree() {
     // only a separate live entry may keep that recursive clone.
     let mut main = function("main", 2);
     let entry = main.entry_block;
-    let args: Vec<_> = main.blocks[&entry].args.iter().map(|arg| arg.id).collect();
+    let args: Vec<_> = main.block(entry).args.iter().map(|arg| arg.id).collect();
     let selected = proven_call(&mut main, entry, FunctionId(0), &args);
     let result = proven_call(&mut main, entry, FunctionId(2), &[selected]);
-    main.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    main.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
     let mut forward = function("forward", 1);
     let entry = forward.entry_block;
-    let value = forward.blocks[&entry].args[0].id;
+    let value = forward.block(entry).args[0].id;
     let result = proven_call(&mut forward, entry, FunctionId(4), &[value]);
-    forward.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    forward.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
     let mut opaque = function("opaque", 1);
     let entry = opaque.entry_block;
-    let value = opaque.blocks[&entry].args[0].id;
-    opaque.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    let value = opaque.block(entry).args[0].id;
+    opaque.block_mut(entry).terminator = Terminator::Return {
         values: vec![value],
     };
 
     let mut recursive = fib();
-    for block in recursive.blocks.values_mut() {
+    for block in recursive.blocks_mut() {
         for op in &mut block.ops {
             if op.callee == Some(FunctionId(0)) {
                 op.callee = Some(FunctionId(4));
@@ -639,9 +627,9 @@ fn each_argument_family_gets_its_own_context() {
     // def area(w): return w * w ; main calls it with an int and a float.
     let mut area = function("area", 1);
     let entry = area.entry_block;
-    let w = area.blocks[&entry].args[0].id;
+    let w = area.block(entry).args[0].id;
     let product = binary(&mut area, entry, OpCode::Mul, w, w);
-    area.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    area.block_mut(entry).terminator = Terminator::Return {
         values: vec![product],
     };
     let mut module = TirModule::with_own_table(
@@ -669,9 +657,9 @@ fn proven_closure_specializes_user_arguments_and_keeps_the_captured_callable() {
     let mut closure = function("captured", 2);
     closure.param_names[0] = crate::MOLT_CLOSURE_PARAM_NAME.into();
     let entry = closure.entry_block;
-    let argument = closure.blocks[&entry].args[1].id;
+    let argument = closure.block(entry).args[1].id;
     let square = binary(&mut closure, entry, OpCode::Mul, argument, argument);
-    closure.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    closure.block_mut(entry).terminator = Terminator::Return {
         values: vec![square],
     };
     // Both calls have the same proven code and different live function objects.
@@ -679,8 +667,8 @@ fn proven_closure_specializes_user_arguments_and_keeps_the_captured_callable() {
     let mut caller = function("floats", 2);
     let entry = caller.entry_block;
     let owners = [
-        caller.blocks[&entry].args[0].id,
-        caller.blocks[&entry].args[1].id,
+        caller.block(entry).args[0].id,
+        caller.block(entry).args[1].id,
     ];
     let scalar = const_float(&mut caller, entry, 2.5);
     let mut results = Vec::new();
@@ -695,15 +683,15 @@ fn proven_closure_specializes_user_arguments_and_keeps_the_captured_callable() {
         results.push(result);
     }
     let sum = binary(&mut caller, entry, OpCode::Add, results[0], results[1]);
-    caller.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![sum] };
+    caller.block_mut(entry).terminator = Terminator::Return { values: vec![sum] };
 
     // Demand for the user parameter must cross the closure call in a forwarding
     // body too, even when the hidden environment is unused.
     let mut forward = function("forward", 1);
     let entry = forward.entry_block;
-    let input = forward.blocks[&entry].args[0].id;
+    let input = forward.block(entry).args[0].id;
     let result = proven_call(&mut forward, entry, FunctionId(0), &[input]);
-    forward.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    forward.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
     let mut module = TirModule::with_own_table("m", vec![closure, caller, forward]);
@@ -736,10 +724,10 @@ fn an_irrelevant_parameter_never_splits_a_context() {
     // def pick(x, y): return y + 1 ; x is never read.
     let mut pick = function("pick", 2);
     let entry = pick.entry_block;
-    let y = pick.blocks[&entry].args[1].id;
+    let y = pick.block(entry).args[1].id;
     let one = const_int(&mut pick, entry, 1);
     let sum = binary(&mut pick, entry, OpCode::Add, y, one);
-    pick.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![sum] };
+    pick.block_mut(entry).terminator = Terminator::Return { values: vec![sum] };
     let mut module = TirModule::with_own_table(
         "m",
         vec![
@@ -766,7 +754,7 @@ fn a_target_that_checks_guarded_code_gets_typed_results_but_no_clone() {
     let mut three = function("three", 1);
     let entry = three.entry_block;
     let value = const_int(&mut three, entry, 3);
-    three.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    three.block_mut(entry).terminator = Terminator::Return {
         values: vec![value],
     };
     let mut module = TirModule::with_own_table(
@@ -803,8 +791,8 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
     let validator = lower_to_tir(&validator);
     let mut driver = function("driver", 2);
     let entry = driver.entry_block;
-    let cls = driver.blocks[&entry].args[0].id;
-    let unknown = driver.blocks[&entry].args[1].id;
+    let cls = driver.block(entry).args[0].id;
+    let unknown = driver.block(entry).args[1].id;
     let child = driver.fresh_value();
     let mut alloc = TirOp::new(OpCode::ObjectNewBound, vec![cls], vec![child]);
     alloc.origin = Some(OpKind::ObjectNewBound);
@@ -828,9 +816,7 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
     );
     let dynamic = proven_call(&mut driver, entry, FunctionId(0), &[cls, child]);
     driver
-        .blocks
-        .get_mut(&entry)
-        .unwrap()
+        .block_mut(entry)
         .ops
         .iter_mut()
         .find(|op| op.results == [dynamic])
@@ -844,14 +830,14 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
     );
     tuple.origin = Some(OpKind::TupleNew);
     push(&mut driver, entry, tuple);
-    driver.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    driver.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
     // Turning refusal into an ordinary empty return or a return of a
     // different parameter defeats the projection in both cases.
     for keep_operand in [false, true] {
         let mut changed = validator.clone();
-        for block in changed.blocks.values_mut() {
+        for block in changed.blocks_mut() {
             if let Some(raise) = block.ops.pop_if(|op| op.opcode == OpCode::Raise) {
                 block.terminator = Terminator::Return {
                     values: if keep_operand {
@@ -896,48 +882,42 @@ fn shared_call_returns_the_same_formal_through_an_ssa_join_and_backedge() {
 
     let mut callee = function("preserve", 2);
     let entry = callee.entry_block;
-    let x = callee.blocks[&entry].args[0].id;
-    let test = callee.blocks[&entry].args[1].id;
+    let x = callee.block(entry).args[0].id;
+    let test = callee.block(entry).args[1].id;
     let loop_block = callee.fresh_block();
     let exit = callee.fresh_block();
     let carried = callee.fresh_value();
     let result = callee.fresh_value();
-    callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+    callee.block_mut(entry).terminator = Terminator::Branch {
         target: loop_block,
         args: vec![x],
     };
-    callee.blocks.insert(
-        loop_block,
-        TirBlock {
-            id: loop_block,
-            args: vec![TirValue {
-                id: carried,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: test,
-                then_block: loop_block,
-                then_args: vec![carried],
-                else_block: exit,
-                else_args: vec![carried],
-            },
+    callee.insert_block(TirBlock {
+        id: loop_block,
+        args: vec![TirValue {
+            id: carried,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: test,
+            then_block: loop_block,
+            then_args: vec![carried],
+            else_block: exit,
+            else_args: vec![carried],
         },
-    );
-    callee.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![TirValue {
-                id: result,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![result],
-            },
+    });
+    callee.insert_block(TirBlock {
+        id: exit,
+        args: vec![TirValue {
+            id: result,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![result],
         },
-    );
+    });
     let driver = caller(
         "driver",
         FunctionId(0),
@@ -953,8 +933,7 @@ fn shared_call_returns_the_same_formal_through_an_ssa_join_and_backedge() {
             Some(TirType::I64)
         );
     }
-    let Terminator::CondBranch { then_args, .. } =
-        &mut callee.blocks.get_mut(&loop_block).unwrap().terminator
+    let Terminator::CondBranch { then_args, .. } = &mut callee.block_mut(loop_block).terminator
     else {
         unreachable!()
     };
@@ -972,28 +951,28 @@ fn successful_return_formal_composes_across_shared_calls() {
     // be translated through actual/formal bindings at each boundary.
     let mut leaf = function("leaf", 2);
     let entry = leaf.entry_block;
-    let selected = leaf.blocks[&entry].args[1].id;
-    leaf.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    let selected = leaf.block(entry).args[1].id;
+    leaf.block_mut(entry).terminator = Terminator::Return {
         values: vec![selected],
     };
 
     let mut reverse = function("reverse", 2);
     let entry = reverse.entry_block;
     let [x, y] = [
-        reverse.blocks[&entry].args[0].id,
-        reverse.blocks[&entry].args[1].id,
+        reverse.block(entry).args[0].id,
+        reverse.block(entry).args[1].id,
     ];
     let result = proven_call(&mut reverse, entry, FunctionId(0), &[y, x]);
-    reverse.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    reverse.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
     let mut wrap = function("wrap", 1);
     let entry = wrap.entry_block;
-    let value = wrap.blocks[&entry].args[0].id;
+    let value = wrap.block(entry).args[0].id;
     let other = const_float(&mut wrap, entry, 1.5);
     let result = proven_call(&mut wrap, entry, FunctionId(1), &[value, other]);
-    wrap.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    wrap.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
@@ -1016,7 +995,7 @@ fn successful_return_formal_composes_across_shared_calls() {
             Observation::EarlyProjection,
         ] {
             let mut inner = reverse.clone();
-            let ops = &mut inner.blocks.get_mut(&inner.entry_block).unwrap().ops;
+            let ops = &mut inner.block_mut(inner.entry_block).ops;
             match observation {
                 Observation::CheckedWord => {}
                 Observation::OpaqueCall => ops
@@ -1035,16 +1014,12 @@ fn successful_return_formal_composes_across_shared_calls() {
                         .results[0];
                     ops.last_mut().unwrap().operands.push(word);
                     let exit = inner
-                        .blocks
-                        .keys()
-                        .copied()
+                        .block_ids()
                         .find(|id| *id != inner.entry_block)
                         .unwrap();
                     let argument = inner.fresh_value();
                     inner
-                        .blocks
-                        .get_mut(&exit)
-                        .unwrap()
+                        .block_mut(exit)
                         .args
                         .push(crate::tir::values::TirValue {
                             id: argument,
@@ -1055,7 +1030,7 @@ fn successful_return_formal_composes_across_shared_calls() {
                         |_| true
                     ));
                     if matches!(observation, Observation::EarlyProjection) {
-                        let ops = &mut inner.blocks.get_mut(&inner.entry_block).unwrap().ops;
+                        let ops = &mut inner.block_mut(inner.entry_block).ops;
                         let projection = ops.len() - 1;
                         ops.swap(projection, projection - 1);
                     }
@@ -1117,7 +1092,7 @@ fn clones_that_compile_alike_fold_into_their_origin() {
     // by rule, but the body compiles the same for every argument type.
     let mut keep = function("keep", 1);
     let entry = keep.entry_block;
-    let x = keep.blocks[&entry].args[0].id;
+    let x = keep.block(entry).args[0].id;
     let sink = keep.fresh_value();
     let word = keep.fresh_value();
     push(
@@ -1129,7 +1104,7 @@ fn clones_that_compile_alike_fold_into_their_origin() {
     opaque.origin = Some(molt_ir::OpKind::CallFunc);
     push(&mut keep, entry, opaque);
     observe(&mut keep, entry);
-    keep.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![sink] };
+    keep.block_mut(entry).terminator = Terminator::Return { values: vec![sink] };
     let mut module = TirModule::with_own_table(
         "m",
         vec![
@@ -1159,7 +1134,7 @@ fn clone_merge_reports_the_representative_after_compaction() {
         let mut func = function(name, 0);
         let entry = func.entry_block;
         let result = const_int(&mut func, entry, value);
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+        func.block_mut(entry).terminator = Terminator::Return {
             values: vec![result],
         };
         func
@@ -1231,36 +1206,29 @@ fn relevance_propagates_through_forwarded_values_and_reversed_call_order() {
     for row in 0..chain {
         let mut func = function(&format!("f{row}"), 2);
         let entry = func.entry_block;
-        let [x, y] = [
-            func.blocks[&entry].args[0].id,
-            func.blocks[&entry].args[1].id,
-        ];
+        let [x, y] = [func.block(entry).args[0].id, func.block(entry).args[1].id];
         if row + 1 == chain {
-            func.blocks.get_mut(&entry).unwrap().terminator =
-                Terminator::Return { values: vec![y] };
+            func.block_mut(entry).terminator = Terminator::Return { values: vec![y] };
         } else {
             let next = func.fresh_block();
             let a = func.fresh_value();
             let b = func.fresh_value();
-            func.blocks.insert(
-                next,
-                TirBlock {
-                    id: next,
-                    args: vec![
-                        TirValue {
-                            id: a,
-                            ty: TirType::DynBox,
-                        },
-                        TirValue {
-                            id: b,
-                            ty: TirType::DynBox,
-                        },
-                    ],
-                    ops: Vec::new(),
-                    terminator: Terminator::Unreachable,
-                },
-            );
-            func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+            func.insert_block(TirBlock {
+                id: next,
+                args: vec![
+                    TirValue {
+                        id: a,
+                        ty: TirType::DynBox,
+                    },
+                    TirValue {
+                        id: b,
+                        ty: TirType::DynBox,
+                    },
+                ],
+                ops: Vec::new(),
+                terminator: Terminator::Unreachable,
+            });
+            func.block_mut(entry).terminator = Terminator::Branch {
                 target: next,
                 args: vec![x, y],
             };
@@ -1272,7 +1240,7 @@ fn relevance_propagates_through_forwarded_values_and_reversed_call_order() {
             );
             push(&mut func, next, TirOp::new(OpCode::IncRef, vec![a], vec![]));
             let result = proven_call(&mut func, next, FunctionId::from_index(row + 1), &[b, copy]);
-            func.blocks.get_mut(&next).unwrap().terminator = Terminator::Return {
+            func.block_mut(next).terminator = Terminator::Return {
                 values: vec![result],
             };
         }
@@ -1281,10 +1249,10 @@ fn relevance_propagates_through_forwarded_values_and_reversed_call_order() {
     for row in chain..chain + 2 {
         let mut func = function(&format!("cycle{row}"), 1);
         let entry = func.entry_block;
-        let x = func.blocks[&entry].args[0].id;
+        let x = func.block(entry).args[0].id;
         let other = if row == chain { chain + 1 } else { chain };
         let result = proven_call(&mut func, entry, FunctionId::from_index(other), &[x]);
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+        func.block_mut(entry).terminator = Terminator::Return {
             values: vec![result],
         };
         functions.push(func);
@@ -1310,17 +1278,13 @@ fn relevance_propagates_through_forwarded_values_and_reversed_call_order() {
 fn relevance_depends_on_uses_past_the_sixty_fourth_parameter() {
     let mut leaf = function("leaf", 66);
     let entry = leaf.entry_block;
-    let used = leaf.blocks[&entry].args[64].id;
-    leaf.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![used] };
+    let used = leaf.block(entry).args[64].id;
+    leaf.block_mut(entry).terminator = Terminator::Return { values: vec![used] };
     let mut caller = function("entry", 66);
     let entry = caller.entry_block;
-    let args: Vec<_> = caller.blocks[&entry]
-        .args
-        .iter()
-        .map(|arg| arg.id)
-        .collect();
+    let args: Vec<_> = caller.block(entry).args.iter().map(|arg| arg.id).collect();
     let result = proven_call(&mut caller, entry, FunctionId::from_index(1), &args);
-    caller.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    caller.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
     let module = TirModule::with_own_table("m", vec![caller, leaf]);
@@ -1370,8 +1334,7 @@ fn exact_method_feeds_arguments_and_results_back_into_type_flow() {
         ]),
     );
     factory
-        .blocks
-        .values_mut()
+        .blocks_mut()
         .flat_map(|b| &mut b.ops)
         .find(|op| op.origin == Some(OpKind::FuncNewClosure))
         .unwrap()
@@ -1402,11 +1365,11 @@ fn exact_method_feeds_arguments_and_results_back_into_type_flow() {
     );
     let mut main = function("main", 2);
     let entry = main.entry_block;
-    let args: Vec<_> = main.blocks[&entry].args.iter().map(|arg| arg.id).collect();
+    let args: Vec<_> = main.block(entry).args.iter().map(|arg| arg.id).collect();
     let receiver = proven_call(&mut main, entry, FunctionId(0), &args);
     let arg = const_int(&mut main, entry, 40);
     let result = proven_call(&mut main, entry, FunctionId(2), &[receiver, arg]);
-    main.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    main.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
 
@@ -1430,7 +1393,7 @@ fn exact_method_feeds_arguments_and_results_back_into_type_flow() {
     );
     let generic = body(&module, "wrapper");
     assert!(
-        generic.blocks.values().flat_map(|b| &b.ops).any(|op| {
+        generic.blocks().flat_map(|b| &b.ops).any(|op| {
             op.opcode == OpCode::CallLoadedMethod && op.exact_result_proof().is_none()
         })
     );
@@ -1455,8 +1418,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
         ]),
     );
     let creation = factory
-        .blocks
-        .values_mut()
+        .blocks_mut()
         .flat_map(|b| &mut b.ops)
         .find(|op| op.origin == Some(OpKind::FuncNewClosure))
         .unwrap();
@@ -1497,7 +1459,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
     caller.exact_param_types = vec![class, TirType::DynBox, TirType::DynBox];
     let module = TirModule::with_own_table("m", vec![factory, target, caller.clone()]);
     let entries = |m: &TirModule| exact_receiver_fields::exact_members(m, &m.body_index());
-    let ops = &caller.blocks[&caller.entry_block].ops;
+    let ops = &caller.block(caller.entry_block).ops;
     let call_index = ops
         .iter()
         .position(|op| op.opcode == OpCode::CallLoadedMethod)
@@ -1508,7 +1470,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
         exact_receiver_fields::run(&mut selected, &entries(&module)),
         2
     );
-    let rewritten = &selected.blocks[&selected.entry_block].ops;
+    let rewritten = &selected.block(selected.entry_block).ops;
     let mut prefix = ops[..call_index].to_vec();
     prefix
         .iter_mut()
@@ -1533,15 +1495,14 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
         serde_json::to_value(&ops[call_index + 1..]).unwrap()
     );
     // Remove the intentionally crossed dynamic pair before whole-body verification.
-    let block = selected.blocks.get_mut(&selected.entry_block).unwrap();
+    let block = selected.block_mut(selected.entry_block);
     block.ops.remove(call_index + 2);
     molt_ir::tir::verify::verify_function(&selected).unwrap();
     for duplicate in [false, true] {
         let mut inconsistent = module.clone();
         if duplicate {
             let block = inconsistent.functions[0]
-                .blocks
-                .values_mut()
+                .blocks_mut()
                 .find(|b| b.ops.iter().any(|op| op.callee.is_some()))
                 .unwrap();
             let row = block
@@ -1611,8 +1572,7 @@ fn late_exact_method_reads_its_published_object_before_arguments() {
             ]),
         );
         factory
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .flat_map(|b| &mut b.ops)
             .find(|op| op.origin == Some(OpKind::FuncNewClosure))
             .unwrap()
@@ -1653,7 +1613,7 @@ fn late_exact_method_reads_its_published_object_before_arguments() {
         let members = exact_receiver_fields::exact_members(&module, &module.body_index());
         exact_receiver_fields::run(&mut caller, &members);
         molt_ir::tir::verify::verify_function(&caller).unwrap();
-        let ops = &caller.blocks[&caller.entry_block].ops;
+        let ops = &caller.block(caller.entry_block).ops;
         assert_eq!(
             ops.iter().any(|op| op.opcode == OpCode::LoadMethod),
             case != Published,
@@ -1768,8 +1728,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         create.push(json!({"kind":"ret","args":["cls"]}));
         let mut factory = method_fixture_function("make", &["cls"], json!(create));
         factory
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .flat_map(|b| &mut b.ops)
             .find(|op| op.origin == Some(OpKind::FuncNew))
             .unwrap()
@@ -1831,7 +1790,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         let cell_ops: Vec<_> = module
             .functions
             .iter()
-            .flat_map(|f| f.blocks.values())
+            .flat_map(|f| f.blocks())
             .flat_map(|b| &b.ops)
             .filter(|op| {
                 op.global_slot()
@@ -1857,8 +1816,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         if demanded {
             let make = &module.functions[0];
             let store_block = make
-                .blocks
-                .values()
+                .blocks()
                 .find(|b| b.ops.iter().any(|op| op.opcode == OpCode::StaticCellSet))
                 .unwrap();
             let at = store_block
@@ -1872,11 +1830,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
                 store_block.ops[at - 3].origin,
                 Some(OpKind::FunctionInitCompiled)
             );
-            let ops: Vec<_> = module.functions[2]
-                .blocks
-                .values()
-                .flat_map(|b| &b.ops)
-                .collect();
+            let ops: Vec<_> = module.functions[2].blocks().flat_map(|b| &b.ops).collect();
             let bind = ops
                 .iter()
                 .find(|op| op.runtime == Some(RuntimeFn::StaticCellsBind))
@@ -1918,8 +1872,7 @@ fn field_fact_module(entries_resolved: bool, extra: Option<serde_json::Value>) -
             {"kind":"ret","args":["read"]}
         ]),
     );
-    make.blocks
-        .values_mut()
+    make.blocks_mut()
         .flat_map(|b| &mut b.ops)
         .find(|op| op.origin == Some(OpKind::FuncNew))
         .unwrap()
@@ -1947,8 +1900,7 @@ fn field_fact_module(entries_resolved: bool, extra: Option<serde_json::Value>) -
 
 fn field_read_proof(module: &TirModule) -> Option<TirType> {
     body(module, "make")
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.origin == Some(molt_ir::OpKind::Load))
         .expect("the field read survives")
@@ -2084,8 +2036,7 @@ fn super_load_resolves_per_exact_receiver_clone() {
             serde_json::Value::Array(ops),
         );
         factory
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .flat_map(|b| &mut b.ops)
             .find(|op| op.origin == Some(OpKind::FuncNewClosure))
             .unwrap()
@@ -2118,11 +2069,11 @@ fn super_load_resolves_per_exact_receiver_clone() {
         );
         let mut main = function("main", 5);
         let entry = main.entry_block;
-        let args: Vec<_> = main.blocks[&entry].args.iter().map(|arg| arg.id).collect();
+        let args: Vec<_> = main.block(entry).args.iter().map(|arg| arg.id).collect();
         let receiver = proven_call(&mut main, entry, FunctionId(0), &args[..4]);
         let arg = const_int(&mut main, entry, 40);
         let result = proven_call(&mut main, entry, FunctionId(2), &[args[4], receiver, arg]);
-        main.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+        main.block_mut(entry).terminator = Terminator::Return {
             values: vec![result],
         };
 
@@ -2135,7 +2086,7 @@ fn super_load_resolves_per_exact_receiver_clone() {
                 .map(|clone| clone.id)
         };
         let generic = body(&module, "compute");
-        let generic_ops: Vec<_> = generic.blocks.values().flat_map(|b| &b.ops).collect();
+        let generic_ops: Vec<_> = generic.blocks().flat_map(|b| &b.ops).collect();
         assert!(
             generic_ops
                 .iter()
@@ -2163,7 +2114,7 @@ fn super_load_resolves_per_exact_receiver_clone() {
         let read_clone = clone_of(1).unwrap_or_else(|| panic!("{:#?}", flow.report));
         let compute_clone = clone_of(2).unwrap_or_else(|| panic!("{:#?}", flow.report));
         let specialized = body(&module, module.table.symbol(compute_clone));
-        let ops: Vec<_> = specialized.blocks.values().flat_map(|b| &b.ops).collect();
+        let ops: Vec<_> = specialized.blocks().flat_map(|b| &b.ops).collect();
         assert!(!ops.iter().any(|op| op.opcode == OpCode::LoadSuperMethod));
         assert!(ops.iter().any(|op| op.opcode == OpCode::StaticCellLoad));
         let direct = calls(specialized);

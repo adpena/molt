@@ -127,28 +127,26 @@ fn simple_sum_loop_vectorizable() {
         },
     );
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        name: "sum_loop".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::I64,
-        blocks,
-        entry_block: entry_id,
-        next_value: 5,
-        next_block: 3,
-        attrs: crate::tir::ops::AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: molt_ir::deterministic_hash::HashMap::default(),
-        loop_roles: molt_ir::deterministic_hash::HashMap::default(),
-        loop_pairs: molt_ir::deterministic_hash::HashMap::default(),
-        loop_break_kinds: molt_ir::deterministic_hash::HashMap::default(),
-        loop_cond_blocks: molt_ir::deterministic_hash::HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "sum_loop".into(),
+            vec![],
+            TirType::I64,
+            molt_ir::FunctionReturnAbi::Value,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 5;
+        function.next_block = 3;
+        function.attrs = crate::tir::ops::AttrDict::default();
+        function.value_types = HashMap::default();
+        function.label_id_map = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_roles = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_pairs = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_break_kinds = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_cond_blocks = molt_ir::deterministic_hash::HashMap::default();
+        function
     };
 
     let stats = run_vectorize(&mut func);
@@ -159,7 +157,7 @@ fn simple_sum_loop_vectorizable() {
         "expected at least one loop annotated"
     );
 
-    let header = &func.blocks[&header_id];
+    let header = func.block(header_id);
     let for_iter_op = header
         .ops
         .iter()
@@ -240,34 +238,32 @@ fn loop_with_call_not_vectorizable() {
         },
     );
 
-    let mut func = TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Void,
-        name: "call_loop".into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value: 2,
-        next_block: 3,
-        attrs: crate::tir::ops::AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: molt_ir::deterministic_hash::HashMap::default(),
-        loop_roles: molt_ir::deterministic_hash::HashMap::default(),
-        loop_pairs: molt_ir::deterministic_hash::HashMap::default(),
-        loop_break_kinds: molt_ir::deterministic_hash::HashMap::default(),
-        loop_cond_blocks: molt_ir::deterministic_hash::HashMap::default(),
+    let mut func = {
+        let mut function = TirFunction::new(
+            "call_loop".into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 2;
+        function.next_block = 3;
+        function.attrs = crate::tir::ops::AttrDict::default();
+        function.value_types = HashMap::default();
+        function.label_id_map = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_roles = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_pairs = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_break_kinds = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_cond_blocks = molt_ir::deterministic_hash::HashMap::default();
+        function
     };
 
     run_vectorize(&mut func);
 
     // The ForIter op must NOT have the "vectorize" attribute.
-    let header = &func.blocks[&header_id];
+    let header = func.block(header_id);
     let for_iter_op = header
         .ops
         .iter()
@@ -341,33 +337,31 @@ fn build_loop_func(
     // `next_value` / `next_block` only matter when the pass needs to mint
     // fresh ids; the vectorize pass is annotation-only, so a generous
     // upper bound is sufficient and keeps tests robust to future edits.
-    TirFunction {
-        return_abi: molt_ir::FunctionReturnAbi::Void,
-        name: name.into(),
-        execution_context: Default::default(),
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        param_names: vec![],
-        param_types: vec![],
-        exact_param_types: Vec::new(),
-        return_type: TirType::None,
-        blocks,
-        entry_block: entry_id,
-        next_value: 1024,
-        next_block: 16,
-        attrs: crate::tir::ops::AttrDict::default(),
-        value_types: HashMap::default(),
-        has_exception_handling: false,
-        label_id_map: molt_ir::deterministic_hash::HashMap::default(),
-        loop_roles: molt_ir::deterministic_hash::HashMap::default(),
-        loop_pairs: molt_ir::deterministic_hash::HashMap::default(),
-        loop_break_kinds: molt_ir::deterministic_hash::HashMap::default(),
-        loop_cond_blocks: molt_ir::deterministic_hash::HashMap::default(),
+    {
+        let mut function = TirFunction::new(
+            name.into(),
+            vec![],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        function.param_names = vec![];
+        function.replace_blocks(blocks.into_values());
+        function.entry_block = entry_id;
+        function.next_value = 1024;
+        function.next_block = 16;
+        function.attrs = crate::tir::ops::AttrDict::default();
+        function.value_types = HashMap::default();
+        function.label_id_map = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_roles = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_pairs = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_break_kinds = molt_ir::deterministic_hash::HashMap::default();
+        function.loop_cond_blocks = molt_ir::deterministic_hash::HashMap::default();
+        function
     }
 }
 
 fn header_op(func: &TirFunction, header_id: BlockId) -> &TirOp {
-    func.blocks[&header_id]
+    func.block(header_id)
         .ops
         .iter()
         .find(|o| o.opcode == OpCode::ForIter)
@@ -614,7 +608,7 @@ fn no_loops_no_changes() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::Return { values: vec![] };
 
     let stats = run_vectorize(&mut func);

@@ -96,7 +96,7 @@ pub(super) fn prune_exception_payloads(
 ) -> usize {
     let label_to_block = dominators::exception_label_to_block(func);
     let mut removed = 0usize;
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for op in &mut block.ops {
             let Some(target) = exception_transfer_target(op.opcode, &op.attrs, &label_to_block)
             else {

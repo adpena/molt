@@ -33,8 +33,7 @@ fn is_reduction_kernel(op: &TirOp) -> bool {
 
 /// The integer a `ConstInt` defines for `value`, if one does.
 fn const_int_of(func: &TirFunction, value: ValueId) -> Option<i64> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::ConstInt && op.results.first() == Some(&value))
         .and_then(attr_value_int)
@@ -43,7 +42,7 @@ fn const_int_of(func: &TirFunction, value: ValueId) -> Option<i64> {
 /// Every use of `outcome` is `Index(outcome, k)` with a constant `k` in
 /// `0..4`: the outcome tuple never escapes, so its fields are its meaning.
 fn only_field_reads(func: &TirFunction, outcome: ValueId) -> bool {
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if !op.operands.contains(&outcome) {
                 continue;
@@ -67,8 +66,7 @@ fn only_field_reads(func: &TirFunction, outcome: ValueId) -> bool {
 pub(super) fn decline_reduction_kernels(func: &mut TirFunction) -> bool {
     // The iterators of this function's own generators.
     let frames: Vec<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| {
             op.opcode == OpCode::AllocTask
@@ -80,15 +78,13 @@ pub(super) fn decline_reduction_kernels(func: &mut TirFunction) -> bool {
         return false;
     }
     let iterators: Vec<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| is_get_iter_op(op) && op.operands.first().is_some_and(|v| frames.contains(v)))
         .filter_map(|op| op.results.first().copied())
         .collect();
     let outcomes: Vec<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| {
             is_reduction_kernel(op) && op.operands.first().is_some_and(|v| iterators.contains(v))
@@ -102,7 +98,7 @@ pub(super) fn decline_reduction_kernels(func: &mut TirFunction) -> bool {
 
     // Each field read becomes the declined outcome's field.
     let mut folds: Vec<(ValueId, i64)> = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::Index
                 && op.operands.first().is_some_and(|v| outcomes.contains(v))
@@ -113,7 +109,7 @@ pub(super) fn decline_reduction_kernels(func: &mut TirFunction) -> bool {
             }
         }
     }
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for op in block.ops.iter_mut() {
             let Some(&result) = op.results.first() else {
                 continue;

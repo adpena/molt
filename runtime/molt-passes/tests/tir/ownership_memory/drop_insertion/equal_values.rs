@@ -26,7 +26,7 @@ fn function(name: &str) -> TirFunction {
 
 fn body(func: &mut TirFunction, ops: Vec<TirOp>, terminator: Terminator) {
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops = ops;
     block.terminator = terminator;
 }
@@ -78,8 +78,7 @@ fn number(func: &mut TirFunction) {
 /// The value that `result` is an owned alias of, when an owned alias defines
 /// it.
 fn owned_alias_source(func: &TirFunction, result: ValueId) -> Option<ValueId> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .find(|operation| operation.results == [result])
         .filter(|operation| {
@@ -131,18 +130,12 @@ fn numbered_binding_in_a_later_block_keeps_its_own_boundary() {
         vec![const_str(text), concat(text, text, a)],
         jump(next, vec![]),
     );
-    func.blocks.insert(
+    func.insert_block(block(
         next,
-        block(
-            next,
-            vec![concat(text, text, b), del(a), marker()],
-            jump(exit, vec![]),
-        ),
-    );
-    func.blocks.insert(
-        exit,
-        block(exit, vec![read(vec![b]), del(b), marker()], done()),
-    );
+        vec![concat(text, text, b), del(a), marker()],
+        jump(exit, vec![]),
+    ));
+    func.insert_block(block(exit, vec![read(vec![b]), del(b), marker()], done()));
     number(&mut func);
     assert_eq!(owned_alias_source(&func, b), Some(a));
     insert(&mut func);
@@ -179,22 +172,18 @@ fn numbered_binding_joined_after_the_del_of_its_equal() {
             else_args: vec![],
         },
     );
-    func.blocks.insert(
+    func.insert_block(block(
         left,
-        block(
-            left,
-            vec![concat(text, text, b), del(a)],
-            jump(join, vec![b]),
-        ),
-    );
-    func.blocks
-        .insert(right, block(right, vec![], jump(join, vec![a])));
+        vec![concat(text, text, b), del(a)],
+        jump(join, vec![b]),
+    ));
+    func.insert_block(block(right, vec![], jump(join, vec![a])));
     let mut merge = block(join, vec![marker(), read(vec![joined])], done());
     merge.args = vec![TirValue {
         id: joined,
         ty: TirType::DynBox,
     }];
-    func.blocks.insert(join, merge);
+    func.insert_block(merge);
     number(&mut func);
     assert_eq!(owned_alias_source(&func, b), Some(a));
     insert(&mut func);
@@ -261,7 +250,7 @@ fn numbered_raw_scalar_stays_a_transparent_copy() {
         done(),
     );
     gvn::run(&mut func, &mut AnalysisManager::new());
-    let copy = &func.blocks[&func.entry_block].ops[3];
+    let copy = &func.block(func.entry_block).ops[3];
     assert!(
         copy.opcode == OpCode::Copy && !copy.origin.is_some(),
         "{copy:?}"

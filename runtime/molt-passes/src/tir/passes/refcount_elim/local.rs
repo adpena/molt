@@ -18,7 +18,7 @@ pub(super) fn eliminate_local_pairs(
     stats: &mut PassStats,
 ) {
     let dead_aliases = adjacent_alias_releases(func);
-    for (&block_id, block) in &mut func.blocks {
+    for (block_id, block) in func.block_entries_mut() {
         let mut pending: HashMap<ValueId, Vec<usize>> = HashMap::default();
         let mut remove = vec![false; block.ops.len()];
         for (index, op) in block.ops.iter().enumerate() {
@@ -73,7 +73,7 @@ pub(super) fn eliminate_local_pairs(
 /// as an explicit retain followed by a release.
 fn adjacent_alias_releases(func: &TirFunction) -> HashSet<ValueId> {
     let mut candidates: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
-    for (&id, block) in &func.blocks {
+    for (id, block) in func.block_entries() {
         for (index, pair) in block.ops.windows(2).enumerate() {
             let alias = &pair[0];
             let release = &pair[1];
@@ -94,7 +94,7 @@ fn adjacent_alias_releases(func: &TirFunction) -> HashSet<ValueId> {
     if candidates.is_empty() {
         return HashSet::default();
     }
-    for (&id, block) in &func.blocks {
+    for (id, block) in func.block_entries() {
         for (index, op) in block.ops.iter().enumerate() {
             for operand in &op.operands {
                 if candidates
@@ -130,13 +130,13 @@ mod tests {
                 TirType::DynBox,
                 molt_ir::FunctionReturnAbi::Value,
             );
-            let source = func.blocks[&func.entry_block].args[0].id;
+            let source = func.block(func.entry_block).args[0].id;
             let owned = func.fresh_value();
             func.value_types.insert(owned, TirType::DynBox);
             let mut alias = TirOp::new(OpCode::Copy, vec![source], vec![owned]);
             alias.origin = Some(molt_ir::OpKind::BindingAlias);
             let release = TirOp::new(OpCode::DecRef, vec![owned], vec![]);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops = vec![alias, release];
             entry.terminator = Terminator::Return {
                 values: vec![if escapes { owned } else { source }],
@@ -144,7 +144,7 @@ mod tests {
 
             super::super::run_post_drop(&mut func, &mut AnalysisManager::new());
             assert_eq!(
-                func.blocks[&func.entry_block].ops.len(),
+                func.block(func.entry_block).ops.len(),
                 if escapes { 2 } else { 0 }
             );
         }

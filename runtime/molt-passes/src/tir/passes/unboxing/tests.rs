@@ -24,7 +24,7 @@ fn full_width_or_unknown_integer_boxing_is_never_elided_even_when_dead() {
             };
             let boxed = func.fresh_value();
             let unboxed = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             if let Some(value) = value {
                 entry.ops.push(const_int_op(raw, value));
             }
@@ -41,7 +41,7 @@ fn full_width_or_unknown_integer_boxing_is_never_elided_even_when_dead() {
                 "value={value:?}, used={used}"
             );
             assert!(
-                func.blocks[&func.entry_block]
+                func.block(func.entry_block)
                     .ops
                     .iter()
                     .any(|op| op.opcode == OpCode::BoxVal)
@@ -67,7 +67,7 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
     let failed = func.fresh_value();
     func.label_id_map.insert(handler.0, 17);
     func.has_exception_handling = true;
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_int_op(raw, i64::MAX), box_op(raw, boxed)]);
@@ -75,43 +75,37 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
         target: next,
         args: vec![],
     };
-    func.blocks.insert(
-        next,
-        TirBlock {
-            id: next,
-            args: vec![],
-            ops: vec![
-                // Observes the box allocation's own failure: Origin.
-                box_op(raw, boxed)
-                    .with_opcode(OpCode::CheckException)
-                    .with_operands(vec![])
-                    .with_results(vec![])
-                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))]))
-                    .with_exception_edge_kind(
-                        crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
-                    ),
-                unbox_op(boxed, unboxed),
-            ],
-            terminator: Terminator::Return {
-                values: vec![unboxed],
-            },
+    func.insert_block(TirBlock {
+        id: next,
+        args: vec![],
+        ops: vec![
+            // Observes the box allocation's own failure: Origin.
+            box_op(raw, boxed)
+                .with_opcode(OpCode::CheckException)
+                .with_operands(vec![])
+                .with_results(vec![])
+                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))]))
+                .with_exception_edge_kind(
+                    crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
+                ),
+            unbox_op(boxed, unboxed),
+        ],
+        terminator: Terminator::Return {
+            values: vec![unboxed],
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![const_int_op(failed, 0)],
-            terminator: Terminator::Return {
-                values: vec![failed],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![const_int_op(failed, 0)],
+        terminator: Terminator::Return {
+            values: vec![failed],
         },
-    );
+    });
     verify_function(&func).expect("valid cross-block allocation exception successor");
     assert_eq!(run(&mut func).ops_removed, 0);
-    assert_eq!(func.blocks[&next].ops[0].opcode, OpCode::CheckException);
-    assert_eq!(func.blocks[&next].ops[0].attrs["value"], AttrValue::Int(17));
+    assert_eq!(func.block(next).ops[0].opcode, OpCode::CheckException);
+    assert_eq!(func.block(next).ops[0].attrs["value"], AttrValue::Int(17));
     assert_eq!(func.label_id_map[&handler.0], 17);
     assert!(verify_function(&func).is_ok());
 }
@@ -151,7 +145,7 @@ fn proven_nonallocating_scalar_pairs_remain_optimizable() {
         if let Some(value) = value {
             constant.attrs.insert("value".into(), value);
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .extend([constant, box_op(raw, boxed), unbox_op(boxed, unboxed)]);
@@ -182,7 +176,7 @@ fn box_unbox_elision_requires_matching_semantic_result_and_target() {
         } else {
             func.value_types.insert(unboxed, TirType::F64);
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .extend([const_int_op(raw, 1), box_op(raw, boxed), unbox]);
@@ -227,7 +221,7 @@ fn simple_box_unbox_pair_eliminated() {
     let v2 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_op(v0, 42));
     entry.ops.push(box_op(v0, v1));
     entry.ops.push(unbox_op(v1, v2));
@@ -243,7 +237,7 @@ fn simple_box_unbox_pair_eliminated() {
     assert_eq!(stats.ops_removed, 2, "expected 2 ops removed");
     assert_eq!(stats.values_changed, 1, "expected 1 value changed");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 1, "expected 1 op remaining");
     assert_eq!(entry.ops[0].opcode, OpCode::ConstInt);
 
@@ -284,7 +278,7 @@ fn multiple_unbox_consumers_all_eliminated() {
     let v6 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_op(v0, 10));
     entry.ops.push(box_op(v0, v1));
     entry.ops.push(unbox_op(v1, v2));
@@ -304,7 +298,7 @@ fn multiple_unbox_consumers_all_eliminated() {
     assert_eq!(stats.ops_removed, 4, "expected 4 ops removed");
     assert_eq!(stats.values_changed, 3, "expected 3 values changed");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 3, "expected 3 ops remaining");
 
     let add1 = &entry.ops[1];
@@ -336,7 +330,7 @@ fn mixed_consumers_not_eliminated() {
     let v3 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_op(v0, 10));
     entry.ops.push(box_op(v0, v1));
     entry.ops.push(unbox_op(v1, v2));
@@ -353,7 +347,7 @@ fn mixed_consumers_not_eliminated() {
     assert_eq!(stats.ops_removed, 0, "expected 0 ops removed");
     assert_eq!(stats.values_changed, 0, "expected 0 values changed");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 4, "all ops should remain");
 
     assert!(
@@ -374,7 +368,7 @@ fn no_box_ops_no_changes() {
     let v2 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(add_op(ValueId(0), ValueId(1), v2));
     entry.terminator = Terminator::Return { values: vec![v2] };
 
@@ -389,7 +383,7 @@ fn no_box_ops_no_changes() {
     assert_eq!(stats.values_changed, 0);
     assert_eq!(stats.name, "unboxing");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 1);
 
     assert!(
@@ -416,7 +410,7 @@ fn nested_box_unbox_inner_pair_eliminated() {
     let v3 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_op(v0, 5));
     entry.ops.push(box_op(v0, v1));
     entry.ops.push(unbox_op(v1, v2));
@@ -432,7 +426,7 @@ fn nested_box_unbox_inner_pair_eliminated() {
 
     assert_eq!(stats.ops_removed, 2, "expected inner pair removed");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 2, "expected const_int + outer box");
     assert_eq!(entry.ops[0].opcode, OpCode::ConstInt);
     assert_eq!(entry.ops[1].opcode, OpCode::BoxVal);

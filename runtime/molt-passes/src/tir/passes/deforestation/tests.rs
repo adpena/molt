@@ -46,7 +46,7 @@ fn build_iter_sum_function() -> TirFunction {
 
     // bb0 (entry): GetIter → Branch bb1
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(make_op(OpCode::GetIter, vec![ValueId(0)], vec![iter_val]));
@@ -57,48 +57,39 @@ fn build_iter_sum_function() -> TirFunction {
     }
 
     // bb1 (loop header): ForIter → CondBranch
-    func.blocks.insert(
-        bb1,
-        TirBlock {
-            id: bb1,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::ForIter, vec![iter_val], vec![elem_val])],
-            terminator: Terminator::CondBranch {
-                cond: elem_valid,
-                then_block: bb2,
-                then_args: vec![],
-                else_block: bb3,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: bb1,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ForIter, vec![iter_val], vec![elem_val])],
+        terminator: Terminator::CondBranch {
+            cond: elem_valid,
+            then_block: bb2,
+            then_args: vec![],
+            else_block: bb3,
+            else_args: vec![],
         },
-    );
+    });
 
     // bb2 (loop body): pure — just branches back
-    func.blocks.insert(
-        bb2,
-        TirBlock {
-            id: bb2,
+    func.insert_block(TirBlock {
+        id: bb2,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: bb1,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: bb1,
-                args: vec![],
-            },
         },
-    );
+    });
 
     // bb3 (exit): CallBuiltin("sum", elem) → Return
-    func.blocks.insert(
-        bb3,
-        TirBlock {
-            id: bb3,
-            args: vec![],
-            ops: vec![make_call_builtin("sum", elem_val, result_val)],
-            terminator: Terminator::Return {
-                values: vec![result_val],
-            },
+    func.insert_block(TirBlock {
+        id: bb3,
+        args: vec![],
+        ops: vec![make_call_builtin("sum", elem_val, result_val)],
+        terminator: Terminator::Return {
+            values: vec![result_val],
         },
-    );
+    });
 
     func
 }
@@ -114,7 +105,7 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
         "len", "sum", "any", "all", "min", "max", "sorted", "reversed", "list", "set", "tuple",
     ] {
         let mut func = build_iter_sum_function();
-        for block in func.blocks.values_mut() {
+        for block in func.blocks_mut() {
             for op in &mut block.ops {
                 if op.opcode == OpCode::CallBuiltin {
                     op.set_name(Some(name.into()));
@@ -122,8 +113,7 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
             }
         }
         let before: Vec<_> = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| block.ops.iter())
             .filter(|op| op.opcode == OpCode::CallBuiltin)
             .map(|op| (op.operands.clone(), op.results.clone(), op.attrs.clone()))
@@ -131,16 +121,14 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
         let stats = run_tuple_scalarize(&mut func);
         assert_eq!(stats.values_changed, 0, "{name}");
         let after: Vec<_> = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| block.ops.iter())
             .filter(|op| op.opcode == OpCode::CallBuiltin)
             .map(|op| (op.operands.clone(), op.results.clone(), op.attrs.clone()))
             .collect();
         assert_eq!(after, before, "{name}");
         assert!(
-            func.blocks
-                .values()
+            func.blocks()
                 .flat_map(|block| block.ops.iter())
                 .all(|op| !op.attrs.contains_key("fused"))
         );
@@ -171,7 +159,7 @@ fn build_fib_swap_function() -> TirFunction {
     let new_a = func.fresh_value(); // 3
     let new_b = func.fresh_value(); // 4
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
 
     // BuildTuple(%0, %1) -> %2
     entry.ops.push(make_op(
@@ -205,7 +193,7 @@ fn tuple_scalarize_fib_swap() {
     assert_eq!(stats.ops_added, 2, "should add 2 Copy ops");
 
     // The entry block should now have exactly 2 Copy ops (no BuildTuple, no unpack).
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 2);
 
     // First Copy: %3 = Copy(%0)  (new_a = b)
@@ -240,7 +228,7 @@ fn tuple_scalarize_escaping_tuple_is_kept_and_its_unpack_reads_its_items() {
     let new_b = func.fresh_value(); // 4
     let call_result = func.fresh_value(); // 5
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::BuildTuple,
         vec![ValueId(0), ValueId(1)],
@@ -263,7 +251,7 @@ fn tuple_scalarize_escaping_tuple_is_kept_and_its_unpack_reads_its_items() {
     // for the call.
     assert_eq!(stats.values_changed, 1);
     assert_eq!(stats.ops_removed, 1);
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert!(
         entry
             .ops
@@ -310,7 +298,7 @@ fn tuple_scalarize_count_mismatch_not_eliminated() {
     let out_b = func.fresh_value(); // 4
     let out_c = func.fresh_value(); // 5
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
 
     // BuildTuple with 2 elements
     entry.ops.push(make_op(
@@ -347,7 +335,7 @@ fn tuple_scalarize_no_tuples_no_changes() {
     );
     let c = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             make_op(OpCode::ConstInt, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
@@ -380,7 +368,7 @@ fn tuple_scalarize_three_elements() {
     let out_b = func.fresh_value(); // 5
     let out_c = func.fresh_value(); // 6
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
 
     // BuildTuple(%0, %1, %2) -> %3
     entry.ops.push(make_op(
@@ -404,7 +392,7 @@ fn tuple_scalarize_three_elements() {
     assert_eq!(stats.ops_removed, 2);
     assert_eq!(stats.ops_added, 3, "should add 3 Copy ops for 3 elements");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 3);
 
     // Verify each Copy connects the right element to the right target.
@@ -437,7 +425,7 @@ fn tuple_scalarize_multiple_in_same_block() {
     let out2_a = func.fresh_value(); // 6
     let out2_b = func.fresh_value(); // 7
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
 
     // First swap
     entry.ops.push(make_op(
@@ -472,7 +460,7 @@ fn tuple_scalarize_multiple_in_same_block() {
     );
     assert_eq!(stats.ops_added, 4, "should add 4 Copy ops total");
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 4);
     assert!(entry.ops.iter().all(|op| op.opcode == OpCode::Copy));
 }
@@ -493,7 +481,7 @@ fn tuple_scalarize_interleaved_pairs_are_reconstructed_from_original_indices() {
     let out2_a = func.fresh_value();
     let out2_b = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     // The pairs cross: Build A, Build B, Unpack A, Unpack B. Applying either
     // candidate by stale absolute indices corrupts the other candidate.
     entry.ops.push(make_op(
@@ -521,7 +509,7 @@ fn tuple_scalarize_interleaved_pairs_are_reconstructed_from_original_indices() {
     assert_eq!(stats.values_changed, 2);
     assert_eq!(stats.ops_removed, 4);
     assert_eq!(stats.ops_added, 4);
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     let edges: Vec<(ValueId, ValueId)> = entry
         .ops
         .iter()
@@ -550,7 +538,7 @@ fn tuple_scalarize_empty_pair_reconstructs_without_capacity_underflow() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let tuple = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::BuildTuple, vec![], vec![tuple]));
@@ -562,7 +550,7 @@ fn tuple_scalarize_empty_pair_reconstructs_without_capacity_underflow() {
     assert_eq!(stats.values_changed, 1);
     assert_eq!(stats.ops_removed, 2);
     assert_eq!(stats.ops_added, 0);
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
+    assert!(func.block(func.entry_block).ops.is_empty());
 }
 
 // -----------------------------------------------------------------------
@@ -579,7 +567,7 @@ fn tuple_scalarize_tuple_in_terminator_not_eliminated() {
 
     let tuple_val = func.fresh_value(); // 2
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
 
     // BuildTuple
     entry.ops.push(make_op(
@@ -615,7 +603,7 @@ fn tuple_scalarize_single_element() {
     let tuple_val = func.fresh_value(); // 1
     let out_a = func.fresh_value(); // 2
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
 
     entry.ops.push(make_op(
         OpCode::BuildTuple,
@@ -635,7 +623,7 @@ fn tuple_scalarize_single_element() {
     assert_eq!(stats.ops_removed, 2);
     assert_eq!(stats.ops_added, 1);
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     assert_eq!(entry.ops.len(), 1);
     assert_eq!(entry.ops[0].opcode, OpCode::Copy);
     assert_eq!(entry.ops[0].operands, vec![ValueId(0)]);
@@ -693,7 +681,7 @@ fn split_property_fixture() -> (TirFunction, ValueId) {
     check.attrs.insert("value".into(), AttrValue::Int(9));
     let mut len = preserved(molt_ir::OpKind::Len, vec![field], vec![length]);
     len.set_source_op_index(72);
-    let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+    let entry = function.block_mut(function.entry_block);
     entry.ops = vec![
         literal,
         split,
@@ -709,17 +697,14 @@ fn split_property_fixture() -> (TirFunction, ValueId) {
     entry.terminator = Terminator::Return {
         values: vec![length],
     };
-    function.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![ValueId(3)],
-            },
+    function.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![ValueId(3)],
         },
-    );
+    });
     (function, field)
 }
 
@@ -729,17 +714,12 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
     for opcode in [OpCode::ScfFor, OpCode::ScfWhile] {
         let mut marker = make_op(opcode, vec![], vec![]);
         marker.dialect = Dialect::Scf;
-        function
-            .blocks
-            .get_mut(&function.entry_block)
-            .unwrap()
-            .ops
-            .push(marker);
+        function.block_mut(function.entry_block).ops.push(marker);
     }
     let old_next = function.fresh_value();
     let stats = super::run_split_field_reads(&mut function);
     assert_eq!(stats.values_changed, 1);
-    let entry = &function.blocks[&function.entry_block];
+    let entry = function.block(function.entry_block);
     let kinds: Vec<_> = entry.ops.iter().filter_map(|op| op.origin).collect();
     assert_eq!(
         kinds,
@@ -781,7 +761,7 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
             ValueId(3)
         ]
     );
-    for block in function.blocks.values() {
+    for block in function.blocks() {
         assert!(
             block
                 .ops
@@ -809,7 +789,7 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
     ] {
         let (mut function, field) = split_property_fixture();
         let observed = function.fresh_value();
-        let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+        let entry = function.block_mut(function.entry_block);
         match case {
             "return" => {
                 entry.terminator = Terminator::Return {
@@ -844,10 +824,10 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
             _ => unreachable!(),
         }
         if case == "payload" {
+            let entry_block = function.entry_block;
             let handler = function
-                .blocks
-                .values_mut()
-                .find(|block| block.id != function.entry_block)
+                .blocks_mut()
+                .find(|block| block.id != entry_block)
                 .unwrap();
             handler.args.push(crate::tir::values::TirValue {
                 id: observed,
@@ -907,18 +887,15 @@ fn direct_raise_projection_requires_identical_edge_payload_and_keeps_observers()
         function.label_id_map.insert(other.0, 10);
         for id in [handler, other] {
             let argument = function.fresh_value();
-            function.blocks.insert(
+            function.insert_block(TirBlock {
                 id,
-                TirBlock {
-                    id,
-                    args: vec![crate::tir::values::TirValue {
-                        id: argument,
-                        ty: TirType::DynBox,
-                    }],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+                args: vec![crate::tir::values::TirValue {
+                    id: argument,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
         }
         let mut check = make_op(OpCode::CheckException, vec![ValueId(1)], vec![]);
         check.attrs.insert(
@@ -931,7 +908,7 @@ fn direct_raise_projection_requires_identical_edge_payload_and_keeps_observers()
         if case == "different_payload" {
             check.operands[0] = ValueId(0);
         }
-        let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+        let entry = function.block_mut(function.entry_block);
         entry.ops = vec![make_op(OpCode::Raise, vec![ValueId(0)], vec![])];
         if case == "release" {
             entry
@@ -947,7 +924,7 @@ fn direct_raise_projection_requires_identical_edge_payload_and_keeps_observers()
             &mut function,
             &crate::tir::TargetInfo::native_release_fast(),
         );
-        let operations = &function.blocks[&function.entry_block].ops;
+        let operations = &function.block(function.entry_block).ops;
         assert_eq!(
             operations
                 .iter()

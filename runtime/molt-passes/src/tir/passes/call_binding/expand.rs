@@ -41,7 +41,7 @@ pub(super) fn observation_prefix(
     if observed_block != block {
         return Err(ObservationShape::LaterBlock);
     }
-    let ops = &func.blocks[&block].ops;
+    let ops = &func.block(block).ops;
     let result = ops[index].results[0];
     // A copied operation may neither define a value (two definitions) nor
     // read the call's result (each arm holds its own result until the join).
@@ -88,7 +88,7 @@ pub(super) fn expand(
     parameter_custody: &[ParameterCustody],
     observed: usize,
 ) {
-    let ops = &mut func.blocks.get_mut(&block).expect("selected block").ops;
+    let ops = &mut func.get_block_mut(block).expect("selected block").ops;
     let mut rest = ops.split_off(index + 1);
     let observation: Vec<TirOp> = rest.drain(..observed).collect();
     let original = ops.pop().expect("the selected source call");
@@ -104,10 +104,7 @@ pub(super) fn expand(
         op.inherit_source_from(&original);
         op
     };
-    let continuation = std::mem::replace(
-        &mut func.blocks.get_mut(&block).unwrap().terminator,
-        Terminator::Unwind,
-    );
+    let continuation = std::mem::replace(&mut func.block_mut(block).terminator, Terminator::Unwind);
     func.move_loop_terminator(block, join);
     for source in sources {
         let (runtime, parameter) = match source {
@@ -140,7 +137,7 @@ pub(super) fn expand(
         let mut probe = make(OpCode::CallRuntime, vec![input, position], vec![value]);
         probe.runtime = Some(runtime);
         let compare = make(OpCode::IsNot, vec![value, input], vec![resolved]);
-        let row = func.blocks.get_mut(&probe_block).unwrap();
+        let row = func.block_mut(probe_block);
         row.ops.extend([position_op, probe, compare]);
         row.terminator = Terminator::CondBranch {
             cond: resolved,
@@ -149,15 +146,12 @@ pub(super) fn expand(
             else_block: slow,
             else_args: vec![],
         };
-        func.blocks.insert(
-            next,
-            TirBlock {
-                id: next,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unwind,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: next,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unwind,
+        });
         probe_block = next;
         bound.push(value);
     }
@@ -189,30 +183,23 @@ pub(super) fn expand(
     slow_call.set_proven_target(false);
     slow_call.set_python_signature(None);
     let direct = func
-        .blocks
-        .get_mut(&probe_block)
+        .get_block_mut(probe_block)
         .expect("final resolved probe");
     direct.ops.push(fast_call);
     direct.ops.extend(observation.iter().cloned());
     direct.terminator = branch(join, vec![direct_value]);
     let mut slow_ops = vec![slow_call];
     slow_ops.extend(observation);
-    func.blocks.insert(
-        slow,
-        TirBlock {
-            id: slow,
-            args: vec![],
-            ops: slow_ops,
-            terminator: branch(join, vec![slow_value]),
-        },
-    );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue { id: result, ty }],
-            ops: rest,
-            terminator: continuation,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: slow,
+        args: vec![],
+        ops: slow_ops,
+        terminator: branch(join, vec![slow_value]),
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue { id: result, ty }],
+        ops: rest,
+        terminator: continuation,
+    });
 }

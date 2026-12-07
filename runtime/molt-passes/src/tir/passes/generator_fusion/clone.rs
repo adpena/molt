@@ -117,8 +117,7 @@ pub(super) fn is_bookkeeping_op(op: &TirOp) -> bool {
 /// operands either — it reads the runtime pending flag directly).
 pub(super) fn exception_stack_values(poll: &TirFunction) -> HashSet<ValueId> {
     let exc_stack_vals: HashSet<ValueId> = poll
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| {
             matches!(
@@ -134,7 +133,7 @@ pub(super) fn exception_stack_values(poll: &TirFunction) -> HashSet<ValueId> {
     let mut changed = true;
     while changed {
         changed = false;
-        for block in poll.blocks.values() {
+        for block in poll.blocks() {
             for op in &block.ops {
                 if op.opcode == OpCode::Copy
                     && !op.origin.is_some()
@@ -154,7 +153,7 @@ pub(super) fn exception_stack_values(poll: &TirFunction) -> HashSet<ValueId> {
     // block is found via the inverse of `label_id_map`: the block whose label is
     // a `CheckException` `value` target.
     let mut exc_target_labels: HashSet<i64> = HashSet::default();
-    for block in poll.blocks.values() {
+    for block in poll.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::CheckException
                 && let Some(AttrValue::Int(l)) = op.attrs.get("value")
@@ -165,7 +164,7 @@ pub(super) fn exception_stack_values(poll: &TirFunction) -> HashSet<ValueId> {
     }
     for (&block_u32, &label) in &poll.label_id_map {
         if exc_target_labels.contains(&label)
-            && let Some(b) = poll.blocks.get(&BlockId(block_u32))
+            && let Some(b) = poll.get_block(BlockId(block_u32))
         {
             for arg in &b.args {
                 exc_derived.insert(arg.id);
@@ -207,7 +206,7 @@ pub(super) fn clone_and_rewrite_poll(
         .entry(none_for_control)
         .or_insert(TirType::None);
 
-    for block in poll.blocks.values() {
+    for block in poll.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ClosureLoad
                 && op.operands.first() == Some(&plan.frame)
@@ -263,7 +262,7 @@ pub(super) fn clone_and_rewrite_poll(
     // drops along with the ops that define and restore them.
     let exc_derived = exception_stack_values(poll);
     // Block remap: poll BlockId -> fresh caller BlockId (deterministic order).
-    let mut poll_block_ids: Vec<BlockId> = poll.blocks.keys().copied().collect();
+    let mut poll_block_ids: Vec<BlockId> = poll.block_ids().collect();
     poll_block_ids.sort_by_key(|b| b.0);
     let mut block_map: HashMap<BlockId, BlockId> = HashMap::default();
     for &bid in &poll_block_ids {
@@ -295,7 +294,7 @@ pub(super) fn clone_and_rewrite_poll(
         v
     };
     for &bid in &poll_block_ids {
-        let block = &poll.blocks[&bid];
+        let block = poll.block(bid);
         for arg in &block.args {
             fresh_for(arg.id, &mut value_map, caller);
         }
@@ -337,7 +336,7 @@ pub(super) fn clone_and_rewrite_poll(
     let mut exception_exits: HashSet<BlockId> = HashSet::default();
 
     for &bid in &poll_block_ids {
-        let src = &poll.blocks[&bid];
+        let src = poll.block(bid);
         let new_bid = remap_block(bid);
 
         // Cloned block args (entry stays arg-less — the poll's `self` param is
@@ -615,21 +614,19 @@ pub(super) fn clone_and_rewrite_poll(
             }
         }
 
-        caller.blocks.insert(
-            new_bid,
-            TirBlock {
-                id: new_bid,
-                args: new_args,
-                ops: new_ops,
-                terminator: new_term,
-            },
-        );
+        caller.insert_block(TirBlock {
+            id: new_bid,
+            args: new_args,
+            ops: new_ops,
+            terminator: new_term,
+        });
     }
 
     let entry_clone = remap_block(poll.entry_block);
 
     // Transfer the poll's value_types for cloned values (remapped keys).
-    let poll_param_ids: HashSet<ValueId> = poll.blocks[&poll.entry_block]
+    let poll_param_ids: HashSet<ValueId> = poll
+        .block(poll.entry_block)
         .args
         .iter()
         .map(|a| a.id)
@@ -654,7 +651,7 @@ pub(super) fn clone_and_rewrite_poll(
     transfer_label_id_map(poll, caller, &block_map, &label_remap, &poll.name);
     for (cold, label) in cold_blocks {
         caller.label_id_map.insert(cold.id.0, label);
-        caller.blocks.insert(cold.id, cold);
+        caller.insert_block(cold);
     }
 
     let (yield_block, yield_idx, yield_value, yield_frame) = yield_block_idx?;

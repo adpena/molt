@@ -17,13 +17,12 @@ fn function() -> TirFunction {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
     func
 }
 
 fn append(func: &mut TirFunction, operation: TirOp) -> (BlockId, usize) {
-    let block = func.blocks.get_mut(&func.entry_block).unwrap();
+    let block = func.block_mut(func.entry_block);
     let site = (block.id, block.ops.len());
     block.ops.push(operation);
     site
@@ -268,7 +267,7 @@ fn conditional_terminators_share_the_exact_truthiness_oracle() {
             ValueId(0)
         };
         let entry = func.entry_block;
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+        func.block_mut(entry).terminator = Terminator::CondBranch {
             cond,
             then_block: entry,
             then_args: vec![ValueId(0), ValueId(1)],

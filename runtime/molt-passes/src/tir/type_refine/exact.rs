@@ -143,7 +143,7 @@ pub fn with_builtin_scalar_joins(func: &TirFunction, exact: &mut HashMap<ValueId
     };
     let handlers = handler_entry_blocks(func);
     let mut sources: HashMap<ValueId, ValueId> = HashMap::default();
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         if let Some(source) = crate::tir::passes::value_identity::copy_value_source(op) {
             sources.insert(op.results[0], source);
         }
@@ -155,12 +155,12 @@ pub fn with_builtin_scalar_joins(func: &TirFunction, exact: &mut HashMap<ValueId
         value
     };
     let mut inputs: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         block.terminator.for_each_edge(|target, args| {
             if handlers.contains(&target) {
                 return;
             }
-            if let Some(params) = func.blocks.get(&target).map(|t| &t.args) {
+            if let Some(params) = func.get_block(target).map(|t| &t.args) {
                 for (param, &arg) in params.iter().zip(args) {
                     inputs.entry(param.id).or_default().push(root(arg));
                 }
@@ -289,7 +289,7 @@ enum ReturnOrigin {
 impl ReturnParameterSearch {
     fn new(plan: &ExactScalarPlan<'_>) -> Self {
         use crate::tir::passes::value_identity::forwarded_python_value_source;
-        let entry = &plan.func.blocks[&plan.func.entry_block];
+        let entry = plan.func.block(plan.func.entry_block);
         let mut origins: HashMap<_, _> = entry
             .args
             .iter()
@@ -298,7 +298,7 @@ impl ReturnParameterSearch {
             .map(|(position, arg)| (arg.id, ReturnOrigin::Parameter(position)))
             .collect();
         for &id in plan.order.iter() {
-            let block = &plan.func.blocks[&id];
+            let block = plan.func.block(id);
             if plan.normal_incoming_edges(id).is_some() {
                 for (position, arg) in block.args.iter().enumerate() {
                     origins.insert(arg.id, ReturnOrigin::Join(id, position));
@@ -398,7 +398,7 @@ impl<'a> ExactScalarPlan<'a> {
             .iter()
             .map(|(&projection, word)| {
                 let site = checked.sites[word];
-                (projection, &func.blocks[&site.block].ops[site.call])
+                (projection, &func.block(site.block).ops[site.call])
             })
             .collect();
         let mut seen = HashSet::default();
@@ -408,7 +408,7 @@ impl<'a> ExactScalarPlan<'a> {
         let mut has_feedback = !spill_sources.is_empty();
         for id in order.iter() {
             seen.insert(*id);
-            let block = &func.blocks[id];
+            let block = func.block(*id);
             for arg in &block.args {
                 initial.insert(arg.id, TirType::Never);
             }
@@ -531,7 +531,7 @@ impl<'a> ExactScalarPlan<'a> {
     ) -> HashMap<ValueId, TirType> {
         if !self.has_feedback {
             for id in self.order.iter() {
-                self.refine_block(&self.func.blocks[id], &mut facts, seeds, |_| {});
+                self.refine_block(self.func.block(*id), &mut facts, seeds, |_| {});
             }
             return facts;
         }
@@ -553,7 +553,7 @@ impl<'a> ExactScalarPlan<'a> {
                 break;
             };
             self.refine_block(
-                &self.func.blocks[&self.order[rank]],
+                self.func.block(self.order[rank]),
                 &mut facts,
                 seeds,
                 |value| {
@@ -572,7 +572,7 @@ impl<'a> ExactScalarPlan<'a> {
     fn cross_block_users(&self) -> ValueEdges<ValueId, usize> {
         let mut owners = HashMap::default();
         for (rank, id) in self.order.iter().enumerate() {
-            let block = &self.func.blocks[id];
+            let block = self.func.block(*id);
             for arg in &block.args {
                 owners.insert(arg.id, rank);
             }
@@ -584,7 +584,7 @@ impl<'a> ExactScalarPlan<'a> {
         }
         let mut users = ValueEdges::default();
         for (rank, id) in self.order.iter().enumerate() {
-            let block = &self.func.blocks[id];
+            let block = self.func.block(*id);
             if !self.resumed.contains(id)
                 && let Some(edges) = self.incoming.get(id)
             {
@@ -784,21 +784,18 @@ mod builtin_join_tests {
         let mut check = TirOp::new(OpCode::CheckException, vec![one], vec![]);
         check.attrs.insert("value".into(), AttrValue::Int(5));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![one_op, check];
         block.terminator = Terminator::Return { values: vec![] };
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![TirValue {
-                    id: caught,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![TirValue {
+                id: caught,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         let exact = extract_exact_scalar_map(&func);
         assert_eq!(exact.get(&caught), Some(&TirType::I64));
     }
@@ -813,7 +810,7 @@ mod builtin_join_tests {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        let param = func.blocks[&func.entry_block].args[0].id;
+        let param = func.block(func.entry_block).args[0].id;
         let start = func.fresh_value();
         let counter = func.fresh_value();
         let one = func.fresh_value();
@@ -822,7 +819,7 @@ mod builtin_join_tests {
         let entry = func.entry_block;
         let mut index = TirOp::new(OpCode::Copy, vec![param], vec![start]);
         index.origin = Some(molt_ir::OpKind::OperatorIndex);
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![index];
         block.terminator = Terminator::Branch {
             target: header,
@@ -830,24 +827,21 @@ mod builtin_join_tests {
         };
         let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
         one_op.attrs.insert("value".into(), AttrValue::Int(1));
-        func.blocks.insert(
-            header,
-            TirBlock {
-                id: header,
-                args: vec![TirValue {
-                    id: counter,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![
-                    one_op,
-                    TirOp::new(OpCode::Add, vec![counter, one], vec![next]),
-                ],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![next],
-                },
+        func.insert_block(TirBlock {
+            id: header,
+            args: vec![TirValue {
+                id: counter,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![
+                one_op,
+                TirOp::new(OpCode::Add, vec![counter, one], vec![next]),
+            ],
+            terminator: Terminator::Branch {
+                target: header,
+                args: vec![next],
             },
-        );
+        });
         let exact = extract_exact_scalar_map(&func);
         assert_eq!(exact.get(&start), Some(&TirType::BigInt));
         assert_eq!(exact.get(&counter), Some(&TirType::BigInt));
@@ -863,7 +857,7 @@ mod builtin_join_tests {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        let param = func.blocks[&func.entry_block].args[0].id;
+        let param = func.block(func.entry_block).args[0].id;
         let none = func.fresh_value();
         let one = func.fresh_value();
         let slot = func.fresh_value();
@@ -873,33 +867,30 @@ mod builtin_join_tests {
         let entry = func.entry_block;
         let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
         one_op.attrs.insert("value".into(), AttrValue::Int(1));
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![TirOp::new(OpCode::ConstNone, vec![], vec![none]), one_op];
         block.terminator = Terminator::Branch {
             target: header,
             args: vec![none, param],
         };
-        func.blocks.insert(
-            header,
-            TirBlock {
-                id: header,
-                args: vec![
-                    TirValue {
-                        id: slot,
-                        ty: TirType::DynBox,
-                    },
-                    TirValue {
-                        id: mixed,
-                        ty: TirType::DynBox,
-                    },
-                ],
-                ops: vec![TirOp::new(OpCode::Copy, vec![one], vec![next])],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![next, next],
+        func.insert_block(TirBlock {
+            id: header,
+            args: vec![
+                TirValue {
+                    id: slot,
+                    ty: TirType::DynBox,
                 },
+                TirValue {
+                    id: mixed,
+                    ty: TirType::DynBox,
+                },
+            ],
+            ops: vec![TirOp::new(OpCode::Copy, vec![one], vec![next])],
+            terminator: Terminator::Branch {
+                target: header,
+                args: vec![next, next],
             },
-        );
+        });
         let mut exact = extract_exact_scalar_map(&func);
         with_builtin_scalar_joins(&func, &mut exact);
         let Some(TirType::Union(members)) = exact.get(&slot) else {

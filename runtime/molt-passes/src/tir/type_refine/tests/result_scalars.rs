@@ -122,7 +122,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
                 ],
                 4,
             );
-            let original_ops = func.blocks[&func.entry_block].ops.clone();
+            let original_ops = func.block(func.entry_block).ops.clone();
             for refined in [false, true] {
                 if refined {
                     refine_types(&mut func);
@@ -136,7 +136,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
                     );
                 }
                 // Fact extraction/refinement must retain both effectful publications.
-                let current_ops = &func.blocks[&func.entry_block].ops;
+                let current_ops = &func.block(func.entry_block).ops;
                 assert_eq!(current_ops.len(), original_ops.len());
                 for (current, original) in current_ops.iter().zip(&original_ops) {
                     assert_eq!(current.opcode, original.opcode);
@@ -452,51 +452,45 @@ fn intrinsic_overflow_status_survives_loop_fanin_but_dynamic_edges_poison_exactn
         let header = BlockId(1);
         let exit = BlockId(2);
         func.next_block = 3;
-        func.blocks.get_mut(&BlockId(0)).unwrap().terminator = Terminator::Branch {
+        func.block_mut(BlockId(0)).terminator = Terminator::Branch {
             target: header,
             args: vec![ValueId(3)],
         };
-        func.blocks.insert(
-            header,
-            TirBlock {
-                id: header,
-                args: vec![TirValue {
-                    id: ValueId(4),
-                    ty: TirType::Bool,
+        func.insert_block(TirBlock {
+            id: header,
+            args: vec![TirValue {
+                id: ValueId(4),
+                ty: TirType::Bool,
+            }],
+            ops: vec![make_op(
+                OpCode::Or,
+                vec![ValueId(4), ValueId(3)],
+                vec![ValueId(5)],
+                AttrDict::default(),
+            )],
+            terminator: Terminator::CondBranch {
+                cond: ValueId(3),
+                then_block: header,
+                then_args: vec![if dynamic_backedge {
+                    ValueId(0)
+                } else {
+                    ValueId(5)
                 }],
-                ops: vec![make_op(
-                    OpCode::Or,
-                    vec![ValueId(4), ValueId(3)],
-                    vec![ValueId(5)],
-                    AttrDict::default(),
-                )],
-                terminator: Terminator::CondBranch {
-                    cond: ValueId(3),
-                    then_block: header,
-                    then_args: vec![if dynamic_backedge {
-                        ValueId(0)
-                    } else {
-                        ValueId(5)
-                    }],
-                    else_block: exit,
-                    else_args: vec![ValueId(5)],
-                },
+                else_block: exit,
+                else_args: vec![ValueId(5)],
             },
-        );
-        func.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
-                args: vec![TirValue {
-                    id: ValueId(6),
-                    ty: TirType::Bool,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![ValueId(6)],
-                },
+        });
+        func.insert_block(TirBlock {
+            id: exit,
+            args: vec![TirValue {
+                id: ValueId(6),
+                ty: TirType::Bool,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![ValueId(6)],
             },
-        );
+        });
         let exact = extract_exact_scalar_map(&func);
         assert_eq!(exact.get(&ValueId(3)), Some(&TirType::Bool));
         for id in 4..=6 {
@@ -558,17 +552,17 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                     ],
                     9,
                 );
-                let mut entry = func.blocks.remove(&func.entry_block).unwrap();
+                let mut entry = func.remove_block(func.entry_block).unwrap();
                 entry.id = entry_id;
                 func.entry_block = entry_id;
-                func.blocks.insert(entry_id, entry);
+                func.insert_block(entry);
                 func.next_block = 3;
                 func.label_id_map.insert(header.0, 20);
                 func.label_id_map.insert(exit.0, 21);
                 // Every production loop may have exception polls elsewhere. An
                 // ordinary label is not itself evidence of exceptional entry.
                 func.has_exception_handling = true;
-                let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+                let entry = func.block_mut(func.entry_block);
                 entry.terminator = Terminator::Branch {
                     target: header,
                     args: vec![ValueId(0)],
@@ -602,60 +596,54 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                         int_attr(21),
                     ));
                 }
-                func.blocks.insert(
-                    header,
-                    TirBlock {
-                        id: header,
-                        args: vec![TirValue {
-                            id: ValueId(2),
-                            ty: scalar.clone(),
-                        }],
-                        ops: vec![
-                            make_op(OpCode::CheckException, vec![], vec![], int_attr(21)),
-                            make_op(
-                                OpCode::Copy,
-                                vec![ValueId(2)],
-                                vec![ValueId(6)],
-                                AttrDict::default(),
-                            )
-                            .with_origin(molt_ir::OpKind::BindingAlias),
-                            make_op(constant, vec![], vec![ValueId(3)], attr(1)),
-                            make_op(
-                                OpCode::InplaceAdd,
-                                vec![ValueId(6), ValueId(3)],
-                                vec![ValueId(4)],
-                                AttrDict::default(),
-                            ),
-                            scalar_home_store(vec![ValueId(4)], vec![ValueId(7)]),
-                            make_op(
-                                OpCode::Lt,
-                                vec![ValueId(4), ValueId(1)],
-                                vec![ValueId(5)],
-                                AttrDict::default(),
-                            ),
-                        ],
-                        terminator: Terminator::CondBranch {
-                            cond: ValueId(5),
-                            then_block: header,
-                            then_args: vec![ValueId(7)],
-                            else_block: exit,
-                            else_args: vec![],
-                        },
+                func.insert_block(TirBlock {
+                    id: header,
+                    args: vec![TirValue {
+                        id: ValueId(2),
+                        ty: scalar.clone(),
+                    }],
+                    ops: vec![
+                        make_op(OpCode::CheckException, vec![], vec![], int_attr(21)),
+                        make_op(
+                            OpCode::Copy,
+                            vec![ValueId(2)],
+                            vec![ValueId(6)],
+                            AttrDict::default(),
+                        )
+                        .with_origin(molt_ir::OpKind::BindingAlias),
+                        make_op(constant, vec![], vec![ValueId(3)], attr(1)),
+                        make_op(
+                            OpCode::InplaceAdd,
+                            vec![ValueId(6), ValueId(3)],
+                            vec![ValueId(4)],
+                            AttrDict::default(),
+                        ),
+                        scalar_home_store(vec![ValueId(4)], vec![ValueId(7)]),
+                        make_op(
+                            OpCode::Lt,
+                            vec![ValueId(4), ValueId(1)],
+                            vec![ValueId(5)],
+                            AttrDict::default(),
+                        ),
+                    ],
+                    terminator: Terminator::CondBranch {
+                        cond: ValueId(5),
+                        then_block: header,
+                        then_args: vec![ValueId(7)],
+                        else_block: exit,
+                        else_args: vec![],
                     },
-                );
-                func.blocks.insert(
-                    exit,
-                    TirBlock {
-                        id: exit,
-                        args: vec![],
-                        ops: vec![],
-                        terminator: Terminator::Return { values: vec![] },
-                    },
-                );
+                });
+                func.insert_block(TirBlock {
+                    id: exit,
+                    args: vec![],
+                    ops: vec![],
+                    terminator: Terminator::Return { values: vec![] },
+                });
                 let exact = extract_exact_scalar_map(&func);
                 refine_types(&mut func);
                 assert_eq!(
-                    func.blocks[&header].args[0].ty,
+                    func.block(header).args[0].ty,
                     if has_exception_edge {
                         TirType::DynBox
                     } else {
@@ -911,7 +899,7 @@ fn rich_comparison_annotations_do_not_prove_scalar_results_or_effects() {
         assert_eq!(representations[&ValueId(2)], crate::repr::Repr::DynBox);
         crate::tir::passes::dce::run(&mut func);
         assert_eq!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .filter(|op| op.opcode == opcode)
@@ -970,7 +958,7 @@ fn overloaded_operator_annotations_do_not_prove_instance_effects() {
             "{opcode:?}: annotations are not exact facts"
         );
         let facts = crate::tir::op_semantics::op_instance_facts_for_op(
-            &func.blocks[&BlockId(0)].ops[0],
+            &func.block(BlockId(0)).ops[0],
             &exact,
         )
         .unwrap();
@@ -1015,7 +1003,7 @@ fn exact_scalar_provenance_survives_arithmetic_and_comparison_chains() {
     assert_eq!(exact[&ValueId(4)], TirType::Bool);
     let mut dead = func.clone();
     crate::tir::passes::dce::run(&mut dead);
-    assert!(dead.blocks[&BlockId(0)].ops.is_empty());
+    assert!(dead.block(BlockId(0)).ops.is_empty());
 }
 
 #[test]
@@ -1082,7 +1070,7 @@ fn power_result_domain_does_not_invent_scalar_comparison_proofs() {
         assert_eq!(reprs[&ValueId(3)], crate::repr::Repr::DynBox);
         crate::tir::passes::check_exception_elim::run(&mut func);
         assert_eq!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .filter(|op| op.opcode == OpCode::CheckException)
@@ -1091,7 +1079,7 @@ fn power_result_domain_does_not_invent_scalar_comparison_proofs() {
         );
         crate::tir::passes::dce::run(&mut func);
         assert!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .any(|op| op.opcode == OpCode::Lt)
@@ -1127,7 +1115,7 @@ fn malformed_result_shapes_do_not_mint_exact_scalar_facts() {
         );
         let exact = extract_exact_scalar_map(&func);
         assert!(results.iter().all(|value| !exact.contains_key(value)));
-        let op = &func.blocks[&BlockId(0)].ops[2];
+        let op = &func.block(BlockId(0)).ops[2];
         let comparison = crate::tir::op_semantics::op_instance_facts_for_op(op, &exact).unwrap();
         assert_eq!(comparison.result_type, None);
         assert!(!comparison.effects.effect_free);
@@ -1140,7 +1128,7 @@ fn malformed_result_shapes_do_not_mint_exact_scalar_facts() {
         );
         crate::tir::passes::dce::run(&mut func);
         assert!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .any(|op| op.opcode == OpCode::Eq)
@@ -1183,20 +1171,21 @@ fn truth_and_containment_callbacks_survive_dead_predicate_chains() {
         assert_eq!(exact[&ValueId(4)], TirType::Bool);
         crate::tir::passes::check_exception_elim::run(&mut func);
         assert!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .any(|op| op.opcode == OpCode::CheckException)
         );
         crate::tir::passes::dce::run(&mut func);
         assert!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .any(|op| op.opcode == opcode)
         );
         assert!(
-            !func.blocks[&BlockId(0)]
+            !func
+                .block(BlockId(0))
                 .ops
                 .iter()
                 .any(|op| op.opcode == OpCode::Eq)
@@ -1216,7 +1205,7 @@ fn truth_and_containment_callbacks_survive_dead_predicate_chains() {
             2,
         );
         crate::tir::passes::dce::run(&mut func);
-        assert!(func.blocks[&BlockId(0)].ops.is_empty());
+        assert!(func.block(BlockId(0)).ops.is_empty());
     }
 }
 
@@ -1248,7 +1237,8 @@ fn double_not_elimination_requires_exact_bool_input() {
         ]);
         let mut func = single_block_func(ops, 3);
         crate::tir::passes::canonicalize::run(&mut func);
-        let result = func.blocks[&BlockId(0)]
+        let result = func
+            .block(BlockId(0))
             .ops
             .iter()
             .find(|op| op.results == vec![ValueId(2)])
@@ -1524,14 +1514,14 @@ fn dynamic_operand_selects_do_not_inherit_stale_bool_representations() {
         assert_eq!(reprs[&ValueId(3)], crate::repr::Repr::Bool);
         crate::tir::passes::check_exception_elim::run(&mut func);
         assert!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .any(|op| op.opcode == OpCode::CheckException)
         );
         crate::tir::passes::dce::run(&mut func);
         assert!(
-            func.blocks[&BlockId(0)]
+            func.block(BlockId(0))
                 .ops
                 .iter()
                 .any(|op| op.results.contains(&ValueId(2)))

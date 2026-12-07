@@ -79,7 +79,7 @@ impl CallBindingReport {
 fn published_signatures(module: &TirModule) -> HashMap<FunctionId, PythonSignature> {
     let mut signatures = HashMap::default();
     for function in &module.functions {
-        for op in function.blocks.values().flat_map(|block| &block.ops) {
+        for op in function.blocks().flat_map(|block| &block.ops) {
             if matches!(op.origin, Some(OpKind::FuncNew | OpKind::FuncNewClosure))
                 && let (Some(callee), Some(signature)) = (op.callee, op.python_signature())
             {
@@ -285,9 +285,8 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
         let mut changed = false;
         let mut keyword_builders: HashSet<ValueId> = HashSet::default();
         let block_ids: Vec<_> = function
-            .blocks
-            .iter()
-            .filter_map(|(&id, block)| {
+            .block_entries()
+            .filter_map(|(id, block)| {
                 block
                     .ops
                     .iter()
@@ -301,7 +300,7 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
             })
             .collect();
         for block_id in block_ids {
-            let mut ops = std::mem::take(&mut function.blocks.get_mut(&block_id).unwrap().ops);
+            let mut ops = std::mem::take(&mut function.block_mut(block_id).ops);
             let mut spliced = Vec::with_capacity(ops.len());
             for call in 0..ops.len() {
                 let op = &ops[call];
@@ -364,7 +363,7 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
                     TirOp::new(OpCode::Copy, vec![], vec![]),
                 ));
             }
-            function.blocks.get_mut(&block_id).unwrap().ops = spliced;
+            function.block_mut(block_id).ops = spliced;
         }
         report.builder_keyword_calls += keyword_builders.len();
         if changed {

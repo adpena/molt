@@ -56,8 +56,7 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
     // the proof once, so every later reader sees it (HF-866).
     for ((bid, index), proof) in fresh_stores {
         let op = &mut func
-            .blocks
-            .get_mut(&bid)
+            .get_block_mut(bid)
             .expect("fresh-store analysis names live blocks")
             .ops[index];
         if !op.has_proof(ProofKind::Nothrow) {
@@ -70,10 +69,10 @@ fn run_with_pending(func: &mut TirFunction, before_drop: bool) -> PassStats {
         }
     }
     let mut labels = crate::tir::dominators::exception_label_to_block(func);
-    labels.retain(|_, target| func.blocks.contains_key(target));
+    labels.retain(|_, target| func.contains_block(*target));
     let entry_pending = compute_block_entry_pending(func, &raise, &labels);
 
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         let mut pending_exception_possible = entry_pending.get(&block.id).copied().unwrap_or(false);
         let mut new_ops = Vec::with_capacity(block.ops.len());
         for mut op in block.ops.drain(..) {

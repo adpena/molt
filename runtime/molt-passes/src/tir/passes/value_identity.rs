@@ -98,8 +98,7 @@ pub(crate) fn fold_forwarded_identity(func: &mut TirFunction) -> bool {
     use crate::tir::ops::AttrValue;
 
     if !func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .any(|op| canonical_predicate(op.opcode).0 == OpCode::Is)
     {
@@ -107,7 +106,7 @@ pub(crate) fn fold_forwarded_identity(func: &mut TirFunction) -> bool {
     }
     let copies = build_copy_map(func);
     let mut changed = false;
-    for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
         let (predicate, negated) = canonical_predicate(op.opcode);
         if let [left, right] = op.operands[..]
             && predicate == OpCode::Is
@@ -281,7 +280,7 @@ pub(crate) fn build_forwarding_map(
     source: impl Fn(&TirOp) -> Option<ValueId>,
 ) -> HashMap<ValueId, ValueId> {
     let mut roots = HashMap::default();
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         if let Some(value) = source(op) {
             roots.insert(op.results[0], value);
         }

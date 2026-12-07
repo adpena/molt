@@ -12,7 +12,7 @@ fn recursive_not_inlined() {
     let entry = f.entry_block;
     let mut attrs = AttrDict::default();
     attrs.insert("s_value".into(), AttrValue::Str("f".into()));
-    let block = f.blocks.get_mut(&entry).unwrap();
+    let block = f.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(attrs));
@@ -37,7 +37,7 @@ fn too_large_not_inlined() {
     let budget = tti.inline_budget("big");
     // Allocate value ids first (avoid overlapping borrows).
     let vals: Vec<ValueId> = (0..budget + 5).map(|_| f.fresh_value()).collect();
-    let block = f.blocks.get_mut(&entry).unwrap();
+    let block = f.block_mut(entry);
     for v in &vals {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(1));
@@ -65,7 +65,7 @@ fn generator_not_inlined() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = f.entry_block;
-    let block = f.blocks.get_mut(&entry).unwrap();
+    let block = f.block_mut(entry);
     block.ops.push(TirOp::new(OpCode::Yield, vec![], vec![]));
     block.terminator = Terminator::Return { values: vec![] };
     let m = module(vec![f]);
@@ -85,21 +85,18 @@ fn entry_predecessor_callee_not_inlined() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let body = f.fresh_block();
-    f.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
+    f.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![],
+        // body branches BACK to the entry -> entry has a predecessor.
+        terminator: Terminator::Branch {
+            target: f.entry_block,
             args: vec![],
-            ops: vec![],
-            // body branches BACK to the entry -> entry has a predecessor.
-            terminator: Terminator::Branch {
-                target: f.entry_block,
-                args: vec![],
-            },
         },
-    );
+    });
     let entry = f.entry_block;
-    f.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+    f.block_mut(entry).terminator = Terminator::Branch {
         target: body,
         args: vec![],
     };
@@ -126,7 +123,7 @@ fn handler_bearing_callee_not_inlined() {
     f.has_exception_handling = true;
     let entry = f.entry_block;
     {
-        let block = f.blocks.get_mut(&entry).unwrap();
+        let block = f.block_mut(entry);
         block.ops.push(TirOp::new(OpCode::TryStart, vec![], vec![]));
         block.ops.push(TirOp::new(OpCode::TryEnd, vec![], vec![]));
         block.terminator = Terminator::Return { values: vec![] };
@@ -228,7 +225,7 @@ fn run_inliner_refuses_a_closure_site_without_its_captured_callable() {
     fattrs.insert("value".into(), AttrValue::Int(0)); // stand-in producer
     let mut tattrs = AttrDict::default();
     tattrs.insert("value".into(), AttrValue::Int(10));
-    let block = g.blocks.get_mut(&entry).unwrap();
+    let block = g.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![func_val]).with_attrs(fattrs));
@@ -252,15 +249,13 @@ fn run_inliner_refuses_a_closure_site_without_its_captured_callable() {
     assert_eq!(stats.sites_inlined, 0, "closure call site is NOT inlined");
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();
     let calls: usize = g
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
     assert_eq!(calls, 1, "the Call op survives (closure not spliced)");
     assert!(
-        g.blocks
-            .values()
+        g.blocks()
             .flat_map(|block| &block.ops)
             .all(|op| op.opcode != OpCode::FunctionClosure)
     );
@@ -362,9 +357,7 @@ fn inline_classification_preserves_custody_and_callback_precedence() {
             };
             let entry = callee.entry_block;
             callee
-                .blocks
-                .get_mut(&entry)
-                .unwrap()
+                .block_mut(entry)
                 .ops
                 .push(TirOp::new(opcode, operands, results));
         }

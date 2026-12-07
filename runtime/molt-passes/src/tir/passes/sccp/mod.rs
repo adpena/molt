@@ -259,7 +259,7 @@ fn admits_constant_result(op: &TirOp) -> bool {
 fn build_try_region_results(func: &TirFunction) -> HashSet<ValueId> {
     let mut result_set = HashSet::default();
     let value_types = crate::tir::type_refine::extract_exact_scalar_map(func);
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         let mut try_depth: u32 = 0;
         for op in &block.ops {
             match opcode_exception_region_nesting_role_table(op.opcode) {
@@ -426,8 +426,7 @@ struct NoneTests<'f> {
 impl<'f> NoneTests<'f> {
     fn new(func: &'f TirFunction, label_to_block: &HashMap<i64, BlockId>) -> Self {
         let has_identity_test = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .any(|op| canonical_predicate(op.opcode).0 == OpCode::Is);
         if !has_identity_test {
@@ -435,14 +434,13 @@ impl<'f> NoneTests<'f> {
         }
         let mut tests = Self {
             producers: func
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .flat_map(|op| op.results.iter().map(move |&result| (result, op)))
                 .collect(),
             ..Self::default()
         };
-        for (&block_id, block) in &func.blocks {
+        for (block_id, block) in func.block_entries() {
             let Terminator::CondBranch {
                 cond,
                 then_block,
@@ -478,7 +476,7 @@ impl<'f> NoneTests<'f> {
                 then_block,
                 else_block,
                 ..
-            } = &func.blocks[&edge.from].terminator
+            } = &func.block(edge.from).terminator
             else {
                 continue;
             };
@@ -494,7 +492,7 @@ impl<'f> NoneTests<'f> {
                 && pred_map
                     .get(&target)
                     .is_some_and(|preds| preds[..] == [edge.from])
-                && !func.blocks[&edge.from].ops.iter().any(|op| {
+                && !func.block(edge.from).ops.iter().any(|op| {
                     dominators::exception_transfer_target(op, label_to_block) == Some(target)
                 });
             if sole_entry {
@@ -664,7 +662,7 @@ impl<'f> Solver<'f> {
         let func = self.func;
         let entry = func.entry_block;
         // Function parameters: no edge binds them.
-        for arg in &func.blocks[&entry].args {
+        for arg in &func.block(entry).args {
             let state = seed
                 .as_ref()
                 .filter(|(value, _)| *value == arg.id)
@@ -689,7 +687,7 @@ impl<'f> Solver<'f> {
             return;
         }
         let func = self.func;
-        let Some(target) = func.blocks.get(&pending.target) else {
+        let Some(target) = func.get_block(pending.target) else {
             return;
         };
         for (index, arg) in target.args.iter().enumerate() {
@@ -731,8 +729,7 @@ impl<'f> Solver<'f> {
                         let incoming = self.edge_incoming(edge, value);
                         let func = self.func;
                         if let Some(argument) = func
-                            .blocks
-                            .get(&target)
+                            .get_block(target)
                             .and_then(|block| block.args.get(arg.0 as usize))
                         {
                             self.lower(argument.id, incoming);
@@ -746,7 +743,7 @@ impl<'f> Solver<'f> {
 
     fn visit_block(&mut self, block_id: BlockId) {
         let func = self.func;
-        let block = &func.blocks[&block_id];
+        let block = func.block(block_id);
         for (index, op) in (0u32..).zip(&block.ops) {
             let op_index = OpIndex(index);
             self.visit_op(block_id, op_index);
@@ -771,7 +768,7 @@ impl<'f> Solver<'f> {
 
     fn visit_op(&mut self, block_id: BlockId, op_index: OpIndex) {
         let func = self.func;
-        let op = &func.blocks[&block_id].ops[op_index.0 as usize];
+        let op = &func.block(block_id).ops[op_index.0 as usize];
         if op.results.is_empty() {
             return;
         }
@@ -860,7 +857,7 @@ impl<'f> Solver<'f> {
 
     fn visit_terminator(&mut self, block_id: BlockId) {
         let func = self.func;
-        let term = &func.blocks[&block_id].terminator;
+        let term = &func.block(block_id).terminator;
         let feasible: Option<TerminatorEdge> = match term {
             Terminator::CondBranch { cond, .. } => match self.state(*cond) {
                 Lattice::Unknown => return,
@@ -899,10 +896,10 @@ fn build_uses(
     label_to_block: &HashMap<i64, BlockId>,
 ) -> HashMap<ValueId, Vec<Use>> {
     let mut uses: HashMap<ValueId, Vec<Use>> = HashMap::default();
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = func.block_ids().collect();
     block_ids.sort_unstable();
     for block_id in block_ids {
-        let block = &func.blocks[&block_id];
+        let block = func.block(block_id);
         for (index, op) in (0u32..).zip(&block.ops) {
             let op_index = OpIndex(index);
             if !op.results.is_empty() {
@@ -986,13 +983,13 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         solver.lattice
     };
 
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = func.block_ids().collect();
     block_ids.sort_unstable();
 
     // Rewrite: constant results become constant constructors. Values in blocks
     // the solve never executed stay Unknown and are never rewritten.
     for &bid in &block_ids {
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         for op in &mut block.ops {
             if !admits_constant_result(op) {
                 continue;
@@ -1014,7 +1011,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     // Fold branches whose predicate decides one edge. A loop-header target is
     // never folded: lower_to_simple rebuilds structured loops from it.
     for &bid in &block_ids {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         let Some(decided) = decided_edge(&block.terminator, &lattice) else {
             continue;
         };
@@ -1032,7 +1029,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             continue;
         }
         if let Some((target, args)) = taken {
-            func.blocks.get_mut(&bid).unwrap().terminator = Terminator::Branch { target, args };
+            func.block_mut(bid).terminator = Terminator::Branch { target, args };
             stats.ops_removed += 1; // count branch simplification
         }
     }

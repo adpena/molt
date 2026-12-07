@@ -49,8 +49,7 @@ fn module_slots_survive_ssa_sccp_gvn_and_have_bounded_raw_carriers() {
         crate::tir::passes::sccp::run(&mut tir);
         crate::tir::passes::gvn::run(&mut tir, &mut crate::tir::analysis::AnalysisManager::new());
         let slots: Vec<_> = tir
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .filter(|op| op.opcode == OpCode::ModuleSlot)
             .collect();
@@ -176,7 +175,7 @@ fn boxed_projection_preserves_independent_box_and_unbox_drop_obligations() {
     func.value_types
         .insert(boxed, TirType::Box(Box::new(TirType::I64)));
     func.value_types.insert(unboxed, TirType::I64);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         TirOp::new(OpCode::ConstInt, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
             "value".into(),
@@ -199,8 +198,7 @@ fn boxed_projection_preserves_independent_box_and_unbox_drop_obligations() {
     );
     for owner in [boxed, unboxed] {
         assert!(
-            func.blocks
-                .values()
+            func.blocks()
                 .flat_map(|block| &block.ops)
                 .any(|op| op.opcode == OpCode::DecRef && op.operands == [owner]),
             "independent owner {owner:?} must have a terminal release"
@@ -236,7 +234,7 @@ fn discarded_boxing_effect_survives_simple_ir_roundtrip() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::BoxVal,
         vec![crate::tir::values::ValueId(0)],
@@ -408,7 +406,8 @@ fn positional_runtime_candidate_keeps_dynamic_callee_and_custody() {
         let mut func = fixture(candidate);
         for _ in 0..2 {
             let tir = lower_to_tir(&func);
-            let call = tir.blocks[&tir.entry_block]
+            let call = tir
+                .block(tir.entry_block)
                 .ops
                 .iter()
                 .find(|op| op.origin == Some(molt_ir::OpKind::CallFunc))
@@ -502,7 +501,8 @@ fn source_call_argument_custody_survives_tir_roundtrip() {
     ];
 
     let tir = lower_to_tir(&func);
-    let lifted = tir.blocks[&tir.entry_block]
+    let lifted = tir
+        .block(tir.entry_block)
         .ops
         .iter()
         .filter(|op| {
@@ -651,8 +651,7 @@ fn lower_to_simple_emits_separate_drop_fact_markers() {
         crate::tir::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR.to_string(),
         AttrValue::Bool(true),
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
 
     let ops = lower_to_simple_ir(&func);
 
@@ -683,7 +682,7 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
     // Saved states and control labels have independent identities.
     func.label_id_map.insert(resume_block.0, 91);
 
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(entry).terminator = Terminator::StateDispatch {
         cases: vec![(5, resume_block, vec![])],
         default: yield_block,
         default_args: vec![],
@@ -691,38 +690,29 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
 
     let mut yield_attrs = AttrDict::default();
     yield_attrs.insert("value".into(), AttrValue::Int(5));
-    func.blocks.insert(
-        yield_block,
-        TirBlock {
-            id: yield_block,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstNone, vec![], vec![yielded_pair]),
-                TirOp::new(OpCode::StateYield, vec![yielded_pair], vec![]).with_attrs(yield_attrs),
-            ],
-            terminator: Terminator::Unreachable,
+    func.insert_block(TirBlock {
+        id: yield_block,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstNone, vec![], vec![yielded_pair]),
+            TirOp::new(OpCode::StateYield, vec![yielded_pair], vec![]).with_attrs(yield_attrs),
+        ],
+        terminator: Terminator::Unreachable,
+    });
+    func.insert_block(TirBlock {
+        id: unrelated_unreachable,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: resume_block,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstNone, vec![], vec![done_value])],
+        terminator: Terminator::Return {
+            values: vec![done_value],
         },
-    );
-    func.blocks.insert(
-        unrelated_unreachable,
-        TirBlock {
-            id: unrelated_unreachable,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        resume_block,
-        TirBlock {
-            id: resume_block,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::ConstNone, vec![], vec![done_value])],
-            terminator: Terminator::Return {
-                values: vec![done_value],
-            },
-        },
-    );
+    });
 
     let ops = lower_to_simple_ir(&func);
     let state_yield_idx = ops
@@ -782,7 +772,7 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
     let stored = func.fresh_value();
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![source]));
@@ -846,7 +836,7 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
         execution_context: Default::default(),
     });
     assert!(
-        relifted.blocks.values().any(|block| {
+        relifted.blocks().any(|block| {
             block.ops.iter().any(|op| {
                 op.opcode == OpCode::Copy
                     && matches!(
@@ -859,8 +849,7 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
         "store_var lifetime marker must survive a SimpleIR relift"
     );
     let relifted_alias = relifted
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter())
         .find(|op| {
             op.opcode == OpCode::Copy
@@ -889,7 +878,7 @@ fn copy_var_reemission_uses_ssa_source_not_preserved_local_metadata() {
     let copied = func.fresh_value();
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![source]));
@@ -1011,7 +1000,7 @@ fn lower_shift_ops_use_runtime_simple_ir_names() {
     func.next_value += 1;
     let shr = ValueId(func.next_value);
     func.next_value += 1;
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Shl,
         vec![ValueId(0), ValueId(1)],
@@ -1041,7 +1030,7 @@ fn lower_import_with_operand_roundtrips_as_module_import() {
     func.next_value += 1;
     let imported = ValueId(func.next_value);
     func.next_value += 1;
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::ConstStr, vec![], vec![name]).with_attrs({
             let mut attrs = AttrDict::default();
@@ -1073,7 +1062,7 @@ fn assert_module_mutation_roundtrips(opcode: OpCode, simple_kind: molt_ir::OpKin
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         opcode,
         (0..arity as u32).map(ValueId).collect(),
@@ -1137,7 +1126,7 @@ fn value_return_abi_survives_empty_and_unreachable_returns_without_payload_synth
             TirType::None,
             molt_ir::FunctionReturnAbi::Value,
         );
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = terminator;
+        func.block_mut(func.entry_block).terminator = terminator;
         let ops = lower_to_simple_ir(&func);
         assert!(
             !ops.iter()
@@ -1297,8 +1286,7 @@ fn checked_add_two_result_round_trip_survives_relift() {
     // to the Copy fallback (which would delete the overflow check).
     let mut tir_func = lower_to_tir(&func_ir);
     let ca_op = tir_func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .find(|op| op.opcode == OpCode::CheckedAdd)
         .expect("checked_add must lift to OpCode::CheckedAdd, not Copy")
@@ -1387,8 +1375,7 @@ fn checked_mul_two_result_round_trip_survives_relift() {
 
     let mut tir_func = lower_to_tir(&func_ir);
     let cm_op = tir_func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .find(|op| op.opcode == OpCode::CheckedMul)
         .expect("checked_mul must lift to OpCode::CheckedMul, not Copy")
@@ -1442,7 +1429,7 @@ fn linearize_multi_block_emits_labels() {
     let v1 = func.fresh_value();
     let v2 = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: bb1,
@@ -1453,27 +1440,21 @@ fn linearize_multi_block_emits_labels() {
 
     let mut attrs1 = AttrDict::default();
     attrs1.insert("value".into(), AttrValue::Int(1));
-    func.blocks.insert(
-        bb1,
-        TirBlock {
-            id: bb1,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1)],
-            terminator: Terminator::Return { values: vec![v1] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: bb1,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1)],
+        terminator: Terminator::Return { values: vec![v1] },
+    });
 
     let mut attrs2 = AttrDict::default();
     attrs2.insert("value".into(), AttrValue::Int(0));
-    func.blocks.insert(
-        bb2,
-        TirBlock {
-            id: bb2,
-            args: vec![],
-            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(attrs2)],
-            terminator: Terminator::Return { values: vec![v2] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: bb2,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(attrs2)],
+        terminator: Terminator::Return { values: vec![v2] },
+    });
 
     let ops = lower_to_simple_ir(&func);
     let kinds: Vec<molt_ir::OpKind> = ops.iter().map(|o| o.kind).collect();
@@ -1551,8 +1532,7 @@ fn loaded_method_receiver_prefix_preserves_ownership_through_roundtrip() {
         let tir = lower_to_tir(&function);
         assert!(crate::tir::verify::verify_function(&tir).is_ok());
         let prefix = tir
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .find(|op| op.opcode == OpCode::CallargsPushMethodReceiver)
             .unwrap();

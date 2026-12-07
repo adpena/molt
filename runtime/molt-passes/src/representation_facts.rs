@@ -17,7 +17,7 @@ use crate::tir::values::ValueId;
 fn value_type_by_id_for(facts: &ScalarFacts<'_>) -> HashMap<ValueId, TirType> {
     let tir_func = facts.body();
     let mut types = tir_func.value_types.clone();
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         for arg in &block.args {
             types.entry(arg.id).or_insert_with(|| arg.ty.clone());
         }
@@ -98,7 +98,7 @@ pub fn packed_buffer_extents(tir_func: &TirFunction) -> HashMap<ValueId, [u64; 2
     };
     use molt_ir::runtime_fn_generated::RuntimeFn;
 
-    let operations = || tir_func.blocks.values().flat_map(|block| &block.ops);
+    let operations = || tir_func.blocks().flat_map(|block| &block.ops);
     let forwarding = build_forwarding_map(tir_func, forwarded_python_value_source);
     let constants: HashMap<_, _> = operations()
         .filter_map(|op| {
@@ -166,7 +166,7 @@ fn repr_by_value_with_types(
         None => declared.map(Repr::default_for).unwrap_or(Repr::DynBox),
     };
     let mut repr_by_value = HashMap::default();
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         for arg in &block.args {
             repr_by_value.insert(arg.id, representation(arg.id, Some(&arg.ty)));
         }
@@ -228,8 +228,7 @@ fn floor_module_chunk_carriers(tir_func: &TirFunction, repr: &mut HashMap<ValueI
         return;
     }
     let machine_results: HashSet<_> = tir_func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| {
             opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode)
@@ -282,7 +281,7 @@ fn propagate_boxed_immortal_carriers(func: &TirFunction, repr: &mut HashMap<Valu
         }
         rules.push((result, rule));
     };
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.results.len() != 1 {
                 continue;
@@ -309,7 +308,7 @@ fn propagate_boxed_immortal_carriers(func: &TirFunction, repr: &mut HashMap<Valu
     }
     for ((block, index), sources) in block_arg_incomings_for(func) {
         if !sources.is_empty() {
-            add(func.blocks[&block].args[index].id, Rule::Phi(sources));
+            add(func.block(block).args[index].id, Rule::Phi(sources));
         }
     }
     let mut remaining: Vec<usize> = rules
@@ -385,7 +384,7 @@ fn constrain_boxed_binding_observations(
 
     // Most functions have no full-width binding publication. They need no
     // alias/CFG allocation or additional closure.
-    if !func.blocks.values().flat_map(|block| &block.ops).any(|op| {
+    if !func.blocks().flat_map(|block| &block.ops).any(|op| {
         op.opcode == OpCode::Copy
             && op_original_kind(op)
                 .is_some_and(crate::tir::op_kinds_generated::copy_kind_is_binding_view_table)
@@ -426,7 +425,7 @@ fn constrain_boxed_binding_observations(
     let mut phi_arguments = HashSet::default();
     let demanding = demanding_phi_incomings(func, &reachable, repr);
     for (&(block, index), sources) in &incomings {
-        if let Some(argument) = func.blocks[&block].args.get(index) {
+        if let Some(argument) = func.block(block).args.get(index) {
             phi_arguments.insert(argument.id);
             // A phi that is boxed before any demand merges a boxed incoming,
             // so it converts its raw incomings on their edges whatever is
@@ -458,11 +457,7 @@ fn constrain_boxed_binding_observations(
     // copies/refcounts never become object observations by themselves.
     let mut conditional_consumers = Vec::new();
     let mut consumer_uses: HashMap<ValueId, Vec<usize>> = HashMap::default();
-    for block in func
-        .blocks
-        .values()
-        .filter(|block| reachable.contains(&block.id))
-    {
+    for block in func.blocks().filter(|block| reachable.contains(&block.id)) {
         for op in &block.ops {
             let use_plan = integer_operand_use(op, value_types);
             let observation = use_plan.observation;
@@ -586,13 +581,9 @@ fn demanding_phi_incomings(
     let labels = crate::tir::dominators::exception_label_to_block(func);
     let mut liveness = SourceLiveness::new(func, reachable);
     let mut demanding = HashSet::default();
-    for block in func
-        .blocks
-        .values()
-        .filter(|block| reachable.contains(&block.id))
-    {
+    for block in func.blocks().filter(|block| reachable.contains(&block.id)) {
         block.terminator.for_each_edge(|target, args| {
-            let Some(target_block) = func.blocks.get(&target) else {
+            let Some(target_block) = func.get_block(target) else {
                 return;
             };
             for (&source, argument) in args.iter().zip(&target_block.args) {
@@ -607,7 +598,7 @@ fn demanding_phi_incomings(
             if crate::tir::dominators::exception_edge_binds_handler_arguments(op.opcode)
                 && let Some(handler) =
                     crate::tir::dominators::exception_transfer_target(op, &labels)
-                && let Some(handler_block) = func.blocks.get(&handler)
+                && let Some(handler_block) = func.get_block(handler)
             {
                 for (&source, argument) in op.exception_payload().iter().zip(&handler_block.args) {
                     demanding.insert((argument.id, source));
@@ -632,7 +623,7 @@ impl SourceLiveness {
     fn new(func: &TirFunction, reachable: &HashSet<BlockId>) -> Self {
         let mut def_block = HashMap::default();
         let mut use_blocks: HashMap<ValueId, Vec<BlockId>> = HashMap::default();
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for arg in &block.args {
                 def_block.insert(arg.id, block.id);
             }
@@ -991,13 +982,12 @@ fn raw_i64_full_deopt_values_for_with_types(
     let mut seed = molt_ir::deterministic_hash::HashSet::default();
     let mut quotients: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
     let inline_payloads: molt_ir::deterministic_hash::HashSet<ValueId> = tir_func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::UnboxInlineInt)
         .flat_map(|op| op.results.iter().copied())
         .collect();
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         for op in &block.ops {
             let rule = opcode_repr_raw_i64_full_deopt_seed_rule_table(op.opcode);
             if op.has_proof(ProofKind::I64Exact)
@@ -1177,7 +1167,7 @@ fn raw_i64_safe_value_seed(
     value_types: &HashMap<ValueId, TirType>,
 ) -> molt_ir::deterministic_hash::HashSet<ValueId> {
     let mut seed = molt_ir::deterministic_hash::HashSet::default();
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         for op in &block.ops {
             // The late lowering stage proved these results before it split
             // blocks. A fresh range analysis cannot see the loop through the
@@ -1268,7 +1258,7 @@ pub(crate) fn block_arg_incomings_for(
                 .push(arg);
         }
     };
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         if !reachable.contains(&block.id) {
             continue;
         }
@@ -1295,7 +1285,7 @@ fn gpu_intrinsic_raw_i64_values(
     value_types: &HashMap<ValueId, TirType>,
 ) -> molt_ir::deterministic_hash::HashSet<ValueId> {
     let mut values = molt_ir::deterministic_hash::HashSet::default();
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         for op in &block.ops {
             if crate::tir::call_targets::gpu_runtime_result_type_for_op(op) == Some(TirType::I64) {
                 for &result in &op.results {
@@ -1380,7 +1370,7 @@ fn propagate_raw_i64_identity_values_with_phi_support(
     let mut copy_source: HashMap<ValueId, ValueId> = HashMap::default();
     let mut block_arg_ids: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
     let mut all_value_ids: Vec<ValueId> = Vec::new();
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         for (index, arg) in block.args.iter().enumerate() {
             block_arg_ids.insert(arg.id, (block.id, index));
             all_value_ids.push(arg.id);
@@ -1552,14 +1542,14 @@ fn word_predicate_keeps_full_width_frame_view_raw_until_object_use() {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        let input = func.blocks[&func.entry_block].args[0].id;
+        let input = func.block(func.entry_block).args[0].id;
         let view = func.fresh_value();
         let flag = func.fresh_value();
         let object = func.fresh_value();
         let mut store = TirOp::new(OpCode::Copy, vec![input], vec![view]);
         store.origin = Some(molt_ir::OpKind::FrameHomeStore);
         store.attrs.insert("value".into(), AttrValue::Int(0));
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             store,
             TirOp::new(OpCode::IsInlineInt, vec![view], vec![flag]),

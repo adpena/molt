@@ -81,7 +81,7 @@ fn done() -> Terminator {
 }
 
 fn retains_in(func: &TirFunction, block: BlockId) -> usize {
-    func.blocks[&block]
+    func.block(block)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::IncRef)
@@ -109,41 +109,31 @@ fn handler_argument_keeps_the_loop_value_it_receives() {
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     let entry = func.entry_block;
     // Preserve the authored signature while filling the entry body.
-    func.blocks.get_mut(&entry).unwrap().ops = vec![produce(tuple)];
-    func.blocks.get_mut(&entry).unwrap().terminator = jump(header, vec![tuple]);
-    func.blocks.insert(
+    func.block_mut(entry).ops = vec![produce(tuple)];
+    func.block_mut(entry).terminator = jump(header, vec![tuple]);
+    func.insert_block(block(
         header,
-        block(
-            header,
-            vec![carried],
-            vec![op(OpCode::Copy, vec![more_input], vec![more])],
-            choose(more, body, exit),
-        ),
-    );
-    func.blocks.insert(
+        vec![carried],
+        vec![op(OpCode::Copy, vec![more_input], vec![more])],
+        choose(more, body, exit),
+    ));
+    func.insert_block(block(
         body,
-        block(
-            body,
-            vec![],
-            vec![
-                protect(37, vec![carried]),
-                named_call("fixture_external_call", vec![], vec![]),
-                observe(37, vec![carried]),
-            ],
-            jump(header, vec![carried]),
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![
+            protect(37, vec![carried]),
+            named_call("fixture_external_call", vec![], vec![]),
+            observe(37, vec![carried]),
+        ],
+        jump(header, vec![carried]),
+    ));
+    func.insert_block(block(
         handler,
-        block(
-            handler,
-            vec![handled],
-            vec![consume(handled)],
-            jump(header, vec![handled]),
-        ),
-    );
-    func.blocks
-        .insert(exit, block(exit, vec![], vec![], done()));
+        vec![handled],
+        vec![consume(handled)],
+        jump(header, vec![handled]),
+    ));
+    func.insert_block(block(exit, vec![], vec![], done()));
 
     insert(&mut func);
     let paths: [&[bool]; 5] = [
@@ -169,24 +159,18 @@ fn payload_the_handler_also_reads_is_retained_for_its_argument() {
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 41);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![produce(root), observe(41, vec![root]), consume(root)],
-            done(),
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![produce(root), observe(41, vec![root]), consume(root)],
+        done(),
+    ));
+    func.insert_block(block(
         handler,
-        block(
-            handler,
-            vec![bound],
-            vec![consume(bound), consume(root)],
-            done(),
-        ),
-    );
+        vec![bound],
+        vec![consume(bound), consume(root)],
+        done(),
+    ));
 
     insert(&mut func);
     assert_eq!(
@@ -211,24 +195,18 @@ fn payload_bound_to_two_arguments_moves_once_and_retains_once() {
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 42);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![produce(root), observe(42, vec![root, root]), consume(root)],
-            done(),
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![produce(root), observe(42, vec![root, root]), consume(root)],
+        done(),
+    ));
+    func.insert_block(block(
         handler,
-        block(
-            handler,
-            vec![first, second],
-            vec![consume(first), consume(second)],
-            done(),
-        ),
-    );
+        vec![first, second],
+        vec![consume(first), consume(second)],
+        done(),
+    ));
 
     insert(&mut func);
     assert_eq!(
@@ -256,29 +234,25 @@ fn handler_entry_keeps_a_root_that_an_earlier_observation_moves() {
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 43);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![
-                produce(early),
-                protect(43, vec![early]),
-                observe(43, vec![early]),
-                produce(late),
-                observe(43, vec![late]),
-            ],
-            jump(next, vec![]),
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![
+            produce(early),
+            protect(43, vec![early]),
+            observe(43, vec![early]),
+            produce(late),
+            observe(43, vec![late]),
+        ],
+        jump(next, vec![]),
+    ));
+    func.insert_block(block(
         next,
-        block(next, vec![], vec![consume(early), consume(late)], done()),
-    );
-    func.blocks.insert(
-        handler,
-        block(handler, vec![bound], vec![consume(bound)], done()),
-    );
+        vec![],
+        vec![consume(early), consume(late)],
+        done(),
+    ));
+    func.insert_block(block(handler, vec![bound], vec![consume(bound)], done()));
 
     insert(&mut func);
     let paths: [&[bool]; 3] = [&[], &[true], &[false, true]];
@@ -298,19 +272,14 @@ fn dead_handler_argument_releases_what_its_check_moved() {
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 50);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![produce(root), observe(50, vec![root])],
-            jump(next, vec![]),
-        ),
-    );
-    func.blocks
-        .insert(next, block(next, vec![], vec![consume(root)], done()));
-    func.blocks
-        .insert(handler, block(handler, vec![bound], vec![marker()], done()));
+        vec![],
+        vec![produce(root), observe(50, vec![root])],
+        jump(next, vec![]),
+    ));
+    func.insert_block(block(next, vec![], vec![consume(root)], done()));
+    func.insert_block(block(handler, vec![bound], vec![marker()], done()));
 
     insert(&mut func);
     assert_eq!(trace(&func, 0, &[]), vec![Event::Freed(0)]);
@@ -337,28 +306,21 @@ fn dead_join_argument_releases_what_each_arm_moved() {
     let join = func.fresh_block();
     let entry = func.entry_block;
     // Preserve the authored signature while filling the entry body.
-    func.blocks.get_mut(&entry).unwrap().ops = vec![op(OpCode::Copy, vec![cond_input], vec![cond])];
-    func.blocks.get_mut(&entry).unwrap().terminator = choose(cond, then_block, else_block);
-    func.blocks.insert(
+    func.block_mut(entry).ops = vec![op(OpCode::Copy, vec![cond_input], vec![cond])];
+    func.block_mut(entry).terminator = choose(cond, then_block, else_block);
+    func.insert_block(block(
         then_block,
-        block(
-            then_block,
-            vec![],
-            vec![produce(left)],
-            jump(join, vec![left]),
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![produce(left)],
+        jump(join, vec![left]),
+    ));
+    func.insert_block(block(
         else_block,
-        block(
-            else_block,
-            vec![],
-            vec![produce(right)],
-            jump(join, vec![right]),
-        ),
-    );
-    func.blocks
-        .insert(join, block(join, vec![joined], vec![marker()], done()));
+        vec![],
+        vec![produce(right)],
+        jump(join, vec![right]),
+    ));
+    func.insert_block(block(join, vec![joined], vec![marker()], done()));
 
     insert(&mut func);
     let paths: [&[bool]; 2] = [&[true], &[false]];
@@ -383,33 +345,23 @@ fn handler_reentering_itself_keeps_one_owner() {
     let recovered = func.fresh_block();
     func.label_id_map.insert(handler.0, 44);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![produce(root), observe(44, vec![root])],
-            jump(resumed, vec![]),
-        ),
-    );
-    func.blocks
-        .insert(resumed, block(resumed, vec![], vec![consume(root)], done()));
-    func.blocks.insert(
+        vec![],
+        vec![produce(root), observe(44, vec![root])],
+        jump(resumed, vec![]),
+    ));
+    func.insert_block(block(resumed, vec![], vec![consume(root)], done()));
+    func.insert_block(block(
         handler,
-        block(
-            handler,
-            vec![bound],
-            vec![
-                named_call("fixture_external_call", vec![], vec![]),
-                observe(44, vec![bound]),
-            ],
-            jump(recovered, vec![]),
-        ),
-    );
-    func.blocks.insert(
-        recovered,
-        block(recovered, vec![], vec![consume(bound)], done()),
-    );
+        vec![bound],
+        vec![
+            named_call("fixture_external_call", vec![], vec![]),
+            observe(44, vec![bound]),
+        ],
+        jump(recovered, vec![]),
+    ));
+    func.insert_block(block(recovered, vec![], vec![consume(bound)], done()));
 
     insert(&mut func);
     let paths: [&[bool]; 4] = [&[], &[true], &[true, true], &[true, true, true]];
@@ -432,27 +384,15 @@ fn owner_created_in_a_handler_moves_into_a_nested_handler() {
     func.label_id_map.insert(outer.0, 45);
     func.label_id_map.insert(inner.0, 46);
     let entry = func.entry_block;
-    func.blocks.insert(
-        entry,
-        block(entry, vec![], vec![observe(45, vec![])], done()),
-    );
-    func.blocks.insert(
+    func.insert_block(block(entry, vec![], vec![observe(45, vec![])], done()));
+    func.insert_block(block(
         outer,
-        block(
-            outer,
-            vec![],
-            vec![produce(created), observe(46, vec![created])],
-            jump(rejoin, vec![]),
-        ),
-    );
-    func.blocks.insert(
-        rejoin,
-        block(rejoin, vec![], vec![consume(created)], done()),
-    );
-    func.blocks.insert(
-        inner,
-        block(inner, vec![bound], vec![consume(bound)], done()),
-    );
+        vec![],
+        vec![produce(created), observe(46, vec![created])],
+        jump(rejoin, vec![]),
+    ));
+    func.insert_block(block(rejoin, vec![], vec![consume(created)], done()));
+    func.insert_block(block(inner, vec![bound], vec![consume(bound)], done()));
 
     insert(&mut func);
     let paths: [&[bool]; 3] = [&[], &[true], &[true, true]];
@@ -478,41 +418,32 @@ fn local_moved_into_a_handler_argument_is_released_once_at_scope_exit() {
     let mut producer = produce(local);
     producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![
-                producer,
-                original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![local], vec![]),
-                observe(47, vec![local]),
-            ],
-            jump(exit, vec![local]),
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![
+            producer,
+            original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![local], vec![]),
+            observe(47, vec![local]),
+        ],
+        jump(exit, vec![local]),
+    ));
+    func.insert_block(block(
         handler,
-        block(
-            handler,
-            vec![bound],
-            vec![consume(bound)],
-            jump(exit, vec![bound]),
-        ),
-    );
-    func.blocks.insert(
+        vec![bound],
+        vec![consume(bound)],
+        jump(exit, vec![bound]),
+    ));
+    func.insert_block(block(
         exit,
-        block(
-            exit,
-            vec![current],
-            vec![
-                marker(),
-                original_copy_with_operands(molt_ir::OpKind::LoadVar, vec![current], vec![loaded]),
-                op(OpCode::DelBoundary, vec![loaded], vec![]),
-            ],
-            done(),
-        ),
-    );
+        vec![current],
+        vec![
+            marker(),
+            original_copy_with_operands(molt_ir::OpKind::LoadVar, vec![current], vec![loaded]),
+            op(OpCode::DelBoundary, vec![loaded], vec![]),
+        ],
+        done(),
+    ));
 
     insert(&mut func);
     let paths: [&[bool]; 2] = [&[], &[true]];
@@ -541,30 +472,23 @@ fn frame_boundary_of_a_moved_local_releases_it_only_where_it_is_owned() {
     let mut producer = produce(local);
     producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![
-                producer,
-                original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![local], vec![]),
-                observe(48, vec![local]),
-            ],
-            jump(exit, vec![]),
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![
+            producer,
+            original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![local], vec![]),
+            observe(48, vec![local]),
+        ],
+        jump(exit, vec![]),
+    ));
+    func.insert_block(block(
         handler,
-        block(
-            handler,
-            vec![bound],
-            vec![consume(bound)],
-            jump(exit, vec![]),
-        ),
-    );
-    func.blocks
-        .insert(exit, block(exit, vec![], vec![marker()], done()));
+        vec![bound],
+        vec![consume(bound)],
+        jump(exit, vec![]),
+    ));
+    func.insert_block(block(exit, vec![], vec![marker()], done()));
 
     insert(&mut func);
     let paths: [&[bool]; 2] = [&[], &[true]];
@@ -584,7 +508,7 @@ fn activation_handler_argument_keeps_a_reloaded_frame_value() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let frame = func.blocks[&func.entry_block].args[0].id;
+    let frame = func.block(func.entry_block).args[0].id;
     let loaded = owned(&mut func);
     let bound = owned(&mut func);
     let first = func.fresh_block();
@@ -592,32 +516,22 @@ fn activation_handler_argument_keeps_a_reloaded_frame_value() {
     let resumed = func.fresh_block();
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 49);
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(9, resume, vec![])],
         default: first,
         default_args: vec![],
     };
     let mut reload = op(OpCode::ClosureLoad, vec![frame], vec![loaded]);
     reload.attrs.insert("value".into(), AttrValue::Int(24));
-    func.blocks
-        .insert(first, block(first, vec![], vec![], done()));
-    func.blocks.insert(
+    func.insert_block(block(first, vec![], vec![], done()));
+    func.insert_block(block(
         resume,
-        block(
-            resume,
-            vec![],
-            vec![reload, observe(49, vec![loaded])],
-            jump(resumed, vec![]),
-        ),
-    );
-    func.blocks.insert(
-        resumed,
-        block(resumed, vec![], vec![consume(loaded)], done()),
-    );
-    func.blocks.insert(
-        handler,
-        block(handler, vec![bound], vec![consume(bound)], done()),
-    );
+        vec![],
+        vec![reload, observe(49, vec![loaded])],
+        jump(resumed, vec![]),
+    ));
+    func.insert_block(block(resumed, vec![], vec![consume(loaded)], done()));
+    func.insert_block(block(handler, vec![bound], vec![consume(bound)], done()));
 
     insert(&mut func);
     let paths: [(i64, &[bool]); 3] = [(9, &[]), (9, &[true]), (0, &[])];
@@ -634,7 +548,7 @@ fn returned_borrow_preserves_both_caller_and_result_owners() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let parameter = entry.args[0].id;
     entry.terminator = Terminator::Return {
         values: vec![parameter],
@@ -657,7 +571,7 @@ fn returned_fresh_owner_transfers_without_an_extra_reference() {
     );
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::DynBox);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_str(result));
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -676,7 +590,7 @@ fn borrowed_phi_retains_run_only_on_the_selected_arc() {
             molt_ir::FunctionReturnAbi::Void,
         );
         let entry = func.entry_block;
-        let borrowed = func.blocks[&entry].args[0].id;
+        let borrowed = func.block(entry).args[0].id;
         let condition = flag(&mut func);
         // Keep both CFG paths executable; this fixture condition is not a literal.
         let condition_input = crate::fixture_support::append_parameter(&mut func, TirType::Bool);
@@ -684,7 +598,7 @@ fn borrowed_phi_retains_run_only_on_the_selected_arc() {
         let else_block = func.fresh_block();
         let then_values: Vec<_> = (0..then_count).map(|_| owned(&mut func)).collect();
         let else_values: Vec<_> = (0..else_count).map(|_| owned(&mut func)).collect();
-        let body = func.blocks.get_mut(&entry).unwrap();
+        let body = func.block_mut(entry);
         body.ops
             .push(op(OpCode::Copy, vec![condition_input], vec![condition]));
         body.terminator = Terminator::CondBranch {
@@ -696,8 +610,7 @@ fn borrowed_phi_retains_run_only_on_the_selected_arc() {
         };
         for (target, values) in [(then_block, then_values), (else_block, else_values)] {
             let uses = values.iter().copied().map(consume).collect();
-            func.blocks
-                .insert(target, block(target, values, uses, done()));
+            func.insert_block(block(target, values, uses, done()));
         }
         insert(&mut func);
         for selected in [true, false] {
@@ -728,27 +641,22 @@ fn dead_handler_argument_unbound_at_region_entry_releases_what_its_check_moved()
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 51);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            vec![],
-            vec![
-                op(OpCode::ConstBool, vec![], vec![unbound]).with_attrs(AttrDict::from_iter([(
-                    "value".into(),
-                    molt_ir::tir::ops::AttrValue::Bool(true),
-                )])),
-                protect(51, vec![unbound]),
-                produce(root),
-                observe(51, vec![root]),
-            ],
-            jump(next, vec![]),
-        ),
-    );
-    func.blocks
-        .insert(next, block(next, vec![], vec![consume(root)], done()));
-    func.blocks
-        .insert(handler, block(handler, vec![bound], vec![marker()], done()));
+        vec![],
+        vec![
+            op(OpCode::ConstBool, vec![], vec![unbound]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Bool(true),
+            )])),
+            protect(51, vec![unbound]),
+            produce(root),
+            observe(51, vec![root]),
+        ],
+        jump(next, vec![]),
+    ));
+    func.insert_block(block(next, vec![], vec![consume(root)], done()));
+    func.insert_block(block(handler, vec![bound], vec![marker()], done()));
 
     insert(&mut func);
     assert_eq!(trace(&func, 0, &[]), vec![Event::Freed(0)]);
@@ -775,7 +683,7 @@ fn equivalent_exception_cleanups_share_code_but_keep_each_edges_values() {
             );
             let entry = func.entry_block;
             let forwarded = if forward_borrowed_twice {
-                vec![func.blocks[&entry].args[0].id; 2]
+                vec![func.block(entry).args[0].id; 2]
             } else {
                 vec![]
             };
@@ -784,18 +692,17 @@ fn equivalent_exception_cleanups_share_code_but_keep_each_edges_values() {
             let handler_args: Vec<_> = (0..forwarded.len()).map(|_| owned(&mut func)).collect();
             let mut handler_ops: Vec<_> = handler_args.iter().copied().map(consume).collect();
             handler_ops.push(marker());
-            func.blocks
-                .insert(handler, block(handler, handler_args, handler_ops, done()));
+            func.insert_block(block(handler, handler_args, handler_ops, done()));
             let mut sources = vec![entry];
             for _ in 1..observations {
                 let id = func.fresh_block();
-                func.blocks.insert(id, block(id, vec![], vec![], done()));
+                func.insert_block(block(id, vec![], vec![], done()));
                 sources.push(id);
             }
             for (index, &source) in sources.iter().enumerate() {
                 let first = owned(&mut func);
                 let second = owned(&mut func);
-                let body = func.blocks.get_mut(&source).unwrap();
+                let body = func.block_mut(source);
                 body.ops = vec![
                     produce(first),
                     produce(second),
@@ -812,7 +719,7 @@ fn equivalent_exception_cleanups_share_code_but_keep_each_edges_values() {
             let labels: HashSet<_> = sources
                 .iter()
                 .flat_map(|source| {
-                    func.blocks[source].ops.iter().filter_map(|op| {
+                    func.block(*source).ops.iter().filter_map(|op| {
                         if op.opcode == OpCode::CheckException {
                             match op.attrs.get("value") {
                                 Some(AttrValue::Int(label)) => Some(*label),
@@ -868,7 +775,7 @@ fn construction_prefix_cleanup_is_linear_and_preserves_every_failure_path() {
             );
             let entry = func.entry_block;
             let forwarded = if forward_borrowed_twice {
-                vec![func.blocks[&entry].args[0].id; 2]
+                vec![func.block(entry).args[0].id; 2]
             } else {
                 vec![]
             };
@@ -877,8 +784,7 @@ fn construction_prefix_cleanup_is_linear_and_preserves_every_failure_path() {
             let handler_args: Vec<_> = (0..forwarded.len()).map(|_| owned(&mut func)).collect();
             let mut handler_ops: Vec<_> = handler_args.iter().copied().map(consume).collect();
             handler_ops.push(marker());
-            func.blocks
-                .insert(handler, block(handler, handler_args, handler_ops, done()));
+            func.insert_block(block(handler, handler_args, handler_ops, done()));
             let values: Vec<_> = (0..count).map(|_| owned(&mut func)).collect();
             let mut ops = vec![observe(91, forwarded.clone())];
             for &value in &values {
@@ -886,16 +792,17 @@ fn construction_prefix_cleanup_is_linear_and_preserves_every_failure_path() {
                 ops.push(observe(91, forwarded.clone()));
             }
             ops.extend(values.iter().copied().map(consume));
-            func.blocks.get_mut(&entry).unwrap().ops = ops;
-            func.blocks.get_mut(&entry).unwrap().terminator = done();
+            func.block_mut(entry).ops = ops;
+            func.block_mut(entry).terminator = done();
             insert(&mut func);
             super::point_availability::assert_rc_operands_available(&func);
-            let op_count: usize = func.blocks.values().map(|block| block.ops.len()).sum();
+            let op_count: usize = func.blocks().map(|block| block.ops.len()).sum();
             assert!(
                 op_count <= 8 * count + 16,
                 "quadratic cleanup code: {op_count}"
             );
-            let payload_count: usize = func.blocks[&entry]
+            let payload_count: usize = func
+                .block(entry)
                 .ops
                 .iter()
                 .filter(|op| op.opcode == OpCode::CheckException)

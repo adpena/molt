@@ -52,7 +52,7 @@ pub(super) fn split_pending_work(
     } else {
         func.fresh_block()
     };
-    let source = func.blocks.get_mut(&id).expect("poll source");
+    let source = func.get_block_mut(id).expect("poll source");
     let tail = source.ops.split_off(at + 1);
     let original = source.ops.pop().expect("authored poll");
     debug_assert!(original.is_async_work_poll());
@@ -78,19 +78,16 @@ pub(super) fn split_pending_work(
             args: vec![],
         },
     };
-    func.blocks.insert(service, arm(service, service_ops));
+    func.insert_block(arm(service, service_ops));
     if fast != rest {
-        func.blocks.insert(fast, arm(fast, fast_ops));
+        func.insert_block(arm(fast, fast_ops));
     }
-    func.blocks.insert(
-        rest,
-        TirBlock {
-            id: rest,
-            args: vec![],
-            ops: tail,
-            terminator: term,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: rest,
+        args: vec![],
+        ops: tail,
+        terminator: term,
+    });
     func.move_loop_terminator(id, rest);
 }
 
@@ -143,7 +140,7 @@ fn back_edge_tests_pending_work(
     latch.ops.is_empty()
         && matches!(
             predecessors.get(&latch.id).map(Vec::as_slice),
-            Some([only]) if func.blocks.get(only).is_some_and(|block| tests(block, latch.id))
+            Some([only]) if func.get_block(*only).is_some_and(|block| tests(block, latch.id))
         )
 }
 
@@ -165,7 +162,7 @@ pub(crate) fn latch_check_site(
         if !visited.insert(current) {
             return None;
         }
-        let block = func.blocks.get(&current)?;
+        let block = func.get_block(current)?;
         for (index, op) in block.ops.iter().enumerate().rev() {
             if op.opcode == OpCode::CheckException {
                 return check_label(op).map(|_| (current, index));
@@ -181,7 +178,7 @@ pub(crate) fn latch_check_site(
         let [predecessor] = predecessors.get(&current)?.as_slice() else {
             return None;
         };
-        let Terminator::Branch { target, .. } = &func.blocks.get(predecessor)?.terminator else {
+        let Terminator::Branch { target, .. } = &func.get_block(*predecessor)?.terminator else {
             return None;
         };
         if *target != current {
@@ -201,14 +198,14 @@ fn dump_lexical_custody_failure(func: &TirFunction, position: ExceptionOpPositio
         "[EXCEPTION-CUSTODY] function={} boundary={position:?}",
         func.name
     );
-    if let Some(block) = func.blocks.get(&position.block) {
+    if let Some(block) = func.get_block(position.block) {
         let start = position.op_index.saturating_sub(6);
         for (index, op) in block.ops.iter().enumerate().skip(start).take(12) {
             eprintln!("[EXCEPTION-CUSTODY] boundary-op {index}: {op:?}");
         }
         eprintln!("[EXCEPTION-CUSTODY] boundary-term {:?}", block.terminator);
     }
-    let mut blocks: Vec<_> = func.blocks.values().collect();
+    let mut blocks: Vec<_> = func.blocks().collect();
     blocks.sort_by_key(|block| block.id);
     let mut predecessor_count = 0;
     let mut suspend_count = 0;
@@ -356,7 +353,7 @@ fn polled_latches(
             }
         }
         for &tail in tails {
-            let latch = &func.blocks[&tail];
+            let latch = func.block(tail);
             let mut reaches_header = false;
             latch
                 .terminator
@@ -380,12 +377,12 @@ pub(crate) fn call_return_poll(
     predecessors: &HashMap<BlockId, Vec<BlockId>>,
     raise: &RaiseFacts,
 ) -> Option<(BlockId, usize)> {
-    if !is_call_return_poll(&func.blocks.get(&block)?.ops[index]) {
+    if !is_call_return_poll(&func.get_block(block)?.ops[index]) {
         return None;
     }
     match post_operation_observation(func, block, index, predecessors, raise)? {
         PostOperationObservation::Check(check_block, check_index)
-            if func.blocks[&check_block].ops[check_index].is_async_work_poll() =>
+            if func.block(check_block).ops[check_index].is_async_work_poll() =>
         {
             Some((check_block, check_index))
         }
@@ -419,7 +416,7 @@ pub(crate) fn retire_inlined_call_polls(
         .into_iter()
         .filter_map(|(latch, _)| latch_check_site(func, latch, &predecessors, &raise))
         .collect();
-    for (&block_id, block) in &func.blocks {
+    for (block_id, block) in func.block_entries() {
         for index in 0..block.ops.len() {
             if let Some(site) = call_return_poll(func, block_id, index, &predecessors, &raise) {
                 required.insert(site);
@@ -429,8 +426,7 @@ pub(crate) fn retire_inlined_call_polls(
     let mut retired = 0;
     for &(block_id, index) in polls {
         let check = &mut func
-            .blocks
-            .get_mut(&block_id)
+            .get_block_mut(block_id)
             .expect("an inlined call's poll block is gone")
             .ops[index];
         assert_eq!(
@@ -459,8 +455,7 @@ pub(crate) fn retire_inlined_call_polls(
 /// leave any boundary uncovered, nothing is retired.
 pub(crate) fn retire_spliced_polls(func: &mut TirFunction) -> usize {
     let serviced: BTreeSet<BlockId> = func
-        .blocks
-        .values()
+        .blocks()
         .filter_map(|block| match &block.terminator {
             Terminator::CondBranch {
                 cond, then_block, ..
@@ -481,10 +476,9 @@ pub(crate) fn retire_spliced_polls(func: &mut TirFunction) -> usize {
     let on_service_arm =
         |block: BlockId| serviced.iter().any(|&arm| dominators.dominates(arm, block));
     let mut polls: Vec<(BlockId, usize)> = func
-        .blocks
-        .iter()
-        .filter(|(id, _)| !on_service_arm(**id))
-        .flat_map(|(&id, block)| {
+        .block_entries()
+        .filter(|(id, _)| !on_service_arm(*id))
+        .flat_map(|(id, block)| {
             block
                 .ops
                 .iter()
@@ -557,7 +551,7 @@ fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacement
     for (latch, header) in latches {
         let position = ExceptionOpPosition {
             block: latch,
-            op_index: func.blocks[&latch].ops.len(),
+            op_index: func.block(latch).ops.len(),
         };
         let Some(target) = reachable_lexical_handler(&region_facts, func, position) else {
             continue;
@@ -592,7 +586,7 @@ fn call_poll_boundaries(
     // Native glue returns to its caller before observing pending work.
     let mut call_sites = Vec::new();
     if func.execution_kind.polls_call_returns() {
-        for (&block_id, block) in &func.blocks {
+        for (block_id, block) in func.block_entries() {
             for (index, op) in block.ops.iter().enumerate() {
                 if is_call_return_poll(op) {
                     let position = ExceptionOpPosition {
@@ -614,7 +608,7 @@ fn observation_is_marked(func: &TirFunction, observation: PostOperationObservati
         PostOperationObservation::Check(block, index)
         | PostOperationObservation::DeferredFinally(block, index) => (block, index),
     };
-    func.blocks[&block].ops[index].is_async_work_poll()
+    func.block(block).ops[index].is_async_work_poll()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -669,9 +663,9 @@ fn has_conditional_latch_poll(
     predecessors: &HashMap<BlockId, Vec<BlockId>>,
 ) -> bool {
     let mut seen = BTreeSet::new();
-    while func.blocks[&join].ops.is_empty() && seen.insert(join) {
+    while func.block(join).ops.is_empty() && seen.insert(join) {
         match predecessors[&join].as_slice() {
-            [only] if matches!(func.blocks[only].terminator, Terminator::Branch { target, .. } if target == join) =>
+            [only] if matches!(func.block(*only).terminator, Terminator::Branch { target, .. } if target == join) =>
             {
                 join = *only;
             }
@@ -694,7 +688,7 @@ fn services_pending_before_join(
     join: BlockId,
     predecessors: &HashMap<BlockId, Vec<BlockId>>,
 ) -> bool {
-    let gate_block = &func.blocks[&gate];
+    let gate_block = func.block(gate);
     let Terminator::CondBranch {
         cond,
         then_block,
@@ -717,7 +711,7 @@ fn services_pending_before_join(
     {
         return false;
     }
-    let cold = &func.blocks[&service];
+    let cold = func.block(service);
     predecessors[&service].as_slice() == [gate]
         && matches!(cold.terminator, Terminator::Branch {target, ..} if target == join)
         && super::spliced_frame::poll_service(&cold.ops)
@@ -732,14 +726,14 @@ pub(super) fn check_fused_coverage(func: &TirFunction) -> Result<(), UncoveredPo
     let plan = placement_plan(func, &mut AnalysisManager::new());
     for (latch, headers, _) in &plan.latch_sites {
         if latch_check_site(func, *latch, &plan.predecessors, &plan.raise)
-            .is_some_and(|(block, index)| func.blocks[&block].ops[index].is_async_work_poll())
-            || super::spliced_frame::ends_with_poll_bracket(&func.blocks[latch].ops)
+            .is_some_and(|(block, index)| func.block(block).ops[index].is_async_work_poll())
+            || super::spliced_frame::ends_with_poll_bracket(&func.block(*latch).ops)
             || has_conditional_latch_poll(func, *latch, &plan.predecessors)
         {
             continue;
         }
         if let Some(&header) = headers.iter().find(|header| {
-            !super::spliced_frame::starts_with_poll_bracket(&func.blocks[header].ops)
+            !super::spliced_frame::starts_with_poll_bracket(&func.block(**header).ops)
         }) {
             return Err(UncoveredPoll::Resume {
                 block: *latch,
@@ -755,7 +749,7 @@ impl UncoveredPoll {
     pub(crate) fn describe(self, func: &TirFunction) -> String {
         match self {
             Self::Call { block, op_index } => {
-                let op = &func.blocks[&block].ops[op_index];
+                let op = &func.block(block).ops[op_index];
                 format!(
                     "call {:?} (runtime {:?}) at {block:?} op {op_index} (source span {:?}) has no async-work observation",
                     op.opcode, op.runtime, op.source_span
@@ -810,7 +804,7 @@ fn preserve_resumed_latch_checks(
         if !reachable.contains(&latch) {
             continue;
         }
-        let Terminator::Branch { target, .. } = &preview.blocks[&latch].terminator else {
+        let Terminator::Branch { target, .. } = &preview.block(latch).terminator else {
             continue;
         };
         let Some(end) = preview.loop_pairs.get(target) else {
@@ -830,7 +824,7 @@ fn preserve_resumed_latch_checks(
         if let Some((owner, index)) =
             latch_check_site(preview, latch, &plan.predecessors, &plan.raise)
         {
-            let check = &mut preview.blocks.get_mut(&owner).unwrap().ops[index];
+            let check = &mut preview.block_mut(owner).ops[index];
             if check.exception_edge_kind()
                 == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind)
                 && check.mark_async_work_poll()
@@ -886,7 +880,7 @@ pub(crate) fn materialize_before_ssa(
         match post_operation_observation(preview, *block, *index, &plan.predecessors, &plan.raise) {
             Some(PostOperationObservation::Check(..)) => {}
             Some(PostOperationObservation::DeferredFinally(observer_block, observer_index)) => {
-                let prepared_index = preview.blocks[&observer_block].ops[observer_index]
+                let prepared_index = preview.block(observer_block).ops[observer_index]
                     .source_op_index()
                     .expect("deferred-finally observer lost its prepared SimpleIR position");
                 assert_eq!(
@@ -895,8 +889,7 @@ pub(crate) fn materialize_before_ssa(
                 );
                 if !ir.ops[prepared_index].async_work_poll {
                     ir.ops[prepared_index].async_work_poll = true;
-                    let observer =
-                        &mut preview.blocks.get_mut(&observer_block).unwrap().ops[observer_index];
+                    let observer = &mut preview.block_mut(observer_block).ops[observer_index];
                     assert!(
                         mark_poll(observer),
                         "SimpleIR and preview TIR async-work markers must change together"
@@ -905,7 +898,7 @@ pub(crate) fn materialize_before_ssa(
                 }
             }
             None => {
-                let prepared_index = preview.blocks[block].ops[*index]
+                let prepared_index = preview.block(*block).ops[*index]
                     .source_op_index()
                     .expect("async-work call lost its prepared SimpleIR position");
                 record(
@@ -1000,14 +993,14 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         let observation =
             post_operation_observation(func, block_id, index, &plan.predecessors, &plan.raise);
         if let Some(PostOperationObservation::Check(existing_block, existing_index)) = observation {
-            let block = func.blocks.get_mut(&existing_block).unwrap();
+            let block = func.block_mut(existing_block);
             stats.attrs_changed += usize::from(mark_poll(&mut block.ops[existing_index]));
             continue;
         }
         if let Some(PostOperationObservation::DeferredFinally(observer_block, observer_index)) =
             observation
         {
-            let observer = &mut func.blocks.get_mut(&observer_block).unwrap().ops[observer_index];
+            let observer = &mut func.block_mut(observer_block).ops[observer_index];
             stats.attrs_changed += usize::from(mark_poll(observer));
             continue;
         }
@@ -1020,7 +1013,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     for (latch, _, _) in plan.latch_sites {
         let existing_site = latch_check_site(func, latch, &plan.predecessors, &plan.raise);
         if let Some((existing_block, existing_index)) = existing_site {
-            let check = &mut func.blocks.get_mut(&existing_block).unwrap().ops[existing_index];
+            let check = &mut func.block_mut(existing_block).ops[existing_index];
             stats.attrs_changed += usize::from(mark_poll(check));
             continue;
         }
@@ -1081,15 +1074,12 @@ mod tests {
         );
         let handler = func.fresh_block();
         func.label_id_map.insert(handler.0, label);
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![],
-                ops,
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![],
+            ops,
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
 
     fn assert_valid(func: &TirFunction) {
@@ -1256,15 +1246,13 @@ mod tests {
         assert!(ir.ops[8].async_work_poll);
 
         let observer = preview
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| block.ops.iter())
             .find(|op| is_deferred_finally_observer(op))
             .expect("existing finally-pending observer");
         assert!(observer.is_async_work_poll());
         let call_block = preview
-            .blocks
-            .values()
+            .blocks()
             .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::Call))
             .expect("cleanup call block");
         assert!(
@@ -1280,16 +1268,17 @@ mod tests {
             .find_map(|(block, label)| (*label == 93).then_some(BlockId(*block)))
             .expect("outer handler block");
         assert!(
-            preview.blocks[&handler].args.is_empty(),
+            preview.block(handler).args.is_empty(),
             "unchanged entry parameters already dominate the handler"
         );
-        let entry_values: Vec<_> = preview.blocks[&preview.entry_block]
+        let entry_values: Vec<_> = preview
+            .block(preview.entry_block)
             .args
             .iter()
             .map(|arg| arg.id)
             .collect();
         assert_eq!(entry_values.len(), 4, "all four ABI parameters remain");
-        let payload = preview.blocks[&handler]
+        let payload = preview.block(handler)
             .ops
             .iter()
             .find(|op| {
@@ -1326,8 +1315,7 @@ mod tests {
         );
         assert_valid(&tir);
         let observer = tir
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| block.ops.iter())
             .find(|op| is_deferred_finally_observer(op))
             .expect("existing finally-pending observer");
@@ -1494,8 +1482,7 @@ mod tests {
 
         let mut lowered = crate::tir::lower_from_simple::lower_to_tir(&ir);
         let poll = lowered
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| block.ops.iter())
             .find(|op| op.is_async_work_poll())
             .expect("marked latch transfer");
@@ -1508,11 +1495,11 @@ mod tests {
             .iter()
             .find_map(|(block, label)| (*label == 40).then_some(BlockId(*block)))
             .expect("payload handler");
-        assert!(lowered.blocks[&handler].args.is_empty());
-        let entry = &lowered.blocks[&lowered.entry_block];
+        assert!(lowered.block(handler).args.is_empty());
+        let entry = lowered.block(lowered.entry_block);
         assert_eq!(entry.args.len(), 1);
         let value = entry.args[0].id;
-        let observed = lowered.blocks[&handler]
+        let observed = lowered.block(handler)
             .ops
             .iter()
             .find(|op| {
@@ -1561,8 +1548,7 @@ mod tests {
         );
         assert_valid(&tir);
         let check = tir
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .find(|op| op.opcode == OpCode::CheckException && op.source_op_index() == Some(120))
             .expect("authored latch observation");
@@ -1625,8 +1611,7 @@ mod tests {
 
         fn assert_publication_reaches_matcher(func: &TirFunction) {
             let (mut block_id, mut index) = func
-                .blocks
-                .values()
+                .blocks()
                 .find_map(|block| {
                     block
                         .ops
@@ -1641,7 +1626,7 @@ mod tests {
                     visited.insert(block_id),
                     "cycle before explicit pending matcher"
                 );
-                let block = &func.blocks[&block_id];
+                let block = func.block(block_id);
                 for op in &block.ops[index..] {
                     assert!(
                         !op.is_async_work_poll(),
@@ -1690,8 +1675,7 @@ mod tests {
             crate::tir::passes::run_pipeline(&mut func, &target);
             assert_publication_reaches_matcher(&func);
             assert!(
-                func.blocks
-                    .values()
+                func.blocks()
                     .flat_map(|block| &block.ops)
                     .filter(|op| op.is_async_work_poll())
                     .count()
@@ -1714,23 +1698,20 @@ mod tests {
         let latch = func.fresh_block();
         add_handler(&mut func, 70, vec![]);
         func.loop_roles.insert(header, LoopRole::LoopHeader);
-        func.blocks.get_mut(&header).unwrap().ops = vec![call(), check(70)];
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+        func.block_mut(header).ops = vec![call(), check(70)];
+        func.block_mut(header).terminator = Terminator::Branch {
             target: latch,
             args: vec![],
         };
-        func.blocks.insert(
-            latch,
-            TirBlock {
-                id: latch,
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![check(70)],
+            terminator: Terminator::Branch {
+                target: header,
                 args: vec![],
-                ops: vec![check(70)],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
             },
-        );
+        });
         (func, header, latch)
     }
 
@@ -1741,26 +1722,23 @@ mod tests {
         let cond = func.fresh_value();
         let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![cond]);
         constant.attrs.insert("value".into(), AttrValue::Bool(true));
-        func.blocks.insert(
-            entry,
-            TirBlock {
-                id: entry,
-                args: vec![],
-                ops: vec![constant],
-                terminator: Terminator::CondBranch {
-                    cond,
-                    then_block: first,
-                    then_args: vec![],
-                    else_block: second,
-                    else_args: vec![],
-                },
+        func.insert_block(TirBlock {
+            id: entry,
+            args: vec![],
+            ops: vec![constant],
+            terminator: Terminator::CondBranch {
+                cond,
+                then_block: first,
+                then_args: vec![],
+                else_block: second,
+                else_args: vec![],
             },
-        );
+        });
         func.entry_block = entry;
         let mut poll = check(70);
         poll.mark_async_work_poll();
-        func.blocks.get_mut(&first).unwrap().ops.clear();
-        func.blocks.get_mut(&second).unwrap().ops = vec![poll];
+        func.block_mut(first).ops.clear();
+        func.block_mut(second).ops = vec![poll];
         assert_eq!(check_coverage(&func), Ok(()));
 
         let mut registration = TirOp::new(OpCode::TryStart, vec![], vec![]);
@@ -1768,14 +1746,10 @@ mod tests {
             .attrs
             .insert("value".into(), AttrValue::Int(71));
         func.label_id_map.insert(second.0, 71);
-        func.blocks
-            .get_mut(&second)
-            .unwrap()
-            .ops
-            .insert(0, registration);
+        func.block_mut(second).ops.insert(0, registration);
         // A try region registration is not a jump past its own poll.
         assert_eq!(poll_cycles::verify(&func), Ok(()));
-        func.blocks.get_mut(&second).unwrap().ops[0] = check(71);
+        func.block_mut(second).ops[0] = check(71);
         assert_eq!(
             poll_cycles::verify(&func),
             Err(UncoveredPoll::Cycle {
@@ -1783,8 +1757,8 @@ mod tests {
                 to: second
             }),
         );
-        func.blocks.get_mut(&second).unwrap().ops.remove(0);
-        func.blocks.get_mut(&second).unwrap().ops[0].clear_async_work_poll();
+        func.block_mut(second).ops.remove(0);
+        func.block_mut(second).ops[0].clear_async_work_poll();
         assert!(matches!(
             check_coverage(&func),
             Err(UncoveredPoll::Cycle { .. })
@@ -1801,7 +1775,7 @@ mod tests {
             .iter()
             .find_map(|(&id, &label)| (label == 70).then_some(BlockId(id)))
             .unwrap();
-        let block = func.blocks.get_mut(&probe).unwrap();
+        let block = func.block_mut(probe);
         block.ops = vec![pending];
         block.terminator = Terminator::CondBranch {
             cond,
@@ -1811,8 +1785,7 @@ mod tests {
             else_args: vec![],
         };
         assert_eq!(poll_cycles::verify(&func), Ok(()));
-        let Terminator::CondBranch { then_block, .. } =
-            &mut func.blocks.get_mut(&probe).unwrap().terminator
+        let Terminator::CondBranch { then_block, .. } = &mut func.block_mut(probe).terminator
         else {
             unreachable!()
         };
@@ -1872,13 +1845,15 @@ mod tests {
         func.execution_kind = molt_ir::ir::ExecutionKind::Native;
         let stats = run_verified(&mut func);
         assert_eq!(stats.attrs_changed, 1);
-        let header_check = func.blocks[&header]
+        let header_check = func
+            .block(header)
             .ops
             .iter()
             .find(|op| op.opcode == OpCode::CheckException)
             .expect("post-call check");
         assert!(!header_check.is_async_work_poll(), "no call-return poll");
-        let latch_check = func.blocks[&latch]
+        let latch_check = func
+            .block(latch)
             .ops
             .iter()
             .find(|op| op.opcode == OpCode::CheckException)
@@ -1891,7 +1866,7 @@ mod tests {
         let (mut func, _, _) = call_then_latch("polls");
         let stats = run_verified(&mut func);
         assert_eq!(stats.attrs_changed, 2);
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for check in block
                 .ops
                 .iter()
@@ -1924,37 +1899,34 @@ mod tests {
         let handler_arg = func.fresh_value();
         func.value_types.insert(handler_arg, TirType::DynBox);
         func.label_id_map.insert(handler.0, 70);
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![TirValue {
-                    id: handler_arg,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![TirValue {
+                id: handler_arg,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         let mut start = labeled_op(OpCode::TryStart, 70);
         start.operands.push(ValueId(0));
         let mut original_check = check(70);
         original_check.operands.push(ValueId(0));
         let mut call = call();
         call.operands.push(ValueId(0));
-        func.blocks.get_mut(&entry).unwrap().ops = vec![
+        func.block_mut(entry).ops = vec![
             start,
             call,
             original_check,
             TirOp::new(OpCode::DecRef, vec![ValueId(0)], vec![]),
         ];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
 
         let stats = run_verified(&mut func);
         assert_eq!(stats.ops_added, 0, "must reuse the SSA-authored edge");
         assert_eq!(stats.attrs_changed, 1);
-        assert_eq!(func.blocks[&entry].ops.len(), 4);
-        let poll = &func.blocks[&entry].ops[2];
+        assert_eq!(func.block(entry).ops.len(), 4);
+        let poll = &func.block(entry).ops[2];
         assert!(poll.is_async_work_poll());
         assert_eq!(poll.operands, [ValueId(0)]);
         let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
@@ -1982,8 +1954,8 @@ mod tests {
         );
         let entry = func.entry_block;
         add_handler(&mut func, 70, vec![]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![call(), call(), check(70)];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).ops = vec![call(), call(), check(70)];
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
         assert_valid(&func);
         let raise = RaiseFacts::of(&func);
         let predecessors = crate::tir::dominators::build_pred_map(&func);
@@ -2009,20 +1981,17 @@ mod tests {
         let entry = func.entry_block;
         let observer = func.fresh_block();
         add_handler(&mut func, 70, vec![]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![call()];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+        func.block_mut(entry).ops = vec![call()];
+        func.block_mut(entry).terminator = Terminator::Branch {
             target: observer,
             args: vec![],
         };
-        func.blocks.insert(
-            observer,
-            TirBlock {
-                id: observer,
-                args: vec![],
-                ops: vec![check(70)],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: observer,
+            args: vec![],
+            ops: vec![check(70)],
+            terminator: Terminator::Return { values: vec![] },
+        });
         assert_valid(&func);
         let raise = RaiseFacts::of(&func);
         let predecessors = crate::tir::dominators::build_pred_map(&func);
@@ -2031,11 +2000,7 @@ mod tests {
             Some(PostOperationObservation::Check(observer, 0))
         );
 
-        func.blocks
-            .get_mut(&observer)
-            .unwrap()
-            .ops
-            .insert(0, call());
+        func.block_mut(observer).ops.insert(0, call());
         assert_valid(&func);
         assert_eq!(
             post_operation_observation(&func, entry, 0, &predecessors, &raise,),
@@ -2044,19 +2009,16 @@ mod tests {
         );
 
         let other = func.fresh_block();
-        func.blocks.insert(
-            other,
-            TirBlock {
-                id: other,
+        func.insert_block(TirBlock {
+            id: other,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: observer,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: observer,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.get_mut(&observer).unwrap().ops.remove(0);
+        });
+        func.block_mut(observer).ops.remove(0);
         assert_valid(&func);
         let predecessors = crate::tir::dominators::build_pred_map(&func);
         assert_eq!(
@@ -2083,8 +2045,8 @@ mod tests {
         func.value_types.insert(copied, TirType::DynBox);
         transport.operands = vec![source];
         transport.results = vec![copied];
-        func.blocks.get_mut(&latch).unwrap().ops = vec![check(70), transport];
-        func.blocks.get_mut(&latch).unwrap().terminator = Terminator::Branch {
+        func.block_mut(latch).ops = vec![check(70), transport];
+        func.block_mut(latch).terminator = Terminator::Branch {
             target: latch,
             args: vec![source],
         };
@@ -2096,7 +2058,7 @@ mod tests {
             Some((latch, 0))
         );
 
-        func.blocks.get_mut(&latch).unwrap().ops.push(call());
+        func.block_mut(latch).ops.push(call());
         assert_valid(&func);
         assert_eq!(
             latch_check_site(&func, latch, &predecessors, &raise,),
@@ -2117,22 +2079,19 @@ mod tests {
         let header = func.entry_block;
         let latch = BlockId(1);
         func.next_block = 2;
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+        func.block_mut(header).terminator = Terminator::Branch {
             target: latch,
             args: vec![],
         };
-        func.blocks.insert(
-            latch,
-            TirBlock {
-                id: latch,
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: header,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
             },
-        );
+        });
 
         run(&mut func, &mut AnalysisManager::new());
     }
@@ -2148,17 +2107,18 @@ mod tests {
         let entry = func.entry_block;
         add_handler(&mut func, 10, vec![]);
         add_handler(&mut func, 20, vec![]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![
+        func.block_mut(entry).ops = vec![
             labeled_op(OpCode::TryStart, 10),
             labeled_op(OpCode::TryStart, 20),
             call(),
             check(20),
             check(10),
         ];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
 
         run_verified(&mut func);
-        let checks: Vec<_> = func.blocks[&entry]
+        let checks: Vec<_> = func
+            .block(entry)
             .ops
             .iter()
             .skip(3)
@@ -2182,16 +2142,17 @@ mod tests {
         let entry = func.entry_block;
         add_handler(&mut func, 12, vec![]);
         add_handler(&mut func, 17, vec![]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![
+        func.block_mut(entry).ops = vec![
             labeled_op(OpCode::TryStart, 12),
             call(),
             check(17),
             check(12),
         ];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
 
         run_verified(&mut func);
-        let polls: Vec<_> = func.blocks[&entry]
+        let polls: Vec<_> = func
+            .block(entry)
             .ops
             .iter()
             .filter(|op| op.is_async_work_poll())
@@ -2211,14 +2172,14 @@ mod tests {
         let entry = func.entry_block;
         add_handler(&mut func, 10, vec![]);
         add_handler(&mut func, 20, vec![]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![
+        func.block_mut(entry).ops = vec![
             labeled_op(OpCode::TryStart, 10),
             labeled_op(OpCode::TryStart, 20),
             call(),
             labeled_op(OpCode::TryEnd, 20),
             check(10),
         ];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
         let predecessors = crate::tir::dominators::build_pred_map(&func);
         assert_eq!(
             post_operation_observation(&func, entry, 2, &predecessors, &RaiseFacts::of(&func),),
@@ -2238,7 +2199,7 @@ mod tests {
         let entry = func.entry_block;
         add_handler(&mut func, 30, vec![]);
         add_handler(&mut func, 31, vec![]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![
+        func.block_mut(entry).ops = vec![
             labeled_op(OpCode::TryStart, 30),
             call(),
             check(30),
@@ -2246,9 +2207,10 @@ mod tests {
             call(),
             check(31),
         ];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
         run_verified(&mut func);
-        let polls: Vec<_> = func.blocks[&entry]
+        let polls: Vec<_> = func
+            .block(entry)
             .ops
             .iter()
             .filter(|op| op.is_async_work_poll())
@@ -2269,11 +2231,12 @@ mod tests {
         );
         let entry = func.entry_block;
         add_handler(&mut func, 73, vec![op(OpCode::TryEnd)]);
-        func.blocks.get_mut(&entry).unwrap().ops =
+        func.block_mut(entry).ops =
             vec![op(OpCode::TryStart), call(), check(73), op(OpCode::TryEnd)];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
         run_verified(&mut func);
-        let poll = func.blocks[&entry]
+        let poll = func
+            .block(entry)
             .ops
             .iter()
             .find(|op| op.is_async_work_poll())
@@ -2300,29 +2263,23 @@ mod tests {
         let latch = func.fresh_block();
         add_handler(&mut func, 74, vec![op(OpCode::TryEnd)]);
         func.loop_roles.insert(header, LoopRole::LoopHeader);
-        func.blocks.get_mut(&header).unwrap().ops = vec![op(OpCode::TryStart), check(74)];
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+        func.block_mut(header).ops = vec![op(OpCode::TryStart), check(74)];
+        func.block_mut(header).terminator = Terminator::Branch {
             target: latch,
             args: vec![],
         };
-        func.blocks.insert(
-            latch,
-            TirBlock {
-                id: latch,
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![check(74)],
+            terminator: Terminator::Branch {
+                target: header,
                 args: vec![],
-                ops: vec![check(74)],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
             },
-        );
+        });
         run_verified(&mut func);
-        assert_eq!(
-            func.blocks[&latch].ops.last().and_then(check_label),
-            Some(74)
-        );
-        assert!(func.blocks[&latch].ops.last().unwrap().is_async_work_poll());
+        assert_eq!(func.block(latch).ops.last().and_then(check_label), Some(74));
+        assert!(func.block(latch).ops.last().unwrap().is_async_work_poll());
     }
 
     /// Module-slot promotion's loop: the latch tests the pending-work word and
@@ -2345,7 +2302,7 @@ mod tests {
         let right = func.fresh_block();
         let leave = func.fresh_block();
         add_handler(&mut func, 71, vec![]);
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+        func.block_mut(entry).terminator = Terminator::CondBranch {
             cond,
             then_block: left,
             then_args: vec![],
@@ -2377,15 +2334,12 @@ mod tests {
             } else {
                 vec![check(71)]
             };
-            func.blocks.insert(
-                block,
-                TirBlock {
-                    id: block,
-                    args: vec![],
-                    ops,
-                    terminator,
-                },
-            );
+            func.insert_block(TirBlock {
+                id: block,
+                args: vec![],
+                ops,
+                terminator,
+            });
         }
         (func, left, right)
     }
@@ -2415,8 +2369,8 @@ mod tests {
             let leave = func.fresh_block();
             add_handler(&mut func, 75, vec![]);
             func.loop_roles.insert(header, LoopRole::LoopHeader);
-            func.blocks.get_mut(&header).unwrap().ops = vec![check(75)];
-            func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+            func.block_mut(header).ops = vec![check(75)];
+            func.block_mut(header).terminator = Terminator::Branch {
                 target: latch,
                 args: vec![],
             };
@@ -2426,52 +2380,42 @@ mod tests {
             test.results = vec![pending];
             let continue_to = if empty_back_block {
                 let back = func.fresh_block();
-                func.blocks.insert(
-                    back,
-                    TirBlock {
-                        id: back,
+                func.insert_block(TirBlock {
+                    id: back,
+                    args: vec![],
+                    ops: vec![],
+                    terminator: Terminator::Branch {
+                        target: header,
                         args: vec![],
-                        ops: vec![],
-                        terminator: Terminator::Branch {
-                            target: header,
-                            args: vec![],
-                        },
                     },
-                );
+                });
                 back
             } else {
                 header
             };
-            func.blocks.insert(
-                latch,
-                TirBlock {
-                    id: latch,
-                    args: vec![],
-                    ops: vec![check(75), test],
-                    terminator: Terminator::CondBranch {
-                        cond: pending,
-                        then_block: leave,
-                        then_args: vec![],
-                        else_block: continue_to,
-                        else_args: vec![],
-                    },
+            func.insert_block(TirBlock {
+                id: latch,
+                args: vec![],
+                ops: vec![check(75), test],
+                terminator: Terminator::CondBranch {
+                    cond: pending,
+                    then_block: leave,
+                    then_args: vec![],
+                    else_block: continue_to,
+                    else_args: vec![],
                 },
-            );
-            func.blocks.insert(
-                leave,
-                TirBlock {
-                    id: leave,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            });
+            func.insert_block(TirBlock {
+                id: leave,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
             let mut am = AnalysisManager::new();
             assert!(placement_plan(&func, &mut am).latch_sites.is_empty());
             run(&mut func, &mut am);
             assert!(
-                func.blocks
-                    .values()
+                func.blocks()
                     .flat_map(|block| &block.ops)
                     .all(|op| !op.is_async_work_poll()),
                 "empty_back_block={empty_back_block}"
@@ -2495,7 +2439,7 @@ mod tests {
         let entry = func.entry_block;
         add_handler(&mut func, 80, vec![labeled_op(OpCode::TryEnd, 80)]);
         add_handler(&mut func, 81, vec![labeled_op(OpCode::TryEnd, 81)]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![
+        func.block_mut(entry).ops = vec![
             op(OpCode::TryStart),
             check(80),
             call(),
@@ -2509,9 +2453,10 @@ mod tests {
             check(80),
             op(OpCode::TryEnd),
         ];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
         run_verified(&mut func);
-        let polls: Vec<_> = func.blocks[&entry]
+        let polls: Vec<_> = func
+            .block(entry)
             .ops
             .iter()
             .filter(|op| op.is_async_work_poll())
@@ -2531,27 +2476,24 @@ mod tests {
         let header = func.entry_block;
         let latch = func.fresh_block();
         add_handler(&mut func, 40, vec![]);
-        func.blocks.get_mut(&header).unwrap().ops = vec![labeled_op(OpCode::TryStart, 40)];
-        func.blocks.get_mut(&header).unwrap().terminator = Terminator::Branch {
+        func.block_mut(header).ops = vec![labeled_op(OpCode::TryStart, 40)];
+        func.block_mut(header).terminator = Terminator::Branch {
             target: latch,
             args: vec![],
         };
-        func.blocks.insert(
-            latch,
-            TirBlock {
-                id: latch,
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![check(40)],
+            terminator: Terminator::Branch {
+                target: header,
                 args: vec![],
-                ops: vec![check(40)],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
             },
-        );
+        });
 
         run_verified(&mut func);
-        assert_eq!(func.blocks[&latch].ops.len(), 1);
-        assert_eq!(check_label(&func.blocks[&latch].ops[0]), Some(40));
+        assert_eq!(func.block(latch).ops.len(), 1);
+        assert_eq!(check_label(&func.block(latch).ops[0]), Some(40));
     }
 
     #[test]
@@ -2568,47 +2510,42 @@ mod tests {
         let inner = func.fresh_block();
         let latch = func.fresh_block();
         add_handler(&mut func, 50, vec![]);
-        func.blocks.get_mut(&outer).unwrap().ops = vec![labeled_op(OpCode::TryStart, 50)];
-        func.blocks.get_mut(&outer).unwrap().terminator = Terminator::Branch {
+        func.block_mut(outer).ops = vec![labeled_op(OpCode::TryStart, 50)];
+        func.block_mut(outer).terminator = Terminator::Branch {
             target: inner,
             args: vec![],
         };
-        func.blocks.insert(
-            inner,
-            TirBlock {
-                id: inner,
+        func.insert_block(TirBlock {
+            id: inner,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: latch,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: latch,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.insert(
-            latch,
-            TirBlock {
-                id: latch,
-                args: vec![],
-                ops: vec![check(50)],
-                terminator: Terminator::CondBranch {
-                    cond: ValueId(0),
-                    then_block: inner,
-                    then_args: vec![],
-                    else_block: outer,
-                    else_args: vec![ValueId(0)],
-                },
+        });
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![check(50)],
+            terminator: Terminator::CondBranch {
+                cond: ValueId(0),
+                then_block: inner,
+                then_args: vec![],
+                else_block: outer,
+                else_args: vec![ValueId(0)],
             },
-        );
+        });
 
         run_verified(&mut func);
-        let polls = func.blocks[&latch]
+        let polls = func
+            .block(latch)
             .ops
             .iter()
             .filter(|op| op.is_async_work_poll())
             .count();
         assert_eq!(polls, 1, "one insertion boundary must have one poll");
-        assert_eq!(check_label(&func.blocks[&latch].ops[0]), Some(50));
+        assert_eq!(check_label(&func.block(latch).ops[0]), Some(50));
     }
 
     #[test]
@@ -2630,43 +2567,37 @@ mod tests {
         }
         let cond = ValueId(0);
         func.loop_roles.insert(header, LoopRole::LoopHeader);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![labeled_op(OpCode::TryStart, 22)];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+        func.block_mut(entry).ops = vec![labeled_op(OpCode::TryStart, 22)];
+        func.block_mut(entry).terminator = Terminator::Branch {
             target: header,
             args: vec![],
         };
-        func.blocks.insert(
-            header,
-            TirBlock {
-                id: header,
-                args: vec![],
-                ops: vec![call(), check(22)],
-                terminator: Terminator::CondBranch {
-                    cond,
-                    then_block: first_try,
-                    then_args: vec![],
-                    else_block: second_try,
-                    else_args: vec![],
-                },
+        func.insert_block(TirBlock {
+            id: header,
+            args: vec![],
+            ops: vec![call(), check(22)],
+            terminator: Terminator::CondBranch {
+                cond,
+                then_block: first_try,
+                then_args: vec![],
+                else_block: second_try,
+                else_args: vec![],
             },
-        );
+        });
         for (block, label) in [(first_try, 23), (second_try, 28)] {
-            func.blocks.insert(
-                block,
-                TirBlock {
-                    id: block,
+            func.insert_block(TirBlock {
+                id: block,
+                args: vec![],
+                ops: vec![
+                    labeled_op(OpCode::TryStart, label),
+                    exception_pop(),
+                    check(22),
+                ],
+                terminator: Terminator::Branch {
+                    target: header,
                     args: vec![],
-                    ops: vec![
-                        labeled_op(OpCode::TryStart, label),
-                        exception_pop(),
-                        check(22),
-                    ],
-                    terminator: Terminator::Branch {
-                        target: header,
-                        args: vec![],
-                    },
                 },
-            );
+            });
         }
 
         assert_valid(&func);
@@ -2680,7 +2611,8 @@ mod tests {
             "normal continue/break/return unwinds must not leak an inner try frame into the loop join"
         );
         run_verified(&mut func);
-        let poll = func.blocks[&header]
+        let poll = func
+            .block(header)
             .ops
             .iter()
             .find(|op| op.is_async_work_poll())
@@ -2702,8 +2634,8 @@ mod tests {
         func.value_types.insert(value, TirType::I64);
         let mut constant = labeled_op(OpCode::ConstInt, 7);
         constant.results.push(value);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![call(), check(1), constant];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+        func.block_mut(entry).ops = vec![call(), check(1), constant];
+        func.block_mut(entry).terminator = Terminator::Return {
             values: vec![value],
         };
         run_verified(&mut func);
@@ -2732,22 +2664,18 @@ mod tests {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-            Terminator::Return { values: vec![] };
+        func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
         let dead = func.fresh_block();
-        func.blocks.insert(
-            dead,
-            TirBlock {
-                id: dead,
-                args: vec![],
-                ops: vec![call()],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: dead,
+            args: vec![],
+            ops: vec![call()],
+            terminator: Terminator::Return { values: vec![] },
+        });
 
         let stats = run_verified(&mut func);
         assert_eq!(stats.total_changes(), 0);
-        assert_eq!(func.blocks[&dead].ops.len(), 1);
+        assert_eq!(func.block(dead).ops.len(), 1);
         assert!(!func.has_exception_handling);
     }
 
@@ -2761,18 +2689,13 @@ mod tests {
         );
         let entry = func.entry_block;
         add_handler(&mut func, 91, vec![]);
-        func.blocks.get_mut(&entry).unwrap().ops = vec![op(OpCode::Raise), check(91), call()];
-        func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        func.block_mut(entry).ops = vec![op(OpCode::Raise), check(91), call()];
+        func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
 
         let stats = run_verified(&mut func);
         assert_eq!(stats.total_changes(), 0);
-        assert_eq!(func.blocks[&entry].ops.len(), 3);
-        assert!(
-            !func.blocks[&entry]
-                .ops
-                .iter()
-                .any(TirOp::is_async_work_poll)
-        );
+        assert_eq!(func.block(entry).ops.len(), 3);
+        assert!(!func.block(entry).ops.iter().any(TirOp::is_async_work_poll));
     }
 
     #[test]
@@ -2783,39 +2706,32 @@ mod tests {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-            Terminator::Return { values: vec![] };
+        func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
         let header = func.fresh_block();
         let latch = func.fresh_block();
         func.loop_roles.insert(header, LoopRole::LoopHeader);
-        func.blocks.insert(
-            header,
-            TirBlock {
-                id: header,
+        func.insert_block(TirBlock {
+            id: header,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: latch,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: latch,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.insert(
-            latch,
-            TirBlock {
-                id: latch,
+        });
+        func.insert_block(TirBlock {
+            id: latch,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: header,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: header,
-                    args: vec![],
-                },
             },
-        );
+        });
 
         let stats = run_verified(&mut func);
         assert_eq!(stats.total_changes(), 0);
-        assert!(func.blocks[&latch].ops.is_empty());
+        assert!(func.block(latch).ops.is_empty());
         assert!(!func.has_exception_handling);
     }
 }

@@ -41,7 +41,7 @@ pub(crate) fn polls_without_pending_exception(
     let facts = RaiseFacts::of(func);
     let entry = compute_block_entry_pending(func, &facts, labels);
     let mut clean = HashSet::default();
-    for (&id, block) in &func.blocks {
+    for (id, block) in func.block_entries() {
         let mut pending = entry[&id];
         for (index, op) in block.ops.iter().enumerate() {
             let transfer = if op.opcode == OpCode::CheckException {
@@ -86,16 +86,11 @@ pub(super) fn compute_block_entry_pending(
     raise: &RaiseFacts,
     labels: &HashMap<i64, BlockId>,
 ) -> HashMap<BlockId, bool> {
-    let mut entry_pending: HashMap<BlockId, bool> = func
-        .blocks
-        .keys()
-        .copied()
-        .map(|bid| (bid, false))
-        .collect();
+    let mut entry_pending: HashMap<BlockId, bool> =
+        func.block_ids().map(|bid| (bid, false)).collect();
     entry_pending.insert(func.entry_block, true);
     for target in func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(|op| dominators::exception_transfer_target(op, labels))
     {
@@ -104,7 +99,7 @@ pub(super) fn compute_block_entry_pending(
 
     let mut preserves_pending = HashSet::default();
     let mut pending_exits = Vec::new();
-    for (&id, block) in &func.blocks {
+    for (id, block) in func.block_entries() {
         let transfer = block_pending_transfer(raise, block, labels);
         if transfer == PendingTransfer::Preserve {
             preserves_pending.insert(id);
@@ -114,7 +109,7 @@ pub(super) fn compute_block_entry_pending(
         }
     }
     while let Some(id) = pending_exits.pop() {
-        let block = &func.blocks[&id];
+        let block = func.block(id);
         let cleared = pending_clear_successor(block);
         block.terminator.for_each_edge(|target, _| {
             if cleared == Some(target) {

@@ -70,7 +70,7 @@ fn last_normal_use(func: &mut TirFunction, owner: ValueId, span: Option<(u32, u3
 impl Read {
     fn prove(func: &TirFunction, item: ValueId) -> Option<Self> {
         let mut defs = HashMap::default();
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for (index, op) in block.ops.iter().enumerate() {
                 for &value in &op.results {
                     defs.insert(value, (block.id, index));
@@ -80,10 +80,10 @@ impl Read {
         let site = |id| defs.get(&id).copied();
         let definition = |id| {
             let (b, i) = site(id)?;
-            func.blocks[&b].ops.get(i)
+            func.block(b).ops.get(i)
         };
         let step = site(item)?;
-        let block = &func.blocks[&step.0];
+        let block = func.block(step.0);
         let op = &block.ops[step.1];
         let ([iterator], [actual, _]) = (op.operands.as_slice(), op.results.as_slice()) else {
             return None;
@@ -103,22 +103,20 @@ impl Read {
         {
             return None;
         }
-        let (header, position) = func.blocks.values().find_map(|b| {
+        let (header, position) = func.blocks().find_map(|b| {
             b.args
                 .iter()
                 .position(|a| a.id == iterator)
                 .map(|i| (b.id, i))
         })?;
-        if !func.blocks[&header].ops.is_empty()
-            || single_forward(&func.blocks[&header]) != Some(step.0)
+        if !func.block(header).ops.is_empty() || single_forward(func.block(header)) != Some(step.0)
         {
             return None;
         }
         let predecessors = build_pred_map(func);
         let labels = exception_label_to_block(func);
         let exception_entries: HashSet<_> = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|b| exception_successors(b, &labels))
             .collect();
         if predecessors.get(&step.0)?.as_slice() != [header]
@@ -130,7 +128,7 @@ impl Read {
         }
         let mut first = None;
         let mut back = None;
-        for pred in func.blocks.values() {
+        for pred in func.blocks() {
             let Terminator::Branch { target, args } = &pred.terminator else {
                 continue;
             };
@@ -153,7 +151,7 @@ impl Read {
         let (reload_edge, reload, saved) = back?;
         if binding(definition(saved)?) != Some(initial)
             || first_edge == reload_edge
-            || !func.blocks[&first_edge].ops.is_empty()
+            || !func.block(first_edge).ops.is_empty()
         {
             return None;
         }
@@ -161,7 +159,7 @@ impl Read {
         let saved_site = site(saved)?;
         let mut reads = 0;
         let mut feeds = 0;
-        for b in func.blocks.values() {
+        for b in func.blocks() {
             for operation in &b.ops {
                 reads += operation
                     .operands
@@ -177,7 +175,7 @@ impl Read {
         if reads != 1 || feeds != 1 {
             return None;
         }
-        let Terminator::Branch { args: carries, .. } = &func.blocks[&reload_edge].terminator else {
+        let Terminator::Branch { args: carries, .. } = &func.block(reload_edge).terminator else {
             return None;
         };
         let mut current = reload_site.0;
@@ -188,7 +186,7 @@ impl Read {
             if !visited.insert(current) || exception_entries.contains(&current) {
                 return None;
             }
-            let body = &func.blocks[&current];
+            let body = func.block(current);
             let rest = &body.ops[start..];
             if let Terminator::CondBranch {
                 cond,
@@ -211,7 +209,7 @@ impl Read {
                 {
                     return None;
                 }
-                let cold = &func.blocks[then_block];
+                let cold = func.block(*then_block);
                 let poll = poll_service(&cold.ops)?;
                 if poll.exception_edge_kind() != Some(ExceptionEdgeKind::Unwind)
                     || !poll.operands.is_empty()
@@ -254,7 +252,7 @@ impl Read {
                 step,
                 (service, 0),
                 reload_site,
-                (first_edge, func.blocks[&first_edge].ops.len()),
+                (first_edge, func.block(first_edge).ops.len()),
             ]
             .into_iter()
             .all(|(b, i)| dominance.definition_available(saved_site.0, Some(saved_site.1), b, i))
@@ -283,31 +281,20 @@ impl Read {
     fn apply(self, func: &mut TirFunction) {
         // Keep the constructor's original owner up to the first header edge.
         let initial_end = last_normal_use(func, self.initial, None);
-        func.blocks
-            .get_mut(&self.first_edge)
-            .unwrap()
-            .ops
-            .extend(initial_end);
+        func.block_mut(self.first_edge).ops.extend(initial_end);
         let reload = func
-            .blocks
-            .get_mut(&self.reload_site.0)
-            .unwrap()
+            .block_mut(self.reload_site.0)
             .ops
             .remove(self.reload_site.1);
         for id in [self.first_edge, self.reload_edge] {
-            let Terminator::Branch { args, .. } = &mut func.blocks.get_mut(&id).unwrap().terminator
-            else {
+            let Terminator::Branch { args, .. } = &mut func.block_mut(id).terminator else {
                 unreachable!()
             };
             args.remove(self.position);
         }
-        func.blocks
-            .get_mut(&self.header)
-            .unwrap()
-            .args
-            .remove(self.position);
+        func.block_mut(self.header).args.remove(self.position);
         let service_end = last_normal_use(func, self.reload, reload.source_span);
-        let service = func.blocks.get_mut(&self.service).unwrap();
+        let service = func.block_mut(self.service);
         service.ops.insert(0, reload);
         service.ops.extend(service_end);
 
@@ -315,7 +302,7 @@ impl Read {
         let pending = func.fresh_value();
         func.value_types
             .insert(pending, crate::tir::types::TirType::Bool);
-        let source = func.blocks.get_mut(&self.step.0).unwrap();
+        let source = func.block_mut(self.step.0);
         let clear = single_forward(source).expect("checked step has a normal continuation");
         source.ops[self.step.1].operands[0] = self.saved;
         let origin = source.ops.pop().unwrap();
@@ -335,20 +322,17 @@ impl Read {
         // Keep the original owner id for normal and exceptional retirement.
         let mut observed = vec![owned_alias(self.saved, self.iterator, span), origin];
         observed.extend(last_normal_use(func, self.iterator, span));
-        func.blocks.insert(
-            cold,
-            TirBlock {
-                id: cold,
+        func.insert_block(TirBlock {
+            id: cold,
+            args: vec![],
+            ops: observed,
+            // Preserve the authored normal successor even on this cold arm.
+            // Its full original live set is also required at Origin.
+            terminator: Terminator::Branch {
+                target: clear,
                 args: vec![],
-                ops: observed,
-                // Preserve the authored normal successor even on this cold arm.
-                // Its full original live set is also required at Origin.
-                terminator: Terminator::Branch {
-                    target: clear,
-                    args: vec![],
-                },
             },
-        );
+        });
     }
 }
 

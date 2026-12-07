@@ -130,7 +130,7 @@ fn range_loop_vr(list_len: i64, stop: i64) -> (TirFunction, BlockId, ValueId, Va
     let exit = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             cint(one, 1),
             cint(elem, 0),
@@ -146,49 +146,40 @@ fn range_loop_vr(list_len: i64, stop: i64) -> (TirFunction, BlockId, ValueId, Va
             args: vec![start],
         };
     }
-    func.blocks.insert(
-        header,
-        Blk {
-            id: header,
-            args: vec![TirValue {
-                id: iv,
-                ty: TirType::I64,
-            }],
-            ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(Blk {
+        id: header,
+        args: vec![TirValue {
+            id: iv,
+            ty: TirType::I64,
+        }],
+        ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        Blk {
-            id: body,
-            args: vec![],
-            ops: vec![
-                op(OpCode::Index, vec![a, iv], vec![r]),
-                op_nsw(OpCode::Add, vec![iv, step], vec![next]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next],
-            },
+    func.insert_block(Blk {
+        id: body,
+        args: vec![],
+        ops: vec![
+            op(OpCode::Index, vec![a, iv], vec![r]),
+            op_nsw(OpCode::Add, vec![iv, step], vec![next]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        Blk {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(Blk {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
     (func, body, a, iv)
 }
@@ -211,13 +202,14 @@ fn ranged_counter(
     nsw: bool,
 ) -> (TirFunction, BlockId, BlockId, ValueId, ValueId) {
     let (mut func, body, array, iv) = range_loop_vr(10, stop);
-    let header = func.blocks[&body].terminator.successors()[0];
-    let start_id = func.blocks[&func.entry_block]
+    let header = func.block(body).terminator.successors()[0];
+    let start_id = func
+        .block(func.entry_block)
         .terminator
         .first_edge_args_to(header)
         .unwrap()[0];
-    let step_id = func.blocks[&body].ops[1].operands[1];
-    for op in &mut func.blocks.get_mut(&func.entry_block).unwrap().ops {
+    let step_id = func.block(body).ops[1].operands[1];
+    for op in &mut func.block_mut(func.entry_block).ops {
         if op.results == [start_id] {
             op.attrs.insert("value".into(), AttrValue::Int(start));
         }
@@ -225,12 +217,9 @@ fn ranged_counter(
             op.attrs.insert("value".into(), AttrValue::Int(step));
         }
     }
-    func.blocks.get_mut(&header).unwrap().ops[0].opcode =
-        if step > 0 { OpCode::Lt } else { OpCode::Gt };
+    func.block_mut(header).ops[0].opcode = if step > 0 { OpCode::Lt } else { OpCode::Gt };
     if !nsw {
-        func.blocks.get_mut(&body).unwrap().ops[1]
-            .attrs
-            .remove("no_signed_wrap");
+        func.block_mut(body).ops[1].attrs.remove("no_signed_wrap");
     }
     (func, header, body, array, iv)
 }
@@ -247,8 +236,7 @@ fn scalar_binding_views_preserve_recurrences_ranges_and_carriers() {
         ] {
             let (mut func, header, body, _, iv) = ranged_counter(start, stop, step, nsw);
             let mut views = molt_ir::deterministic_hash::HashMap::default();
-            let entry_ops =
-                std::mem::take(&mut func.blocks.get_mut(&func.entry_block).unwrap().ops);
+            let entry_ops = std::mem::take(&mut func.block_mut(func.entry_block).ops);
             let mut published = Vec::new();
             for original in entry_ops {
                 let value = original.results[0];
@@ -263,25 +251,23 @@ fn scalar_binding_views_preserve_recurrences_ranges_and_carriers() {
                     views.insert(value, view);
                 }
             }
-            func.blocks.get_mut(&func.entry_block).unwrap().ops = published;
+            func.block_mut(func.entry_block).ops = published;
             if let Terminator::Branch { args, .. } =
-                &mut func.blocks.get_mut(&func.entry_block).unwrap().terminator
+                &mut func.block_mut(func.entry_block).terminator
             {
                 args[0] = views[&args[0]];
             }
-            let comparison = &mut func.blocks.get_mut(&header).unwrap().ops[0];
+            let comparison = &mut func.block_mut(header).ops[0];
             comparison.operands[1] = views[&comparison.operands[1]];
-            let increment = &mut func.blocks.get_mut(&body).unwrap().ops[1];
+            let increment = &mut func.block_mut(body).ops[1];
             increment.operands[1] = views[&increment.operands[1]];
             let next = increment.results[0];
             let next_view = func.fresh_value();
             let mut store = op(OpCode::Copy, vec![next], vec![next_view]);
             store.origin = Some(molt_ir::OpKind::FrameHomeStore);
             store.attrs.insert("value".into(), AttrValue::Int(0));
-            func.blocks.get_mut(&body).unwrap().ops.push(store);
-            if let Terminator::Branch { args, .. } =
-                &mut func.blocks.get_mut(&body).unwrap().terminator
-            {
+            func.block_mut(body).ops.push(store);
+            if let Terminator::Branch { args, .. } = &mut func.block_mut(body).terminator {
                 args[0] = next_view;
             }
             let vr = compute_value_range(&func, &compute_scev(&func));
@@ -323,7 +309,7 @@ fn effectful_binding_views_do_not_forward_container_lengths() {
     let mut store = op(OpCode::Copy, vec![list], vec![view]);
     store.origin = Some(molt_ir::OpKind::FrameHomeStore);
     store.attrs.insert("value".into(), AttrValue::Int(0));
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![
+    func.block_mut(func.entry_block).ops = vec![
         cint(element, 1),
         op(OpCode::BuildList, vec![element], vec![list]),
         store,
@@ -350,17 +336,11 @@ fn recurrence_sites_keep_failed_guard_body_and_escaping_copy_facts_distinct() {
             let alias = func.fresh_value();
             let body_result = func.fresh_value();
             let guard_result = func.fresh_value();
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .push(cint(zero, 0));
-            func.blocks
-                .get_mut(&header)
-                .unwrap()
+            func.block_mut(func.entry_block).ops.push(cint(zero, 0));
+            func.block_mut(header)
                 .ops
                 .insert(0, op(OpCode::Add, vec![iv, zero], vec![guard_result]));
-            let body_block = func.blocks.get_mut(&body).unwrap();
+            let body_block = func.block_mut(body);
             body_block
                 .ops
                 .insert(0, op(OpCode::Copy, vec![iv], vec![alias]));
@@ -395,15 +375,12 @@ fn recurrence_exception_exits_do_not_transfer_guard_facts_to_bypasses() {
             let target = if target_kind == 0 {
                 let handler = func.fresh_block();
                 let observed = func.fresh_value();
-                func.blocks.insert(
-                    handler,
-                    Blk {
-                        id: handler,
-                        args: vec![],
-                        ops: vec![op(OpCode::Copy, vec![iv], vec![observed])],
-                        terminator: Terminator::Return { values: vec![] },
-                    },
-                );
+                func.insert_block(Blk {
+                    id: handler,
+                    args: vec![],
+                    ops: vec![op(OpCode::Copy, vec![iv], vec![observed])],
+                    terminator: Terminator::Return { values: vec![] },
+                });
                 handler
             } else if target_kind == 1 {
                 body
@@ -413,7 +390,7 @@ fn recurrence_exception_exits_do_not_transfer_guard_facts_to_bypasses() {
             func.label_id_map.insert(target.0, 791);
             let mut poll = op(OpCode::CheckException, vec![], vec![]);
             poll.attrs.insert("value".into(), AttrValue::Int(791));
-            func.blocks.get_mut(&header).unwrap().ops.insert(0, poll);
+            func.block_mut(header).ops.insert(0, poll);
             let vr = compute_value_range(&func, &compute_scev(&func));
             if target_kind == 0 {
                 assert_eq!(vr.range_of(iv), IntRange::new(0, 10));
@@ -481,7 +458,7 @@ fn e2e_counted_loop_const_bound_proven_without_nsw() {
     // the CONSTANT guard bound, so the IV range [0,9] is recovered soundly —
     // the producer that unblocks SROA/BCE on the dominant counted-loop shape.
     let (mut func, body, a, iv) = range_loop_vr(10, 10);
-    for op in func.blocks.get_mut(&body).unwrap().ops.iter_mut() {
+    for op in func.block_mut(body).ops.iter_mut() {
         if op.opcode == OpCode::Add {
             op.attrs.remove("no_signed_wrap");
         }
@@ -504,7 +481,7 @@ fn e2e_counted_loop_const_bound_proven_without_nsw() {
 fn counted_loop_fallback_uses_loopforest_without_loop_roles() {
     let (mut func, body, a, iv) = range_loop_vr(10, 10);
     func.loop_roles.clear();
-    for op in func.blocks.get_mut(&body).unwrap().ops.iter_mut() {
+    for op in func.block_mut(body).ops.iter_mut() {
         if op.opcode == OpCode::Add {
             op.attrs.remove("no_signed_wrap");
         }
@@ -534,7 +511,7 @@ fn e2e_nonconst_bound_no_nsw_not_proven() {
     // value). Find the Lt op (in the header) and the stop ConstInt, and drop
     // the constant by re-pointing Lt's RHS at a never-defined value.
     let opaque = func.fresh_value();
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for op in block.ops.iter_mut() {
             if op.opcode == OpCode::Lt && op.operands.len() == 2 {
                 op.operands[1] = opaque; // RHS now has no constant/def → opaque.
@@ -542,7 +519,7 @@ fn e2e_nonconst_bound_no_nsw_not_proven() {
         }
     }
     // Strip nsw so SCEV cannot form the AddRec either.
-    for op in func.blocks.get_mut(&body).unwrap().ops.iter_mut() {
+    for op in func.block_mut(body).ops.iter_mut() {
         if op.opcode == OpCode::Add {
             op.attrs.remove("no_signed_wrap");
         }
@@ -574,7 +551,7 @@ fn range_loop_with_derived(
     let i_and_15 = func.fresh_value();
     let i_mod_4 = func.fresh_value();
     let i_shl_30 = func.fresh_value();
-    let block = func.blocks.get_mut(&body).unwrap();
+    let block = func.block_mut(body);
     // Prepend the constants for the derived ops, then the derived ops.
     let mut new_ops = vec![
         cint(one, 1),
@@ -624,7 +601,7 @@ fn e2e_shl_past_inline_window_not_proven_inline() {
     let (mut func, _iv, _p1, _a15, _m4, _shl30) = range_loop_with_derived(10);
     // Find the Shl op and bump its shift constant to 45 (overflow window).
     let mut sh_id = None;
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::Shl {
                 sh_id = Some(op.operands[1]);
@@ -632,7 +609,7 @@ fn e2e_shl_past_inline_window_not_proven_inline() {
         }
     }
     let sh_id = sh_id.unwrap();
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for op in block.ops.iter_mut() {
             if op.opcode == OpCode::ConstInt && op.results.first() == Some(&sh_id) {
                 op.attrs.insert("value".into(), AttrValue::Int(45));
@@ -643,7 +620,7 @@ fn e2e_shl_past_inline_window_not_proven_inline() {
     let vr = compute_value_range(&func, &scev);
     // The Shl result is the value whose def op is Shl.
     let mut shl_res = None;
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::Shl {
                 shl_res = Some(op.results[0]);
@@ -665,7 +642,7 @@ fn range_loop_with_floordiv(stop: i64, divisor: i64) -> (TirFunction, ValueId, V
     let (mut func, body, _a, iv) = range_loop_vr(64, stop);
     let d = func.fresh_value();
     let q = func.fresh_value();
-    let block = func.blocks.get_mut(&body).unwrap();
+    let block = func.block_mut(body);
     let mut new_ops = vec![cint(d, divisor), op(OpCode::FloorDiv, vec![iv, d], vec![q])];
     new_ops.append(&mut block.ops);
     block.ops = new_ops;
@@ -702,7 +679,7 @@ fn e2e_floordiv_negative_dividend_floor_exact() {
     let neg = func.fresh_value();
     let d = func.fresh_value();
     let q = func.fresh_value();
-    let block = func.blocks.get_mut(&body).unwrap();
+    let block = func.block_mut(body);
     let mut new_ops = vec![
         cint(d, 3),
         op(OpCode::Neg, vec![iv], vec![neg]),
@@ -733,7 +710,7 @@ fn floordiv_by_a_constant_keeps_a_full_range_dividend_raw() {
         for value in [x, d, q, e, q2] {
             func.value_types.insert(value, TirType::I64);
         }
-        let block = func.blocks.get_mut(&body).unwrap();
+        let block = func.block_mut(body);
         let mut new_ops = vec![
             cint(x, 1 << 60),
             cint(d, divisor),
@@ -770,7 +747,7 @@ fn e2e_floordiv_divisor_spanning_zero_not_proven() {
     let (mut func, body, _a, iv) = range_loop_vr(64, 10);
     let k = func.fresh_value(); // opaque: never given a ConstInt def.
     let q = func.fresh_value();
-    let block = func.blocks.get_mut(&body).unwrap();
+    let block = func.block_mut(body);
     let mut new_ops = vec![op(OpCode::FloorDiv, vec![iv, k], vec![q])];
     new_ops.append(&mut block.ops);
     block.ops = new_ops;
@@ -811,7 +788,7 @@ fn shl_count_outside_0_63_is_not_raw_i64_safe() {
     let small_count = func.fresh_value();
     let good_res = func.fresh_value(); // 5 << 3   (result fits inline, count in [0,63])
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             cint(zero, 0),
             cint(big_count, 70),
@@ -918,7 +895,7 @@ fn e2e_unbounded_accumulator_stays_unranged() {
     let body = func.fresh_block();
     let exit = func.fresh_block();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             cint(start_i, 0),
             cint(start_t, 0),
@@ -930,56 +907,47 @@ fn e2e_unbounded_accumulator_stays_unranged() {
             args: vec![start_i, start_t],
         };
     }
-    func.blocks.insert(
-        header,
-        Blk {
-            id: header,
-            args: vec![
-                TirValue {
-                    id: iv,
-                    ty: TirType::I64,
-                },
-                TirValue {
-                    id: total,
-                    ty: TirType::I64,
-                },
-            ],
-            ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
+    func.insert_block(Blk {
+        id: header,
+        args: vec![
+            TirValue {
+                id: iv,
+                ty: TirType::I64,
             },
+            TirValue {
+                id: total,
+                ty: TirType::I64,
+            },
+        ],
+        ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        Blk {
-            id: body,
-            args: vec![],
-            // total = total + i  (an accumulator — NOT an affine recurrence).
-            ops: vec![
-                op(OpCode::Add, vec![total, iv], vec![next_t]),
-                op_nsw(OpCode::Add, vec![iv, step], vec![next_i]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next_i, next_t],
-            },
+    func.insert_block(Blk {
+        id: body,
+        args: vec![],
+        // total = total + i  (an accumulator — NOT an affine recurrence).
+        ops: vec![
+            op(OpCode::Add, vec![total, iv], vec![next_t]),
+            op_nsw(OpCode::Add, vec![iv, step], vec![next_i]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next_i, next_t],
         },
-    );
-    func.blocks.insert(
-        exit,
-        Blk {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(Blk {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
 
     let scev = compute_scev(&func);
@@ -1044,7 +1012,7 @@ fn masked_shift_loop(
     let body = func.fresh_block();
     let exit = func.fresh_block();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         let mut ops = vec![
             cint(start_i, 0),
             cint(stop_v, trip),
@@ -1061,30 +1029,27 @@ fn masked_shift_loop(
             args: vec![start_i, s_start],
         };
     }
-    func.blocks.insert(
-        header,
-        Blk {
-            id: header,
-            args: vec![
-                TirValue {
-                    id: iv,
-                    ty: TirType::I64,
-                },
-                TirValue {
-                    id: s_phi,
-                    ty: TirType::I64,
-                },
-            ],
-            ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
+    func.insert_block(Blk {
+        id: header,
+        args: vec![
+            TirValue {
+                id: iv,
+                ty: TirType::I64,
             },
+            TirValue {
+                id: s_phi,
+                ty: TirType::I64,
+            },
+        ],
+        ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     let mut body_ops = vec![op(OpCode::Shl, vec![s_phi, shift_c], vec![shl_res])];
     // The carried value: masked (re-bounds to [0, mask]) or bare (FULL).
@@ -1096,27 +1061,21 @@ fn masked_shift_loop(
         body_ops.push(op(OpCode::Copy, vec![shl_res], vec![s_next]));
     }
     body_ops.push(op_nsw(OpCode::Add, vec![iv, step], vec![next_i]));
-    func.blocks.insert(
-        body,
-        Blk {
-            id: body,
-            args: vec![],
-            ops: body_ops,
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next_i, s_next],
-            },
+    func.insert_block(Blk {
+        id: body,
+        args: vec![],
+        ops: body_ops,
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next_i, s_next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        Blk {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(Blk {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
     mark_i64_values(
         &mut func,
@@ -1305,7 +1264,7 @@ fn masked_back_edge_narrows_with_derived_mask_and_vestigial_loopend() {
     let exit = func.fresh_block();
     let dead_end = func.fresh_block();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             cint(one_c, 1),
             cint(k_c, 32),
@@ -1323,70 +1282,58 @@ fn masked_back_edge_narrows_with_derived_mask_and_vestigial_loopend() {
             args: vec![start_i, s_start],
         };
     }
-    func.blocks.insert(
-        header,
-        Blk {
-            id: header,
-            args: vec![
-                TirValue {
-                    id: iv,
-                    ty: TirType::I64,
-                },
-                TirValue {
-                    id: s_phi,
-                    ty: TirType::I64,
-                },
-            ],
-            ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
+    func.insert_block(Blk {
+        id: header,
+        args: vec![
+            TirValue {
+                id: iv,
+                ty: TirType::I64,
             },
+            TirValue {
+                id: s_phi,
+                ty: TirType::I64,
+            },
+        ],
+        ops: vec![op(OpCode::Lt, vec![iv, stop_v], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        Blk {
-            id: body,
-            args: vec![],
-            ops: vec![
-                op(OpCode::Shl, vec![s_phi, shift_c], vec![shl_res]),
-                op(OpCode::BitAnd, vec![shl_res, mask], vec![s_next]),
-                op_nsw(OpCode::Add, vec![iv, step], vec![next_i]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next_i, s_next],
-            },
+    func.insert_block(Blk {
+        id: body,
+        args: vec![],
+        ops: vec![
+            op(OpCode::Shl, vec![s_phi, shift_c], vec![shl_res]),
+            op(OpCode::BitAnd, vec![shl_res, mask], vec![s_next]),
+            op_nsw(OpCode::Add, vec![iv, step], vec![next_i]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next_i, s_next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        Blk {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(Blk {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     // The vestigial, UNREACHABLE loop-end: branches back to the header with
     // fabricated ConstNone args. No block branches INTO it.
-    func.blocks.insert(
-        dead_end,
-        Blk {
-            id: dead_end,
-            args: vec![],
-            ops: vec![op(OpCode::ConstNone, vec![], vec![dead_none])],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![dead_none, dead_none],
-            },
+    func.insert_block(Blk {
+        id: dead_end,
+        args: vec![],
+        ops: vec![op(OpCode::ConstNone, vec![], vec![dead_none])],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![dead_none, dead_none],
         },
-    );
+    });
     func.loop_roles.insert(dead_end, LoopRole::LoopEnd);
     mark_i64_values(
         &mut func,
@@ -1442,14 +1389,14 @@ fn masked_back_edge_narrows_with_derived_mask_and_vestigial_loopend() {
 /// Returns the function, the block before the exit test, the latch and the IV.
 fn counted_loop_with_break(both_sides_stay: bool) -> (TirFunction, BlockId, BlockId, ValueId) {
     let (mut func, body, _array, iv) = range_loop_vr(10, 10);
-    let header = func.blocks[&body].terminator.successors()[0];
-    let exit = match &func.blocks[&header].terminator {
+    let header = func.block(body).terminator.successors()[0];
+    let exit = match &func.block(header).terminator {
         Terminator::CondBranch { else_block, .. } => *else_block,
         _ => unreachable!("the fixture's header tests the bound"),
     };
     let flag = func.fresh_value();
     mark_bool_values(&mut func, [flag]);
-    func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+    func.block_mut(func.entry_block).ops.push(
         op(OpCode::ConstBool, vec![], vec![flag]).with_attrs(
             [("value".to_string(), AttrValue::Bool(false))]
                 .into_iter()
@@ -1458,7 +1405,7 @@ fn counted_loop_with_break(both_sides_stay: bool) -> (TirFunction, BlockId, Bloc
     );
     let latch = func.fresh_block();
     let other = func.fresh_block();
-    let body_block = func.blocks.get_mut(&body).unwrap();
+    let body_block = func.block_mut(body);
     for op in &mut body_block.ops {
         op.attrs.remove("no_signed_wrap");
     }
@@ -1472,28 +1419,22 @@ fn counted_loop_with_break(both_sides_stay: bool) -> (TirFunction, BlockId, Bloc
             else_args: vec![],
         },
     );
-    func.blocks.insert(
-        latch,
-        TirBlock {
-            id: latch,
-            args: vec![],
-            ops: vec![],
-            terminator: back,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: latch,
+        args: vec![],
+        ops: vec![],
+        terminator: back,
+    });
     // A second in-loop route to the latch: only reachable when both sides stay.
-    func.blocks.insert(
-        other,
-        TirBlock {
-            id: other,
+    func.insert_block(TirBlock {
+        id: other,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: latch,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: latch,
-                args: vec![],
-            },
         },
-    );
+    });
     (func, body, latch, iv)
 }
 
@@ -1573,63 +1514,54 @@ fn masked_accumulator(unboxed_bound: bool) -> Accumulator {
             OpCode::Copy
         };
         ops.push(op(bound, vec![opaque], vec![n]));
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = ops;
         entry.terminator = Terminator::Branch {
             target: header,
             args: vec![zero, zero],
         };
     }
-    func.blocks.insert(
-        header,
-        Blk {
-            id: header,
-            args: vec![
-                TirValue {
-                    id: iv,
-                    ty: TirType::I64,
-                },
-                TirValue {
-                    id: total,
-                    ty: TirType::I64,
-                },
-            ],
-            ops: vec![op(OpCode::Lt, vec![iv, n], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
+    func.insert_block(Blk {
+        id: header,
+        args: vec![
+            TirValue {
+                id: iv,
+                ty: TirType::I64,
             },
+            TirValue {
+                id: total,
+                ty: TirType::I64,
+            },
+        ],
+        ops: vec![op(OpCode::Lt, vec![iv, n], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        Blk {
-            id: body,
-            args: vec![],
-            ops: vec![
-                op(OpCode::BitAnd, vec![iv, seven], vec![masked]),
-                op(OpCode::InplaceAdd, vec![total, masked], vec![next_t]),
-                op(OpCode::InplaceAdd, vec![iv, one], vec![next_i]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next_i, next_t],
-            },
+    func.insert_block(Blk {
+        id: body,
+        args: vec![],
+        ops: vec![
+            op(OpCode::BitAnd, vec![iv, seven], vec![masked]),
+            op(OpCode::InplaceAdd, vec![total, masked], vec![next_t]),
+            op(OpCode::InplaceAdd, vec![iv, one], vec![next_i]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next_i, next_t],
         },
-    );
-    func.blocks.insert(
-        exit,
-        Blk {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(Blk {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
     Accumulator {
         func,
@@ -1684,7 +1616,7 @@ fn a_step_that_reads_its_own_phi_proves_no_bound() {
     // phi-free baseline, so it bounds nothing even with a bounded trip count.
     let mut acc = masked_accumulator(true);
     let body = acc.body;
-    let block = acc.func.blocks.get_mut(&body).unwrap();
+    let block = acc.func.block_mut(body);
     block.ops[1].operands = vec![acc.total, acc.total];
     let vr = compute_value_range(&acc.func, &compute_scev(&acc.func));
     assert!(vr.range_of(acc.total).is_full());
@@ -1700,7 +1632,7 @@ fn scaled_accumulator(trips: i64) -> (Accumulator, ValueId) {
     let radix = acc.func.fresh_value();
     let offset = acc.func.fresh_value();
     mark_i64_values(&mut acc.func, [scaled, digit, radix, offset]);
-    let entry = acc.func.blocks.get_mut(&acc.func.entry_block).unwrap();
+    let entry = acc.func.block_mut(acc.func.entry_block);
     let bound = entry.ops.pop().unwrap().results[0];
     // The body masks to [0, 127], then subtracts the same '0' offset as ord(s[i]).
     let mask = entry.ops.pop().unwrap().results[0];
@@ -1710,7 +1642,7 @@ fn scaled_accumulator(trips: i64) -> (Accumulator, ValueId) {
         cint(radix, 10),
         cint(offset, 48),
     ]);
-    let body = acc.func.blocks.get_mut(&acc.body).unwrap();
+    let body = acc.func.block_mut(acc.body);
     let byte = body.ops[0].results[0];
     body.ops.splice(
         1..2,

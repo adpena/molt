@@ -27,13 +27,13 @@ fn run_sccp_on_ops(ops: Vec<TirOp>, next_value: u32) -> (Vec<TirOp>, Terminator)
         molt_ir::FunctionReturnAbi::Void,
     );
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = ops;
         entry.terminator = Terminator::Return { values: vec![] };
     }
     func.next_value = next_value;
     run(&mut func);
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     (entry.ops.clone(), entry.terminator.clone())
 }
 
@@ -119,7 +119,7 @@ fn fold_constant_cond_branch_true() {
     func.next_value = 1;
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_true);
         entry.terminator = Terminator::CondBranch {
             cond: ValueId(0),
@@ -131,27 +131,21 @@ fn fold_constant_cond_branch_true() {
     }
 
     // Add stub blocks so iteration doesn't miss them.
-    func.blocks.insert(
-        then_id,
-        TirBlock {
-            id: then_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        else_id,
-        TirBlock {
-            id: else_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: then_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: else_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let stats = run(&mut func);
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     match &entry.terminator {
         Terminator::Branch { target, .. } => {
             assert_eq!(*target, then_id);
@@ -180,7 +174,7 @@ fn branch_fold_keeps_check_exception_handler_block_reachable() {
     func.next_value = 1;
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_true);
         entry.terminator = Terminator::CondBranch {
             cond: ValueId(0),
@@ -190,55 +184,43 @@ fn branch_fold_keeps_check_exception_handler_block_reachable() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        active_id,
-        TirBlock {
-            id: active_id,
+    func.insert_block(TirBlock {
+        id: active_id,
+        args: vec![],
+        ops: vec![make_check_exception(100)],
+        terminator: Terminator::Branch {
+            target: exit_id,
             args: vec![],
-            ops: vec![make_check_exception(100)],
-            terminator: Terminator::Branch {
-                target: exit_id,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        dead_id,
-        TirBlock {
-            id: dead_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        exit_id,
-        TirBlock {
-            id: exit_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        handler_id,
-        TirBlock {
-            id: handler_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: dead_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: exit_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let stats = run(&mut func);
 
     assert!(stats.ops_removed > 0);
     assert!(
-        !func.blocks.contains_key(&dead_id),
+        !func.contains_block(dead_id),
         "constant branch fold should still remove the truly dead normal successor"
     );
     assert!(
-        func.blocks.contains_key(&handler_id),
+        func.contains_block(handler_id),
         "check_exception handler blocks must remain reachable after SCCP branch folding"
     );
     assert_eq!(func.label_id_map.get(&handler_id.0), Some(&100));
@@ -258,7 +240,7 @@ fn no_fold_parameter_plus_const() {
     let add = make_binop(OpCode::Add, 2, 0, 1);
     func.next_value = 3;
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_one);
         entry.ops.push(add);
         entry.terminator = Terminator::Return {
@@ -267,7 +249,7 @@ fn no_fold_parameter_plus_const() {
     }
 
     let stats = run(&mut func);
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     // The Add should remain an Add (not folded).
     assert_eq!(entry.ops[1].opcode, OpCode::Add);
     assert_eq!(stats.values_changed, 0);
@@ -670,17 +652,14 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
                 let then_block = func.fresh_block();
                 let else_block = func.fresh_block();
                 for id in [then_block, else_block] {
-                    func.blocks.insert(
+                    func.insert_block(TirBlock {
                         id,
-                        TirBlock {
-                            id,
-                            args: vec![],
-                            ops: vec![],
-                            terminator: Terminator::Return { values: vec![] },
-                        },
-                    );
+                        args: vec![],
+                        ops: vec![],
+                        terminator: Terminator::Return { values: vec![] },
+                    });
                 }
-                let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+                let entry = func.block_mut(func.entry_block);
                 entry.ops = vec![
                     if opcode == OpCode::Not {
                         make_const_bool(0, true)
@@ -700,7 +679,7 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
                 };
                 func.next_value = 32;
                 run(&mut func);
-                let entry = &func.blocks[&func.entry_block];
+                let entry = func.block(func.entry_block);
                 assert_eq!(
                     entry.ops[1].opcode, producer.opcode,
                     "{opcode:?}/{operand_count}/{result_count}"
@@ -711,7 +690,7 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
                 assert_eq!(entry.ops[2].opcode, OpCode::Add);
                 assert_eq!(entry.ops[3].opcode, OpCode::CallBuiltin);
                 assert!(matches!(entry.terminator, Terminator::CondBranch { .. }));
-                assert_eq!(func.blocks.len(), 3);
+                assert_eq!(func.block_count(), 3);
             }
         }
     }
@@ -1006,7 +985,7 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
             molt_ir::FunctionReturnAbi::Void,
         );
         rejected.next_value = 2;
-        let entry = rejected.blocks.get_mut(&rejected.entry_block).unwrap();
+        let entry = rejected.block_mut(rejected.entry_block);
         entry.ops = vec![make_const_str(0, "abc"), call.clone()];
         entry.terminator = Terminator::Return { values: vec![] };
         let errors = crate::tir::verify::verify_function(&rejected)
@@ -1018,7 +997,7 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
             "{key}: {errors:?}"
         );
         run(&mut rejected);
-        let after = &rejected.blocks[&rejected.entry_block].ops;
+        let after = &rejected.block(rejected.entry_block).ops;
         assert_eq!(after[1].opcode, call.opcode, "{key}");
         assert_eq!(after[1].attrs, call.attrs);
         assert_eq!(after[1].operands, call.operands);
@@ -1308,7 +1287,7 @@ fn binding_check_exception(target_label: i64, operands: &[u32]) -> TirOp {
 }
 
 fn op_in(func: &TirFunction, block: BlockId, result: u32) -> &TirOp {
-    func.blocks[&block]
+    func.block(block)
         .ops
         .iter()
         .find(|op| op.results == [ValueId(result)])
@@ -1326,30 +1305,31 @@ fn join_of_equal_constants_folds_its_users() {
     );
     let (left, right, join) = (func.fresh_block(), func.fresh_block(), func.fresh_block());
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(entry).terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: left,
         then_args: vec![],
         else_block: right,
         else_args: vec![],
     };
-    func.blocks.insert(
+    func.insert_block(block(
         left,
-        block(left, &[], vec![make_const_int(1, 5)], branch(join, &[1])),
-    );
-    func.blocks.insert(
+        &[],
+        vec![make_const_int(1, 5)],
+        branch(join, &[1]),
+    ));
+    func.insert_block(block(
         right,
-        block(right, &[], vec![make_const_int(2, 5)], branch(join, &[2])),
-    );
-    func.blocks.insert(
+        &[],
+        vec![make_const_int(2, 5)],
+        branch(join, &[2]),
+    ));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[3],
-            vec![make_const_int(4, 1), make_binop(OpCode::Add, 5, 3, 4)],
-            ret(&[5]),
-        ),
-    );
+        &[3],
+        vec![make_const_int(4, 1), make_binop(OpCode::Add, 5, 3, 4)],
+        ret(&[5]),
+    ));
     func.next_value = 6;
 
     run(&mut func);
@@ -1366,7 +1346,7 @@ fn unexecuted_predecessor_does_not_poison_the_join() {
     let (left, right, join) = (func.fresh_block(), func.fresh_block(), func.fresh_block());
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops.push(make_const_bool(0, true));
         entry.terminator = Terminator::CondBranch {
             cond: ValueId(0),
@@ -1376,31 +1356,29 @@ fn unexecuted_predecessor_does_not_poison_the_join() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
+    func.insert_block(block(
         left,
-        block(left, &[], vec![make_const_int(1, 1)], branch(join, &[1])),
-    );
-    func.blocks.insert(
+        &[],
+        vec![make_const_int(1, 1)],
+        branch(join, &[1]),
+    ));
+    func.insert_block(block(
         right,
-        block(right, &[], vec![make_const_int(2, 2)], branch(join, &[2])),
-    );
-    func.blocks.insert(
+        &[],
+        vec![make_const_int(2, 2)],
+        branch(join, &[2]),
+    ));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[3],
-            vec![make_const_int(4, 1), make_binop(OpCode::Add, 5, 3, 4)],
-            ret(&[]),
-        ),
-    );
+        &[3],
+        vec![make_const_int(4, 1), make_binop(OpCode::Add, 5, 3, 4)],
+        ret(&[]),
+    ));
     func.next_value = 6;
 
     run(&mut func);
 
-    assert!(
-        !func.blocks.contains_key(&right),
-        "the untaken arm is removed"
-    );
+    assert!(!func.contains_block(right), "the untaken arm is removed");
     let add = op_in(&func, join, 5);
     assert_eq!(add.attrs.get("value"), Some(&AttrValue::Int(2)));
 }
@@ -1415,7 +1393,7 @@ fn exception_edge_value_reaches_the_join_after_try_except() {
     func.label_id_map.insert(handler.0, 100);
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![
             make_const_int(0, 1),
             make_const_int(1, 2),
@@ -1423,17 +1401,13 @@ fn exception_edge_value_reaches_the_join_after_try_except() {
         ];
         entry.terminator = branch(join, &[0]);
     }
-    func.blocks
-        .insert(handler, block(handler, &[2], vec![], branch(join, &[2])));
-    func.blocks.insert(
+    func.insert_block(block(handler, &[2], vec![], branch(join, &[2])));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[3],
-            vec![make_binop(OpCode::Add, 4, 3, 0)],
-            ret(&[4]),
-        ),
-    );
+        &[3],
+        vec![make_binop(OpCode::Add, 4, 3, 0)],
+        ret(&[4]),
+    ));
     func.next_value = 5;
 
     run(&mut func);
@@ -1454,21 +1428,17 @@ fn exception_edge_with_equal_value_still_folds_the_join() {
     func.label_id_map.insert(handler.0, 100);
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![make_const_int(0, 1), binding_check_exception(100, &[0])];
         entry.terminator = branch(join, &[0]);
     }
-    func.blocks
-        .insert(handler, block(handler, &[2], vec![], branch(join, &[2])));
-    func.blocks.insert(
+    func.insert_block(block(handler, &[2], vec![], branch(join, &[2])));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[3],
-            vec![make_binop(OpCode::Add, 4, 3, 0)],
-            ret(&[4]),
-        ),
-    );
+        &[3],
+        vec![make_binop(OpCode::Add, 4, 3, 0)],
+        ret(&[4]),
+    ));
     func.next_value = 5;
 
     run(&mut func);
@@ -1488,21 +1458,17 @@ fn try_start_handler_arguments_are_overdefined() {
     func.label_id_map.insert(handler.0, 100);
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![make_const_int(0, 1), make_try_start(100)];
         entry.terminator = branch(join, &[0]);
     }
-    func.blocks
-        .insert(handler, block(handler, &[2], vec![], branch(join, &[2])));
-    func.blocks.insert(
+    func.insert_block(block(handler, &[2], vec![], branch(join, &[2])));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[3],
-            vec![make_binop(OpCode::Add, 4, 3, 0)],
-            ret(&[4]),
-        ),
-    );
+        &[3],
+        vec![make_binop(OpCode::Add, 4, 3, 0)],
+        ret(&[4]),
+    ));
     func.next_value = 5;
 
     run(&mut func);
@@ -1517,7 +1483,7 @@ fn state_dispatch_edges_are_all_executable_and_never_folded() {
     let (resume, first) = (func.fresh_block(), func.fresh_block());
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![make_const_int(0, 1)];
         entry.terminator = Terminator::StateDispatch {
             cases: vec![(1, resume, vec![ValueId(0)])],
@@ -1525,30 +1491,24 @@ fn state_dispatch_edges_are_all_executable_and_never_folded() {
             default_args: vec![ValueId(0)],
         };
     }
-    func.blocks.insert(
+    func.insert_block(block(
         resume,
-        block(
-            resume,
-            &[1],
-            vec![make_binop(OpCode::Add, 2, 1, 1)],
-            ret(&[]),
-        ),
-    );
-    func.blocks.insert(
+        &[1],
+        vec![make_binop(OpCode::Add, 2, 1, 1)],
+        ret(&[]),
+    ));
+    func.insert_block(block(
         first,
-        block(
-            first,
-            &[3],
-            vec![make_binop(OpCode::Add, 4, 3, 3)],
-            ret(&[]),
-        ),
-    );
+        &[3],
+        vec![make_binop(OpCode::Add, 4, 3, 3)],
+        ret(&[]),
+    ));
     func.next_value = 5;
 
     run(&mut func);
 
     assert!(matches!(
-        func.blocks[&entry].terminator,
+        func.block(entry).terminator,
         Terminator::StateDispatch { .. }
     ));
     assert_eq!(
@@ -1574,7 +1534,7 @@ fn edge_pair_to_one_target_keeps_each_edges_arguments() {
     let join = func.fresh_block();
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![make_const_int(1, 1), make_const_int(2, 2)];
         entry.terminator = Terminator::CondBranch {
             cond: ValueId(0),
@@ -1584,10 +1544,12 @@ fn edge_pair_to_one_target_keeps_each_edges_arguments() {
             else_args: vec![ValueId(2)],
         };
     }
-    func.blocks.insert(
+    func.insert_block(block(
         join,
-        block(join, &[3], vec![make_binop(OpCode::Add, 4, 3, 3)], ret(&[])),
-    );
+        &[3],
+        vec![make_binop(OpCode::Add, 4, 3, 3)],
+        ret(&[]),
+    ));
     func.next_value = 5;
 
     run(&mut func);
@@ -1602,7 +1564,7 @@ fn constant_predicate_on_an_edge_pair_takes_the_else_arguments() {
     let join = func.fresh_block();
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![
             make_const_bool(0, false),
             make_const_int(1, 1),
@@ -1616,10 +1578,12 @@ fn constant_predicate_on_an_edge_pair_takes_the_else_arguments() {
             else_args: vec![ValueId(2)],
         };
     }
-    func.blocks.insert(
+    func.insert_block(block(
         join,
-        block(join, &[3], vec![make_binop(OpCode::Add, 4, 3, 3)], ret(&[])),
-    );
+        &[3],
+        vec![make_binop(OpCode::Add, 4, 3, 3)],
+        ret(&[]),
+    ));
     func.next_value = 5;
 
     run(&mut func);
@@ -1628,7 +1592,7 @@ fn constant_predicate_on_an_edge_pair_takes_the_else_arguments() {
         op_in(&func, join, 4).attrs.get("value"),
         Some(&AttrValue::Int(4))
     );
-    match &func.blocks[&entry].terminator {
+    match &func.block(entry).terminator {
         Terminator::Branch { target, args } => {
             assert_eq!(*target, join);
             assert_eq!(args, &vec![ValueId(2)]);
@@ -1644,25 +1608,22 @@ fn counting_loop(changing: bool) -> (TirFunction, BlockId) {
     let (header, body, exit) = (func.fresh_block(), func.fresh_block(), func.fresh_block());
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![make_const_int(0, 0)];
         entry.terminator = branch(header, &[0]);
     }
-    func.blocks.insert(
+    func.insert_block(block(
         header,
-        block(
-            header,
-            &[1],
-            vec![make_const_int(2, 10), make_binop(OpCode::Lt, 3, 1, 2)],
-            Terminator::CondBranch {
-                cond: ValueId(3),
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
-        ),
-    );
+        &[1],
+        vec![make_const_int(2, 10), make_binop(OpCode::Lt, 3, 1, 2)],
+        Terminator::CondBranch {
+            cond: ValueId(3),
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
+        },
+    ));
     let (body_ops, next) = if changing {
         (
             vec![make_const_int(4, 1), make_binop(OpCode::Add, 5, 1, 4)],
@@ -1671,9 +1632,8 @@ fn counting_loop(changing: bool) -> (TirFunction, BlockId) {
     } else {
         (vec![], 1)
     };
-    func.blocks
-        .insert(body, block(body, &[], body_ops, branch(header, &[next])));
-    func.blocks.insert(exit, block(exit, &[], vec![], ret(&[])));
+    func.insert_block(block(body, &[], body_ops, branch(header, &[next])));
+    func.insert_block(block(exit, &[], vec![], ret(&[])));
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     func.next_value = 6;
     (func, header)
@@ -1706,7 +1666,7 @@ fn constant_switch_folds_to_the_matching_case() {
     let (one, two, other) = (func.fresh_block(), func.fresh_block(), func.fresh_block());
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![make_const_int(0, 2)];
         entry.terminator = Terminator::Switch {
             value: ValueId(0),
@@ -1716,18 +1676,18 @@ fn constant_switch_folds_to_the_matching_case() {
         };
     }
     for id in [one, two, other] {
-        func.blocks.insert(id, block(id, &[], vec![], ret(&[])));
+        func.insert_block(block(id, &[], vec![], ret(&[])));
     }
     func.next_value = 1;
 
     run(&mut func);
 
     assert!(matches!(
-        func.blocks[&entry].terminator,
+        func.block(entry).terminator,
         Terminator::Branch { target, .. } if target == two
     ));
-    assert!(!func.blocks.contains_key(&one));
-    assert!(!func.blocks.contains_key(&other));
+    assert!(!func.contains_block(one));
+    assert!(!func.contains_block(other));
 }
 
 #[test]
@@ -1736,7 +1696,7 @@ fn non_int_switch_constant_keeps_every_case() {
     let (one, other) = (func.fresh_block(), func.fresh_block());
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![make_const_bool(0, true)];
         entry.terminator = Terminator::Switch {
             value: ValueId(0),
@@ -1746,14 +1706,14 @@ fn non_int_switch_constant_keeps_every_case() {
         };
     }
     for id in [one, other] {
-        func.blocks.insert(id, block(id, &[], vec![], ret(&[])));
+        func.insert_block(block(id, &[], vec![], ret(&[])));
     }
     func.next_value = 1;
 
     run(&mut func);
 
     assert!(matches!(
-        func.blocks[&entry].terminator,
+        func.block(entry).terminator,
         Terminator::Switch { .. }
     ));
 }
@@ -1773,40 +1733,31 @@ fn copy_join(origin: Option<molt_ir::OpKind>) -> (TirFunction, BlockId, BlockId)
     );
     let (left, right, join) = (func.fresh_block(), func.fresh_block(), func.fresh_block());
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(entry).terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: left,
         then_args: vec![],
         else_block: right,
         else_args: vec![],
     };
-    func.blocks.insert(
+    func.insert_block(block(
         left,
-        block(
-            left,
-            &[],
-            vec![make_const_int(1, 5), make_copy(2, 1, origin)],
-            branch(join, &[2]),
-        ),
-    );
-    func.blocks.insert(
+        &[],
+        vec![make_const_int(1, 5), make_copy(2, 1, origin)],
+        branch(join, &[2]),
+    ));
+    func.insert_block(block(
         right,
-        block(
-            right,
-            &[],
-            vec![make_const_int(3, 5), make_copy(4, 3, origin)],
-            branch(join, &[4]),
-        ),
-    );
-    func.blocks.insert(
+        &[],
+        vec![make_const_int(3, 5), make_copy(4, 3, origin)],
+        branch(join, &[4]),
+    ));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[5],
-            vec![make_const_int(6, 1), make_binop(OpCode::Add, 7, 5, 6)],
-            ret(&[7]),
-        ),
-    );
+        &[5],
+        vec![make_const_int(6, 1), make_binop(OpCode::Add, 7, 5, 6)],
+        ret(&[7]),
+    ));
     func.next_value = 8;
     (func, left, join)
 }
@@ -1865,7 +1816,7 @@ fn a_frame_home_store_does_not_forward_a_string() {
     let mut func = void_function();
     let entry = func.entry_block;
     {
-        let entry = func.blocks.get_mut(&entry).unwrap();
+        let entry = func.block_mut(entry);
         entry.ops = vec![
             make_const_str(0, "a"),
             make_copy(1, 0, Some(molt_ir::OpKind::FrameHomeStore)),
@@ -1900,7 +1851,7 @@ fn branch_on_class_predicate(
     let then_id = func.fresh_block();
     let else_id = func.fresh_block();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             other,
             make_binop(OpCode::Is, 2, 0, 0),
@@ -1915,19 +1866,16 @@ fn branch_on_class_predicate(
         };
     }
     for id in [then_id, else_id] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     func.next_value = 4;
     run(&mut func);
-    let entry = func.blocks[&func.entry_block].terminator.clone();
+    let entry = func.block(func.entry_block).terminator.clone();
     (entry, then_id, else_id)
 }
 
@@ -2065,28 +2013,23 @@ fn default_none_idiom(default: TirOp) -> (Terminator, BlockId, BlockId) {
     // v0 = p, v1 = None, v2 = p is None, v3 = default, v4 = join(p'),
     // v5 = None, v6 = p' is None.
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![make_const_none(1), make_binop(OpCode::Is, 2, 0, 1)];
         block.terminator = cond_branch(2, assign, keep);
     }
-    func.blocks
-        .insert(assign, block(assign, &[], vec![default], jump(join, &[3])));
-    func.blocks
-        .insert(keep, block(keep, &[], vec![], jump(join, &[0])));
-    func.blocks.insert(
+    func.insert_block(block(assign, &[], vec![default], jump(join, &[3])));
+    func.insert_block(block(keep, &[], vec![], jump(join, &[0])));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[4],
-            vec![make_const_none(5), make_binop(OpCode::Is, 6, 4, 5)],
-            cond_branch(6, a, b),
-        ),
-    );
-    func.blocks.insert(a, block(a, &[], vec![], returns()));
-    func.blocks.insert(b, block(b, &[], vec![], returns()));
+        &[4],
+        vec![make_const_none(5), make_binop(OpCode::Is, 6, 4, 5)],
+        cond_branch(6, a, b),
+    ));
+    func.insert_block(block(a, &[], vec![], returns()));
+    func.insert_block(block(b, &[], vec![], returns()));
     func.next_value = 7;
     run(&mut func);
-    (func.blocks[&join].terminator.clone(), a, b)
+    (func.block(join).terminator.clone(), a, b)
 }
 
 #[test]
@@ -2118,7 +2061,7 @@ fn retest_in_dominated_block(wrap: Option<OpCode>) -> (Terminator, BlockId, Bloc
     let entry = func.entry_block;
     let [first_then, first_else, a, b] = std::array::from_fn(|_| func.fresh_block());
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![make_const_none(1), make_binop(OpCode::Is, 2, 0, 1)];
         let cond = match wrap {
             Some(opcode) => {
@@ -2129,22 +2072,18 @@ fn retest_in_dominated_block(wrap: Option<OpCode>) -> (Terminator, BlockId, Bloc
         };
         block.terminator = cond_branch(cond, first_then, first_else);
     }
-    func.blocks
-        .insert(first_then, block(first_then, &[], vec![], returns()));
-    func.blocks.insert(
+    func.insert_block(block(first_then, &[], vec![], returns()));
+    func.insert_block(block(
         first_else,
-        block(
-            first_else,
-            &[],
-            vec![make_const_none(4), make_binop(OpCode::IsNot, 5, 0, 4)],
-            cond_branch(5, a, b),
-        ),
-    );
-    func.blocks.insert(a, block(a, &[], vec![], returns()));
-    func.blocks.insert(b, block(b, &[], vec![], returns()));
+        &[],
+        vec![make_const_none(4), make_binop(OpCode::IsNot, 5, 0, 4)],
+        cond_branch(5, a, b),
+    ));
+    func.insert_block(block(a, &[], vec![], returns()));
+    func.insert_block(block(b, &[], vec![], returns()));
     func.next_value = 6;
     run(&mut func);
-    (func.blocks[&first_else].terminator.clone(), a, b)
+    (func.block(first_else).terminator.clone(), a, b)
 }
 
 #[test]
@@ -2172,26 +2111,22 @@ fn a_block_with_two_entries_takes_no_none_fact_from_either() {
     let entry = func.entry_block;
     let [left, join, a, b] = std::array::from_fn(|_| func.fresh_block());
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![make_const_none(1), make_binop(OpCode::Is, 2, 0, 1)];
         block.terminator = cond_branch(2, left, join);
     }
-    func.blocks
-        .insert(left, block(left, &[], vec![], jump(join, &[])));
-    func.blocks.insert(
+    func.insert_block(block(left, &[], vec![], jump(join, &[])));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            &[],
-            vec![make_const_none(3), make_binop(OpCode::Is, 4, 0, 3)],
-            cond_branch(4, a, b),
-        ),
-    );
-    func.blocks.insert(a, block(a, &[], vec![], returns()));
-    func.blocks.insert(b, block(b, &[], vec![], returns()));
+        &[],
+        vec![make_const_none(3), make_binop(OpCode::Is, 4, 0, 3)],
+        cond_branch(4, a, b),
+    ));
+    func.insert_block(block(a, &[], vec![], returns()));
+    func.insert_block(block(b, &[], vec![], returns()));
     func.next_value = 5;
     run(&mut func);
-    assert_eq!(decided_target(&func.blocks[&join].terminator), None);
+    assert_eq!(decided_target(&func.block(join).terminator), None);
 }
 
 #[test]
@@ -2209,28 +2144,24 @@ fn a_tested_edge_back_into_the_entry_block_proves_nothing_there() {
     let entry = func.entry_block;
     let [body, exit] = std::array::from_fn(|_| func.fresh_block());
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![make_const_none(1), make_binop(OpCode::IsNot, 2, 0, 1)];
         block.terminator = cond_branch(2, body, exit);
     }
-    func.blocks.insert(
+    func.insert_block(block(
         body,
-        block(
-            body,
-            &[],
-            vec![make_const_none(3), make_binop(OpCode::Is, 4, 0, 3)],
-            Terminator::CondBranch {
-                cond: ValueId(4),
-                then_block: entry,
-                then_args: vec![ValueId(0)],
-                else_block: exit,
-                else_args: vec![],
-            },
-        ),
-    );
-    func.blocks
-        .insert(exit, block(exit, &[], vec![], returns()));
+        &[],
+        vec![make_const_none(3), make_binop(OpCode::Is, 4, 0, 3)],
+        Terminator::CondBranch {
+            cond: ValueId(4),
+            then_block: entry,
+            then_args: vec![ValueId(0)],
+            else_block: exit,
+            else_args: vec![],
+        },
+    ));
+    func.insert_block(block(exit, &[], vec![], returns()));
     func.next_value = 5;
     run(&mut func);
-    assert_eq!(decided_target(&func.blocks[&entry].terminator), None);
+    assert_eq!(decided_target(&func.block(entry).terminator), None);
 }

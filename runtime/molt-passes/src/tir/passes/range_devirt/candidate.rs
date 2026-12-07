@@ -53,7 +53,7 @@ fn range_constructor(op: &TirOp) -> Option<(ValueId, [ValueId; 3])> {
 /// other uses: a range never changes, and nothing but the step advances the
 /// iterator.
 pub(super) fn find_candidates(func: &TirFunction) -> Vec<RangeLoopCandidate> {
-    if !func.blocks.values().flat_map(|block| &block.ops).any(|op| {
+    if !func.blocks().flat_map(|block| &block.ops).any(|op| {
         opcode_range_devirt_role_table(op.opcode) == RangeDevirtRole::NextUnboxedCandidate
     }) {
         return Vec::new();

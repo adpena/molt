@@ -36,11 +36,10 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     };
     // `blocks` is a HashMap: visit in id order so the numbers, and the
     // emitted code, are the same in every process.
-    let mut block_ids: Vec<_> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<_> = func.block_ids().collect();
     block_ids.sort_unstable();
     let numbered = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .any(|op| is_site_load(op.opcode) && op.method_site().is_some());
     if numbered {
@@ -49,7 +48,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     let mut pairs: HashMap<(ValueId, ValueId), u32> = HashMap::default();
     let mut next = 0u32;
     for &block in &block_ids {
-        for op in &mut func.blocks.get_mut(&block).unwrap().ops {
+        for op in &mut func.block_mut(block).ops {
             if is_site_load(op.opcode) && op.results.len() == 2 {
                 op.set_method_site(Some(next));
                 pairs.insert((op.results[0], op.results[1]), next);
@@ -59,7 +58,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         }
     }
     for &block in &block_ids {
-        for op in &mut func.blocks.get_mut(&block).unwrap().ops {
+        for op in &mut func.block_mut(block).ops {
             // A keyword call (HF-670) binds in the runtime's vector entry,
             // which no site record serves; its load keeps its site.
             if op.opcode == OpCode::CallLoadedMethod

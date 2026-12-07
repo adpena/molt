@@ -36,15 +36,12 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         for id in 0..=7 {
-            func.blocks.insert(
-                BlockId(id),
-                TirBlock {
-                    id: BlockId(id),
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            func.insert_block(TirBlock {
+                id: BlockId(id),
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
         }
         func.next_block = 8;
         // These endpoints have no loop-role entry and no executable incoming edge.
@@ -53,16 +50,16 @@ mod tests {
         func.loop_cond_blocks.insert(BlockId(1), BlockId(3));
         func.loop_break_kinds
             .insert(BlockId(4), LoopBreakKind::BreakIfFalse);
-        func.blocks.get_mut(&BlockId(3)).unwrap().ops.push(
+        func.block_mut(BlockId(3)).ops.push(
             TirOp::new(OpCode::TryEnd, vec![], vec![])
                 .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(50))])),
         );
         func.label_id_map.extend([(5, 50), (6, 60), (7, 70)]);
-        func.blocks.get_mut(&BlockId(5)).unwrap().terminator = Terminator::Branch {
+        func.block_mut(BlockId(5)).terminator = Terminator::Branch {
             target: BlockId(6),
             args: vec![],
         };
-        func.blocks.get_mut(&BlockId(6)).unwrap().ops.push(
+        func.block_mut(BlockId(6)).ops.push(
             TirOp::new(OpCode::CheckException, vec![], vec![])
                 .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(50))])),
         );
@@ -99,7 +96,7 @@ mod tests {
         for sccp in [false, true] {
             let mut func = fixture();
             // Force SCCP's branch-fold cleanup, while keeping all structural roots.
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(
                 TirOp::new(OpCode::ConstBool, vec![], vec![ValueId(0)]).with_attrs(
                     AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
@@ -115,20 +112,20 @@ mod tests {
             func.next_value = 1;
             if sccp {
                 super::super::sccp::run(&mut func);
-                assert!(!func.blocks.contains_key(&BlockId(7)));
+                assert!(!func.contains_block(BlockId(7)));
                 assert!(!func.label_id_map.contains_key(&7));
             } else {
-                func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+                func.block_mut(func.entry_block).terminator = Terminator::Branch {
                     target: BlockId(6),
                     args: vec![],
                 };
                 super::super::dce::run(&mut func);
-                assert!(!func.blocks.contains_key(&BlockId(7)));
+                assert!(!func.contains_block(BlockId(7)));
                 assert!(!func.label_id_map.contains_key(&7));
             }
             for id in 1..=6 {
                 assert!(
-                    func.blocks.contains_key(&BlockId(id)),
+                    func.contains_block(BlockId(id)),
                     "lost retention block {id}"
                 );
             }

@@ -308,7 +308,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     }
     // The rewrite moves ops, so read each site's kind before it runs.
     let kind_at = |func: &TirFunction, (block, index): (BlockId, usize)| {
-        func.blocks[&block]
+        func.block(block)
             .ops
             .get(index)
             .map_or_else(String::new, |op| match op.origin {
@@ -321,7 +321,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     for DeclinedSite { site, refusal } in declined {
         let kind = kind_at(&before, site);
         let cause = match refusal {
-            EscapeRefusal::NotQuiet => before.blocks[&site.0].ops.get(site.1).map_or("", |op| {
+            EscapeRefusal::NotQuiet => before.block(site.0).ops.get(site.1).map_or("", |op| {
                 super::release_observability::unproven_release_cause(&before, op)
             }),
             _ => "",
@@ -394,7 +394,7 @@ pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
 
 /// Allocations of a candidate's shape that lack the quiet-release proof.
 fn unproven_sites(func: &TirFunction) -> impl Iterator<Item = (BlockId, usize)> + '_ {
-    func.blocks.iter().flat_map(|(&bid, block)| {
+    func.block_entries().flat_map(|(bid, block)| {
         block.ops.iter().enumerate().filter_map(move |(index, op)| {
             let shaped = super::typed_slot_access::boxed_allocation_layout(op).is_some()
                 || op.fresh_container().is_some();
@@ -406,9 +406,8 @@ fn unproven_sites(func: &TirFunction) -> impl Iterator<Item = (BlockId, usize)> 
 /// Every candidate allocation (a quiet planned instance or fresh container)
 /// with the object it makes.
 fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
-    func.blocks
-        .iter()
-        .flat_map(|(&bid, block)| {
+    func.block_entries()
+        .flat_map(|(bid, block)| {
             block
                 .ops
                 .iter()
@@ -426,7 +425,7 @@ fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
 }
 
 fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusal> {
-    let allocation_op = &func.blocks[&site.0].ops[site.1];
+    let allocation_op = &func.block(site.0).ops[site.1];
     let layout = super::typed_slot_access::boxed_allocation_layout(allocation_op);
     let (root, kind) = match (layout, allocation_op.fresh_container()) {
         (Some(layout), _) => {
@@ -459,8 +458,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
     );
     let object = |value: ValueId| super::value_identity::resolve_copy(&object_of, value);
     let nones: HashSet<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::ConstNone)
         .flat_map(|op| op.results.iter().copied())
@@ -469,15 +467,15 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
     // Web parameters: every edge passes the web or `None` (optimistic).
     let mut inputs: HashMap<ValueId, Vec<(BlockId, usize, ValueId)>> = HashMap::default();
     let mut param_site: HashMap<ValueId, (BlockId, usize)> = HashMap::default();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (index, arg) in block.args.iter().enumerate() {
             param_site.insert(arg.id, (bid, index));
         }
     }
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         let mut edge = 0;
         block.terminator.for_each_edge(|target, args| {
-            if let Some(params) = func.blocks.get(&target).map(|t| &t.args) {
+            if let Some(params) = func.get_block(target).map(|t| &t.args) {
                 for (param, &arg) in params.iter().zip(args) {
                     inputs
                         .entry(param.id)
@@ -561,7 +559,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             }
             Ok(root)
         };
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (index, op) in block.ops.iter().enumerate() {
             if (bid, index) == site {
                 uses.insert((bid, index), Use::Allocation);
@@ -633,7 +631,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
             .terminator
             .for_each_direct_value(|value| read.push(value));
         block.terminator.for_each_edge(|target, args| {
-            let params = &func.blocks[&target].args;
+            let params = &func.block(target).args;
             for (param, &arg) in params.iter().zip(args) {
                 if !web.contains(&param.id) {
                     read.push(arg);
@@ -684,7 +682,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
         exits.clear();
         handler_states.clear();
         for &bid in &order {
-            let block = &func.blocks[&bid];
+            let block = func.block(bid);
             // Entry state: what every executed predecessor agrees on.
             let mut state: Option<HashMap<ValueId, Fields>> = None;
             let incoming = preds.get(&bid).map(Vec::as_slice).unwrap_or(&[]);
@@ -767,7 +765,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
                 let mut edge = 0;
                 let mut unknown = false;
                 block.terminator.for_each_edge(|target, args| {
-                    for (param, &arg) in func.blocks[&target].args.iter().zip(args) {
+                    for (param, &arg) in func.block(target).args.iter().zip(args) {
                         if !web.contains(&param.id) {
                             continue;
                         }
@@ -832,9 +830,8 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
         let class = *class;
         let doms = crate::tir::dominators::compute_dominator_tree(func, &preds);
         let class_block = func
-            .blocks
-            .iter()
-            .find_map(|(&bid, block)| {
+            .block_entries()
+            .find_map(|(bid, block)| {
                 (block.args.iter().any(|arg| arg.id == class)
                     || block.ops.iter().any(|op| op.results.contains(&class)))
                 .then_some(bid)
@@ -881,7 +878,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusa
     for (&(bid, index), &before) in &publication.at {
         let key = match uses[&(bid, index)] {
             Use::Escape => escape_root[&(bid, index)],
-            _ => object(func.blocks[&bid].ops[index].operands[0]),
+            _ => object(func.block(bid).ops[index].operands[0]),
         };
         if !needs_guard(before, maybe_none.contains(&key)) {
             continue;
@@ -929,7 +926,7 @@ fn publications(
     let mut entry: HashMap<BlockId, Publications> = HashMap::default();
     let mut incoming: HashMap<BlockId, usize> = HashMap::default();
     let mut exception_targets: HashSet<BlockId> = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         block
             .terminator
             .for_each_edge(|target, _| *incoming.entry(target).or_default() += 1);
@@ -973,11 +970,11 @@ fn publications(
         .iter()
         .filter(|(_, use_)| **use_ == Use::Materialize)
         .map(|(&(bid, index), _)| {
-            super::frame_location_placement::home_slot(&func.blocks[&bid].ops[index])
+            super::frame_location_placement::home_slot(&func.block(bid).ops[index])
         })
         .collect();
     let walk = |bid: BlockId, mut state: Publications| -> Result<Walk, EscapeRefusal> {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         let mut sites = Vec::new();
         let mut out = Vec::new();
         for (index, op) in block.ops.iter().enumerate() {
@@ -1026,7 +1023,7 @@ fn publications(
         let mut edge = 0;
         block.terminator.for_each_edge(|target, _| {
             let mut passed = state.clone();
-            for arg in &func.blocks[&target].args {
+            for arg in &func.block(target).args {
                 if let Some(input) = edge_roots.get(&(bid, edge, arg.id)) {
                     let publication = match input {
                         None => Publication::Virtual,
@@ -1168,9 +1165,8 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     // Sites index the original ops; a terminator site is the original
     // `ops.len()`, which the zeros appended below would shift.
     let original_len: HashMap<BlockId, usize> = func
-        .blocks
-        .iter()
-        .map(|(&bid, block)| (bid, block.ops.len()))
+        .block_entries()
+        .map(|(bid, block)| (bid, block.ops.len()))
         .collect();
     let none = func.fresh_value();
     func.value_types.insert(none, TirType::DynBox);
@@ -1249,17 +1245,17 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     };
     // Rewrite each edge into a web parameter: drop the object argument and
     // pass the field values (zeros on a `None` edge), then its presence.
-    let block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let block_ids: Vec<BlockId> = func.block_ids().collect();
     for bid in &block_ids {
         let mut appended: Vec<TirOp> = Vec::new();
         let mut edits: Vec<(usize, Vec<usize>, Vec<ValueId>)> = Vec::new();
         let mut edge = 0;
-        let terminator = func.blocks[bid].terminator.clone();
+        let terminator = func.block(*bid).terminator.clone();
         terminator.for_each_edge(|target, _| {
             if let Some(indices) = plan.params.get(&target) {
                 let mut extra = Vec::new();
                 for &index in indices {
-                    let param = func.blocks[&target].args[index].id;
+                    let param = func.block(target).args[index].id;
                     let passed = plan
                         .edge_fields
                         .get(&(*bid, edge, param))
@@ -1295,7 +1291,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         if edits.is_empty() {
             continue;
         }
-        let block = func.blocks.get_mut(bid).expect("listed block");
+        let block = func.get_block_mut(*bid).expect("listed block");
         stats.ops_added += appended.len();
         block.ops.extend(appended);
         let mut edge = 0;
@@ -1317,7 +1313,9 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     // have expanded into separate field values.
     let mut web_parameters: HashMap<BlockId, Vec<ValueId>> = HashMap::default();
     for (&bid, indices) in &plan.params {
-        let block = func.blocks.get_mut(&bid).expect("web parameter block");
+        let (block, value_types) = func
+            .get_block_mut_with_value_types(bid)
+            .expect("web parameter block");
         let removed: Vec<ValueId> = indices.iter().map(|&index| block.args[index].id).collect();
         let mut index = 0;
         block.args.retain(|_| {
@@ -1328,7 +1326,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         for &param in &removed {
             for &offset in &plan.param_fields[&param] {
                 let value = replacement[&param][&offset];
-                let ty = func.value_types[&value].clone();
+                let ty = value_types[&value].clone();
                 block.args.push(TirValue { id: value, ty });
             }
             if let Some(&flag) = presence_of.get(&param) {
@@ -1366,8 +1364,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     for &(bid, key) in &plan.publication.params {
         let value = func.fresh_value();
         func.value_types.insert(value, carried_type.clone());
-        func.blocks
-            .get_mut(&bid)
+        func.get_block_mut(bid)
             .expect("publication block")
             .args
             .push(TirValue {
@@ -1382,7 +1379,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     let labels = crate::tir::dominators::exception_label_to_block(func);
     let order = crate::tir::dominators::executable_reverse_postorder(func);
     let mut single_pred: HashMap<BlockId, Option<(BlockId, usize)>> = HashMap::default();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         let mut edge = 0;
         block.terminator.for_each_edge(|target, _| {
             single_pred
@@ -1436,9 +1433,9 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
         let end = original_len[&bid];
         let has_work = plan.uses.keys().any(|(block, _)| *block == bid);
         let old = if has_work {
-            std::mem::take(&mut func.blocks.get_mut(&bid).expect("block").ops)
+            std::mem::take(&mut func.get_block_mut(bid).expect("block").ops)
         } else {
-            func.blocks[&bid].ops.clone()
+            func.block(bid).ops.clone()
         };
         let mut ops = Vec::with_capacity(old.len());
         for (index, mut op) in old.into_iter().enumerate() {
@@ -1587,8 +1584,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                 &mut splits,
                 stats,
             );
-            func.blocks
-                .get_mut(&bid)
+            func.get_block_mut(bid)
                 .expect("block")
                 .terminator
                 .for_each_value_mut(|value| {
@@ -1599,19 +1595,19 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             current.insert(key, Held::Real(object));
         }
         if has_work {
-            func.blocks.get_mut(&bid).expect("block").ops = ops;
+            func.get_block_mut(bid).expect("block").ops = ops;
         }
         exits.insert(bid, current);
     }
 
     // 4. Each edge into a publication parameter passes its object: the
     // object, or `None` where it is still virtual.
-    let block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let block_ids: Vec<BlockId> = func.block_ids().collect();
     for pred in block_ids {
         let exit = exits.get(&pred).cloned().unwrap_or_default();
         let mut edge = 0;
         let mut extra: Vec<(usize, Vec<ValueId>)> = Vec::new();
-        let terminator = func.blocks[&pred].terminator.clone();
+        let terminator = func.block(pred).terminator.clone();
         terminator.for_each_edge(|target, _| {
             let mut args = Vec::new();
             for &(block, key) in &plan.publication.params {
@@ -1636,8 +1632,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             continue;
         }
         let mut edge = 0;
-        func.blocks
-            .get_mut(&pred)
+        func.get_block_mut(pred)
             .expect("listed block")
             .terminator
             .for_each_edge_mut(|_, args| {
@@ -1655,7 +1650,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     //   ^make: <materialize>; br ^join(%object)
     //   ^join(%joined): <the rest of the block>
     for split in splits.into_iter().rev() {
-        let block = func.blocks.get_mut(&split.block).expect("split block");
+        let block = func.get_block_mut(split.block).expect("split block");
         let tail = block.ops.split_off(split.at);
         let terminator = std::mem::replace(&mut block.terminator, Terminator::Unreachable);
         let join = func.fresh_block();
@@ -1673,18 +1668,15 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                 (join, passed)
             } else {
                 let fail = func.fresh_block();
-                func.blocks.insert(
-                    fail,
-                    crate::tir::blocks::TirBlock {
-                        id: fail,
-                        args: vec![],
-                        ops: guard.otherwise_ops,
-                        terminator: Terminator::Branch {
-                            target: join,
-                            args: passed,
-                        },
+                func.insert_block(crate::tir::blocks::TirBlock {
+                    id: fail,
+                    args: vec![],
+                    ops: guard.otherwise_ops,
+                    terminator: Terminator::Branch {
+                        target: join,
+                        args: passed,
                     },
-                );
+                });
                 (fail, vec![])
             };
             let terminator = if guard.proceed_when {
@@ -1704,53 +1696,44 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
                     else_args: vec![],
                 }
             };
-            match func.blocks.get_mut(&at) {
+            match func.get_block_mut(at) {
                 Some(block) => {
                     block.ops.extend(guard.setup);
                     block.terminator = terminator;
                 }
                 None => {
-                    func.blocks.insert(
-                        at,
-                        crate::tir::blocks::TirBlock {
-                            id: at,
-                            args: vec![],
-                            ops: guard.setup,
-                            terminator,
-                        },
-                    );
+                    func.insert_block(crate::tir::blocks::TirBlock {
+                        id: at,
+                        args: vec![],
+                        ops: guard.setup,
+                        terminator,
+                    });
                 }
             }
             at = next;
         }
-        func.blocks.insert(
-            make,
-            crate::tir::blocks::TirBlock {
-                id: make,
-                args: vec![],
-                ops: split.make,
-                terminator: Terminator::Branch {
-                    target: join,
-                    args: split.joined.map(|_| split.object).into_iter().collect(),
-                },
+        func.insert_block(crate::tir::blocks::TirBlock {
+            id: make,
+            args: vec![],
+            ops: split.make,
+            terminator: Terminator::Branch {
+                target: join,
+                args: split.joined.map(|_| split.object).into_iter().collect(),
             },
-        );
-        func.blocks.insert(
-            join,
-            crate::tir::blocks::TirBlock {
-                id: join,
-                args: split
-                    .joined
-                    .map(|joined| TirValue {
-                        id: joined,
-                        ty: TirType::DynBox,
-                    })
-                    .into_iter()
-                    .collect(),
-                ops: tail,
-                terminator,
-            },
-        );
+        });
+        func.insert_block(crate::tir::blocks::TirBlock {
+            id: join,
+            args: split
+                .joined
+                .map(|joined| TirValue {
+                    id: joined,
+                    ty: TirType::DynBox,
+                })
+                .into_iter()
+                .collect(),
+            ops: tail,
+            terminator,
+        });
         stats.ops_added += 1;
     }
     prune_publication_params(
@@ -1762,7 +1745,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
             .collect(),
     );
     let entry = func.entry_block;
-    let entry_ops = &mut func.blocks.get_mut(&entry).expect("entry block").ops;
+    let entry_ops = &mut func.get_block_mut(entry).expect("entry block").ops;
     entry_ops.insert(0, present_op);
     entry_ops.insert(0, absent_op);
     entry_ops.insert(0, none_op);
@@ -1872,7 +1855,7 @@ fn prune_publication_params(func: &mut TirFunction, candidates: HashSet<ValueId>
     // Edges between candidates: (passed value, receiving parameter).
     let mut feeds: Vec<(ValueId, ValueId)> = Vec::new();
     let mut live: HashSet<ValueId> = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             live.extend(op.operands.iter().copied());
         }
@@ -1880,7 +1863,7 @@ fn prune_publication_params(func: &mut TirFunction, candidates: HashSet<ValueId>
             live.insert(value);
         });
         block.terminator.for_each_edge(|target, args| {
-            for (arg, param) in args.iter().zip(&func.blocks[&target].args) {
+            for (arg, param) in args.iter().zip(&func.block(target).args) {
                 if candidates.contains(&param.id) {
                     feeds.push((*arg, param.id));
                 } else {
@@ -1908,10 +1891,9 @@ fn prune_publication_params(func: &mut TirFunction, candidates: HashSet<ValueId>
         return;
     }
     let removed: HashMap<BlockId, Vec<bool>> = func
-        .blocks
-        .iter()
+        .block_entries()
         .filter(|(_, block)| block.args.iter().any(|arg| dead.contains(&arg.id)))
-        .map(|(&bid, block)| {
+        .map(|(bid, block)| {
             (
                 bid,
                 block
@@ -1922,7 +1904,7 @@ fn prune_publication_params(func: &mut TirFunction, candidates: HashSet<ValueId>
             )
         })
         .collect();
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         block.args.retain(|arg| !dead.contains(&arg.id));
         block.terminator.for_each_edge_mut(|target, args| {
             if let Some(mask) = removed.get(target) {

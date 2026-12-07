@@ -9,14 +9,14 @@ fn borrowed_parameter_return_publishes_one_owned_result() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let entry = func.entry_block;
-    let param = func.blocks[&entry].args[0].id;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    let param = func.block(entry).args[0].id;
+    func.block_mut(entry).terminator = Terminator::Return {
         values: vec![param],
     };
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
-    let ops = &func.blocks[&entry].ops;
+    let ops = &func.block(entry).ops;
     assert_eq!(
         ops.iter()
             .filter(|op| op.opcode == OpCode::IncRef && op.operands == vec![param])
@@ -39,12 +39,12 @@ fn transparent_parameter_alias_return_publishes_once_and_deduplicates_root() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let entry = func.entry_block;
-    let param = func.blocks[&entry].args[0].id;
+    let param = func.block(entry).args[0].id;
     let alias = func.fresh_value();
     func.value_types.insert(alias, TirType::DynBox);
     let attrs = AttrDict::default();
 
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(
         TirOp::new(OpCode::Copy, vec![param], vec![alias])
             .with_origin(molt_ir::OpKind::LoadVar)
@@ -56,7 +56,7 @@ fn transparent_parameter_alias_return_publishes_once_and_deduplicates_root() {
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
-    let ops = &func.blocks[&entry].ops;
+    let ops = &func.block(entry).ops;
     assert_eq!(
         ops.iter()
             .filter(|op| op.opcode == OpCode::IncRef && op.operands == vec![alias])
@@ -77,19 +77,19 @@ fn fresh_and_raw_returns_do_not_gain_publication_retains() {
     let fresh_entry = fresh_func.entry_block;
     let fresh = fresh_func.fresh_value();
     fresh_func.value_types.insert(fresh, TirType::DynBox);
-    fresh_func
-        .blocks
-        .get_mut(&fresh_entry)
-        .unwrap()
-        .ops
-        .push(named_call("fixture_external_call", vec![], vec![fresh]));
-    fresh_func.blocks.get_mut(&fresh_entry).unwrap().terminator = Terminator::Return {
+    fresh_func.block_mut(fresh_entry).ops.push(named_call(
+        "fixture_external_call",
+        vec![],
+        vec![fresh],
+    ));
+    fresh_func.block_mut(fresh_entry).terminator = Terminator::Return {
         values: vec![fresh],
     };
     let mut am = AnalysisManager::new();
     run(&mut fresh_func, &mut am);
     assert!(
-        !fresh_func.blocks[&fresh_entry]
+        !fresh_func
+            .block(fresh_entry)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::IncRef && op.operands == vec![fresh])
@@ -107,17 +107,15 @@ fn fresh_and_raw_returns_do_not_gain_publication_retains() {
     let mut const_attrs = AttrDict::default();
     const_attrs.insert("value".into(), AttrValue::Int(7));
     raw_func
-        .blocks
-        .get_mut(&raw_entry)
-        .unwrap()
+        .block_mut(raw_entry)
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![raw]).with_attrs(const_attrs));
-    raw_func.blocks.get_mut(&raw_entry).unwrap().terminator =
-        Terminator::Return { values: vec![raw] };
+    raw_func.block_mut(raw_entry).terminator = Terminator::Return { values: vec![raw] };
     let mut am = AnalysisManager::new();
     run(&mut raw_func, &mut am);
     assert!(
-        !raw_func.blocks[&raw_entry]
+        !raw_func
+            .block(raw_entry)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::IncRef)
@@ -133,31 +131,28 @@ fn borrowed_branch_input_is_owned_at_phi_edge_not_republished_at_return() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let entry = func.entry_block;
-    let param = func.blocks[&entry].args[0].id;
+    let param = func.block(entry).args[0].id;
     let ret_block = func.fresh_block();
     let phi = func.fresh_value();
     func.value_types.insert(phi, TirType::DynBox);
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+    func.block_mut(entry).terminator = Terminator::Branch {
         target: ret_block,
         args: vec![param],
     };
-    func.blocks.insert(
-        ret_block,
-        TirBlock {
-            id: ret_block,
-            args: vec![TirValue {
-                id: phi,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![phi] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: ret_block,
+        args: vec![TirValue {
+            id: phi,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![phi] },
+    });
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
     assert_eq!(
-        func.blocks[&entry]
+        func.block(entry)
             .ops
             .iter()
             .filter(|op| op.opcode == OpCode::IncRef && op.operands == vec![param])
@@ -166,7 +161,8 @@ fn borrowed_branch_input_is_owned_at_phi_edge_not_republished_at_return() {
         "the borrowed incoming edge must establish the owned phi"
     );
     assert!(
-        !func.blocks[&ret_block]
+        !func
+            .block(ret_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::IncRef && op.operands == vec![phi])
@@ -434,7 +430,7 @@ fn loop_slot_accumulator_no_double_drop() {
     // Invariant: within any block, no two DecRefs share an alias root — a
     // double-drop of one heap object is the activation-blocker use-after-free.
     let aliases = build_alias_union_find(&tir_func);
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         let mut dropped_roots: HashSet<ValueId> = HashSet::default();
         for op in &block.ops {
             if op.opcode == OpCode::DecRef {
@@ -450,8 +446,7 @@ fn loop_slot_accumulator_no_double_drop() {
     // The loop body must drop SOMETHING (the dead intermediates + the prev
     // accumulator) — a fully-inert pass would mean the leak is unclosed.
     let total_decrefs: usize = tir_func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|o| o.opcode == OpCode::DecRef)
         .count();
@@ -484,31 +479,27 @@ fn branch_arg_transfer_not_edge_dropped() {
     let join = func.fresh_block();
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(v));
         b.terminator = Terminator::Branch {
             target: join,
             args: vec![v],
         };
     }
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: p,
-                ty: TirType::Str,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![p] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: p,
+            ty: TirType::Str,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![p] },
+    });
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
     // No DecRef of `v` (transferred to `p`), and none of `p` (returned).
     let dropped: Vec<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|o| o.opcode == OpCode::DecRef)
         .map(|o| o.operands[0])
@@ -554,7 +545,7 @@ fn a_discarded_iterator_item_is_released_after_its_step() {
         let mut results = items.clone();
         results.push(done);
         {
-            let b = func.blocks.get_mut(&entry).unwrap();
+            let b = func.block_mut(entry);
             b.ops.push(const_str(iter));
             b.ops.push(op(opcode, vec![iter], results));
             b.terminator = Terminator::Branch {
@@ -562,17 +553,14 @@ fn a_discarded_iterator_item_is_released_after_its_step() {
                 args: vec![],
             };
         }
-        func.blocks.insert(
-            exit,
-            TirBlock {
-                id: exit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: exit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         run(&mut func, &mut AnalysisManager::new());
-        let ops = &func.blocks[&entry].ops;
+        let ops = &func.block(entry).ops;
         let step = ops.iter().position(|o| o.opcode == opcode).unwrap();
         for &item in &items {
             let releases: Vec<_> = ops
@@ -618,7 +606,7 @@ fn iter_next_unboxed_value_not_return_boundary_dropped_on_exhaustion_edge() {
     let exit = func.fresh_block();
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(iter));
         b.ops.push(finalizer_object(initial_local));
         b.terminator = Terminator::Branch {
@@ -626,59 +614,51 @@ fn iter_next_unboxed_value_not_return_boundary_dropped_on_exhaustion_edge() {
             args: vec![initial_local],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: local_phi,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![op(
-                OpCode::IterNextUnboxed,
-                vec![iter],
-                vec![iter_value, done],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: done,
-                then_block: exit,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: local_phi,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![op(
+            OpCode::IterNextUnboxed,
+            vec![iter],
+            vec![iter_value, done],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: done,
+            then_block: exit,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![original_copy_with_operands(
-                molt_ir::OpKind::StoreVar,
-                vec![iter_value],
-                vec![stored_local],
-            )],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![stored_local],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![original_copy_with_operands(
+            molt_ir::OpKind::StoreVar,
+            vec![iter_value],
+            vec![stored_local],
+        )],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![stored_local],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![op(OpCode::DelBoundary, vec![local_phi], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![op(OpCode::DelBoundary, vec![local_phi], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let exit_drops: Vec<ValueId> = func.blocks[&exit]
+    let exit_drops: Vec<ValueId> = func
+        .block(exit)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef)
@@ -740,7 +720,7 @@ fn mutually_exclusive_loop_iterators_drop_on_their_own_exit_edges() {
 
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block
             .ops
             .push(op(OpCode::Copy, vec![choose_left_input], vec![choose_left]));
@@ -752,108 +732,87 @@ fn mutually_exclusive_loop_iterators_drop_on_their_own_exit_edges() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        left_preheader,
-        TirBlock {
-            id: left_preheader,
+    func.insert_block(TirBlock {
+        id: left_preheader,
+        args: vec![],
+        ops: vec![named_call("fixture_new_iterator", vec![], vec![left_iter])],
+        terminator: Terminator::Branch {
+            target: left_header,
             args: vec![],
-            ops: vec![named_call("fixture_new_iterator", vec![], vec![left_iter])],
-            terminator: Terminator::Branch {
-                target: left_header,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        left_header,
-        TirBlock {
-            id: left_header,
+    });
+    func.insert_block(TirBlock {
+        id: left_header,
+        args: vec![],
+        ops: vec![op(
+            OpCode::IterNextUnboxed,
+            vec![left_iter],
+            vec![left_value, left_done],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: left_done,
+            then_block: join,
+            then_args: vec![],
+            else_block: left_body,
+            else_args: vec![],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: left_body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: left_header,
             args: vec![],
-            ops: vec![op(
-                OpCode::IterNextUnboxed,
-                vec![left_iter],
-                vec![left_value, left_done],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: left_done,
-                then_block: join,
-                then_args: vec![],
-                else_block: left_body,
-                else_args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        left_body,
-        TirBlock {
-            id: left_body,
+    });
+    func.insert_block(TirBlock {
+        id: right_preheader,
+        args: vec![],
+        ops: vec![named_call("fixture_new_iterator", vec![], vec![right_iter])],
+        terminator: Terminator::Branch {
+            target: right_header,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: left_header,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        right_preheader,
-        TirBlock {
-            id: right_preheader,
+    });
+    func.insert_block(TirBlock {
+        id: right_header,
+        args: vec![],
+        ops: vec![op(
+            OpCode::IterNextUnboxed,
+            vec![right_iter],
+            vec![right_value, right_done],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: right_done,
+            then_block: join,
+            then_args: vec![],
+            else_block: right_body,
+            else_args: vec![],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: right_body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: right_header,
             args: vec![],
-            ops: vec![named_call("fixture_new_iterator", vec![], vec![right_iter])],
-            terminator: Terminator::Branch {
-                target: right_header,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        right_header,
-        TirBlock {
-            id: right_header,
-            args: vec![],
-            ops: vec![op(
-                OpCode::IterNextUnboxed,
-                vec![right_iter],
-                vec![right_value, right_done],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: right_done,
-                then_block: join,
-                then_args: vec![],
-                else_block: right_body,
-                else_args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        right_body,
-        TirBlock {
-            id: right_body,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: right_header,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(left_header, LoopRole::LoopHeader);
     func.loop_roles.insert(right_header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let exit_target = |header: BlockId| match &func.blocks[&header].terminator {
+    let exit_target = |header: BlockId| match &func.block(header).terminator {
         Terminator::CondBranch {
             then_block,
             else_block,
@@ -869,7 +828,7 @@ fn mutually_exclusive_loop_iterators_drop_on_their_own_exit_edges() {
     assert_ne!(right_exit, join, "right exhausted edge must be split");
 
     for (split, iterator) in [(left_exit, left_iter), (right_exit, right_iter)] {
-        let block = &func.blocks[&split];
+        let block = func.block(split);
         assert_eq!(
             block
                 .ops
@@ -885,7 +844,7 @@ fn mutually_exclusive_loop_iterators_drop_on_their_own_exit_edges() {
         ));
     }
     assert!(
-        func.blocks[&join]
+        func.block(join)
             .ops
             .iter()
             .all(|op| op.opcode != OpCode::DecRef),
@@ -914,7 +873,7 @@ fn straight_line_temp_dropped_once() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(owned_string(a));
         b.ops
             .push(named_call("fixture_external_call", vec![a], vec![v1]));
@@ -927,7 +886,8 @@ fn straight_line_temp_dropped_once() {
     assert!(stats.ops_added >= 1);
     // a dies after op 1; v1 dies after op 2; v2 is returned. So DecRef(a) and
     // DecRef(v1), not DecRef(v2).
-    let decrefs: Vec<ValueId> = func.blocks[&entry]
+    let decrefs: Vec<ValueId> = func
+        .block(entry)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::DecRef)
@@ -962,7 +922,7 @@ fn unused_list_pop_result_is_dropped_at_pop_boundary() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(list));
         b.ops.push(op(OpCode::ConstNone, vec![], vec![idx]));
         let attrs = AttrDict::default();
@@ -977,7 +937,7 @@ fn unused_list_pop_result_is_dropped_at_pop_boundary() {
     }
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
-    let ops = &func.blocks[&entry].ops;
+    let ops = &func.block(entry).ops;
     let pop_idx = ops
         .iter()
         .position(|o| {
@@ -1020,7 +980,7 @@ fn call_bind_callargs_operand_not_dropped() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         // callee = <fresh owned value> (model as a Call so it is owned).
         b.ops
             .push(named_call("fixture_external_call", vec![], vec![callee]));
@@ -1040,7 +1000,8 @@ fn call_bind_callargs_operand_not_dropped() {
     }
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
-    let decrefs: Vec<ValueId> = func.blocks[&entry]
+    let decrefs: Vec<ValueId> = func
+        .block(entry)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::DecRef)
@@ -1104,25 +1065,22 @@ fn owned_getter_result_does_not_extend_receiver_lifetime() {
                     operands.push(key);
                 }
                 ops.push(op(getter, operands, vec![result]));
-                let block = func.blocks.get_mut(&func.entry_block).unwrap();
+                let block = func.block_mut(func.entry_block);
                 block.ops = ops;
                 if carry_result {
                     block.terminator = Terminator::Branch {
                         target: consumer,
                         args: vec![result],
                     };
-                    func.blocks.insert(
-                        consumer,
-                        TirBlock {
-                            id: consumer,
-                            args: vec![TirValue {
-                                id: carried,
-                                ty: TirType::DynBox,
-                            }],
-                            ops: vec![op(OpCode::WarnStderr, vec![carried], vec![])],
-                            terminator: Terminator::Return { values: vec![] },
-                        },
-                    );
+                    func.insert_block(TirBlock {
+                        id: consumer,
+                        args: vec![TirValue {
+                            id: carried,
+                            ty: TirType::DynBox,
+                        }],
+                        ops: vec![op(OpCode::WarnStderr, vec![carried], vec![])],
+                        terminator: Terminator::Return { values: vec![] },
+                    });
                 } else {
                     block.ops.push(op(OpCode::WarnStderr, vec![result], vec![]));
                     block.terminator = Terminator::Return { values: vec![] };
@@ -1155,7 +1113,7 @@ fn raw_i64_gets_no_drops() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         let mut a0 = AttrDict::default();
         a0.insert("value".into(), AttrValue::Int(3));
         b.ops
@@ -1187,14 +1145,15 @@ fn unsupported_stack_alloc_keeps_owned_drop_obligation() {
     func.value_types.insert(used, TirType::DynBox);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(op(OpCode::StackAlloc, vec![], vec![s]));
         b.ops.push(op(OpCode::LoadAttr, vec![s], vec![used]));
         b.terminator = Terminator::Return { values: vec![used] };
     }
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
-    let decrefs: Vec<ValueId> = func.blocks[&entry]
+    let decrefs: Vec<ValueId> = func
+        .block(entry)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::DecRef)
@@ -1218,7 +1177,7 @@ fn class_allocation_keeps_final_drop() {
     let loaded = func.fresh_value();
     func.value_types.insert(instance, TirType::DynBox);
     func.value_types.insert(loaded, TirType::DynBox);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let mut allocation = op(OpCode::ObjectNewBound, vec![ValueId(0)], vec![instance]);
     allocation.attrs.insert("value".into(), AttrValue::Int(16));
     entry.ops.push(allocation);
@@ -1230,8 +1189,7 @@ fn class_allocation_keeps_final_drop() {
     };
     run(&mut func, &mut AnalysisManager::new());
     assert!(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .any(|op| op.opcode == OpCode::DecRef && op.operands == [instance]),
         "a class allocation must release its owned result"
@@ -1251,7 +1209,7 @@ fn state_machine_function_releases_invocation_local_temporary() {
     func.value_types.insert(v, TirType::Str);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         // A state-machine dispatch op marks this as a lowered `_poll` body.
         b.ops.push(op(OpCode::StateSwitch, vec![], vec![]));
         // This heap temporary is created in, and confined to, this invocation.
@@ -1294,7 +1252,7 @@ fn generator_construction_does_not_disable_later_owned_temporary_drops() {
     func.value_types.insert(compared, TirType::Bool);
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops.push(op(OpCode::AllocTask, vec![], vec![task]));
         block
             .ops
@@ -1317,7 +1275,8 @@ fn generator_construction_does_not_disable_later_owned_temporary_drops() {
     );
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
-    let dropped: Vec<ValueId> = func.blocks[&entry]
+    let dropped: Vec<ValueId> = func
+        .block(entry)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef)
@@ -1381,88 +1340,73 @@ fn loop_carried_phi_dropped_on_backedge() {
     let exit = func.fresh_block();
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(s0));
         b.terminator = Terminator::Branch {
             target: header,
             args: vec![s0],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: s_phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: cond_blk,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        cond_blk,
-        TirBlock {
-            id: cond_blk,
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: s_phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: cond_blk,
             args: vec![],
-            // `s_alias = Copy(s_phi)` — a transparent alias (root = s_phi) used by
-            // both successors; plus the loop condition.
-            ops: vec![
-                op(OpCode::Copy, vec![s_phi], vec![s_alias]),
-                op(OpCode::Copy, vec![cond_input], vec![cond]),
-            ],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: pre_exit,
-                else_args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
+    });
+    func.insert_block(TirBlock {
+        id: cond_blk,
+        args: vec![],
+        // `s_alias = Copy(s_phi)` — a transparent alias (root = s_phi) used by
+        // both successors; plus the loop condition.
+        ops: vec![
+            op(OpCode::Copy, vec![s_phi], vec![s_alias]),
+            op(OpCode::Copy, vec![cond_input], vec![cond]),
+        ],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: pre_exit,
+            else_args: vec![],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            const_str(lit),
+            op(OpCode::Add, vec![s_alias, lit], vec![s_new]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![s_new],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: pre_exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: exit,
             args: vec![],
-            ops: vec![
-                const_str(lit),
-                op(OpCode::Add, vec![s_alias, lit], vec![s_new]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![s_new],
-            },
         },
-    );
-    func.blocks.insert(
-        pre_exit,
-        TirBlock {
-            id: pre_exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: exit,
-                args: vec![],
-            },
-        },
-    );
+    });
     // A fresh (non-alias) consumer of the aliased phi → it dies after it.
     // `Call` borrows its operand and returns a fresh owned value (the real IR
     // uses a `len`-carrying op here; the only property that matters for
     // liveness is that the result is NOT a transparent alias).
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![named_call("fixture_external_call", vec![s_alias], vec![r])],
-            terminator: Terminator::Return { values: vec![r] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![named_call("fixture_external_call", vec![s_alias], vec![r])],
+        terminator: Terminator::Return { values: vec![r] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
@@ -1473,8 +1417,7 @@ fn loop_carried_phi_dropped_on_backedge() {
     // after the Add. The pass MUST drop the accumulator; a fully-inert result
     // is the leak. Assert `s_phi` is dropped somewhere.
     let dropped: HashSet<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|o| o.opcode == OpCode::DecRef)
         .map(|o| o.operands[0])
@@ -1486,7 +1429,7 @@ fn loop_carried_phi_dropped_on_backedge() {
     );
     // And no double-drop of any root within a single block.
     let aliases = molt_passes::tir::passes::alias_analysis::build_alias_union_find(&func);
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         let mut roots: HashSet<ValueId> = HashSet::default();
         for o in &block.ops {
             if o.opcode == OpCode::DecRef {
@@ -1531,7 +1474,7 @@ fn dead_loop_phi_function() -> (TirFunction, BlockId, ValueId) {
     let exit = func.fresh_block();
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops.push(const_str(item0));
         block.ops.push(op(OpCode::BuildList, vec![item0], vec![d0]));
         block.terminator = Terminator::Branch {
@@ -1539,66 +1482,54 @@ fn dead_loop_phi_function() -> (TirFunction, BlockId, ValueId) {
             args: vec![d0],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: d_phi,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: cond_block,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        cond_block,
-        TirBlock {
-            id: cond_block,
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: d_phi,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: cond_block,
             args: vec![],
-            ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                const_str(item),
-                op(OpCode::BuildList, vec![item], vec![d_new]),
-                named_call("fixture_external_call", vec![d_new], vec![used]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![d_new],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: cond_block,
+        args: vec![],
+        ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![
-                op(OpCode::ConstInt, vec![], vec![r]).with_attrs(AttrDict::from_iter([(
-                    "value".into(),
-                    molt_ir::tir::ops::AttrValue::Int(38),
-                )])),
-            ],
-            terminator: Terminator::Return { values: vec![r] },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            const_str(item),
+            op(OpCode::BuildList, vec![item], vec![d_new]),
+            named_call("fixture_external_call", vec![d_new], vec![used]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![d_new],
         },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![
+            op(OpCode::ConstInt, vec![], vec![r]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(38),
+            )])),
+        ],
+        terminator: Terminator::Return { values: vec![r] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     (func, header, d_phi)
 }
@@ -1610,8 +1541,7 @@ fn dead_loop_phi_function() -> (TirFunction, BlockId, ValueId) {
 fn dead_loop_phi_sources_are_released_without_transport() {
     let (mut func, header, d_phi) = dead_loop_phi_function();
     let owners: Vec<_> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::BuildList)
         .map(|op| op.results[0])
@@ -1619,13 +1549,12 @@ fn dead_loop_phi_sources_are_released_without_transport() {
     assert_eq!(owners.len(), 2);
     insert(&mut func);
     assert!(
-        func.blocks[&header].args.is_empty(),
+        func.block(header).args.is_empty(),
         "unused phi must be pruned"
     );
     for owner in owners {
         assert_eq!(
-            func.blocks
-                .values()
+            func.blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.opcode == OpCode::DecRef && op.operands == [owner])
                 .count(),
@@ -1634,8 +1563,7 @@ fn dead_loop_phi_sources_are_released_without_transport() {
         );
     }
     assert!(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .all(|op| !op.operands.contains(&d_phi))
     );
@@ -1649,7 +1577,7 @@ fn dead_loop_phi_sources_are_released_without_transport() {
 fn dead_loop_phi_source_releases_survive_refcount_elim_post() {
     let (mut func, header, _) = dead_loop_phi_function();
     run(&mut func, &mut AnalysisManager::new());
-    assert!(func.blocks[&header].args.is_empty());
+    assert!(func.block(header).args.is_empty());
     let paths: [&[bool]; 3] = [&[], &[true], &[true, true]];
     let before: Vec<_> = paths.iter().map(|path| trace(&func, 0, path)).collect();
     let releases = count_decrefs(&func);
@@ -1686,7 +1614,7 @@ fn iter_next_unboxed_del_boundary_not_dropped_on_done_return_boundary() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let iter = func.blocks[&func.entry_block].args[0].id;
+    let iter = func.block(func.entry_block).args[0].id;
     let header = func.fresh_block();
     let body = func.fresh_block();
     let exit = func.fresh_block();
@@ -1701,62 +1629,54 @@ fn iter_next_unboxed_del_boundary_not_dropped_on_done_return_boundary() {
     func.value_types.insert(done, TirType::Bool);
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_str(seed));
         entry.terminator = Terminator::Branch {
             target: header,
             args: vec![seed],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: current,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![op(OpCode::IterNextUnboxed, vec![iter], vec![value, done])],
-            terminator: Terminator::CondBranch {
-                cond: done,
-                then_block: exit,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: current,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![op(OpCode::IterNextUnboxed, vec![iter], vec![value, done])],
+        terminator: Terminator::CondBranch {
+            cond: done,
+            then_block: exit,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![original_copy_with_operands(
-                molt_ir::OpKind::StoreVar,
-                vec![value],
-                vec![stored],
-            )],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![value],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![original_copy_with_operands(
+            molt_ir::OpKind::StoreVar,
+            vec![value],
+            vec![stored],
+        )],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![value],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![marker(), op(OpCode::DelBoundary, vec![value], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![marker(), op(OpCode::DelBoundary, vec![value], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let exit_decrefs: Vec<ValueId> = func.blocks[&exit]
+    let exit_decrefs: Vec<ValueId> = func
+        .block(exit)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef)
@@ -1767,7 +1687,7 @@ fn iter_next_unboxed_del_boundary_not_dropped_on_done_return_boundary() {
         "done-edge return must not drop the conditionally-valid iterator value; exit drops={exit_decrefs:?}"
     );
     assert!(
-        func.blocks[&exit]
+        func.block(exit)
             .ops
             .iter()
             .all(|op| op.opcode != OpCode::DelBoundary),
@@ -1789,14 +1709,15 @@ fn params_not_dropped() {
     func.value_types.insert(r, TirType::Str);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops
             .push(named_call("fixture_external_call", vec![p0], vec![r]));
         b.terminator = Terminator::Return { values: vec![r] };
     }
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
-    let decrefs: Vec<ValueId> = func.blocks[&entry]
+    let decrefs: Vec<ValueId> = func
+        .block(entry)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::DecRef)
@@ -1823,7 +1744,7 @@ fn borrow_into_call_dropped_after() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(owned_string(x));
         b.ops
             .push(named_call("fixture_external_call", vec![x], vec![res]));
@@ -1835,7 +1756,7 @@ fn borrow_into_call_dropped_after() {
     run(&mut func, &mut am);
     // x's last use is op 1 (the call). DecRef(x) must come AFTER op 1, before
     // the next op. Find the index of DecRef(x) and assert it follows the call.
-    let ops = &func.blocks[&entry].ops;
+    let ops = &func.block(entry).ops;
     let call_x_idx = ops
         .iter()
         .position(|o| o.opcode == OpCode::Call && o.operands == vec![x])
@@ -1857,10 +1778,8 @@ fn high_level_suspension_requires_explicit_frame_lowering() {
             TirType::DynBox,
             molt_ir::FunctionReturnAbi::Value,
         );
-        let frame = func.blocks[&func.entry_block].args[0].id;
-        func.blocks
-            .get_mut(&func.entry_block)
-            .unwrap()
+        let frame = func.block(func.entry_block).args[0].id;
+        func.block_mut(func.entry_block)
             .ops
             .push(op(opcode, vec![frame], vec![]));
         let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1905,64 +1824,56 @@ fn loop_accumulator_dropped() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(acc0));
         b.terminator = Terminator::Branch {
             target: header,
             args: vec![acc0],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: acc_phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: acc_phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            // acc_next = Call(acc_phi): consumes the phi, produces a new owned acc.
-            ops: vec![named_call(
-                "fixture_external_call",
-                vec![acc_phi],
-                vec![acc_next],
-            )],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![acc_next],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        // acc_next = Call(acc_phi): consumes the phi, produces a new owned acc.
+        ops: vec![named_call(
+            "fixture_external_call",
+            vec![acc_phi],
+            vec![acc_next],
+        )],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![acc_next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            // The final acc_phi is dead (not returned).
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        // The final acc_phi is dead (not returned).
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
     // The loop-exit value (acc_phi, live-out of header into exit but dead in
     // exit) must be dropped at the exit block entry (edge-dying rule).
-    let exit_decrefs: Vec<ValueId> = func.blocks[&exit]
+    let exit_decrefs: Vec<ValueId> = func
+        .block(exit)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::DecRef)
@@ -2005,7 +1916,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(owned_string(stale_release_root));
         b.ops.push(owned_string(current_seed));
         b.terminator = Terminator::Branch {
@@ -2013,67 +1924,59 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
             args: vec![current_seed],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: current_phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: current_phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     let mut body_boundary = op(OpCode::DelBoundary, vec![stale_release_root], vec![]);
     body_boundary
         .attrs
         .insert("s_value".into(), AttrValue::Str("value".into()));
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                body_boundary,
-                owned_string(next_value),
-                original_copy_with_operands(
-                    molt_ir::OpKind::StoreVar,
-                    vec![next_value],
-                    vec![next_slot],
-                ),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next_slot],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            body_boundary,
+            owned_string(next_value),
+            original_copy_with_operands(
+                molt_ir::OpKind::StoreVar,
+                vec![next_value],
+                vec![next_slot],
+            ),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next_slot],
         },
-    );
+    });
     let mut exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
     exit_boundary
         .attrs
         .insert("s_value".into(), AttrValue::Str("value".into()));
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![exit_boundary],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![exit_boundary],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let body_drops: Vec<ValueId> = func.blocks[&body]
+    let body_drops: Vec<ValueId> = func
+        .block(body)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef)
@@ -2083,7 +1986,8 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
         body_drops.contains(&stale_release_root),
         "the explicit body boundary must remain the release authority; drops={body_drops:?}"
     );
-    let exit_entry_drops: Vec<ValueId> = func.blocks[&exit]
+    let exit_entry_drops: Vec<ValueId> = func
+        .block(exit)
         .ops
         .iter()
         .take_while(|op| op.opcode == OpCode::DecRef)
@@ -2117,7 +2021,7 @@ fn explicit_del_boundary_splits_shared_return_keep_path_release() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(finalizer_call(owner));
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::StoreVar,
@@ -2133,44 +2037,36 @@ fn explicit_del_boundary_splits_shared_return_keep_path_release() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        del_path,
-        TirBlock {
-            id: del_path,
+    func.insert_block(TirBlock {
+        id: del_path,
+        args: vec![],
+        ops: vec![op(OpCode::DelBoundary, vec![stored], vec![])],
+        terminator: Terminator::Branch {
+            target: exit,
             args: vec![],
-            ops: vec![op(OpCode::DelBoundary, vec![stored], vec![])],
-            terminator: Terminator::Branch {
-                target: exit,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        keep_path,
-        TirBlock {
-            id: keep_path,
+    });
+    func.insert_block(TirBlock {
+        id: keep_path,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: exit,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: exit,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let del_drops: Vec<ValueId> = func.blocks[&del_path]
+    let del_drops: Vec<ValueId> = func
+        .block(del_path)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef)
@@ -2181,7 +2077,8 @@ fn explicit_del_boundary_splits_shared_return_keep_path_release() {
         vec![owner],
         "the explicit del path must keep exactly its boundary release"
     );
-    let exit_drops: Vec<ValueId> = func.blocks[&exit]
+    let exit_drops: Vec<ValueId> = func
+        .block(exit)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef)
@@ -2191,7 +2088,7 @@ fn explicit_del_boundary_splits_shared_return_keep_path_release() {
         !exit_drops.contains(&owner),
         "the shared return block cannot drop a root already released on another incoming path"
     );
-    let keep_split_releases = func.blocks.iter().any(|(&bid, block)| {
+    let keep_split_releases = func.block_entries().any(|(bid, block)| {
         bid != entry
             && bid != del_path
             && bid != keep_path
@@ -2236,7 +2133,7 @@ fn explicit_del_boundary_join_before_return_splits_keep_edge() {
 
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(finalizer_call(owner));
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::StoreVar,
@@ -2252,56 +2149,45 @@ fn explicit_del_boundary_join_before_return_splits_keep_edge() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        del_path,
-        TirBlock {
-            id: del_path,
+    func.insert_block(TirBlock {
+        id: del_path,
+        args: vec![],
+        ops: vec![op(OpCode::DelBoundary, vec![stored], vec![])],
+        terminator: Terminator::Branch {
+            target: join,
             args: vec![],
-            ops: vec![op(OpCode::DelBoundary, vec![stored], vec![])],
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        keep_path,
-        TirBlock {
-            id: keep_path,
+    });
+    func.insert_block(TirBlock {
+        id: keep_path,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: exit,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: exit,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let del_drops: Vec<ValueId> = func.blocks[&del_path]
+    let del_drops: Vec<ValueId> = func
+        .block(del_path)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef)
@@ -2313,7 +2199,8 @@ fn explicit_del_boundary_join_before_return_splits_keep_edge() {
         "the explicit del path must keep exactly its boundary release"
     );
     for (block_id, label) in [(join, "join"), (exit, "return")] {
-        let drops: Vec<ValueId> = func.blocks[&block_id]
+        let drops: Vec<ValueId> = func
+            .block(block_id)
             .ops
             .iter()
             .filter(|op| op.opcode == OpCode::DecRef)
@@ -2324,7 +2211,7 @@ fn explicit_del_boundary_join_before_return_splits_keep_edge() {
             "the {label} block cannot drop a root already released on one incoming history: {drops:?}"
         );
     }
-    let keep_split_releases = func.blocks.iter().any(|(&bid, block)| {
+    let keep_split_releases = func.block_entries().any(|(bid, block)| {
         bid != entry
             && bid != del_path
             && bid != keep_path
@@ -2380,82 +2267,71 @@ fn mixed_phi_borrowed_param_retained_on_entry_edge() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.terminator = Terminator::Branch {
             target: pre,
             args: vec![],
         };
     }
     // preheader: x0 = copy_var(base) → transparent alias of the param.
-    func.blocks.insert(
-        pre,
-        TirBlock {
-            id: pre,
-            args: vec![],
-            ops: vec![{
-                let mut o = op(OpCode::Copy, vec![base], vec![x0]);
-                o.origin = Some(molt_ir::OpKind::CopyVar);
+    func.insert_block(TirBlock {
+        id: pre,
+        args: vec![],
+        ops: vec![{
+            let mut o = op(OpCode::Copy, vec![base], vec![x0]);
+            o.origin = Some(molt_ir::OpKind::CopyVar);
+            o
+        }],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![x0],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: acc_phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            {
+                let mut o = op(OpCode::Copy, vec![acc_phi], vec![load_x]);
+                o.origin = Some(molt_ir::OpKind::LoadVar);
                 o
-            }],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![x0],
             },
+            // acc_next = Call(load_x, base): fresh owned, reads base each iter.
+            named_call("fixture_external_call", vec![load_x, base], vec![acc_next]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![acc_next],
         },
-    );
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: acc_phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![op(OpCode::Copy, vec![cond_input], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                {
-                    let mut o = op(OpCode::Copy, vec![acc_phi], vec![load_x]);
-                    o.origin = Some(molt_ir::OpKind::LoadVar);
-                    o
-                },
-                // acc_next = Call(load_x, base): fresh owned, reads base each iter.
-                named_call("fixture_external_call", vec![load_x, base], vec![acc_next]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![acc_next],
-            },
-        },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
     // The preheader must IncRef the borrowed `x0` (alias of the param) before
     // its terminator — the entry-edge retain.
-    let pre_increfs: Vec<ValueId> = func.blocks[&pre]
+    let pre_increfs: Vec<ValueId> = func
+        .block(pre)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::IncRef)
@@ -2467,7 +2343,8 @@ fn mixed_phi_borrowed_param_retained_on_entry_edge() {
     );
     // The back-edge (body) must NOT retain the fresh owned `acc_next` — that
     // would leak one accumulator per iteration.
-    let body_increfs: Vec<ValueId> = func.blocks[&body]
+    let body_increfs: Vec<ValueId> = func
+        .block(body)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::IncRef)
@@ -2479,8 +2356,7 @@ fn mixed_phi_borrowed_param_retained_on_entry_edge() {
     );
     // The param itself is never dropped (borrowed ABI).
     let any_decref_base = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .any(|o| o.opcode == OpCode::DecRef && o.operands == vec![base]);
     assert!(!any_decref_base, "parameter must never be directly dropped");
@@ -2511,47 +2387,42 @@ fn forwarded_owned_value_not_edge_dropped_at_join() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.terminator = Terminator::Branch {
             target: mid,
             args: vec![],
         };
     }
-    func.blocks.insert(
-        mid,
-        TirBlock {
-            id: mid,
-            args: vec![],
-            ops: vec![const_str(owned), {
-                let mut o = op(OpCode::Copy, vec![owned], vec![fwd]);
-                o.origin = Some(molt_ir::OpKind::CopyVar);
-                o
-            }],
-            // Forward `fwd` (owned, via alias) into the join's phi.
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![fwd],
-            },
+    func.insert_block(TirBlock {
+        id: mid,
+        args: vec![],
+        ops: vec![const_str(owned), {
+            let mut o = op(OpCode::Copy, vec![owned], vec![fwd]);
+            o.origin = Some(molt_ir::OpKind::CopyVar);
+            o
+        }],
+        // Forward `fwd` (owned, via alias) into the join's phi.
+        terminator: Terminator::Branch {
+            target: join,
+            args: vec![fwd],
         },
-    );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
-            terminator: Terminator::Return { values: vec![used] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
+        terminator: Terminator::Return { values: vec![used] },
+    });
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
     // The forwarded owned value (`fwd`, alias root `owned`) must NOT be dropped
     // at the join entry — it transferred into the phi. The phi's own last-use
     // drop (after the Call) releases the object exactly once.
-    let join_entry_decrefs: Vec<ValueId> = func.blocks[&join]
+    let join_entry_decrefs: Vec<ValueId> = func
+        .block(join)
         .ops
         .iter()
         .take_while(|o| o.opcode == OpCode::DecRef)
@@ -2563,8 +2434,7 @@ fn forwarded_owned_value_not_edge_dropped_at_join() {
     );
     // Exactly one DecRef releases the group (the phi at its last use in join).
     let total_group_decrefs = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|o| {
             o.opcode == OpCode::DecRef
@@ -2600,7 +2470,7 @@ fn phi_edge_clean_transfer_ignores_release_on_other_branch() {
     }
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops
             .push(named_call("fixture_external_call", vec![], vec![source]));
         b.terminator = Terminator::CondBranch {
@@ -2611,54 +2481,46 @@ fn phi_edge_clean_transfer_ignores_release_on_other_branch() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        then_block,
-        TirBlock {
-            id: then_block,
-            args: vec![],
-            ops: vec![{
-                let mut o = op(OpCode::Copy, vec![source], vec![then_alias]);
-                o.origin = Some(molt_ir::OpKind::CopyVar);
-                o
-            }],
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![then_alias],
-            },
+    func.insert_block(TirBlock {
+        id: then_block,
+        args: vec![],
+        ops: vec![{
+            let mut o = op(OpCode::Copy, vec![source], vec![then_alias]);
+            o.origin = Some(molt_ir::OpKind::CopyVar);
+            o
+        }],
+        terminator: Terminator::Branch {
+            target: join,
+            args: vec![then_alias],
         },
-    );
-    func.blocks.insert(
-        else_block,
-        TirBlock {
-            id: else_block,
-            args: vec![],
-            ops: vec![
-                const_str(fallback),
-                op(OpCode::Or, vec![source, fallback], vec![selected]),
-            ],
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![selected],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: else_block,
+        args: vec![],
+        ops: vec![
+            const_str(fallback),
+            op(OpCode::Or, vec![source, fallback], vec![selected]),
+        ],
+        terminator: Terminator::Branch {
+            target: join,
+            args: vec![selected],
         },
-    );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![named_call("fixture_external_call", vec![phi], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![named_call("fixture_external_call", vec![phi], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let then_increfs: Vec<ValueId> = func.blocks[&then_block]
+    let then_increfs: Vec<ValueId> = func
+        .block(then_block)
         .ops
         .iter()
         .filter(|o| o.opcode == OpCode::IncRef)
@@ -2711,7 +2573,7 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
     func.value_types.insert(sel, TirType::I64);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         // case0_alias = copy_var(base): a transparent (borrowed) alias of the
         // param; fresh_owned = ConstStr: a freshly minted owned value; sel: the
         // raw Switch selector.
@@ -2736,34 +2598,31 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
             default_args: vec![fresh_owned],
         };
     }
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: phi,
-                ty: TirType::Str,
-            }],
-            // Consume the phi (drops it at its last use) and return nothing so the
-            // phi dies in `join` — the case-0 borrowed edge therefore needs a +1.
-            ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    let n_blocks_before = func.blocks.len();
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: phi,
+            ty: TirType::Str,
+        }],
+        // Consume the phi (drops it at its last use) and return nothing so the
+        // phi dies in `join` — the case-0 borrowed edge therefore needs a +1.
+        ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    let n_blocks_before = func.block_count();
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
     // A fresh block must have been inserted by the critical-edge split.
     assert!(
-        func.blocks.len() > n_blocks_before,
+        func.block_count() > n_blocks_before,
         "the critical-edge split must allocate a fresh block; before={n_blocks_before} after={}",
-        func.blocks.len()
+        func.block_count()
     );
 
     // `entry`'s case-0 arc must now target a NEW block (not `join`): the retarget.
     // The default arc must still go to `join` (unsplit, clean transfer).
-    let (case0_target, default_target) = match &func.blocks[&entry].terminator {
+    let (case0_target, default_target) = match &func.block(entry).terminator {
         Terminator::Switch { cases, default, .. } => (cases[0].1, *default),
         other => panic!("entry terminator must remain a Switch, got {other:?}"),
     };
@@ -2778,7 +2637,7 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
 
     // The split block must (a) hold an IncRef of the borrowed alias `case0_alias`
     // and (b) branch unconditionally to `join` forwarding that same arg.
-    let split = &func.blocks[&case0_target];
+    let split = func.block(case0_target);
     let split_increfs: Vec<ValueId> = split
         .ops
         .iter()
@@ -2807,8 +2666,7 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
     // The default (clean-transfer, freshly owned) value must NOT be retained
     // anywhere — retaining it would leak.
     let any_incref_fresh = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .any(|o| o.opcode == OpCode::IncRef && o.operands.first() == Some(&fresh_owned));
     assert!(
@@ -2879,7 +2737,7 @@ fn forwarded_into_phi_on_every_edge_releases_exactly_once() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
-        let b = func.blocks.get_mut(&entry).unwrap();
+        let b = func.block_mut(entry);
         b.ops.push(const_str(r));
         b.ops.push(op(OpCode::Copy, vec![cond_input], vec![cond]));
         b.terminator = Terminator::CondBranch {
@@ -2891,55 +2749,45 @@ fn forwarded_into_phi_on_every_edge_releases_exactly_once() {
         };
     }
     // p1: forward `r` straight into the join phi.
-    func.blocks.insert(
-        p1,
-        TirBlock {
-            id: p1,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![r],
-            },
+    func.insert_block(TirBlock {
+        id: p1,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join,
+            args: vec![r],
         },
-    );
+    });
     // p2: r_alias = load_var(r) [transparent alias]; forward the alias into the
     // SAME phi position → `r`'s root is forwarded by a 2nd predecessor.
-    func.blocks.insert(
-        p2,
-        TirBlock {
-            id: p2,
-            args: vec![],
-            ops: vec![{
-                let mut o = op(OpCode::Copy, vec![r], vec![r_alias]);
-                o.origin = Some(molt_ir::OpKind::LoadVar);
-                o
-            }],
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![r_alias],
-            },
+    func.insert_block(TirBlock {
+        id: p2,
+        args: vec![],
+        ops: vec![{
+            let mut o = op(OpCode::Copy, vec![r], vec![r_alias]);
+            o.origin = Some(molt_ir::OpKind::LoadVar);
+            o
+        }],
+        terminator: Terminator::Branch {
+            target: join,
+            args: vec![r_alias],
         },
-    );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
     // The single owned object (`r`'s alias group: r, r_alias, phi) is released
     // exactly once by the phi after its last use.
     let group_decrefs = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|o| {
             o.opcode == OpCode::DecRef
@@ -2992,7 +2840,7 @@ fn forwarded_into_phi_on_one_edge_drops_on_the_asymmetric_sibling_arc() {
 
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops.push(owned_string(r));
         block
             .ops
@@ -3005,70 +2853,58 @@ fn forwarded_into_phi_on_one_edge_drops_on_the_asymmetric_sibling_arc() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        p1,
-        TirBlock {
-            id: p1,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join,
-                args: vec![r],
-            },
+    func.insert_block(TirBlock {
+        id: p1,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join,
+            args: vec![r],
         },
-    );
-    func.blocks.insert(
-        p2,
-        TirBlock {
-            id: p2,
-            args: vec![],
-            ops: vec![
-                owned_string(q),
-                op(OpCode::Copy, vec![choose_join_input], vec![choose_join]),
-            ],
-            terminator: Terminator::CondBranch {
-                cond: choose_join,
-                then_block: join,
-                then_args: vec![q],
-                else_block: keep,
-                else_args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: p2,
+        args: vec![],
+        ops: vec![
+            owned_string(q),
+            op(OpCode::Copy, vec![choose_join_input], vec![choose_join]),
+        ],
+        terminator: Terminator::CondBranch {
+            cond: choose_join,
+            then_block: join,
+            then_args: vec![q],
+            else_block: keep,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        keep,
-        TirBlock {
-            id: keep,
-            args: vec![],
-            ops: vec![named_call(
-                "fixture_external_call",
-                vec![r],
-                vec![keep_used],
-            )],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: phi,
-                ty: TirType::Str,
-            }],
-            ops: vec![named_call(
-                "fixture_external_call",
-                vec![phi],
-                vec![join_used],
-            )],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: keep,
+        args: vec![],
+        ops: vec![named_call(
+            "fixture_external_call",
+            vec![r],
+            vec![keep_used],
+        )],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: phi,
+            ty: TirType::Str,
+        }],
+        ops: vec![named_call(
+            "fixture_external_call",
+            vec![phi],
+            vec![join_used],
+        )],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     run(&mut func, &mut am);
 
-    let p2_join_arc = match &func.blocks[&p2].terminator {
+    let p2_join_arc = match &func.block(p2).terminator {
         Terminator::CondBranch {
             then_block,
             else_block,
@@ -3080,7 +2916,7 @@ fn forwarded_into_phi_on_one_edge_drops_on_the_asymmetric_sibling_arc() {
         other => panic!("p2 must remain conditional, got {other:?}"),
     };
     assert_ne!(p2_join_arc, join, "the asymmetric dying arc must be split");
-    let split = &func.blocks[&p2_join_arc];
+    let split = func.block(p2_join_arc);
     assert_eq!(
         split
             .ops
@@ -3095,7 +2931,7 @@ fn forwarded_into_phi_on_one_edge_drops_on_the_asymmetric_sibling_arc() {
         Terminator::Branch { target, args } if *target == join && args == &[q]
     ));
     assert!(
-        func.blocks[&join]
+        func.block(join)
             .ops
             .iter()
             .all(|op| op.opcode != OpCode::DecRef || op.operands != [r]),
@@ -3123,7 +2959,7 @@ fn owned_getter_result_through_single_arc_block_argument() {
     }
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![
             named_call("fixture_external_call", vec![], vec![source]),
             op(OpCode::LoadAttr, vec![source], vec![borrowed]),
@@ -3133,18 +2969,15 @@ fn owned_getter_result_through_single_arc_block_argument() {
             args: vec![borrowed],
         };
     }
-    func.blocks.insert(
-        consumer,
-        TirBlock {
-            id: consumer,
-            args: vec![TirValue {
-                id: carried,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![named_call("fixture_external_call", vec![carried], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: consumer,
+        args: vec![TirValue {
+            id: carried,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![named_call("fixture_external_call", vec![carried], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     insert(&mut func);
     trace(&func, 0, &[]);
@@ -3178,7 +3011,7 @@ fn owned_getter_result_joins_independent_exception_payload() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![
             named_call("fixture_external_call", vec![], vec![source]),
             op(OpCode::LoadAttr, vec![source], vec![borrowed]),
@@ -3192,44 +3025,35 @@ fn owned_getter_result_joins_independent_exception_payload() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        forward,
-        TirBlock {
-            id: forward,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: handler,
-                args: vec![borrowed],
-            },
+    func.insert_block(TirBlock {
+        id: forward,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: handler,
+            args: vec![borrowed],
         },
-    );
+    });
     let mut check = op(OpCode::CheckException, vec![fresh], vec![]);
     check.attrs.insert("value".into(), AttrValue::Int(61));
-    func.blocks.insert(
-        observed,
-        TirBlock {
-            id: observed,
-            args: vec![],
-            ops: vec![
-                named_call("fixture_external_call", vec![], vec![fresh]),
-                check,
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![TirValue {
-                id: bound,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: observed,
+        args: vec![],
+        ops: vec![
+            named_call("fixture_external_call", vec![], vec![fresh]),
+            check,
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![TirValue {
+            id: bound,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     insert(&mut func);
     let paths: [&[bool]; 3] = [&[true], &[false], &[false, true]];
@@ -3257,7 +3081,7 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
                 },
             );
             let entry = function.entry_block;
-            let name_value = function.blocks[&entry].args[0].id;
+            let name_value = function.block(entry).args[0].id;
             let result = function.fresh_value();
             function.value_types.insert(result, TirType::DynBox);
             let mut lookup = original_copy(molt_ir::OpKind::BuiltinFunc, vec![result]);
@@ -3272,12 +3096,12 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
                     ..Default::default()
                 });
             }
-            function.blocks.get_mut(&entry).unwrap().ops.push(lookup);
-            function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+            function.block_mut(entry).ops.push(lookup);
+            function.block_mut(entry).terminator = Terminator::Return {
                 values: if returned { vec![result] } else { vec![] },
             };
             run(&mut function, &mut AnalysisManager::new());
-            let ops = &function.blocks[&entry].ops;
+            let ops = &function.block(entry).ops;
             assert_eq!(
                 ops.iter()
                     .filter(|op| op.opcode == OpCode::DecRef && op.operands == vec![result])
@@ -3334,7 +3158,7 @@ fn runtime_copy_results_release_or_transfer_only_their_own_reference() {
                 },
             );
             let entry = function.entry_block;
-            let operand = function.blocks[&entry].args[0].id;
+            let operand = function.block(entry).args[0].id;
             let result = function.fresh_value();
             function.value_types.insert(result, TirType::DynBox);
             let mut operation = original_copy(kind, vec![result]);
@@ -3344,12 +3168,12 @@ fn runtime_copy_results_release_or_transfer_only_their_own_reference() {
                     .attrs
                     .insert("s_value".into(), AttrValue::Str("poll_body".into()));
             }
-            function.blocks.get_mut(&entry).unwrap().ops.push(operation);
-            function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+            function.block_mut(entry).ops.push(operation);
+            function.block_mut(entry).terminator = Terminator::Return {
                 values: if returned { vec![result] } else { vec![] },
             };
             run(&mut function, &mut AnalysisManager::new());
-            let ops = &function.blocks[&entry].ops;
+            let ops = &function.block(entry).ops;
             assert_eq!(
                 ops.iter()
                     .filter(|op| op.opcode == OpCode::DecRef && op.operands == vec![result])
@@ -3382,16 +3206,17 @@ fn runtime_nonowning_copy_results_do_not_release_borrowed_storage() {
             molt_ir::FunctionReturnAbi::Void,
         );
         let entry = function.entry_block;
-        let operand = function.blocks[&entry].args[0].id;
+        let operand = function.block(entry).args[0].id;
         let result = function.fresh_value();
         function.value_types.insert(result, TirType::DynBox);
         let mut operation = original_copy(kind, vec![result]);
         operation.operands = vec![operand; arity];
-        function.blocks.get_mut(&entry).unwrap().ops.push(operation);
-        function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+        function.block_mut(entry).ops.push(operation);
+        function.block_mut(entry).terminator = Terminator::Return { values: vec![] };
         run(&mut function, &mut AnalysisManager::new());
         assert!(
-            !function.blocks[&entry]
+            !function
+                .block(entry)
                 .ops
                 .iter()
                 .any(|op| op.opcode == OpCode::DecRef),

@@ -64,7 +64,7 @@ fn bool_method_return_preserves_const_bool_value() {
         let tir = lower_to_tir(&func);
         // SSA lift must store ConstBool's value as AttrValue::Bool, not Int.
         let mut found_const_bool = false;
-        for block in tir.blocks.values() {
+        for block in tir.blocks() {
             for op in &block.ops {
                 if op.opcode == crate::tir::ops::OpCode::ConstBool {
                     found_const_bool = true;

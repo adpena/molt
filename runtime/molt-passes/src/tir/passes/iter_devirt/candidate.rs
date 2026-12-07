@@ -42,11 +42,11 @@ pub(super) fn find_candidates(func: &TirFunction) -> Vec<ListLoopCandidate> {
     // Map iter_val -> (setup_block, op_index, source_val)
     let mut get_iter_defs: HashMap<ValueId, (BlockId, usize, ValueId)> = HashMap::default();
 
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = func.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
 
     for &bid in &block_ids {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (op_idx, op) in block.ops.iter().enumerate() {
             if op.opcode == OpCode::GetIter && !op.operands.is_empty() && !op.results.is_empty() {
                 get_iter_defs.insert(op.results[0], (bid, op_idx, op.operands[0]));
@@ -65,7 +65,7 @@ pub(super) fn find_candidates(func: &TirFunction) -> Vec<ListLoopCandidate> {
     let mut candidates = Vec::new();
 
     for header in loop_headers {
-        let Some(header_block) = func.blocks.get(&header) else {
+        let Some(header_block) = func.get_block(header) else {
             continue;
         };
 
@@ -106,7 +106,7 @@ pub(super) fn find_candidates(func: &TirFunction) -> Vec<ListLoopCandidate> {
                     if bid == setup_block {
                         continue;
                     }
-                    if let Some(block) = func.blocks.get(&bid) {
+                    if let Some(block) = func.get_block(bid) {
                         for def_op in &block.ops {
                             if def_op.results.contains(&source_val) {
                                 // Check if this block is part of the loop.

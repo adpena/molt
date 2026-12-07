@@ -204,7 +204,7 @@ pub fn mark_iter_steps(func: &mut TirFunction) -> PassStats {
         ..Default::default()
     };
     let mut sites: Vec<(BlockId, usize)> = Vec::new();
-    for (&block, body) in &func.blocks {
+    for (block, body) in func.block_entries() {
         for (index, op) in body.ops.iter().enumerate() {
             if op.opcode == OpCode::IterNextUnboxed {
                 sites.push((block, index));
@@ -226,7 +226,7 @@ pub fn mark_iter_steps(func: &mut TirFunction) -> PassStats {
     }
     for (block, index) in sites {
         if placement.contains(block) {
-            let op = &mut func.blocks.get_mut(&block).expect("a site's block").ops[index];
+            let op = &mut func.get_block_mut(block).expect("a site's block").ops[index];
             if op
                 .attrs
                 .insert(INLINE_ITER_STEP.to_string(), AttrValue::Bool(true))
@@ -243,7 +243,7 @@ pub fn mark_iter_steps(func: &mut TirFunction) -> PassStats {
 /// to its source, then the source's definition.
 fn unproven_iterable(func: &TirFunction, iterator: ValueId) -> UnprovenIterable {
     let definition = |value: ValueId| -> Option<(BlockId, Option<&TirOp>)> {
-        for (&block, body) in &func.blocks {
+        for (block, body) in func.block_entries() {
             if body.args.iter().any(|arg| arg.id == value) {
                 return Some((block, None));
             }
@@ -255,7 +255,7 @@ fn unproven_iterable(func: &TirFunction, iterator: ValueId) -> UnprovenIterable 
     };
     // Through value copies and the `GetIter` to the iterable's own producer.
     let mut value = iterator;
-    for _ in 0..func.blocks.len().max(1) * 4 {
+    for _ in 0..func.block_count().max(1) * 4 {
         let source = match definition(value) {
             Some((_, Some(op))) if matches!(op.opcode, OpCode::GetIter | OpCode::Copy) => {
                 op.operands.first().copied()
@@ -281,7 +281,7 @@ fn unproven_iterable(func: &TirFunction, iterator: ValueId) -> UnprovenIterable 
 fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: &FastPathBlocks) {
     let mut text = String::new();
     for &(block, index) in sites {
-        let op = &func.blocks[&block].ops[index];
+        let op = &func.block(block).ops[index];
         let line = match op.attrs.get("_source_line") {
             Some(AttrValue::Int(line)) => line.to_string(),
             _ => "?".to_string(),
@@ -317,12 +317,7 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
 fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
     let checked =
         |op: &TirOp| opcode_checked_demotion_rule_table(op.opcode) != CheckedDemotionRule::None;
-    if !func
-        .blocks
-        .values()
-        .flat_map(|block| &block.ops)
-        .any(checked)
-    {
+    if !func.blocks().flat_map(|block| &block.ops).any(checked) {
         return 0;
     }
     let facts = super::value_identity::ScalarFacts::new(func);
@@ -330,12 +325,13 @@ fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
     let repr = crate::representation_facts::repr_by_value_from(&facts, Some(&vr));
     drop(facts);
     let report = backend_env::var(BackendEnv::MOLT_CHECKED_INT_LOOPS_STATS).as_deref() == Ok("1");
+    let function_name = report.then(|| func.name.clone());
     let mut demoted = 0;
     let mut text = String::new();
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = func.block_ids().collect();
     block_ids.sort_unstable();
     for block_id in block_ids {
-        let block = func.blocks.get_mut(&block_id).expect("listed block exists");
+        let block = func.get_block_mut(block_id).expect("listed block exists");
         let mut index = 0;
         while index < block.ops.len() {
             let op = &block.ops[index];
@@ -360,11 +356,11 @@ fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
                 CheckedDemotionRule::None => unreachable!("only checked ops reach demotion"),
             };
             op.results.truncate(1);
-            if report {
+            if let Some(function_name) = &function_name {
                 text.push_str(&format!(
                     "[checked_int_loops] func '{}' {block_id:?}: {:?} takes boxed operand %{}; \
                      the plain op's inline-int arm replaces the machine op\n",
-                    func.name, op.opcode, boxed.0
+                    function_name, op.opcode, boxed.0
                 ));
             }
             let mut never = TirOp::new(OpCode::ConstBool, vec![], vec![flag]);
@@ -396,7 +392,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
     let mut pending: Vec<_> = crate::tir::dominators::executable_reverse_postorder(func)
         .into_iter()
         .filter_map(|id| {
-            let block = &func.blocks[&id];
+            let block = func.block(id);
             let mut eligible = block.ops.iter().filter(|op| may_expand(op, targets));
             if hot {
                 return eligible.next().map(|_| (id, false, true));
@@ -439,7 +435,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
     let unbased = unbased_int_flags(func);
     let allowed = |op: &TirOp, optional| optional || requires_expansion(op);
     if !pending.iter().any(|(block, _, optional)| {
-        func.blocks[block].ops.iter().any(|op| {
+        func.block(*block).ops.iter().any(|op| {
             allowed(op, *optional) && expansion_of(op, &repr, exact, targets, &unbased).is_some()
         })
     }) {
@@ -447,7 +443,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
     }
     // Capture the original body's exception and range proofs before the first rewrite.
     let implicit_handler_words = if pending.iter().any(|(block, _, _)| {
-        func.blocks[block].ops.iter().any(|op| {
+        func.block(*block).ops.iter().any(|op| {
             guarded_target(op)
                 .and_then(|target| targets.get(&target))
                 .is_some_and(|facts| !facts.callback_free)
@@ -469,7 +465,8 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
                 .then(|| expansion_of(op, &repr, exact, targets, &unbased))
                 .flatten()
         };
-        let Some((index, mut expansion)) = func.blocks[&block]
+        let Some((index, mut expansion)) = func
+            .block(block)
             .ops
             .iter()
             .enumerate()
@@ -496,7 +493,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
                 _ => false,
             };
             let bracket = if fast_arms_are_immediate {
-                let prefix = &mut func.blocks.get_mut(&current).unwrap().ops;
+                let prefix = &mut func.block_mut(current).ops;
                 OperationBracket::take(prefix, &mut tail, &vr)
             } else {
                 None
@@ -535,7 +532,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
                     callback_free: true,
                 } => {
                     let (environment, call) = captured_direct_call(func, op, closure);
-                    let ops = &mut func.blocks.get_mut(&current).unwrap().ops;
+                    let ops = &mut func.block_mut(current).ops;
                     stats.ops_added += usize::from(environment.is_some());
                     ops.extend(environment);
                     ops.push(call);
@@ -557,7 +554,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
             };
             // A replacement counts as a change even when it adds no ops.
             stats.values_changed += 1;
-            let body = func.blocks.get_mut(&current).unwrap();
+            let body = func.block_mut(current);
             let next = tail.by_ref().find_map(|op| {
                 if let Some(expansion) = plan(&op) {
                     Some((op, expansion))
@@ -625,9 +622,8 @@ fn record_inline_int_proofs(
         )
     };
     let proven: Vec<(BlockId, usize)> = func
-        .blocks
-        .iter()
-        .flat_map(|(&block, body)| {
+        .block_entries()
+        .flat_map(|(block, body)| {
             body.ops
                 .iter()
                 .enumerate()
@@ -641,8 +637,7 @@ fn record_inline_int_proofs(
         .collect();
     for (block, index) in proven {
         let op = &mut func
-            .blocks
-            .get_mut(&block)
+            .get_block_mut(block)
             .expect("the block was just scanned")
             .ops[index];
         op.mark_proof(ProofKind::InlineInt);
@@ -723,8 +718,7 @@ pub fn guarded_targets(
 ) -> GuardedTargets {
     resolve_guarded_targets(
         &func.name,
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .filter_map(guarded_target),
         linkage,
@@ -869,14 +863,11 @@ fn expand_float_sqrt(
             vec![new_op(OpCode::IsFloatWord, vec![input], vec![inline], span)],
             cond_branch(inline, unbox, slow),
         );
-        func.blocks.insert(
+        func.insert_block(new_block(
             unbox,
-            new_block(
-                unbox,
-                vec![new_op(OpCode::UnboxFloatWord, vec![input], vec![raw], span)],
-                branch_to(domain),
-            ),
-        );
+            vec![new_op(OpCode::UnboxFloatWord, vec![input], vec![raw], span)],
+            branch_to(domain),
+        ));
         raw
     };
     let zero = fresh_typed(func, TirType::F64);
@@ -885,32 +876,26 @@ fn expand_float_sqrt(
     zero_op
         .attrs
         .insert("f_value".into(), AttrValue::Float(0.0));
-    func.blocks.insert(
+    func.insert_block(new_block(
         domain,
-        new_block(
-            domain,
-            vec![
-                zero_op,
-                new_op(OpCode::Ge, vec![raw, zero], vec![nonnegative], span),
-            ],
-            cond_branch(nonnegative, fast, slow),
-        ),
-    );
+        vec![
+            zero_op,
+            new_op(OpCode::Ge, vec![raw, zero], vec![nonnegative], span),
+        ],
+        cond_branch(nonnegative, fast, slow),
+    ));
     let root = fresh_typed(func, TirType::F64);
     let fast_result = fresh_typed(func, TirType::DynBox);
     let mut root_box = new_op(OpCode::BoxVal, vec![root], vec![fast_result], span);
     root_box.mark_proof(ProofKind::Nothrow);
-    func.blocks.insert(
+    func.insert_block(new_block(
         fast,
-        new_block(
-            fast,
-            vec![
-                new_op(OpCode::FloatSqrt, vec![raw], vec![root], span),
-                root_box,
-            ],
-            branch(join, fast_result),
-        ),
-    );
+        vec![
+            new_op(OpCode::FloatSqrt, vec![raw], vec![root], span),
+            root_box,
+        ],
+        branch(join, fast_result),
+    ));
     let mut slow_ops = Vec::new();
     if matches!(operand, NumOperand::RawFloat) {
         let word = fresh_typed(func, TirType::DynBox);
@@ -924,8 +909,7 @@ fn expand_float_sqrt(
     op.origin = None;
     op.results = vec![slow_result];
     slow_ops.push(op);
-    func.blocks
-        .insert(slow, new_block(slow, slow_ops, branch(join, slow_result)));
+    func.insert_block(new_block(slow, slow_ops, branch(join, slow_result)));
     finish(func, join, result, vec![], Terminator::Unwind);
     join
 }
@@ -1274,8 +1258,7 @@ fn thread_inline_int_edges(
     representations: &OnceCell<HashMap<ValueId, Repr>>,
 ) -> usize {
     let mut projections: Vec<_> = func
-        .blocks
-        .values()
+        .blocks()
         .filter_map(|dispatch| {
             let [word] = dispatch.args.as_slice() else {
                 return None;
@@ -1303,7 +1286,7 @@ fn thread_inline_int_edges(
             {
                 return None;
             }
-            let decode = func.blocks.get(then_block)?;
+            let decode = func.get_block(*then_block)?;
             let unbox = decode.ops.first()?;
             let [payload] = unbox.results.as_slice() else {
                 return None;
@@ -1348,7 +1331,7 @@ fn thread_inline_int_edges(
         let incoming: Vec<_> = preds[&dispatch]
             .iter()
             .filter_map(|&from| {
-                let Terminator::Branch { target, args } = &func.blocks[&from].terminator else {
+                let Terminator::Branch { target, args } = &func.block(from).terminator else {
                     return None;
                 };
                 let [value] = args.as_slice() else {
@@ -1363,27 +1346,21 @@ fn thread_inline_int_edges(
         let decode = func.fresh_block();
         let decoded = func.fresh_value();
         func.value_types.insert(decoded, TirType::I64);
-        let success_body = func.blocks.get_mut(&success).unwrap();
+        let success_body = func.block_mut(success);
         let mut unbox = success_body.ops.remove(0);
         unbox.results[0] = decoded;
         success_body.args.push(TirValue {
             id: payload,
             ty: TirType::I64,
         });
-        func.blocks.insert(
-            decode,
-            new_block(decode, vec![unbox], branch(success, decoded)),
-        );
-        let Terminator::CondBranch { then_block, .. } =
-            &mut func.blocks.get_mut(&dispatch).unwrap().terminator
+        func.insert_block(new_block(decode, vec![unbox], branch(success, decoded)));
+        let Terminator::CondBranch { then_block, .. } = &mut func.block_mut(dispatch).terminator
         else {
             unreachable!("inline-int dispatch");
         };
         *then_block = decode;
         for from in incoming {
-            let Terminator::Branch { target, .. } =
-                &mut func.blocks.get_mut(&from).unwrap().terminator
-            else {
+            let Terminator::Branch { target, .. } = &mut func.block_mut(from).terminator else {
                 unreachable!("admitted branch");
             };
             *target = success;
@@ -1410,9 +1387,8 @@ fn box_raw_edge_args(
     representations: &OnceCell<HashMap<ValueId, Repr>>,
 ) -> usize {
     let mut blocks: Vec<_> = func
-        .blocks
-        .iter()
-        .filter_map(|(&id, block)| match &block.terminator {
+        .block_entries()
+        .filter_map(|(id, block)| match &block.terminator {
             Terminator::CondBranch {
                 then_args,
                 else_args,
@@ -1442,7 +1418,7 @@ fn box_raw_edge_args(
             else_block,
             else_args,
             ..
-        } = &func.blocks[&block].terminator
+        } = &func.block(block).terminator
         else {
             continue;
         };
@@ -1450,7 +1426,7 @@ fn box_raw_edge_args(
             (!args.is_empty()
                 && args
                     .iter()
-                    .zip(&func.blocks[&target].args)
+                    .zip(&func.block(target).args)
                     .any(|(&arg, param)| raw_scalar(arg) && is_boxed_word(repr, param.id)))
             .then(|| (target, args.to_vec()))
         };
@@ -1464,10 +1440,11 @@ fn box_raw_edge_args(
                 continue;
             };
             let edge = func.fresh_block();
-            func.blocks.insert(
+            func.insert_block(new_block(
                 edge,
-                new_block(edge, Vec::new(), Terminator::Branch { target, args }),
-            );
+                Vec::new(),
+                Terminator::Branch { target, args },
+            ));
             retargets[side] = Some(edge);
             split += 1;
         }
@@ -1477,11 +1454,7 @@ fn box_raw_edge_args(
             else_block,
             else_args,
             ..
-        } = &mut func
-            .blocks
-            .get_mut(&block)
-            .expect("listed block")
-            .terminator
+        } = &mut func.get_block_mut(block).expect("listed block").terminator
         {
             if let Some(edge) = retargets[0] {
                 *then_block = edge;
@@ -1554,7 +1527,7 @@ struct Split {
 /// Remove the op at `index` and everything after it from `block`; the caller
 /// gives the block its new tail and terminator.
 fn split(func: &mut TirFunction, block: BlockId, index: usize) -> Split {
-    let original = func.blocks.get_mut(&block).expect("pending block exists");
+    let original = func.get_block_mut(block).expect("pending block exists");
     let rest = original.ops.split_off(index + 1);
     let op = original.ops.pop().expect("eligible op at index");
     let terminator = std::mem::replace(
@@ -1573,7 +1546,7 @@ fn split(func: &mut TirFunction, block: BlockId, index: usize) -> Split {
 
 /// End `block` with `ops` and `terminator`.
 fn end_block(func: &mut TirFunction, block: BlockId, ops: Vec<TirOp>, terminator: Terminator) {
-    let original = func.blocks.get_mut(&block).expect("pending block exists");
+    let original = func.get_block_mut(block).expect("pending block exists");
     original.ops.extend(ops);
     original.terminator = terminator;
 }
@@ -1591,15 +1564,12 @@ fn finish(
         .get(&result)
         .cloned()
         .unwrap_or(TirType::DynBox);
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue { id: result, ty }],
-            ops: rest,
-            terminator,
-        },
-    );
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue { id: result, ty }],
+        ops: rest,
+        terminator,
+    });
 }
 
 /// Supply the lexical environment that a raw direct call leaves implicit.
@@ -1629,7 +1599,7 @@ pub(in crate::tir) fn lower_static_call_arguments_with_shape(
     use std::collections::BTreeMap;
 
     let mut environments = BTreeMap::new();
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         let Some(target) = direct_callee(op) else {
             continue;
         };
@@ -1659,10 +1629,10 @@ pub(in crate::tir) fn lower_static_call_arguments_with_shape(
 
     let mut definitions = Vec::new();
     if environments.contains_key(&owner) {
-        let incoming = func.blocks[&func.entry_block].args[0].id;
+        let incoming = func.block(func.entry_block).args[0].id;
         definitions.push((func.entry_block, 0, owner, incoming, None));
     }
-    for (&block, body) in &func.blocks {
+    for (block, body) in func.block_entries() {
         for (index, op) in body.ops.iter().enumerate() {
             if op.origin == Some(molt_ir::OpKind::FuncNewClosure)
                 && let Some(target) = op.callee
@@ -1683,7 +1653,7 @@ pub(in crate::tir) fn lower_static_call_arguments_with_shape(
     // Merge definitions into each affected block once. Inserting one alias
     // at a time repeatedly shifts the same operations in generated code.
     for (block, mut insertions) in insertions {
-        let ops = &mut func.blocks.get_mut(&block).unwrap().ops;
+        let ops = &mut func.block_mut(block).ops;
         let original = std::mem::take(ops);
         ops.reserve(original.len() + insertions.len());
         for (index, op) in original.into_iter().enumerate() {
@@ -1694,7 +1664,8 @@ pub(in crate::tir) fn lower_static_call_arguments_with_shape(
         }
         ops.extend(insertions.into_iter().rev().map(|(_, alias)| alias));
     }
-    for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+    let (function_name, blocks) = func.blocks_mut_with_name();
+    for op in blocks.flat_map(|block| &mut block.ops) {
         if let Some(target) = direct_callee(op)
             && !(op.origin.is_none() && op.operands.len() == shape(target).0)
             && let Some(variable) = environments.get(&target)
@@ -1702,7 +1673,7 @@ pub(in crate::tir) fn lower_static_call_arguments_with_shape(
             let seed = variable.names.first().unwrap_or_else(|| {
                 panic!(
                     "{} has no lexical environment for function #{}",
-                    func.name,
+                    function_name,
                     target.index()
                 )
             });
@@ -1796,9 +1767,8 @@ pub(crate) fn charge_static_calls(
 ) -> bool {
     let callback_free = &callback_free;
     let mut sites: Vec<_> = func
-        .blocks
-        .iter()
-        .flat_map(|(&block, body)| {
+        .block_entries()
+        .flat_map(|(block, body)| {
             body.ops.iter().enumerate().filter_map(move |(index, op)| {
                 crate::tir::call_targets::direct_callee(op)
                     .filter(|&id| !callback_free(id))
@@ -1847,24 +1817,22 @@ pub(crate) fn charge_static_calls(
             entered.push(op);
             entered.push(new_op(OpCode::RecursionRelease, vec![], vec![], span));
             let join = func.fresh_block();
-            func.blocks
-                .insert(enter, new_block(enter, entered, branch(join, direct_word)));
+            func.insert_block(new_block(enter, entered, branch(join, direct_word)));
             let sentinel = fresh_typed(func, TirType::None);
             failure
                 .ops
                 .push(new_op(OpCode::ConstNone, vec![], vec![sentinel], span));
             failure.terminator = branch(join, sentinel);
-            func.blocks.insert(refuse, failure);
+            func.insert_block(failure);
             finish(func, join, word, rest, terminator);
             moved_terminators.entry(block).or_insert(join);
             continue;
         }
-        func.blocks.insert(refuse, failure);
+        func.insert_block(failure);
         entered.push(op);
         entered.push(new_op(OpCode::RecursionRelease, vec![], vec![], span));
         entered.extend(rest);
-        func.blocks
-            .insert(enter, new_block(enter, entered, terminator));
+        func.insert_block(new_block(enter, entered, terminator));
         moved_terminators.entry(block).or_insert(enter);
     }
     func.remap_loop_terminators(&moved_terminators);
@@ -1913,10 +1881,7 @@ impl FastArm<'_> {
         } else {
             cond_branch(holds, self.slow, next)
         };
-        func.blocks.insert(
-            self.block,
-            new_block(self.block, std::mem::take(&mut self.ops), end),
-        );
+        func.insert_block(new_block(self.block, std::mem::take(&mut self.ops), end));
         self.block = next;
     }
 
@@ -1942,7 +1907,7 @@ struct ExpandedValue {
 impl ExpandedValue {
     fn publish_frames(self, func: &mut TirFunction, bracket: Option<OperationBracket>) -> BlockId {
         if let Some(bracket) = bracket {
-            let ops = &mut func.blocks.get_mut(&self.slow).expect("generic arm").ops;
+            let ops = &mut func.get_block_mut(self.slow).expect("generic arm").ops;
             *ops = bracket.surround(std::mem::take(ops));
         }
         self.join
@@ -2015,8 +1980,7 @@ fn expand_numeric(
             if checks[k] == block {
                 end_block(func, block, test, check_end);
             } else {
-                func.blocks
-                    .insert(checks[k], new_block(checks[k], test, check_end));
+                func.insert_block(new_block(checks[k], test, check_end));
             }
         }
         let mut code = FastArm {
@@ -2151,10 +2115,7 @@ fn expand_numeric(
             boxed_result
         };
         state_fast_arm_raise_proofs(func, &mut code.ops, &op);
-        func.blocks.insert(
-            code.block,
-            new_block(code.block, code.ops, branch(join, fast_result)),
-        );
+        func.insert_block(new_block(code.block, code.ops, branch(join, fast_result)));
         fast_results.push(fast_result);
     }
 
@@ -2212,8 +2173,7 @@ fn expand_numeric(
     } else {
         slow_result
     };
-    func.blocks
-        .insert(slow, new_block(slow, slow_ops, branch(join, slow_result)));
+    func.insert_block(new_block(slow, slow_ops, branch(join, slow_result)));
     finish(func, join, result, vec![], Terminator::Unwind);
     ExpandedValue { join, slow }
 }
@@ -2289,15 +2249,11 @@ fn expand_packed_access(
         vec![operation],
         cond_branch(hit, commit, miss),
     );
-    func.blocks.insert(
-        commit,
-        new_block(commit, vec![materialize], branch(join, result)),
-    );
+    func.insert_block(new_block(commit, vec![materialize], branch(join, result)));
 
     let residual = fresh_typed(func, TirType::DynBox);
     call.results[0] = residual;
-    func.blocks
-        .insert(miss, new_block(miss, vec![call], branch(join, residual)));
+    func.insert_block(new_block(miss, vec![call], branch(join, residual)));
 
     // The original continuation, including any call-return observation,
     // runs once on either edge. It may expose the returned None or unwind.
@@ -2335,31 +2291,23 @@ fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> Expan
         vec![bool_truth],
         span,
     )];
-    func.blocks.insert(
-        bool_block,
-        new_block(bool_block, unbox, branch(join, bool_truth)),
-    );
+    func.insert_block(new_block(bool_block, unbox, branch(join, bool_truth)));
     let check = vec![new_op(OpCode::IsInlineInt, vec![value], vec![is_int], span)];
-    func.blocks.insert(
+    func.insert_block(new_block(
         check_int,
-        new_block(check_int, check, cond_branch(is_int, int_block, slow)),
-    );
+        check,
+        cond_branch(is_int, int_block, slow),
+    ));
     let int_ops = vec![
         new_op(OpCode::UnboxInlineInt, vec![value], vec![payload], span),
         new_op(OpCode::ConstInt, vec![], vec![zero], span)
             .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(0))])),
         new_op(OpCode::Ne, vec![payload, zero], vec![int_truth], span),
     ];
-    func.blocks.insert(
-        int_block,
-        new_block(int_block, int_ops, branch(join, int_truth)),
-    );
+    func.insert_block(new_block(int_block, int_ops, branch(join, int_truth)));
     let mut slow_op = op;
     slow_op.results = vec![slow_truth];
-    func.blocks.insert(
-        slow,
-        new_block(slow, vec![slow_op], branch(join, slow_truth)),
-    );
+    func.insert_block(new_block(slow, vec![slow_op], branch(join, slow_truth)));
     finish(func, join, result, vec![], Terminator::Unwind);
     ExpandedValue { join, slow }
 }
@@ -2367,8 +2315,7 @@ fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> Expan
 /// The `False` constants a fused `int(str(x))` may name as its "base given"
 /// flag. Only a constant proves the call passed no base.
 fn unbased_int_flags(func: &TirFunction) -> HashSet<ValueId> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| {
             op.opcode == OpCode::ConstBool
@@ -2427,10 +2374,7 @@ fn expand_rendered_int(func: &mut TirFunction, block: BlockId, op: TirOp) -> Blo
     let mut slow_op = op;
     let slow_result = fresh_typed(func, TirType::DynBox);
     slow_op.results = vec![slow_result];
-    func.blocks.insert(
-        slow,
-        new_block(slow, vec![slow_op], branch(join, slow_result)),
-    );
+    func.insert_block(new_block(slow, vec![slow_op], branch(join, slow_result)));
     finish(func, join, result, vec![], Terminator::Unwind);
     join
 }
@@ -2554,10 +2498,11 @@ fn expand_guarded_call(
         let same_code = fresh_typed(func, TirType::Bool);
         let mut code_is = new_op(OpCode::CodeIs, vec![callee], vec![same_code], span);
         code_is.callee = op.callee;
-        func.blocks.insert(
+        func.insert_block(new_block(
             code,
-            new_block(code, vec![code_is], cond_branch(same_code, admission, slow)),
-        );
+            vec![code_is],
+            cond_branch(same_code, admission, slow),
+        ));
     }
 
     let observer = charge.and_then(|_| {
@@ -2585,8 +2530,7 @@ fn expand_guarded_call(
     if let Some((enter, refuse)) = charge {
         direct_ops.push(new_op(OpCode::RecursionRelease, vec![], vec![], span));
         let (admission, guard_branch) = recursion_admission(func, span, direct, refuse);
-        func.blocks
-            .insert(enter, new_block(enter, admission, guard_branch));
+        func.insert_block(new_block(enter, admission, guard_branch));
         let mut failure = recursion_refusal(func, &op, observer, refuse);
         if observer.is_none() {
             // A handler that reads the result directly still needs the physical
@@ -2597,26 +2541,19 @@ fn expand_guarded_call(
                 .push(new_op(OpCode::ConstNone, vec![], vec![none], span));
             failure.terminator = branch(join, none);
         }
-        func.blocks.insert(refuse, failure);
+        func.insert_block(failure);
         if direct_continuation {
-            func.blocks
-                .insert(direct, new_block(direct, direct_ops, Terminator::Unwind));
+            func.insert_block(new_block(direct, direct_ops, Terminator::Unwind));
             return direct;
         }
     }
-    func.blocks.insert(
-        direct,
-        new_block(direct, direct_ops, branch(join, direct_result)),
-    );
+    func.insert_block(new_block(direct, direct_ops, branch(join, direct_result)));
 
     if proven.is_none() {
         let slow_result = fresh_typed(func, TirType::DynBox);
         let mut slow_call = op;
         slow_call.results = vec![slow_result];
-        func.blocks.insert(
-            slow,
-            new_block(slow, vec![slow_call], branch(join, slow_result)),
-        );
+        func.insert_block(new_block(slow, vec![slow_call], branch(join, slow_result)));
     }
     finish(func, join, result, vec![], Terminator::Unwind);
     join

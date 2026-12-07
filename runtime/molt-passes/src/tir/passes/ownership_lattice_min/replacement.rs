@@ -115,7 +115,7 @@ impl Replacements {
             None => compute_raw_scalars(func),
         };
         let mut read = HashSet::default();
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for op in &block.ops {
                 read.extend(op.operands.iter().copied());
             }
@@ -123,7 +123,7 @@ impl Replacements {
                 read.insert(value);
             });
         }
-        for block in func.blocks.values_mut() {
+        for block in func.blocks_mut() {
             for op in &mut block.ops {
                 if op.opcode != OpCode::Copy
                     || original_kind(op).is_some()

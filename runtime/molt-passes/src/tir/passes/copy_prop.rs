@@ -91,7 +91,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             stats.values_changed += 1;
         }
     };
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for op in &mut block.ops {
             op.operands.iter_mut().for_each(&mut substitute);
         }
@@ -100,7 +100,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
 
     // Retire only copies whose exact SSA result no longer has a use.
     let mut used = HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             used.extend(op.operands.iter().copied());
         }
@@ -108,7 +108,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             used.insert(value);
         });
     }
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         let before = block.ops.len();
         block
             .ops
@@ -150,7 +150,7 @@ mod tests {
         let b = func.fresh_value();
         let c = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
@@ -165,7 +165,7 @@ mod tests {
         assert!(stats.values_changed > 0);
 
         // The return should reference `a` directly, not `c`.
-        match &func.blocks[&func.entry_block].terminator {
+        match &func.block(func.entry_block).terminator {
             Terminator::Return { values } => assert_eq!(values[0], a),
             _ => panic!("expected Return"),
         }
@@ -185,7 +185,7 @@ mod tests {
         let a = func.fresh_value();
         let b = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(stats.values_changed, 0);
 
         // The return should still reference `b`, not `a`.
-        match &func.blocks[&func.entry_block].terminator {
+        match &func.block(func.entry_block).terminator {
             Terminator::Return { values } => assert_eq!(values[0], b),
             _ => panic!("expected Return"),
         }
@@ -227,7 +227,7 @@ mod tests {
         let copy_val = func.fresh_value();
         let add_result = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(make_op(OpCode::Copy, vec![param], vec![copy_val]));
@@ -244,7 +244,8 @@ mod tests {
         // Both operands of Add should now reference `param`.
         assert!(stats.values_changed >= 2);
 
-        let add_op = func.blocks[&func.entry_block]
+        let add_op = func
+            .block(func.entry_block)
             .ops
             .iter()
             .find(|op| op.opcode == OpCode::Add)
@@ -266,7 +267,7 @@ mod tests {
         );
         let a = func.fresh_value();
 
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
@@ -295,7 +296,7 @@ mod final_projection_tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let result = function.fresh_value();
-        let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+        let entry = function.block_mut(function.entry_block);
         entry.ops.push(
             TirOp::new(OpCode::Copy, vec![ValueId(0)], vec![result])
                 .with_origin(origin)
@@ -325,7 +326,7 @@ mod final_projection_tests {
                 ]),
             );
             run(&mut function);
-            let entry = &function.blocks[&function.entry_block];
+            let entry = function.block(function.entry_block);
             assert!(entry.ops.is_empty(), "{kind}");
             assert!(
                 matches!(&entry.terminator, Terminator::Return { values } if values == &[ValueId(0)])
@@ -360,22 +361,23 @@ mod final_projection_tests {
             molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext,
         ] {
             let mut function = function_with_copy(None, AttrDict::default());
-            function.blocks.get_mut(&function.entry_block).unwrap().ops[0].set_flag(flag, true);
+            function.block_mut(function.entry_block).ops[0].set_flag(flag, true);
             let before = serde_json::to_vec(&function).unwrap();
             assert_eq!(run(&mut function).total_changes(), 0, "{flag:?}");
             assert_eq!(serde_json::to_vec(&function).unwrap(), before, "{flag:?}");
         }
         let mut function = function_with_copy(None, AttrDict::default());
-        function.blocks.get_mut(&function.entry_block).unwrap().ops[0]
-            .set_exception_frame_metadata(molt_ir::tir::ops::ExceptionFrameMetadata {
+        function.block_mut(function.entry_block).ops[0].set_exception_frame_metadata(
+            molt_ir::tir::ops::ExceptionFrameMetadata {
                 async_work_poll: true,
                 ..Default::default()
-            });
+            },
+        );
         let before = serde_json::to_vec(&function).unwrap();
         assert_eq!(run(&mut function).total_changes(), 0);
         assert_eq!(serde_json::to_vec(&function).unwrap(), before);
         let mut function = function_with_copy(None, AttrDict::default());
-        function.blocks.get_mut(&function.entry_block).unwrap().ops[0].set_routing(
+        function.block_mut(function.entry_block).ops[0].set_routing(
             molt_ir::tir::op_routing::OpRouting {
                 runtime_symbol: Some("must_run".into()),
                 ..Default::default()
@@ -385,7 +387,7 @@ mod final_projection_tests {
         assert_eq!(run(&mut function).total_changes(), 0);
         assert_eq!(serde_json::to_vec(&function).unwrap(), before);
         let mut function = function_with_copy(None, AttrDict::default());
-        function.blocks.get_mut(&function.entry_block).unwrap().ops[0]
+        function.block_mut(function.entry_block).ops[0]
             .set_argument_custody(&[crate::ir::ParameterCustody::Transferred]);
         let before = serde_json::to_vec(&function).unwrap();
         assert_eq!(run(&mut function).total_changes(), 0);

@@ -119,7 +119,7 @@ pub(crate) fn visit_sites(func: &TirFunction, mut stop: impl FnMut(CallEvent<'_>
         |alias| ScalarFacts::with_types(func, alias.exact_scalar_types()),
     );
     let exact = facts.types();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for (index, op) in block.ops.iter().enumerate() {
             let position = (bid, index);
             let mut effects = op_effects_with_types(op, exact);

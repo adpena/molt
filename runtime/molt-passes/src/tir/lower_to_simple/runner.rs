@@ -27,12 +27,11 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
     // Every block owns an exact argument-slot vector, including empty vectors.
     // Predecessor stores and block-entry loads consume the same map.
     let block_param_vars: HashMap<BlockId, Vec<String>> = func
-        .blocks
-        .iter()
+        .block_entries()
         .map(|(bid, block)| {
             (
-                *bid,
-                simple_value_names.block_arg_slots(*bid, block.args.len()),
+                bid,
+                simple_value_names.block_arg_slots(bid, block.args.len()),
             )
         })
         .collect();
@@ -41,8 +40,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
     let mut out = Vec::new();
 
     let state_dispatch_targets_by_state: HashMap<i64, BlockId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| match &block.terminator {
             Terminator::StateDispatch { cases, .. } => cases
                 .iter()
@@ -52,14 +50,14 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
         })
         .collect();
     let mut state_yield_resume_after: HashMap<BlockId, BlockId> = HashMap::default();
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         if let Some(target) = block.ops.iter().find_map(|op| {
             (op.opcode == OpCode::StateYield)
                 .then(|| attr_int(&op.attrs, "value"))
                 .flatten()
                 .and_then(|state| state_dispatch_targets_by_state.get(&state).copied())
         }) {
-            state_yield_resume_after.insert(*bid, target);
+            state_yield_resume_after.insert(bid, target);
         }
     }
     let state_resume_blocks: HashSet<BlockId> =
@@ -110,11 +108,11 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             used_ids
                 .iter()
                 .copied()
-                .chain(func.blocks.keys().map(|block| block.0 as i64)),
+                .chain(func.block_ids().map(|block| block.0 as i64)),
         );
         let mut mapping = HashMap::default();
         let mut assigned_ids: HashSet<i64> = HashSet::default();
-        let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+        let mut block_ids: Vec<BlockId> = func.block_ids().collect();
         block_ids.sort_by_key(|bid| bid.0);
         for bid in block_ids {
             if let Some(&label_val) = func.label_id_map.get(&bid.0)
@@ -135,9 +133,8 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             .unwrap_or_else(|| panic!("missing linearization label for {bid}"))
     };
     let mut trampoline_blocks: Vec<BlockId> = func
-        .blocks
-        .iter()
-        .filter_map(|(&block_id, block)| match &block.terminator {
+        .block_entries()
+        .filter_map(|(block_id, block)| match &block.terminator {
             Terminator::CondBranch { then_args, .. } if !then_args.is_empty() => Some(block_id),
             _ => None,
         })
@@ -180,8 +177,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
         .map(|(&bid_u32, &label_id)| (label_id, BlockId(bid_u32)))
         .collect();
     let exception_handler_blocks: HashSet<BlockId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter())
         .filter_map(|op| match op.opcode {
             opcode if dominators::is_exception_transfer_edge(opcode) => {
@@ -212,16 +208,16 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
     // state-machine resume case).
     let all_predecessors: HashMap<BlockId, Vec<BlockId>> = {
         let mut preds: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
-        for (pred_bid, block) in &func.blocks {
+        for (pred_bid, block) in func.block_entries() {
             for succ in block.terminator.successors() {
-                preds.entry(succ).or_default().push(*pred_bid);
+                preds.entry(succ).or_default().push(pred_bid);
             }
             for op in &block.ops {
                 if dominators::is_exception_transfer_edge(op.opcode)
                     && let Some(label_id) = attr_int(&op.attrs, "value")
                     && let Some(&target) = original_label_to_block.get(&label_id)
                 {
-                    preds.entry(target).or_default().push(*pred_bid);
+                    preds.entry(target).or_default().push(pred_bid);
                 }
             }
         }
@@ -261,7 +257,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             let header_idx = bid.0 as usize;
             let end_idx = end_bid.map(|b| b.0 as usize).unwrap_or(header_idx);
             (header_idx..=end_idx.max(header_idx)).any(|i| {
-                func.blocks.get(&BlockId(i as u32)).is_some_and(|blk| {
+                func.get_block(BlockId(i as u32)).is_some_and(|blk| {
                     blk.ops
                         .iter()
                         .any(|op| op.opcode == OpCode::ExceptionPending)
@@ -293,7 +289,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             let mut cur = *bid;
             let mut visited_chain = HashSet::from_iter([cur]);
             while cur != cond_bid {
-                let Some(blk) = func.blocks.get(&cur) else {
+                let Some(blk) = func.get_block(cur) else {
                     break;
                 };
                 let Terminator::Branch { target, .. } = &blk.terminator else {
@@ -312,7 +308,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
 
         // Helper: detect if a block is a raise/error path (within 2 hops).
         let is_guard_raise_path = |check_bid: &BlockId| -> bool {
-            let Some(blk) = func.blocks.get(check_bid) else {
+            let Some(blk) = func.get_block(*check_bid) else {
                 return false;
             };
             if blk.ops.iter().any(|op| op.opcode == OpCode::Raise) {
@@ -320,7 +316,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             }
             // One hop further (guard → join block → raise)
             if let Terminator::Branch { target, .. } = &blk.terminator
-                && let Some(next) = func.blocks.get(target)
+                && let Some(next) = func.get_block(*target)
                 && next.ops.iter().any(|op| op.opcode == OpCode::Raise)
             {
                 return true;
@@ -329,7 +325,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
         };
 
         if explicit_cond_bid.is_none() {
-            while let Some(blk) = func.blocks.get(&cond_bid) {
+            while let Some(blk) = func.get_block(cond_bid) {
                 match &blk.terminator {
                     Terminator::CondBranch {
                         then_block,
@@ -381,7 +377,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
                 }
             }
         }
-        let Some(cond_block_data) = func.blocks.get(&cond_bid) else {
+        let Some(cond_block_data) = func.get_block(cond_bid) else {
             continue;
         };
         let Terminator::CondBranch {
@@ -485,7 +481,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
                 if header_set.contains(&b) || b == exit_block || !body_set.insert(b) {
                     continue;
                 }
-                if let Some(blk) = func.blocks.get(&b) {
+                if let Some(blk) = func.get_block(b) {
                     for succ in blk.terminator.successors() {
                         stack.push(succ);
                     }
@@ -624,9 +620,9 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
     let mut if_patterns: HashMap<BlockId, IfPattern> = HashMap::default();
     let mut if_inlined_blocks: HashSet<BlockId> = HashSet::default();
     let mut predecessors: HashMap<BlockId, HashSet<BlockId>> = HashMap::default();
-    for (pred_bid, block) in &func.blocks {
+    for (pred_bid, block) in func.block_entries() {
         for succ in block.terminator.successors() {
-            predecessors.entry(succ).or_default().insert(*pred_bid);
+            predecessors.entry(succ).or_default().insert(pred_bid);
         }
     }
 
@@ -635,7 +631,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
         if role != LoopRole::None || loop_consumed.contains(bid) {
             continue;
         }
-        let Some(block) = func.blocks.get(bid) else {
+        let Some(block) = func.get_block(*bid) else {
             continue;
         };
         let Terminator::CondBranch {
@@ -671,10 +667,10 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
         {
             continue;
         }
-        let Some(then_blk) = func.blocks.get(&then_bid) else {
+        let Some(then_blk) = func.get_block(then_bid) else {
             continue;
         };
-        let Some(else_blk) = func.blocks.get(&else_bid) else {
+        let Some(else_blk) = func.get_block(else_bid) else {
             continue;
         };
         let then_predecessors = predecessors.get(&then_bid).cloned().unwrap_or_default();
@@ -777,8 +773,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
         || loop_regions.contains_key(&func.entry_block);
     if entry_needs_join {
         let entry = func
-            .blocks
-            .get(&func.entry_block)
+            .get_block(func.entry_block)
             .expect("missing TIR entry block");
         let args: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
         emit_block_arg_stores(func.entry_block, &args, &block_param_vars, &mut out);
@@ -835,7 +830,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             continue;
         }
 
-        let block = match func.blocks.get(bid) {
+        let block = match func.get_block(*bid) {
             Some(b) => b,
             None => continue,
         };
@@ -888,12 +883,10 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             };
 
             let then_blk = func
-                .blocks
-                .get(&pattern.then_bid)
+                .get_block(pattern.then_bid)
                 .expect("then block missing");
             let else_blk = func
-                .blocks
-                .get(&pattern.else_bid)
+                .get_block(pattern.else_bid)
                 .expect("else block missing");
 
             // Emit: if cond

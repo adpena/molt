@@ -59,7 +59,7 @@ impl ValueDefinition {
 
 pub(super) fn value_definitions(func: &TirFunction) -> HashMap<ValueId, ValueDefinition> {
     let mut defs: HashMap<ValueId, ValueDefinition> = HashMap::default();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for arg in &block.args {
             defs.insert(
                 arg.id,
@@ -158,7 +158,7 @@ impl PhiTransport {
         let mut transport = Self::default();
         let canon = |value: ValueId| eligibility.root(value);
         for source in sources {
-            let block = &func.blocks[&source];
+            let block = func.block(source);
             for (index, op) in block.ops.iter().enumerate() {
                 for root in explicit_release_values(op).map(canon) {
                     transport
@@ -169,7 +169,7 @@ impl PhiTransport {
                 }
             }
             for arc in control_arcs(labels, block) {
-                let Some(target) = func.blocks.get(&arc.target) else {
+                let Some(target) = func.get_block(arc.target) else {
                     continue;
                 };
                 if !reachable.contains(&arc.target) {

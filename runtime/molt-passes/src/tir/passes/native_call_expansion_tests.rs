@@ -34,7 +34,7 @@ fn native_call(abi: &str, symbol: &str, params: usize) -> (TirFunction, ValueId)
         ..OpRouting::EMPTY
     });
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(op);
     block.terminator = crate::tir::blocks::Terminator::Return {
         values: vec![result],
@@ -43,7 +43,7 @@ fn native_call(abi: &str, symbol: &str, params: usize) -> (TirFunction, ValueId)
 }
 
 fn entry_ops(func: &TirFunction) -> &[TirOp] {
-    &func.blocks[&func.entry_block].ops
+    &func.block(func.entry_block).ops
 }
 
 fn str_attr<'a>(op: &'a TirOp, key: &str) -> Option<&'a str> {
@@ -116,7 +116,7 @@ fn address_abis_pass_the_symbol_address_to_their_runtime_transaction() {
 #[test]
 fn a_function_without_native_calls_is_unchanged() {
     let (mut func, _) = native_call(NATIVE_CALLABLE_ABI_OBJECT_CALL_V1, "ext_f", 1);
-    let call = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
+    let call = &mut func.block_mut(func.entry_block).ops[0];
     call.set_routing(OpRouting {
         native_callable_binding: Some(NativeCallableBinding::ModuleAttr),
         ..call.routing().clone()

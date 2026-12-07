@@ -28,7 +28,7 @@ fn assert_opaque_use_preserves_allocation(
     let operands: Vec<_> = (0..arity).map(|_| func.fresh_value()).collect();
     let results = (0..result_count).map(|_| func.fresh_value()).collect();
     let none = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     for &value in &operands {
         entry.ops.push(make_op(OpCode::Alloc, vec![], vec![value]));
         entry.ops.push(make_op(OpCode::IncRef, vec![value], vec![]));
@@ -51,7 +51,7 @@ fn assert_opaque_use_preserves_allocation(
             "{opcode:?} {value:?}"
         );
     }
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert_eq!(
         ops.iter().filter(|op| op.opcode == OpCode::Alloc).count(),
         arity
@@ -184,8 +184,8 @@ fn every_cfg_edge_carries_escape_back_to_the_allocation() {
         target.terminator = Terminator::Return {
             values: vec![parameter],
         };
-        func.blocks.insert(destination, target);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        func.insert_block(target);
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_op(OpCode::Alloc, vec![], vec![root]));
         entry
             .ops
@@ -249,8 +249,8 @@ fn finalizer_obligations_flow_through_cfg_and_retained_fields() {
         .ops
         .push(make_op(OpCode::ConstNone, vec![], vec![none]));
     target.terminator = Terminator::Return { values: vec![none] };
-    func.blocks.insert(destination, target);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    func.insert_block(target);
+    let entry = func.block_mut(func.entry_block);
     let mut allocation = make_op(OpCode::Alloc, vec![], vec![owner]);
     allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     entry.ops.push(allocation);
@@ -278,7 +278,7 @@ fn escaping_root_preserves_reference_counts_on_every_copy_alias() {
     );
     let root = func.fresh_value();
     let alias = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![root]));
     entry
         .ops
@@ -318,8 +318,8 @@ fn storing_into_mixed_cfg_owner_does_not_prove_local_containment() {
         .ops
         .push(make_op(OpCode::ConstNone, vec![], vec![none]));
     target.terminator = Terminator::Return { values: vec![none] };
-    func.blocks.insert(destination, target);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    func.insert_block(target);
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![owner]));
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![child]));
     entry
@@ -361,12 +361,8 @@ fn checked_call_capture_joins_every_actual_use_and_rejects_frame_or_teardown_obs
     target.terminator = Terminator::Return {
         values: vec![alias],
     };
-    callee.blocks.insert(return_block, target);
-    callee
-        .blocks
-        .get_mut(&callee.entry_block)
-        .unwrap()
-        .terminator = Terminator::Branch {
+    callee.insert_block(target);
+    callee.block_mut(callee.entry_block).terminator = Terminator::Branch {
         target: return_block,
         args: vec![ValueId(1)],
     };
@@ -379,7 +375,7 @@ fn checked_call_capture_joins_every_actual_use_and_rejects_frame_or_teardown_obs
     );
     let root = caller.fresh_value();
     let result = caller.fresh_value();
-    let entry = caller.blocks.get_mut(&caller.entry_block).unwrap();
+    let entry = caller.block_mut(caller.entry_block);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![root]));
     let mut call = make_op(OpCode::Call, vec![root, ValueId(0)], vec![result]);
     call.callee = Some(FunctionId(1));
@@ -396,20 +392,16 @@ fn checked_call_capture_joins_every_actual_use_and_rejects_frame_or_teardown_obs
 
     for args in [vec![ValueId(0), root], vec![root, root], vec![root]] {
         let mut changed = caller.clone();
-        changed.blocks.get_mut(&changed.entry_block).unwrap().ops[1].operands = args;
+        changed.block_mut(changed.entry_block).ops[1].operands = args;
         assert_eq!(classify(&changed, &callee), EscapeState::GlobalEscape);
     }
     let mut changed = caller.clone();
-    changed
-        .blocks
-        .get_mut(&changed.entry_block)
-        .unwrap()
-        .terminator = Terminator::Return { values: vec![root] };
+    changed.block_mut(changed.entry_block).terminator = Terminator::Return { values: vec![root] };
     assert_eq!(classify(&changed, &callee), EscapeState::GlobalEscape);
 
     for hazard in 0..6 {
         let mut changed = callee.clone();
-        let entry = changed.blocks.get_mut(&changed.entry_block).unwrap();
+        let entry = changed.block_mut(changed.entry_block);
         match hazard {
             0 => changed.execution_context = ExecutionContextPolicy::Local,
             1 => {

@@ -12,7 +12,7 @@ const OTHER: &str = "class:m:Other";
 
 fn push(func: &mut TirFunction, operation: TirOp) {
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().ops.push(operation);
+    func.block_mut(entry).ops.push(operation);
 }
 
 fn planned(func: &mut TirFunction, definition: &str) -> ValueId {
@@ -37,7 +37,7 @@ fn module_with(build: impl FnOnce(&mut TirFunction)) -> TirModule {
     );
     build(&mut func);
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+    func.block_mut(entry).terminator = Terminator::Return { values: vec![] };
     TirModule::with_own_table("m", vec![func])
 }
 
@@ -157,7 +157,7 @@ fn run_marks_planned_allocations_of_quiet_classes_and_their_views() {
     assert_eq!(outcome.refusals.len(), 1);
     let func = &module.functions[0];
     let quiet = release_unobservable_instances(func);
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert!(ops[0].has_proof(ProofKind::ReleaseUnobservable));
     assert!(quiet.contains(&ops[0].results[0]));
     assert!(
@@ -206,7 +206,7 @@ fn a_release_of_an_exact_class_may_run_code_until_proven_quiet() {
     let types = crate::tir::type_refine::extract_exact_scalar_map(func);
     let entry = func.entry_block;
     for index in [2, 3] {
-        let release = &func.blocks[&entry].ops[index];
+        let release = &func.block(entry).ops[index];
         assert!(
             super::super::effects::op_effects_with_types(release, &types).may_call_python,
             "an exact class type alone proves no quiet release"
@@ -214,7 +214,7 @@ fn a_release_of_an_exact_class_may_run_code_until_proven_quiet() {
     }
     let stats = prove_quiet_releases(func);
     assert_eq!(stats.attrs_changed, 1);
-    let ops = &func.blocks[&entry].ops;
+    let ops = &func.block(entry).ops;
     assert!(ops[2].has_proof(ProofKind::CallbackFree));
     assert!(!super::super::effects::op_effects_with_types(&ops[2], &types).may_call_python);
     assert!(
@@ -234,41 +234,35 @@ fn a_parameter_every_edge_of_which_passes_a_quiet_instance_or_none_is_quiet() {
     let (joined, mixed) = (func.fresh_value(), func.fresh_value());
     let target = func.fresh_block();
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+    func.block_mut(entry).terminator = Terminator::Branch {
         target,
         args: vec![point, point],
     };
     let other = func.fresh_block();
-    func.blocks.insert(
-        other,
-        crate::tir::blocks::TirBlock {
-            id: other,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target,
-                args: vec![none, unknown],
+    func.insert_block(crate::tir::blocks::TirBlock {
+        id: other,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target,
+            args: vec![none, unknown],
+        },
+    });
+    func.insert_block(crate::tir::blocks::TirBlock {
+        id: target,
+        args: vec![
+            crate::tir::values::TirValue {
+                id: joined,
+                ty: TirType::DynBox,
             },
-        },
-    );
-    func.blocks.insert(
-        target,
-        crate::tir::blocks::TirBlock {
-            id: target,
-            args: vec![
-                crate::tir::values::TirValue {
-                    id: joined,
-                    ty: TirType::DynBox,
-                },
-                crate::tir::values::TirValue {
-                    id: mixed,
-                    ty: TirType::DynBox,
-                },
-            ],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+            crate::tir::values::TirValue {
+                id: mixed,
+                ty: TirType::DynBox,
+            },
+        ],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     let class_fields = fields(&[(POINT, Ok(vec![Some(TirType::I64)]))]);
     run(&mut module, None, &class_fields);
     let quiet = release_unobservable_instances(&module.functions[0]);

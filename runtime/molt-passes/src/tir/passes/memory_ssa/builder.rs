@@ -64,7 +64,7 @@ pub(super) fn compute_with_cfg(
     // blocks_with_def: blocks that contain at least one clobbering Def.
     let mut def_blocks: HashSet<BlockId> = HashSet::default();
     for &bid in &rpo {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (index, op) in block.ops.iter().enumerate() {
             if classify(op, alias, &result.slot_access, (bid, index)) == MemRole::Def {
                 def_blocks.insert(bid);
@@ -111,7 +111,7 @@ pub(super) fn compute_with_cfg(
             None => inherited,
         };
         // Walk the block's ops, threading the current version.
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (op_idx, op) in block.ops.iter().enumerate() {
             match classify(op, alias, &result.slot_access, (bid, op_idx)) {
                 MemRole::Use => {

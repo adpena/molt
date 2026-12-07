@@ -29,7 +29,7 @@ fn binary_callee(name: &str, opcode: OpCode, return_type: TirType) -> TirFunctio
     let p1 = ValueId(1);
     let sum = f.fresh_value();
     let entry = f.entry_block;
-    let block = f.blocks.get_mut(&entry).unwrap();
+    let block = f.block_mut(entry);
     block.ops.push(TirOp::new(opcode, vec![p0, p1], vec![sum]));
     block.terminator = Terminator::Return { values: vec![sum] };
     f.value_types.insert(sum, return_type);
@@ -57,7 +57,7 @@ fn closure_callee(name: &str) -> TirFunction {
         molt_ir::FunctionReturnAbi::Value,
     );
     f.param_names[0] = crate::MOLT_CLOSURE_PARAM_NAME.into();
-    let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+    let entry = f.block_mut(f.entry_block);
     entry.terminator = Terminator::Return {
         values: vec![entry.args[1].id],
     };
@@ -76,7 +76,7 @@ fn const_callee() -> TirFunction {
     let entry = f.entry_block;
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(42));
-    let block = f.blocks.get_mut(&entry).unwrap();
+    let block = f.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![v]).with_attrs(attrs));
@@ -102,7 +102,7 @@ fn caller_calling_const(callee_name: &str) -> TirFunction {
     call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
     let mut one_attrs = AttrDict::default();
     one_attrs.insert("value".into(), AttrValue::Int(1));
-    let block = g.blocks.get_mut(&entry).unwrap();
+    let block = g.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
@@ -129,15 +129,13 @@ fn over_base_budget_float_callee_with_return_type(name: &str, return_type: TirTy
         let value = f.fresh_value();
         let mut attrs = AttrDict::default();
         attrs.insert("f_value".into(), AttrValue::Float(i as f64));
-        f.blocks
-            .get_mut(&entry)
-            .unwrap()
+        f.block_mut(entry)
             .ops
             .push(TirOp::new(OpCode::ConstFloat, vec![], vec![value]).with_attrs(attrs));
         f.value_types.insert(value, TirType::F64);
         last = value;
     }
-    f.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![last] };
+    f.block_mut(entry).terminator = Terminator::Return { values: vec![last] };
     f
 }
 
@@ -160,7 +158,7 @@ fn loop_numeric_caller(callee_name: &str) -> TirFunction {
     call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
     let mut scale_attrs = AttrDict::default();
     scale_attrs.insert("f_value".into(), AttrValue::Float(2.0));
-    let block = g.blocks.get_mut(&entry).unwrap();
+    let block = g.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
@@ -250,7 +248,7 @@ fn observation_callee_with_type(name: &str, exc_label: i64, ty: TirType) -> TirF
         let mut ce_attrs = AttrDict::default();
         ce_attrs.insert("value".into(), AttrValue::Int(exc_label));
         // An operation-local observation: its exceptional edge is Origin.
-        let block = f.blocks.get_mut(&entry).unwrap();
+        let block = f.block_mut(entry);
         block.ops.push(
             TirOp::new(OpCode::CheckException, vec![], vec![])
                 .with_attrs(ce_attrs)
@@ -263,24 +261,18 @@ fn observation_callee_with_type(name: &str, exc_label: i64, ty: TirType) -> TirF
             args: vec![],
         };
     }
-    f.blocks.insert(
-        normal,
-        TirBlock {
-            id: normal,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![a] },
-        },
-    );
-    f.blocks.insert(
-        exc_exit,
-        TirBlock {
-            id: exc_exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Unwind,
-        },
-    );
+    f.insert_block(TirBlock {
+        id: normal,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![a] },
+    });
+    f.insert_block(TirBlock {
+        id: exc_exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Unwind,
+    });
     // The exception edge resolves through label_id_map: the exit block carries
     // the handler label the entry's CheckException references.
     f.label_id_map.insert(exc_exit.0, exc_label);
@@ -325,7 +317,7 @@ fn caller_calling_obs_with_label_and_type(
         let mut ce_attrs = AttrDict::default();
         ce_attrs.insert("value".into(), AttrValue::Int(caller_label));
         // The caller's post-call observation: the callee's failure is Origin.
-        let block = c.blocks.get_mut(&entry).unwrap();
+        let block = c.block_mut(entry);
         block.ops.push(dead_placeholder_const_for_type(&ty, arg));
         block
             .ops
@@ -342,15 +334,12 @@ fn caller_calling_obs_with_label_and_type(
             values: vec![call_res],
         };
     }
-    c.blocks.insert(
-        caller_exit,
-        TirBlock {
-            id: caller_exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Unwind,
-        },
-    );
+    c.insert_block(TirBlock {
+        id: caller_exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Unwind,
+    });
     c.label_id_map.insert(caller_exit.0, caller_label);
     c.value_types.insert(arg, ty.clone());
     c.value_types.insert(call_res, ty);

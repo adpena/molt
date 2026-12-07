@@ -29,13 +29,13 @@ impl SimpleValueNames {
         let mut occupied = HashSet::default();
         let mut values = Vec::new();
         let mut slots = BTreeSet::new();
-        let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+        let mut blocks: Vec<_> = func.block_ids().collect();
         blocks.sort_unstable_by_key(|id| id.0);
 
         // ABI parameter names are fixed. Mutable locals of the same spelling
         // receive separate storage below; no entry snapshot or copy shim is
         // needed to keep the incoming parameter value alive across a rebind.
-        if let Some(entry) = func.blocks.get(&func.entry_block) {
+        if let Some(entry) = func.get_block(func.entry_block) {
             for (index, arg) in entry.args.iter().enumerate() {
                 if let Some(name) = func.param_names.get(index) {
                     assert!(
@@ -48,7 +48,7 @@ impl SimpleValueNames {
             }
         }
         for bid in &blocks {
-            let block = &func.blocks[bid];
+            let block = func.block(*bid);
             values.extend(block.args.iter().map(|arg| arg.id));
             for op in &block.ops {
                 values.extend(op.results.iter().copied());
@@ -102,7 +102,7 @@ impl SimpleValueNames {
             names.local_slots.insert(slot, transport);
         }
         for bid in blocks {
-            for index in 0..func.blocks[&bid].args.len() {
+            for index in 0..func.block(bid).args.len() {
                 let preferred = Self::canonical_block_arg_slot(bid, index);
                 let transport = if reserved.insert(preferred.clone()) {
                     preferred

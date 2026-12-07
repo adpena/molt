@@ -206,7 +206,7 @@ pub fn for_alias(func: &TirFunction, alias: &AliasAnalysisResult) -> TypedSlotAc
 fn has_candidates(func: &TirFunction) -> bool {
     let mut allocation = false;
     let mut access = false;
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         allocation |= boxed_allocation_layout(op).is_some();
         access |= op.plain_typed_slot_store().is_some() || op.plain_typed_slot_load().is_some();
         if allocation && access {
@@ -229,7 +229,7 @@ pub fn analyze(
     let labels = exception_label_to_block(func);
     let mut exits: HashMap<BlockId, HashMap<ValueId, PristineObject>> = HashMap::default();
     for bid in executable_reverse_postorder(func) {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         // Carry exact history only through a single, unconditional normal
         // edge. Joins, backedges and mid-block exception transfers cannot mint
         // facts from a predecessor's end state. No iteration or path guessing.
@@ -239,7 +239,7 @@ pub fn analyze(
                 let [pred] = preds.as_slice() else {
                     return None;
                 };
-                let previous = &func.blocks[pred];
+                let previous = func.block(*pred);
                 if matches!(previous.terminator, Terminator::Branch { target, .. } if target == bid)
                     && exception_successors(previous, &labels).is_empty()
                 {
@@ -575,7 +575,7 @@ impl FreshStoreFacts<'_> {
         edge: &mut dyn FnMut(BlockId, &FreshObjects),
         sites: &mut BTreeMap<AccessSite, FreshStoreProof>,
     ) {
-        let block = &self.func.blocks[&bid];
+        let block = self.func.block(bid);
         for (index, op) in block.ops.iter().enumerate() {
             // The handler sees the facts before the transfer, less the
             // instances it receives under another name.
@@ -601,7 +601,7 @@ impl FreshStoreFacts<'_> {
             fresh.remove(&self.object(value));
         });
         for succ in crate::tir::dominators::terminator_successors(&block.terminator) {
-            if self.func.blocks.contains_key(&succ) {
+            if self.func.contains_block(succ) {
                 edge(succ, fresh);
             }
         }

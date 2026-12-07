@@ -41,7 +41,7 @@ fn function(name: &str, parameters: &[ParameterCustody]) -> TirFunction {
 }
 
 fn parameter(func: &TirFunction, position: usize) -> ValueId {
-    func.blocks[&func.entry_block].args[position].id
+    func.block(func.entry_block).args[position].id
 }
 
 fn owned(func: &mut TirFunction) -> ValueId {
@@ -134,7 +134,7 @@ fn done(values: Vec<ValueId>) -> Terminator {
 
 fn body(func: &mut TirFunction, ops: Vec<TirOp>, terminator: Terminator) {
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops = ops;
     block.terminator = terminator;
 }
@@ -256,8 +256,7 @@ fn failure_before_the_entry_store_releases_the_argument() {
         vec![observe(51), store(0, param, view), marker(), exit()],
         done(vec![]),
     );
-    func.blocks
-        .insert(failed, block(failed, vec![], done(vec![])));
+    func.insert_block(block(failed, vec![], done(vec![])));
     insert(&mut func);
     assert_eq!(trace(&func, 0, &[true]), [Event::Freed(0)]);
     assert_eq!(trace(&func, 0, &[false]), [Event::Marker, Event::Freed(0)]);
@@ -403,24 +402,21 @@ fn handler_match_reference_keeps_region_custody_when_stored_in_a_home() {
         vec![try_start(4), observe(4), exit()],
         done(vec![]),
     );
-    func.blocks.insert(
+    func.insert_block(block(
         handler,
-        block(
-            handler,
-            vec![
-                original_copy(molt_ir::OpKind::ExceptionLastPending, vec![matched]),
-                original_copy(molt_ir::OpKind::ExceptionClear, vec![]),
-                store(0, matched, view),
-                read(vec![matched]),
-                original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-                read(vec![view]),
-                exit(),
-            ],
-            done(vec![]),
-        ),
-    );
+        vec![
+            original_copy(molt_ir::OpKind::ExceptionLastPending, vec![matched]),
+            original_copy(molt_ir::OpKind::ExceptionClear, vec![]),
+            store(0, matched, view),
+            read(vec![matched]),
+            original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
+            read(vec![view]),
+            exit(),
+        ],
+        done(vec![]),
+    ));
     insert(&mut func);
-    let ops = &func.blocks[&handler].ops;
+    let ops = &func.block(handler).ops;
     let pop = ops
         .iter()
         .position(|op| matches!(op.origin, Some(kind) if kind == molt_ir::OpKind::ExceptionPop))
@@ -453,22 +449,16 @@ fn joined_explicit_temporary_keeps_its_reference_across_a_home_store() {
         vec![int(1, choose_left)],
         choose(choose_left, left, right),
     );
-    func.blocks.insert(
+    func.insert_block(block(
         left,
-        block(
-            left,
-            vec![produce(left_value)],
-            jump(join, vec![left_value]),
-        ),
-    );
-    func.blocks.insert(
+        vec![produce(left_value)],
+        jump(join, vec![left_value]),
+    ));
+    func.insert_block(block(
         right,
-        block(
-            right,
-            vec![produce(right_value)],
-            jump(join, vec![right_value]),
-        ),
-    );
+        vec![produce(right_value)],
+        jump(join, vec![right_value]),
+    ));
     let mut merge = block(
         join,
         vec![
@@ -480,7 +470,7 @@ fn joined_explicit_temporary_keeps_its_reference_across_a_home_store() {
         done(vec![]),
     );
     argument(&mut merge, joined);
-    func.blocks.insert(join, merge);
+    func.insert_block(merge);
     insert(&mut func);
     assert_eq!((count_increfs(&func), count_decrefs(&func)), (1, 1));
     for choices in [[true], [false]] {
@@ -508,14 +498,11 @@ fn explicit_reference_carrier_keeps_its_boundary_across_a_home_store() {
             else_args: vec![value],
         },
     );
-    func.blocks.insert(
+    func.insert_block(block(
         release,
-        block(
-            release,
-            vec![op(OpCode::DecRef, vec![value], vec![]), marker(), exit()],
-            done(vec![]),
-        ),
-    );
+        vec![op(OpCode::DecRef, vec![value], vec![]), marker(), exit()],
+        done(vec![]),
+    ));
     let mut carried_path = block(
         keep,
         vec![
@@ -527,7 +514,7 @@ fn explicit_reference_carrier_keeps_its_boundary_across_a_home_store() {
         done(vec![]),
     );
     argument(&mut carried_path, carried);
-    func.blocks.insert(keep, carried_path);
+    func.insert_block(carried_path);
     insert(&mut func);
     assert_eq!((count_increfs(&func), count_decrefs(&func)), (1, 2));
     assert_eq!(trace(&func, 0, &[true]), [Event::Freed(0), Event::Marker]);
@@ -549,7 +536,7 @@ fn carried_parameter_owner_cannot_survive_a_home_store() {
         done(vec![]),
     );
     argument(&mut merge, carried);
-    func.blocks.insert(join, merge);
+    func.insert_block(merge);
     insert(&mut func);
 }
 
@@ -613,7 +600,7 @@ fn walrus_expression_keeps_its_statement_reference_through_absorption() {
         done(vec![]),
     );
     insert(&mut func);
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     let absorb = ops.iter().position(|op| op.results == [list]).unwrap();
     assert!(
         ops[..absorb]
@@ -689,23 +676,17 @@ fn views_joined_around_a_loop_hold_no_reference() {
         choose(more, loop_body, after),
     );
     argument(&mut head, current);
-    func.blocks.insert(header, head);
-    func.blocks.insert(
+    func.insert_block(head);
+    func.insert_block(block(
         loop_body,
-        block(
-            loop_body,
-            vec![produce(next), store(0, next, rebound)],
-            jump(header, vec![rebound]),
-        ),
-    );
-    func.blocks.insert(
+        vec![produce(next), store(0, next, rebound)],
+        jump(header, vec![rebound]),
+    ));
+    func.insert_block(block(
         after,
-        block(
-            after,
-            vec![read(vec![current]), marker(), exit()],
-            done(vec![]),
-        ),
-    );
+        vec![read(vec![current]), marker(), exit()],
+        done(vec![]),
+    ));
     insert(&mut func);
     assert_eq!(
         (count_increfs(&func), count_decrefs(&func)),
@@ -750,19 +731,15 @@ fn join_of_a_view_and_an_owner_owns_its_value() {
         ],
         choose(cond, left, right),
     );
-    func.blocks
-        .insert(left, block(left, vec![], jump(join, vec![view])));
-    func.blocks.insert(
-        right,
-        block(right, vec![produce(other)], jump(join, vec![other])),
-    );
+    func.insert_block(block(left, vec![], jump(join, vec![view])));
+    func.insert_block(block(right, vec![produce(other)], jump(join, vec![other])));
     let mut merge = block(
         join,
         vec![read(vec![joined]), marker(), exit()],
         done(vec![]),
     );
     argument(&mut merge, joined);
-    func.blocks.insert(join, merge);
+    func.insert_block(merge);
     insert(&mut func);
     assert_eq!(
         trace(&func, 0, &[true]),
@@ -891,17 +868,13 @@ fn joined_view_returned_without_a_capture_is_refused() {
         choose(more, loop_body, after),
     );
     argument(&mut head, current);
-    func.blocks.insert(header, head);
-    func.blocks.insert(
+    func.insert_block(head);
+    func.insert_block(block(
         loop_body,
-        block(
-            loop_body,
-            vec![load(0, rebound)],
-            jump(header, vec![rebound]),
-        ),
-    );
-    func.blocks
-        .insert(after, block(after, vec![exit()], done(vec![current])));
+        vec![load(0, rebound)],
+        jump(header, vec![rebound]),
+    ));
+    func.insert_block(block(after, vec![exit()], done(vec![current])));
     insert(&mut func);
 }
 
@@ -1050,12 +1023,11 @@ fn store_failure_edge_preserves_handler_and_custody_before_later_effects() {
         ],
         done(vec![]),
     );
-    func.blocks
-        .insert(handler, block(handler, vec![end, exit()], done(vec![])));
+    func.insert_block(block(handler, vec![end, exit()], done(vec![])));
     func.has_exception_handling = true;
     check_exception_elim::run(&mut func);
     assert_eq!(
-        func.blocks[&func.entry_block].ops[2].opcode,
+        func.block(func.entry_block).ops[2].opcode,
         OpCode::CheckException
     );
     let mut analysis = AnalysisManager::new();
@@ -1069,7 +1041,8 @@ fn store_failure_edge_preserves_handler_and_custody_before_later_effects() {
         Ok(ExceptionBoundaryHandler::Labeled(51)),
     );
     insert(&mut func);
-    let reads: Vec<_> = func.blocks[&func.entry_block]
+    let reads: Vec<_> = func
+        .block(func.entry_block)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::WarnStderr)
@@ -1137,22 +1110,18 @@ fn dead_loop_payload_does_not_retain_a_home_view() {
         choose(more, loop_body, after),
     );
     argument(&mut head, current);
-    func.blocks.insert(header, head);
+    func.insert_block(head);
     let mut check = observe(93);
     check.operands = vec![view];
-    func.blocks.insert(
+    func.insert_block(block(
         loop_body,
-        block(
-            loop_body,
-            vec![produce(next), store(0, next, view), read(vec![view]), check],
-            jump(header, vec![view]),
-        ),
-    );
-    func.blocks
-        .insert(after, block(after, vec![marker(), exit()], done(vec![])));
+        vec![produce(next), store(0, next, view), read(vec![view]), check],
+        jump(header, vec![view]),
+    ));
+    func.insert_block(block(after, vec![marker(), exit()], done(vec![])));
     let mut failure = block(handler, vec![marker(), exit()], done(vec![]));
     argument(&mut failure, handled);
-    func.blocks.insert(handler, failure);
+    func.insert_block(failure);
 
     insert(&mut func);
     assert_eq!(

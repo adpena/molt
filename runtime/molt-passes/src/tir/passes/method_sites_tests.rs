@@ -47,7 +47,7 @@ fn each_load_and_the_call_of_its_whole_pair_share_one_site() {
     let (call_first, _) = call(&mut func, vec![f1, s1]);
     let (call_super, last) = call(&mut func, vec![f3, s3]);
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops = vec![
         first,
         second,
@@ -61,7 +61,8 @@ fn each_load_and_the_call_of_its_whole_pair_share_one_site() {
     let stats = super::run(&mut func);
     assert_eq!(stats.values_changed, 4);
     crate::tir::verify::verify_function(&func).expect("numbered function verifies");
-    let sites: Vec<_> = func.blocks[&entry]
+    let sites: Vec<_> = func
+        .block(entry)
         .ops
         .iter()
         .map(|op| op.method_site())
@@ -69,7 +70,8 @@ fn each_load_and_the_call_of_its_whole_pair_share_one_site() {
     assert_eq!(sites, [Some(0), Some(1), None, Some(1), Some(0), None]);
     // The numbers are stable: a second run changes nothing.
     assert_eq!(super::run(&mut func).values_changed, 0);
-    let again: Vec<_> = func.blocks[&entry]
+    let again: Vec<_> = func
+        .block(entry)
         .ops
         .iter()
         .map(|op| op.method_site())

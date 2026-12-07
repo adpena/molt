@@ -13,7 +13,7 @@ pub(super) fn collect_guard_raise_path_blocks(func: &TirFunction, start: BlockId
             break;
         }
         raise_blocks.push(cur);
-        let Some(blk) = func.blocks.get(&cur) else {
+        let Some(blk) = func.get_block(cur) else {
             break;
         };
         if let Terminator::Branch { target, .. } = &blk.terminator {
@@ -57,13 +57,11 @@ pub(super) fn lowering_block_order(
     // Preserve non-executable region/state metadata deterministically. Actual
     // exception and resume destinations already participated in the shared order.
     if (func.has_exception_handling || func.has_state_machine())
-        && ordered.len() < func.blocks.len()
+        && ordered.len() < func.block_count()
     {
         let mut unreachable: Vec<BlockId> = func
-            .blocks
-            .keys()
+            .block_ids()
             .filter(|bid| !emitted.contains(bid))
-            .copied()
             .collect();
         // Sort for deterministic output.
         unreachable.sort_by_key(|bid| bid.0);
@@ -107,7 +105,7 @@ pub(super) fn successor_reaches_header(
         if b == cond_block || !visited.insert(b) {
             continue;
         }
-        if let Some(blk) = func.blocks.get(&b) {
+        if let Some(blk) = func.get_block(b) {
             for succ in blk.terminator.successors() {
                 stack.push(succ);
             }

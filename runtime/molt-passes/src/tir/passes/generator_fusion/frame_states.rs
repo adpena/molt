@@ -58,12 +58,12 @@ pub(super) fn prepare_poll(poll: &TirFunction, split_polls: bool) -> TirFunction
     if !split_polls {
         return poll;
     }
-    let mut blocks: Vec<BlockId> = poll.blocks.keys().copied().collect();
+    let mut blocks: Vec<BlockId> = poll.block_ids().collect();
     blocks.sort_unstable();
     for bid in blocks {
-        let polls = kept_polls(&poll.blocks[&bid]);
+        let polls = kept_polls(poll.block(bid));
         for index in polls.into_iter().rev() {
-            let check = poll.blocks[&bid].ops[index].clone();
+            let check = poll.block(bid).ops[index].clone();
             super::super::async_work_poll::split_pending_work(
                 &mut poll,
                 bid,

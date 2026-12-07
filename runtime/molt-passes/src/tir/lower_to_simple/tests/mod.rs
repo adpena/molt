@@ -23,7 +23,7 @@ pub(super) fn add_function() -> TirFunction {
     let result = ValueId(func.next_value);
     func.next_value += 1;
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Add,
         vec![ValueId(0), ValueId(1)],

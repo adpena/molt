@@ -12,8 +12,7 @@ fn splice_removes_call_and_passes_verify() {
     assert!(did, "splice succeeded");
     // No Call op remains anywhere.
     let remaining_calls: usize = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -37,7 +36,7 @@ fn a_frameless_splice_borrows_its_callable_from_an_immutable_cell() {
         cell: true,
         init_once: true,
     }));
-    let block = caller.blocks.get_mut(&entry).unwrap();
+    let block = caller.block_mut(entry);
     let call = &mut block.ops[0];
     call.origin = Some(molt_ir::OpKind::CallGuarded);
     call.set_proven_target(true);
@@ -48,8 +47,7 @@ fn a_frameless_splice_borrows_its_callable_from_an_immutable_cell() {
     assert_eq!(sites.len(), 1);
     splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).unwrap();
     let made_copy = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .any(|op| op.origin == Some(molt_ir::OpKind::BindingAlias) && op.operands == [callable]);
     assert!(!made_copy, "the cell already keeps the callable alive");
@@ -64,37 +62,31 @@ fn splice_moves_loop_condition_with_the_conditional_terminator() {
     let body = caller.fresh_block();
     let leave = caller.fresh_block();
     let condition = crate::fixture_support::append_parameter(&mut caller, TirType::Bool);
-    let call_result = caller.blocks[&header].ops[0].results[0];
-    caller.blocks.get_mut(&header).unwrap().terminator = Terminator::CondBranch {
+    let call_result = caller.block(header).ops[0].results[0];
+    caller.block_mut(header).terminator = Terminator::CondBranch {
         cond: condition,
         then_block: body,
         then_args: vec![],
         else_block: leave,
         else_args: vec![],
     };
-    caller.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![condition],
-            },
+    caller.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![condition],
         },
-    );
-    caller.blocks.insert(
-        leave,
-        TirBlock {
-            id: leave,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![call_result],
-            },
+    });
+    caller.insert_block(TirBlock {
+        id: leave,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![call_result],
         },
-    );
+    });
     caller.loop_roles.insert(header, LoopRole::LoopHeader);
     caller.loop_cond_blocks.insert(header, header);
 
@@ -137,7 +129,7 @@ fn splice_void_return() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = callee.entry_block;
-    callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
+    callee.block_mut(entry).terminator = Terminator::Return { values: vec![] };
 
     let mut caller = TirFunction::new(
         "g".into(),
@@ -148,7 +140,7 @@ fn splice_void_return() {
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str("eff".into()));
     let centry = caller.entry_block;
-    let block = caller.blocks.get_mut(&centry).unwrap();
+    let block = caller.block_mut(centry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(call_attrs));
@@ -163,8 +155,7 @@ fn splice_void_return() {
     crate::tir::verify::verify_function(&caller)
         .unwrap_or_else(|e| panic!("void-splice invalid: {e:?}"));
     let calls: usize = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -181,7 +172,7 @@ fn refcount_guard_refuses_arg_incref() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let centry = callee.entry_block;
-    callee.blocks.get_mut(&centry).unwrap().terminator = Terminator::Return { values: vec![] };
+    callee.block_mut(centry).terminator = Terminator::Return { values: vec![] };
 
     let mut caller = TirFunction::new(
         "g".into(),
@@ -193,7 +184,7 @@ fn refcount_guard_refuses_arg_incref() {
     let entry = caller.entry_block;
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str("f".into()));
-    let block = caller.blocks.get_mut(&entry).unwrap();
+    let block = caller.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::IncRef, vec![arg], vec![]));
@@ -213,8 +204,7 @@ fn refcount_guard_refuses_arg_incref() {
     );
     // The call survives intact.
     let calls: usize = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -266,7 +256,7 @@ fn splice_observation_callee_remaps_labels_collision_free() {
         .iter()
         .map(|(b, l)| (*l, BlockId(*b)))
         .collect();
-    for block in caller.blocks.values() {
+    for block in caller.blocks() {
         for op in &block.ops {
             if let Some(label) = exception_label_of(op) {
                 assert!(
@@ -281,8 +271,7 @@ fn splice_observation_callee_remaps_labels_collision_free() {
         .unwrap_or_else(|e| panic!("merged fn invalid SSA: {e:?}"));
     // The Call is gone.
     let calls: usize = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.opcode == OpCode::Call)
         .count();
@@ -318,7 +307,7 @@ fn splice_unwind_preserves_the_callers_exception_observer() {
         });
 
         assert!(
-            caller.blocks.values().any(|block| {
+            caller.blocks().any(|block| {
                 matches!(block.terminator, Terminator::Unwind)
                     && block.ops.iter().any(|op| {
                         op.opcode == OpCode::CheckException
@@ -351,7 +340,7 @@ fn splice_unwind_preserves_physical_result_reads_outside_the_success_continuatio
     ] {
         let mut caller = caller_calling_obs_with_label_and_type("c", "obs", 90, TirType::DynBox);
         let entry = caller.entry_block;
-        let result = caller.blocks[&entry].ops[1].results[0];
+        let result = caller.block(entry).ops[1].results[0];
         let handler = BlockId(
             *caller
                 .label_id_map
@@ -364,43 +353,38 @@ fn splice_unwind_preserves_physical_result_reads_outside_the_success_continuatio
             Use::ObserverPayload => {
                 let payload = caller.fresh_value();
                 caller.value_types.insert(payload, TirType::DynBox);
-                caller.blocks.get_mut(&handler).unwrap().args =
-                    vec![crate::tir::values::TirValue {
-                        id: payload,
-                        ty: TirType::DynBox,
-                    }];
-                caller.blocks.get_mut(&entry).unwrap().ops[2].operands = vec![result];
+                caller.block_mut(handler).args = vec![crate::tir::values::TirValue {
+                    id: payload,
+                    ty: TirType::DynBox,
+                }];
+                caller.block_mut(entry).ops[2].operands = vec![result];
             }
             Use::HandlerOperand => {
-                caller
-                    .blocks
-                    .get_mut(&handler)
-                    .unwrap()
-                    .ops
-                    .push(TirOp::new(OpCode::DelBoundary, vec![result], vec![]));
+                caller.block_mut(handler).ops.push(TirOp::new(
+                    OpCode::DelBoundary,
+                    vec![result],
+                    vec![],
+                ));
             }
             Use::HandlerTerminator => {
-                caller.blocks.get_mut(&handler).unwrap().terminator = Terminator::Return {
+                caller.block_mut(handler).terminator = Terminator::Return {
                     values: vec![result],
                 };
             }
             Use::MergedCleanup => {
                 let cleanup = caller.fresh_block();
                 for block in [entry, handler] {
-                    caller.blocks.get_mut(&block).unwrap().terminator = Terminator::Branch {
+                    caller.block_mut(block).terminator = Terminator::Branch {
                         target: cleanup,
                         args: vec![],
                     };
                 }
-                caller.blocks.insert(
-                    cleanup,
-                    TirBlock {
-                        id: cleanup,
-                        args: vec![],
-                        ops: vec![TirOp::new(OpCode::DelBoundary, vec![result], vec![])],
-                        terminator: Terminator::Unwind,
-                    },
-                );
+                caller.insert_block(TirBlock {
+                    id: cleanup,
+                    args: vec![],
+                    ops: vec![TirOp::new(OpCode::DelBoundary, vec![result], vec![])],
+                    terminator: Terminator::Unwind,
+                });
             }
         }
 
@@ -466,7 +450,7 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         check_attrs.insert("value".into(), AttrValue::Int(90));
         // The post-call observation of `obs`: the call's failure is Origin.
         let entry = caller.entry_block;
-        let block = caller.blocks.get_mut(&entry).unwrap();
+        let block = caller.block_mut(entry);
         block.ops = vec![
             TirOp::new(OpCode::Call, vec![], vec![temporary]).with_attrs(AttrDict::from_iter([(
                 "s_value".into(),
@@ -482,15 +466,12 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         block.terminator = Terminator::Return {
             values: vec![result],
         };
-        caller.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        caller.insert_block(TirBlock {
+            id: handler,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
         caller.label_id_map.insert(handler.0, 90);
         caller.value_types.insert(temporary, TirType::DynBox);
         caller.value_types.insert(result, TirType::DynBox);
@@ -505,7 +486,7 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         crate::tir::verify::verify_function(&caller)
             .unwrap_or_else(|e| panic!("{custody:?}: merged fn invalid SSA: {e:?}"));
 
-        let ops: Vec<&TirOp> = caller.blocks.values().flat_map(|b| &b.ops).collect();
+        let ops: Vec<&TirOp> = caller.blocks().flat_map(|b| &b.ops).collect();
         let aliases_of = |source: ValueId| {
             ops.iter()
                 .copied()
@@ -542,8 +523,7 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         assert_eq!(captures.len(), 1, "the returned binding is captured");
         let capture = captures[0].results[0];
         let continuation_args: Vec<ValueId> = caller
-            .blocks
-            .values()
+            .blocks()
             .filter_map(|block| match &block.terminator {
                 Terminator::Branch { args, .. } => Some(args.clone()),
                 _ => None,
@@ -573,8 +553,8 @@ fn a_closure_callee_inlines_at_a_proven_call_with_its_own_environment() {
     );
     callee.param_names = vec![crate::MOLT_CLOSURE_PARAM_NAME.into(), "x".into()];
     let entry = callee.entry_block;
-    let x = callee.blocks[&entry].args[1].id;
-    callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![x] };
+    let x = callee.block(entry).args[1].id;
+    callee.block_mut(entry).terminator = Terminator::Return { values: vec![x] };
 
     let mut caller = TirFunction::new(
         "g".into(),
@@ -584,8 +564,8 @@ fn a_closure_callee_inlines_at_a_proven_call_with_its_own_environment() {
     );
     let centry = caller.entry_block;
     let (function, argument) = (
-        caller.blocks[&centry].args[0].id,
-        caller.blocks[&centry].args[1].id,
+        caller.block(centry).args[0].id,
+        caller.block(centry).args[1].id,
     );
     let result = caller.fresh_value();
     caller.value_types.insert(result, TirType::DynBox);
@@ -593,7 +573,7 @@ fn a_closure_callee_inlines_at_a_proven_call_with_its_own_environment() {
     call.origin = Some(molt_ir::OpKind::CallGuarded);
     call.callee = Some(molt_ir::FunctionId(1));
     call.set_proven_target(true);
-    let block = caller.blocks.get_mut(&centry).unwrap();
+    let block = caller.block_mut(centry);
     block.ops.push(call);
     block.terminator = Terminator::Return {
         values: vec![result],
@@ -606,7 +586,7 @@ fn a_closure_callee_inlines_at_a_proven_call_with_its_own_environment() {
     );
     crate::tir::verify::verify_function(&caller)
         .unwrap_or_else(|e| panic!("closure splice invalid: {e:?}"));
-    let ops: Vec<&TirOp> = caller.blocks.values().flat_map(|b| &b.ops).collect();
+    let ops: Vec<&TirOp> = caller.blocks().flat_map(|b| &b.ops).collect();
     assert!(
         ops.iter().all(|op| op.opcode != OpCode::Call),
         "the call is gone"
@@ -641,8 +621,8 @@ fn a_closure_callee_refuses_a_call_without_a_function_object() {
     );
     callee.param_names = vec![crate::MOLT_CLOSURE_PARAM_NAME.into(), "x".into()];
     let entry = callee.entry_block;
-    let x = callee.blocks[&entry].args[1].id;
-    callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![x] };
+    let x = callee.block(entry).args[1].id;
+    callee.block_mut(entry).terminator = Terminator::Return { values: vec![x] };
     let mut caller = TirFunction::new(
         "g".into(),
         vec![TirType::DynBox, TirType::DynBox],
@@ -651,13 +631,13 @@ fn a_closure_callee_refuses_a_call_without_a_function_object() {
     );
     let centry = caller.entry_block;
     let (a, b) = (
-        caller.blocks[&centry].args[0].id,
-        caller.blocks[&centry].args[1].id,
+        caller.block(centry).args[0].id,
+        caller.block(centry).args[1].id,
     );
     let result = caller.fresh_value();
     let mut call = TirOp::new(OpCode::Call, vec![a, b], vec![result]);
     call.callee = Some(molt_ir::FunctionId(1));
-    let block = caller.blocks.get_mut(&centry).unwrap();
+    let block = caller.block_mut(centry);
     block.ops.push(call);
     block.terminator = Terminator::Return {
         values: vec![result],
@@ -693,8 +673,8 @@ fn refused_closure_splices_preserve_the_complete_caller() {
         );
         callee.param_names = vec![crate::MOLT_CLOSURE_PARAM_NAME.into(), "x".into()];
         let entry = callee.entry_block;
-        let x = callee.blocks[&entry].args[1].id;
-        callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+        let x = callee.block(entry).args[1].id;
+        callee.block_mut(entry).terminator = Terminator::Return {
             values: if matches!(refusal, Refusal::MissingReturnValue) {
                 vec![]
             } else {
@@ -715,8 +695,8 @@ fn refused_closure_splices_preserve_the_complete_caller() {
             molt_ir::FunctionReturnAbi::Value,
         );
         let entry = caller.entry_block;
-        let function = caller.blocks[&entry].args[0].id;
-        let argument = caller.blocks[&entry].args[1].id;
+        let function = caller.block(entry).args[0].id;
+        let argument = caller.block(entry).args[1].id;
         let result = caller.fresh_value();
         caller.value_types.insert(result, TirType::DynBox);
         let operands = if matches!(refusal, Refusal::Arity) {
@@ -728,7 +708,7 @@ fn refused_closure_splices_preserve_the_complete_caller() {
         call.origin = Some(molt_ir::OpKind::CallGuarded);
         call.callee = Some(molt_ir::FunctionId(1));
         call.set_proven_target(true);
-        let block = caller.blocks.get_mut(&entry).unwrap();
+        let block = caller.block_mut(entry);
         if matches!(refusal, Refusal::ArgumentRetain) {
             block
                 .ops
@@ -770,8 +750,8 @@ fn closure_argument_custody_skips_the_environment_parameter() {
         molt_ir::ParameterCustody::Transferred,
     ]);
     let entry = callee.entry_block;
-    let argument = callee.blocks[&entry].args[1].id;
-    callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {
+    let argument = callee.block(entry).args[1].id;
+    callee.block_mut(entry).terminator = Terminator::Return {
         values: vec![argument],
     };
 
@@ -782,15 +762,15 @@ fn closure_argument_custody_skips_the_environment_parameter() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let entry = caller.entry_block;
-    let function = caller.blocks[&entry].args[0].id;
-    let argument = caller.blocks[&entry].args[1].id;
+    let function = caller.block(entry).args[0].id;
+    let argument = caller.block(entry).args[1].id;
     let result = caller.fresh_value();
     caller.value_types.insert(result, TirType::DynBox);
     let mut call = TirOp::new(OpCode::Call, vec![function, argument], vec![result]);
     call.origin = Some(molt_ir::OpKind::CallGuarded);
     call.callee = Some(molt_ir::FunctionId(1));
     call.set_proven_target(true);
-    let block = caller.blocks.get_mut(&entry).unwrap();
+    let block = caller.block_mut(entry);
     block.ops.push(call);
     block.terminator = Terminator::Return {
         values: vec![result],
@@ -805,7 +785,8 @@ fn closure_argument_custody_skips_the_environment_parameter() {
     // The caller parameter outlives the call, but the callee's second
     // physical parameter adopts a reference. Reading custody from the
     // borrowed environment parameter would incorrectly bind it directly.
-    let binding = caller.blocks[&entry]
+    let binding = caller
+        .block(entry)
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::Copy && op.operands == [argument])
@@ -813,8 +794,7 @@ fn closure_argument_custody_skips_the_environment_parameter() {
     let owned = binding.results[0];
     assert!(
         caller
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .any(|op| { op.opcode == OpCode::DelBoundary && op.operands.contains(&owned) }),
         "the activation must clear its adopted argument reference"
@@ -830,7 +810,7 @@ fn an_inlined_closure_keeps_its_temporary_callable_until_each_activation_exit() 
     callee.param_names = vec![crate::MOLT_CLOSURE_PARAM_NAME.into()];
     let mut caller = caller_calling_obs_with_label_and_type("caller", "clos", 90, TirType::DynBox);
     let entry = caller.entry_block;
-    let block = caller.blocks.get_mut(&entry).unwrap();
+    let block = caller.block_mut(entry);
     let function = block.ops[0].results[0];
     // This is an OWNED temporary function, not a borrowed parameter or a
     // static cell whose independent owner would mask early destruction.
@@ -853,7 +833,7 @@ fn an_inlined_closure_keeps_its_temporary_callable_until_each_activation_exit() 
     );
     crate::tir::verify::verify_function(&caller)
         .unwrap_or_else(|e| panic!("closure lifetime after terminal drops: {e:?}"));
-    let prefix = &caller.blocks[&entry].ops;
+    let prefix = &caller.block(entry).ops;
     let load = prefix
         .iter()
         .position(|op| op.opcode == OpCode::FunctionClosure)
@@ -872,7 +852,7 @@ fn an_inlined_closure_keeps_its_temporary_callable_until_each_activation_exit() 
         .unwrap()
         .results[0];
     let mut exits = 0;
-    for block in caller.blocks.values() {
+    for block in caller.blocks() {
         let releases: Vec<_> = block
             .ops
             .iter()
@@ -910,7 +890,7 @@ fn a_nonclosure_splice_keeps_its_captured_callable_through_both_exits() {
     let entry = caller.entry_block;
     let function = caller.fresh_value();
     caller.value_types.insert(function, TirType::DynBox);
-    let block = caller.blocks.get_mut(&entry).unwrap();
+    let block = caller.block_mut(entry);
     let mut producer = TirOp::new(OpCode::Call, vec![], vec![function]);
     producer.attrs.insert(
         "s_value".into(),
@@ -925,7 +905,8 @@ fn a_nonclosure_splice_keeps_its_captured_callable_through_both_exits() {
     assert_eq!(sites.len(), 1);
     splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).unwrap();
 
-    let owner = caller.blocks[&entry]
+    let owner = caller
+        .block(entry)
         .ops
         .iter()
         .find(|op| op.origin == Some(molt_ir::OpKind::BindingAlias) && op.operands == [function])
@@ -937,8 +918,7 @@ fn a_nonclosure_splice_keeps_its_captured_callable_through_both_exits() {
     );
     crate::tir::verify::verify_function(&caller).unwrap();
     let releases: Vec<_> = caller
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| {
             block
                 .ops
@@ -962,7 +942,7 @@ fn a_spliced_call_operand_cannot_witness_an_earlier_borrow() {
     let later = caller.fresh_block();
     let later_result = caller.fresh_value();
     caller.value_types.insert(later_result, TirType::DynBox);
-    let prefix = caller.blocks.get_mut(&entry).unwrap();
+    let prefix = caller.block_mut(entry);
     let object = prefix.ops[0].results[0];
     let mut producer = TirOp::new(OpCode::Call, vec![], vec![object]);
     producer.attrs.insert(
@@ -976,17 +956,14 @@ fn a_spliced_call_operand_cannot_witness_an_earlier_borrow() {
         target: later,
         args: vec![],
     };
-    caller.blocks.insert(
-        later,
-        TirBlock {
-            id: later,
-            args: vec![],
-            ops: vec![later_call],
-            terminator: Terminator::Return {
-                values: vec![later_result],
-            },
+    caller.insert_block(TirBlock {
+        id: later,
+        args: vec![],
+        ops: vec![later_call],
+        terminator: Terminator::Return {
+            values: vec![later_result],
         },
-    );
+    });
     let (caller, sites) = sites_in(caller, &["target"]);
     assert_eq!(sites.len(), 2);
     let first = sites.iter().find(|site| site.block == entry).unwrap();
@@ -1039,7 +1016,7 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
         );
         let none = callee.fresh_value();
         let result = callee.fresh_value();
-        let entry = callee.blocks.get_mut(&callee.entry_block).unwrap();
+        let entry = callee.block_mut(callee.entry_block);
         entry
             .ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![none]));
@@ -1068,7 +1045,7 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
         let item = caller.fresh_value();
         let object = caller.fresh_value();
         let output = caller.fresh_value();
-        let entry = caller.blocks.get_mut(&caller.entry_block).unwrap();
+        let entry = caller.block_mut(caller.entry_block);
         let mut literal = TirOp::new(OpCode::ConstInt, vec![], vec![item]);
         literal.attrs.insert("value".into(), AttrValue::Int(9));
         entry.ops.push(literal);
@@ -1107,7 +1084,7 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
             splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
                 .is_some()
         );
-        let ops = caller.blocks.values().flat_map(|block| &block.ops);
+        let ops = caller.blocks().flat_map(|block| &block.ops);
         let retained: Vec<_> = ops
             .clone()
             .filter(|op| {
@@ -1132,7 +1109,7 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
                 let mut finalized = caller.clone();
                 crate::tir::pass_manager::build_drop_pipeline(tti).run(&mut finalized);
                 crate::tir::verify::verify_function(&finalized).unwrap();
-                let ops = finalized.blocks.values().flat_map(|block| &block.ops);
+                let ops = finalized.blocks().flat_map(|block| &block.ops);
                 assert!(
                     ops.clone()
                         .any(|op| op.opcode == kind && op.results == [object])
@@ -1185,7 +1162,7 @@ fn framed_caller(local: bool, guarded: bool) -> TirFunction {
         let entry = caller.entry_block;
         let function = caller.fresh_value();
         caller.value_types.insert(function, TirType::DynBox);
-        let block = caller.blocks.get_mut(&entry).unwrap();
+        let block = caller.block_mut(entry);
         let mut producer = TirOp::new(OpCode::Call, vec![], vec![function]);
         producer.attrs.insert(
             "s_value".into(),
@@ -1205,7 +1182,7 @@ fn refused_observable_splice_retries_only_the_ordinary_sibling() {
     let mut caller = framed_caller(true, true);
     let result = caller.fresh_value();
     caller.value_types.insert(result, TirType::I64);
-    let block = caller.blocks.get_mut(&caller.entry_block).unwrap();
+    let block = caller.block_mut(caller.entry_block);
     let mut call = TirOp::new(OpCode::Call, vec![], vec![result]);
     call.attrs
         .insert("s_value".into(), AttrValue::Str("constfn".into()));
@@ -1232,8 +1209,7 @@ fn refused_observable_splice_retries_only_the_ordinary_sibling() {
     assert_eq!(sites.len(), 1);
     assert_eq!(sites[0].callee, id_of(&module, "target"));
     assert!(
-        body.blocks
-            .values()
+        body.blocks()
             .flat_map(|block| &block.ops)
             .any(|op| op.exception_edge_kind()
                 == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin))
@@ -1272,7 +1248,7 @@ fn a_frame_entering_callee_splices_with_its_frame_observable() {
         .expect("a describable frame splices observably");
     crate::tir::verify::verify_function(&caller).unwrap();
 
-    let ops: Vec<&TirOp> = caller.blocks.values().flat_map(|b| &b.ops).collect();
+    let ops: Vec<&TirOp> = caller.blocks().flat_map(|b| &b.ops).collect();
     let count = |runtime: RuntimeFn| ops.iter().filter(|op| op.runtime == Some(runtime)).count();
     // The call that may run Python is bracketed by the callee's frame state,
     // and each of the two Origin edges links and captures it.
@@ -1302,8 +1278,7 @@ fn a_frame_entering_callee_splices_with_its_frame_observable() {
     // An exception leaves through the caller's check as an Unwind: the
     // spliced Origin already captured the caller at the call site.
     let forwarded: Vec<_> = caller
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| matches!(block.terminator, Terminator::Unwind))
         .flat_map(|block| &block.ops)
         .filter(|op| {
@@ -1357,7 +1332,7 @@ fn a_joined_home_gains_its_parameter_in_the_spliced_copy_only() {
     super::super::sync_frame::SyncFrame::analyze(&callee)
         .expect("every source observer has a valid frame");
     let params =
-        |func: &TirFunction| -> usize { func.blocks.values().map(|block| block.args.len()).sum() };
+        |func: &TirFunction| -> usize { func.blocks().map(|block| block.args.len()).sum() };
     let before = params(&callee);
     let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
     let caller_params = params(&caller);
@@ -1366,16 +1341,14 @@ fn a_joined_home_gains_its_parameter_in_the_spliced_copy_only() {
     crate::tir::verify::verify_function(&caller).unwrap();
     assert_eq!(params(&callee), before, "the callee keeps its blocks");
     let added: Vec<_> = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.args)
         .filter(|arg| arg.ty == TirType::I64)
         .map(|arg| arg.id)
         .collect();
     assert!(params(&caller) > caller_params);
     let bound: Vec<_> = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.runtime == Some(RuntimeFn::SplicedFrameBindHome))
         .flat_map(|op| op.operands.iter().copied())
@@ -1407,8 +1380,7 @@ fn a_spliced_poll_services_work_on_a_cold_arm_with_its_frame_state() {
     // The callee's post-call check also services pending work.
     let mut callee = framed_callee("target");
     let call_check = callee
-        .blocks
-        .values_mut()
+        .blocks_mut()
         .flat_map(|block| &mut block.ops)
         .filter(|op| op.opcode == OpCode::CheckException)
         .nth(1)
@@ -1424,8 +1396,7 @@ fn a_spliced_poll_services_work_on_a_cold_arm_with_its_frame_state() {
     // One block tests for pending work; its taken arm links the frame state
     // around the poll, and the other arm keeps a work-free Origin check.
     let test = caller
-        .blocks
-        .values()
+        .blocks()
         .find(|block| {
             block
                 .ops
@@ -1441,7 +1412,7 @@ fn a_spliced_poll_services_work_on_a_cold_arm_with_its_frame_state() {
     else {
         panic!("the test branches");
     };
-    let service = &caller.blocks[&then_block].ops;
+    let service = &caller.block(then_block).ops;
     assert!(
         service
             .iter()
@@ -1453,7 +1424,7 @@ fn a_spliced_poll_services_work_on_a_cold_arm_with_its_frame_state() {
             .last()
             .is_some_and(|op| op.runtime == Some(RuntimeFn::SplicedFramePop))
     );
-    let fast = &caller.blocks[&else_block].ops;
+    let fast = &caller.block(else_block).ops;
     assert!(
         fast.iter()
             .all(|op| !op.is_async_work_poll() && op.runtime != Some(RuntimeFn::SplicedFrameLink))

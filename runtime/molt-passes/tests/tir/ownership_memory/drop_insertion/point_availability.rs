@@ -49,7 +49,7 @@ fn branching_block(id: BlockId, ops: Vec<TirOp>, target: BlockId) -> TirBlock {
 pub(super) fn assert_rc_operands_available(func: &TirFunction) {
     let dominance = ProgramPointDominance::compute(func);
     let mut definitions = HashMap::default();
-    for (&block_id, block) in &func.blocks {
+    for (block_id, block) in func.block_entries() {
         for arg in &block.args {
             definitions.insert(arg.id, (block_id, None));
         }
@@ -60,7 +60,7 @@ pub(super) fn assert_rc_operands_available(func: &TirFunction) {
         }
     }
     let reachable = reachable_blocks_with(func, CfgEdgePolicy::Full);
-    for (&block_id, block) in &func.blocks {
+    for (block_id, block) in func.block_entries() {
         if !reachable.contains(&block_id) {
             continue;
         }
@@ -91,8 +91,8 @@ fn releases_along(
     mut incoming: Vec<ValueId>,
 ) -> Vec<ValueId> {
     let mut released = Vec::new();
-    for _ in 0..=func.blocks.len() {
-        let body = &func.blocks[&block];
+    for _ in 0..=func.block_count() {
+        let body = func.block(block);
         let bound: HashMap<ValueId, ValueId> = body
             .args
             .iter()
@@ -132,7 +132,7 @@ fn exceptional_releases(func: &TirFunction, observation: &TirOp) -> Vec<ValueId>
 }
 
 fn observations(func: &TirFunction, block: BlockId) -> Vec<TirOp> {
-    func.blocks[&block]
+    func.block(block)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::CheckException)
@@ -148,7 +148,7 @@ fn count(released: &[ValueId], value: ValueId) -> usize {
 }
 
 fn decrefs_in(func: &TirFunction, block: BlockId, value: ValueId) -> usize {
-    func.blocks[&block]
+    func.block(block)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::DecRef && op.operands.contains(&value))
@@ -156,9 +156,8 @@ fn decrefs_in(func: &TirFunction, block: BlockId, value: ValueId) -> usize {
 }
 
 fn decrefs_of(func: &TirFunction, value: ValueId) -> usize {
-    func.blocks
-        .keys()
-        .map(|&block| decrefs_in(func, block, value))
+    func.block_ids()
+        .map(|block| decrefs_in(func, block, value))
         .sum()
 }
 
@@ -184,7 +183,7 @@ fn mixed_exit_releases_local_only_where_its_entry_defines_it() {
     func.label_id_map.insert(exit.0, 2);
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![
             check(2),
             finalizer_object(local),
@@ -200,20 +199,16 @@ fn mixed_exit_releases_local_only_where_its_entry_defines_it() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
+    func.insert_block(branching_block(
         raising,
-        branching_block(
-            raising,
-            vec![
-                const_str(exception),
-                op(OpCode::Raise, vec![exception], vec![]),
-            ],
-            exit,
-        ),
-    );
-    func.blocks
-        .insert(returning, returning_block(returning, vec![marker()]));
-    func.blocks.insert(exit, returning_block(exit, vec![]));
+        vec![
+            const_str(exception),
+            op(OpCode::Raise, vec![exception], vec![]),
+        ],
+        exit,
+    ));
+    func.insert_block(returning_block(returning, vec![marker()]));
+    func.insert_block(returning_block(exit, vec![]));
 
     run(&mut func, &mut AnalysisManager::new());
 
@@ -266,7 +261,7 @@ fn mixed_handler_releases_explicit_local_only_where_its_entry_defines_it() {
     func.label_id_map.insert(exit.0, 2);
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![
             check(90),
             finalizer_object(local),
@@ -282,27 +277,20 @@ fn mixed_handler_releases_explicit_local_only_where_its_entry_defines_it() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
+    func.insert_block(branching_block(
         raising,
-        branching_block(
-            raising,
-            vec![
-                const_str(exception),
-                op(OpCode::Raise, vec![exception], vec![]),
-            ],
-            handler,
-        ),
-    );
-    func.blocks.insert(
+        vec![
+            const_str(exception),
+            op(OpCode::Raise, vec![exception], vec![]),
+        ],
+        handler,
+    ));
+    func.insert_block(returning_block(
         returning,
-        returning_block(
-            returning,
-            vec![marker(), op(OpCode::DelBoundary, vec![local], vec![])],
-        ),
-    );
-    func.blocks
-        .insert(handler, branching_block(handler, vec![marker()], exit));
-    func.blocks.insert(exit, returning_block(exit, vec![]));
+        vec![marker(), op(OpCode::DelBoundary, vec![local], vec![])],
+    ));
+    func.insert_block(branching_block(handler, vec![marker()], exit));
+    func.insert_block(returning_block(exit, vec![]));
 
     run(&mut func, &mut AnalysisManager::new());
 
@@ -350,41 +338,37 @@ fn loop_with_body(
     let finished = func.fresh_block();
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![named_call("fixture_new_iterator", vec![], vec![iterator])];
         block.terminator = Terminator::Branch {
             target: header,
             args: vec![],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![],
-            ops: vec![op(
-                OpCode::IterNextUnboxed,
-                vec![iterator],
-                vec![value, done],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: done,
-                then_block: finished,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![],
+        ops: vec![op(
+            OpCode::IterNextUnboxed,
+            vec![iterator],
+            vec![value, done],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: done,
+            then_block: finished,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
+    });
     let mut ops = vec![original_copy_with_operands(
         molt_ir::OpKind::StoreVar,
         vec![value],
         vec![binding],
     )];
     ops.extend(body_ops(binding, iterator));
-    func.blocks.insert(body, branching_block(body, ops, header));
-    func.blocks
-        .insert(finished, returning_block(finished, vec![]));
+    func.insert_block(branching_block(body, ops, header));
+    func.insert_block(returning_block(finished, vec![]));
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     (header, body, finished, iterator, value)
 }
@@ -396,7 +380,7 @@ fn loop_body_exception_releases_the_initialized_iterator_value() {
     let mut func = function("loop_body_exception");
     let exit = func.fresh_block();
     func.label_id_map.insert(exit.0, 2);
-    func.blocks.insert(exit, returning_block(exit, vec![]));
+    func.insert_block(returning_block(exit, vec![]));
     let (header, body, _, iterator, value) = loop_with_body(&mut func, |binding, _| {
         vec![
             named_call("fixture_external_call", vec![], vec![]),
@@ -421,7 +405,7 @@ fn loop_body_exception_releases_the_initialized_iterator_value() {
         1,
         "and the iterator the next iteration would have used: {abandoned:?}"
     );
-    let Terminator::CondBranch { then_block, .. } = &func.blocks[&header].terminator else {
+    let Terminator::CondBranch { then_block, .. } = &func.block(header).terminator else {
         panic!("the header keeps its exhaustion test")
     };
     let exhausted = releases_along(&func, *then_block, vec![]);
@@ -471,14 +455,14 @@ fn loop_body_exception_releases_the_carried_binding() {
     func.value_types.insert(done, TirType::Bool);
     let exit = func.fresh_block();
     func.label_id_map.insert(exit.0, 2);
-    func.blocks.insert(exit, returning_block(exit, vec![]));
+    func.insert_block(returning_block(exit, vec![]));
     let header = func.fresh_block();
     let test = func.fresh_block();
     let body = func.fresh_block();
     let finished = func.fresh_block();
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![
             finalizer_object(finalizer),
             named_call("fixture_new_iterator", vec![finalizer], vec![iterator]),
@@ -490,72 +474,56 @@ fn loop_body_exception_releases_the_carried_binding() {
             args: vec![placeholder],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: carried,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![
-                op(OpCode::IterNextUnboxed, vec![iterator], vec![value, done]),
-                check(2),
-            ],
-            terminator: Terminator::Branch {
-                target: test,
-                args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: carried,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![
+            op(OpCode::IterNextUnboxed, vec![iterator], vec![value, done]),
+            check(2),
+        ],
+        terminator: Terminator::Branch {
+            target: test,
+            args: vec![],
         },
-    );
+    });
     // The frontend's loop shape: the completion test follows the step in an
     // empty block of its own.
-    func.blocks.insert(
-        test,
-        TirBlock {
-            id: test,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: done,
-                then_block: finished,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: test,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: done,
+            then_block: finished,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                python_local_store(vec![value], vec![binding]),
-                op(OpCode::DelBoundary, vec![carried], vec![]),
-                original_copy_with_operands(
-                    molt_ir::OpKind::BindingAlias,
-                    vec![binding],
-                    vec![alias],
-                ),
-                named_call("fixture_get_attr", vec![alias], vec![tag]),
-                check(2),
-                named_call("fixture_external_call", vec![tag], vec![]),
-                check(2),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![binding],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            python_local_store(vec![value], vec![binding]),
+            op(OpCode::DelBoundary, vec![carried], vec![]),
+            original_copy_with_operands(molt_ir::OpKind::BindingAlias, vec![binding], vec![alias]),
+            named_call("fixture_get_attr", vec![alias], vec![tag]),
+            check(2),
+            named_call("fixture_external_call", vec![tag], vec![]),
+            check(2),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![binding],
         },
-    );
-    func.blocks.insert(
+    });
+    func.insert_block(returning_block(
         finished,
-        returning_block(
-            finished,
-            vec![op(OpCode::DelBoundary, vec![carried], vec![])],
-        ),
-    );
+        vec![op(OpCode::DelBoundary, vec![carried], vec![])],
+    ));
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     run(&mut func, &mut AnalysisManager::new());
@@ -594,29 +562,24 @@ fn loop_body_branch_releases_the_iterator_value_where_it_dies() {
     let (header, body, finished, _, value) = loop_with_body(&mut func, |_, _| {
         vec![op(OpCode::Copy, vec![flag_input], vec![flag])]
     });
-    let binding = match func.blocks[&body].ops[0].results.as_slice() {
+    let binding = match func.block(body).ops[0].results.as_slice() {
         [binding] => *binding,
         other => panic!("store_var binds one value, found {other:?}"),
     };
-    func.blocks.get_mut(&body).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(body).terminator = Terminator::CondBranch {
         cond: flag,
         then_block: used,
         then_args: vec![],
         else_block: skipped,
         else_args: vec![],
     };
-    func.blocks.insert(
+    func.insert_block(branching_block(
         used,
-        branching_block(
-            used,
-            vec![named_call("fixture_external_call", vec![binding], vec![])],
-            latch,
-        ),
-    );
-    func.blocks
-        .insert(skipped, branching_block(skipped, vec![], latch));
-    func.blocks
-        .insert(latch, branching_block(latch, vec![], header));
+        vec![named_call("fixture_external_call", vec![binding], vec![])],
+        latch,
+    ));
+    func.insert_block(branching_block(skipped, vec![], latch));
+    func.insert_block(branching_block(latch, vec![], header));
 
     run(&mut func, &mut AnalysisManager::new());
 
@@ -650,7 +613,7 @@ fn landing_label_is_fresh_across_region_labels() {
     func.label_id_map.insert(exit.0, 77);
     let entry = func.entry_block;
     {
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.ops = vec![
             try_start(78),
             named_call("fixture_external_call", vec![], vec![owner]),
@@ -659,7 +622,7 @@ fn landing_label_is_fresh_across_region_labels() {
         ];
         block.terminator = Terminator::Return { values: vec![] };
     }
-    func.blocks.insert(exit, returning_block(exit, vec![]));
+    func.insert_block(returning_block(exit, vec![]));
 
     run(&mut func, &mut AnalysisManager::new());
 

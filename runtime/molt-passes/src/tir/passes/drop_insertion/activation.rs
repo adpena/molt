@@ -41,7 +41,7 @@ pub(crate) fn expose_ready_await(
     index: usize,
     pending: i64,
 ) {
-    let block = func.blocks.get_mut(&block).expect("ready await block");
+    let block = func.get_block_mut(block).expect("ready await block");
     let op = &block.ops[index];
     let [future, _] = op.operands[..] else {
         unreachable!("validated await operands")
@@ -57,8 +57,8 @@ pub(crate) fn expose_ready_await(
         future_poll(future, result, op),
         state_set(*ready, op),
     ];
-    func.value_types.insert(result, TirType::DynBox);
     block.ops.splice(index..=index, replacement);
+    func.value_types.insert(result, TirType::DynBox);
 }
 
 /// Called at the terminal ownership boundary, after generator fusion and all
@@ -67,7 +67,7 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
     // High-level yields must have been lowered to explicit state and frame
     // storage before terminal ownership. Retaining an SSA value here cannot
     // persist it across a future invocation.
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         assert!(
             !matches!(op.opcode, OpCode::Yield | OpCode::YieldFrom),
             "{}: high-level suspension must be lowered before activation ownership",
@@ -75,8 +75,7 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
         );
     }
     let constants: HashMap<ValueId, i64> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| {
             block.ops.iter().filter_map(|op| {
                 if op.opcode != OpCode::ConstInt {
@@ -90,9 +89,8 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
         })
         .collect();
     let sites: Vec<_> = func
-        .blocks
-        .iter()
-        .flat_map(|(&bid, block)| {
+        .block_entries()
+        .flat_map(|(bid, block)| {
             block.ops.iter().enumerate().filter_map(move |(index, op)| {
                 matches!(op.opcode, OpCode::StateYield | OpCode::StateTransition)
                     .then_some((bid, index))
@@ -104,14 +102,14 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
     // Work backwards defensively, preserving indices if an authored TIR block
     // contains more than one operation that must be split.
     for (bid, index) in sites.into_iter().rev() {
-        let op = func.blocks[&bid].ops[index].clone();
+        let op = func.block(bid).ops[index].clone();
         let next_state = match op.attrs.get("value") {
             Some(AttrValue::Int(state)) => *state,
             _ => panic!("{}: suspension lacks a resume state", func.name),
         };
         if op.opcode == OpCode::StateYield {
             assert_eq!(op.operands.len(), 1, "yield publishes one owned result");
-            let block = func.blocks.get_mut(&bid).unwrap();
+            let block = func.block_mut(bid);
             assert_eq!(
                 index + 1,
                 block.ops.len(),
@@ -141,7 +139,7 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
             .filter(|offset| offset % 8 == 0)
             .map(i64::from)
             .unwrap_or_else(|| panic!("{}: wait must carry its frame slot", func.name));
-        let frame = func.blocks[&func.entry_block].args[0].id;
+        let frame = func.block(func.entry_block).args[0].id;
         let mut persist = make_op(OpCode::ClosureStore, vec![frame, future]);
         persist.attrs.insert("value".into(), AttrValue::Int(offset));
         persist.source_span = op.source_span;
@@ -156,7 +154,7 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
         let poll = future_poll(future, result, &op);
         let mut test = make_op(OpCode::IsPending, vec![result]);
         test.results.push(condition);
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         let suffix = block.ops.split_off(index + 1);
         block.ops.pop();
         block
@@ -172,30 +170,24 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
                 else_args: vec![],
             },
         );
-        func.blocks.insert(
-            pending_block,
-            TirBlock {
-                id: pending_block,
-                args: vec![],
-                ops: vec![persist, make_op(OpCode::TaskWait, vec![future])],
-                terminator: Terminator::Return {
-                    values: vec![result],
-                },
+        func.insert_block(TirBlock {
+            id: pending_block,
+            args: vec![],
+            ops: vec![persist, make_op(OpCode::TaskWait, vec![future])],
+            terminator: Terminator::Return {
+                values: vec![result],
             },
-        );
+        });
         // Ready stays in this invocation, so the poll result already dominates
         // its uses. A dispatch into the pending state polls again.
         let mut ready_ops = vec![state_set(next_state, &op)];
         ready_ops.extend(suffix);
-        func.blocks.insert(
-            ready_block,
-            TirBlock {
-                id: ready_block,
-                args: vec![],
-                ops: ready_ops,
-                terminator: continuation,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: ready_block,
+            args: vec![],
+            ops: ready_ops,
+            terminator: continuation,
+        });
         func.move_loop_terminator(bid, ready_block);
         changed += 1;
     }

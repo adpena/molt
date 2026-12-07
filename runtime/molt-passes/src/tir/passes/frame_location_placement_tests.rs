@@ -26,8 +26,7 @@ fn lift(context: &str, ops: serde_json::Value) -> TirFunction {
 
 fn publications(func: &TirFunction) -> Vec<i64> {
     let mut found: Vec<i64> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::FrameSetLocation)
         .filter_map(|op| match op.attrs.get("value") {
@@ -41,8 +40,7 @@ fn publications(func: &TirFunction) -> Vec<i64> {
 
 fn origin_locations(func: &TirFunction) -> Vec<Option<i64>> {
     let mut found: Vec<(u32, usize, Option<i64>)> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| {
             block
                 .ops
@@ -254,14 +252,13 @@ fn a_closed_caller_home_holds_only_the_reaching_boxed_view() {
             {"kind":"check_exception","exception_edge":"origin","value":9}
         ]),
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
+    func.block_mut(func.entry_block).ops[0]
         .attrs
         .insert("value".into(), AttrValue::Int(1));
     let aliases = build_alias_union_find(&func);
     let sites: HashSet<_> = func
-        .blocks
-        .iter()
-        .flat_map(|(&id, b)| {
+        .block_entries()
+        .flat_map(|(id, b)| {
             b.ops
                 .iter()
                 .enumerate()
@@ -271,10 +268,10 @@ fn a_closed_caller_home_holds_only_the_reaching_boxed_view() {
     assert_eq!(sites.len(), 2);
     let (&before, _) = sites
         .iter()
-        .map(|site| (site, &func.blocks[&site.0].ops[site.1]))
+        .map(|site| (site, &func.block(site.0).ops[site.1]))
         .find(|(_, op)| matches!(op.attrs.get("s_value"), Some(AttrValue::Str(name)) if name == "before"))
         .unwrap();
-    let arg = func.blocks[&before.0].ops[before.1].operands[0];
+    let arg = func.block(before.0).ops[before.1].operands[0];
     let view = aliases.root(arg);
     let expected = HashSet::from_iter([(before.0, before.1, view)]);
     assert_eq!(
@@ -320,8 +317,7 @@ fn physical_home_releases_distinguish_backedges_from_exceptional_observations() 
     let labels = dominators::exception_label_to_block(&func);
     let order = dominators::executable_reverse_postorder(&func);
     let scalar = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::ConstInt)
         .unwrap()
@@ -334,17 +330,14 @@ fn physical_home_releases_distinguish_backedges_from_exceptional_observations() 
     let failed_entry = labels[&9];
     // Model a consumer on the failed-entry edge. The normal check seed must
     // never certify the arena reached by that edge.
-    let store = func.blocks[&labels[&7]]
+    let store = func
+        .block(labels[&7])
         .ops
         .iter()
         .find(|op| op.origin == Some(molt_ir::OpKind::FrameHomeStore))
         .unwrap()
         .clone();
-    func.blocks
-        .get_mut(&failed_entry)
-        .unwrap()
-        .ops
-        .insert(0, store);
+    func.block_mut(failed_entry).ops.insert(0, store);
     let proven = unowned_home_releases(&func, &labels, &order, |value| value == scalar);
     assert!(!proven.iter().any(|&(block, _)| block == failed_entry));
     let no_carrier_proof = unowned_home_releases(&func, &labels, &order, |_| false);

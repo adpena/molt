@@ -18,13 +18,13 @@ pub(super) fn eliminate_cross_block_pairs(
     alias: &AliasAnalysisResult,
     stats: &mut PassStats,
 ) {
-    if func.blocks.len() <= 1 {
+    if func.block_count() <= 1 {
         return;
     }
     let pred_map = am.cached::<PredMap>().expect("prepared predecessors");
     let exception_targets = exception_label_to_block(func);
     let mut removals: BTreeMap<BlockId, BTreeSet<usize>> = BTreeMap::new();
-    for (&pred_id, pred) in &func.blocks {
+    for (pred_id, pred) in func.block_entries() {
         let Terminator::Branch {
             target: succ_id, ..
         } = &pred.terminator
@@ -46,7 +46,7 @@ pub(super) fn eliminate_cross_block_pairs(
         if exception_successors(pred, &exception_targets).contains(succ_id) {
             continue;
         }
-        let Some(succ) = func.blocks.get(succ_id) else {
+        let Some(succ) = func.get_block(*succ_id) else {
             continue;
         };
         let mut trailing = None;
@@ -87,7 +87,7 @@ pub(super) fn eliminate_cross_block_pairs(
     // Indices were collected against immutable blocks. Remove descending and
     // deduplicate so a chain cannot shift or consume another pair's endpoint.
     for (block_id, indices) in removals {
-        let block = func.blocks.get_mut(&block_id).unwrap();
+        let block = func.block_mut(block_id);
         for index in indices.into_iter().rev() {
             block.ops.remove(index);
             stats.ops_removed += 1;

@@ -29,14 +29,14 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     let mut type_map: HashMap<ValueId, TirType> = HashMap::default();
 
     // Seed types from block arguments.
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for arg in &block.args {
             type_map.insert(arg.id, arg.ty.clone());
         }
     }
 
     // Collect constant values and infer operand-independent result types.
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ConstInt
                 && let Some(AttrValue::Int(v)) = op.attrs.get("value")
@@ -57,10 +57,10 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     }
 
     // Phase 2: Scan all blocks and rewrite eligible ops.
-    let block_ids: Vec<_> = func.blocks.keys().copied().collect();
+    let block_ids: Vec<_> = func.block_ids().collect();
     for bid in block_ids {
         let old_ops = {
-            let block = func.blocks.get_mut(&bid).unwrap();
+            let block = func.block_mut(bid);
             std::mem::take(&mut block.ops)
         };
         let mut new_ops = Vec::with_capacity(old_ops.len());
@@ -126,7 +126,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             }
         }
 
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         block.ops = new_ops;
     }
 
@@ -282,7 +282,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops = ops;
             entry.terminator = Terminator::Return { values: vec![] };
         }
@@ -292,7 +292,7 @@ mod tests {
     }
 
     fn entry_ops(func: &TirFunction) -> &[TirOp] {
-        &func.blocks[&func.entry_block].ops
+        &func.block(func.entry_block).ops
     }
 
     #[test]

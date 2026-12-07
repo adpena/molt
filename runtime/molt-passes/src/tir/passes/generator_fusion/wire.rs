@@ -80,7 +80,7 @@ pub(super) fn wire_fused_loop(
     caller.value_types.insert(candidate.elem_val, yielded_type);
     owners.record_held(candidate.elem_val);
     {
-        let pb = caller.blocks.get_mut(&pre_block).unwrap();
+        let pb = caller.block_mut(pre_block);
         pb.ops.push(elem_op);
         pb.terminator = Terminator::Branch {
             target: candidate.body_block,
@@ -113,13 +113,12 @@ pub(super) fn wire_fused_loop(
             (candidate.exit_block, Vec::new())
         };
         if caller
-            .blocks
-            .get(&target)
+            .get_block(target)
             .is_none_or(|t| t.args.len() != args.len())
         {
             return false;
         }
-        caller.blocks.get_mut(&rb).unwrap().terminator = Terminator::Branch { target, args };
+        caller.block_mut(rb).terminator = Terminator::Branch { target, args };
         if let Some(frame) = clone.return_frames.get(&cloned_return) {
             publish_if_observed(caller, rb, frame);
         }
@@ -132,19 +131,14 @@ pub(super) fn wire_fused_loop(
     if let Some(location) = candidate.call_location {
         for block in [clone.entry, post_block] {
             let publication = location_op(location);
-            caller
-                .blocks
-                .get_mut(&block)
-                .unwrap()
-                .ops
-                .insert(0, publication);
+            caller.block_mut(block).ops.insert(0, publication);
         }
     }
 
     // --- 5. Rewire the consumer's old loop header edges. Its entry edge
     //        reaches the generator preheader, its continue edges the post-yield
     //        block, each with the values the header carries. ---
-    let carried: Vec<TirValue> = caller.blocks[&old_header].args.clone();
+    let carried: Vec<TirValue> = caller.block(old_header).args.clone();
     let continued: Vec<TirValue> = carried
         .iter()
         .map(|arg| {
@@ -156,9 +150,9 @@ pub(super) fn wire_fused_loop(
             }
         })
         .collect();
-    caller.blocks.get_mut(&old_header).unwrap().args.clear();
-    caller.blocks.get_mut(&clone.entry).unwrap().args = carried.clone();
-    caller.blocks.get_mut(&post_block).unwrap().args = continued.clone();
+    caller.block_mut(old_header).args.clear();
+    caller.block_mut(clone.entry).args = carried.clone();
+    caller.block_mut(post_block).args = continued.clone();
     if !rewire_consumer_header_edges(caller, candidate, old_header, clone.entry, post_block) {
         return false;
     }
@@ -210,7 +204,7 @@ fn retire_identity(
             if stop(id) || !seen.insert(id) {
                 continue;
             }
-            let block = &caller.blocks[&id];
+            let block = caller.block(id);
             block.terminator.append_successors(&mut pending);
             pending.extend(
                 block
@@ -229,7 +223,8 @@ fn retire_identity(
         id == candidate.exit_block || id == candidate.handler || outside.contains(&id)
     });
     let is_exit = |target: BlockId| target == entry || !active.contains(&target);
-    let entry_args: Vec<_> = caller.blocks[&entry]
+    let entry_args: Vec<_> = caller
+        .block(entry)
         .args
         .iter()
         .map(|arg| arg.ty.clone())
@@ -239,7 +234,7 @@ fn retire_identity(
     let mut fresh_labels = LabelAllocator::after_labels(function_label_ids(caller));
     let mut landings = HashMap::default();
     for id in ids {
-        let mut block = caller.blocks.remove(&id).unwrap();
+        let mut block = caller.remove_block(id).unwrap();
         if block.terminator.exits_activation() {
             block.ops.push(finish_op(identity));
         }
@@ -249,7 +244,8 @@ fn retire_identity(
                 let types = if target == entry {
                     entry_args.clone()
                 } else {
-                    caller.blocks[&target]
+                    caller
+                        .block(target)
                         .args
                         .iter()
                         .map(|arg| arg.ty.clone())
@@ -268,15 +264,12 @@ fn retire_identity(
                     args: args.iter().map(|arg| arg.id).collect(),
                 };
                 let release = finish_op(identity);
-                caller.blocks.insert(
+                caller.insert_block(TirBlock {
                     id,
-                    TirBlock {
-                        id,
-                        args,
-                        ops: vec![release],
-                        terminator,
-                    },
-                );
+                    args,
+                    ops: vec![release],
+                    terminator,
+                });
                 let label = fresh_labels.fresh();
                 caller.label_id_map.insert(id.0, label);
                 (id, label)
@@ -296,7 +289,7 @@ fn retire_identity(
                     .insert("value".into(), AttrValue::Int(landing(target).1));
             }
         }
-        caller.blocks.insert(id, block);
+        caller.insert_block(block);
     }
 }
 
@@ -316,11 +309,11 @@ fn split_block_at(
     bid: BlockId,
     idx: usize,
 ) -> Option<(BlockId, BlockId)> {
-    if idx > caller.blocks.get(&bid)?.ops.len() {
+    if idx > caller.get_block(bid)?.ops.len() {
         return None;
     }
     let post_id = caller.fresh_block();
-    let original = caller.blocks.get_mut(&bid).unwrap();
+    let original = caller.block_mut(bid);
     let post_ops = original.ops.split_off(idx);
     let terminator = std::mem::replace(
         &mut original.terminator,
@@ -329,15 +322,12 @@ fn split_block_at(
             args: Vec::new(),
         },
     );
-    caller.blocks.insert(
-        post_id,
-        TirBlock {
-            id: post_id,
-            args: Vec::new(),
-            ops: post_ops,
-            terminator,
-        },
-    );
+    caller.insert_block(TirBlock {
+        id: post_id,
+        args: Vec::new(),
+        ops: post_ops,
+        terminator,
+    });
     caller.move_loop_terminator(bid, post_id);
     Some((bid, post_id))
 }
@@ -354,13 +344,13 @@ fn delete_frame_creation_ops(
     preheader_init_ops: Vec<TirOp>,
 ) {
     // (a) Remove the AllocTask op.
-    if let Some(block) = caller.blocks.get_mut(&candidate.alloc_block) {
+    if let Some(block) = caller.get_block_mut(candidate.alloc_block) {
         block.ops.retain(|op| {
             !(op.opcode == OpCode::AllocTask && op.results.first() == Some(&candidate.alloc_val))
         });
     }
     // (b) Replace the GetIter op with ConstInt(1) producing iter_val (sentinel).
-    if let Some(block) = caller.blocks.get_mut(&candidate.get_iter_block) {
+    if let Some(block) = caller.get_block_mut(candidate.get_iter_block) {
         for op in block.ops.iter_mut() {
             if is_get_iter_op(op) && op.results.first() == Some(&candidate.iter_val) {
                 *op = const_int_op(candidate.iter_val, 1);
@@ -372,7 +362,7 @@ fn delete_frame_creation_ops(
     // (b') Delete the loop exit's release of the iterator (role ExitRelease):
     //      the elided frame has no object, and its promoted slots are SSA
     //      values that drop insertion releases on their own.
-    for block in caller.blocks.values_mut() {
+    for block in caller.blocks_mut() {
         block.ops.retain(|op| {
             !(opcode_generator_fusion_iter_use_role_table(op.opcode)
                 == GeneratorFusionIterUseRole::ExitRelease
@@ -382,7 +372,7 @@ fn delete_frame_creation_ops(
     // (c) Prepend the parameter-slot bindings at the TOP of the cloned
     //     preheader, so they dominate every promoted read.
     if !preheader_init_ops.is_empty()
-        && let Some(pre) = caller.blocks.get_mut(&preheader)
+        && let Some(pre) = caller.get_block_mut(preheader)
     {
         for (i, op) in preheader_init_ops.into_iter().enumerate() {
             pre.ops.insert(i, op);
@@ -416,13 +406,10 @@ fn rewire_consumer_header_edges(
     );
 
     let mut preds: Vec<BlockId> = caller
-        .blocks
-        .keys()
-        .copied()
+        .block_ids()
         .filter(|&b| {
             caller
-                .blocks
-                .get(&b)
+                .get_block(b)
                 .is_some_and(|block| block.terminator.has_successor(old_header))
         })
         .collect();
@@ -435,7 +422,7 @@ fn rewire_consumer_header_edges(
             entered = true;
             preheader // entry edge
         };
-        if let Some(b) = caller.blocks.get_mut(&pred) {
+        if let Some(b) = caller.get_block_mut(pred) {
             b.terminator.for_each_edge_mut(|target, _| {
                 if *target == old_header {
                     *target = new_target;
@@ -460,8 +447,7 @@ fn reachable_avoiding(
     seen.insert(start);
     while let Some(b) = stack.pop() {
         let succs = caller
-            .blocks
-            .get(&b)
+            .get_block(b)
             .map(|block| block.terminator.successors())
             .unwrap_or_default();
         for s in succs {

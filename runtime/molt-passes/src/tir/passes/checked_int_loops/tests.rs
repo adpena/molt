@@ -54,7 +54,7 @@ fn guarded_entry_refuses_a_reachable_exception_that_bypasses_the_preheader() {
     let preheader = func.fresh_block();
     let retained = func.fresh_block();
     let branch = std::mem::replace(
-        &mut func.blocks.get_mut(&entry).unwrap().terminator,
+        &mut func.block_mut(entry).terminator,
         Terminator::Branch {
             target: preheader,
             args: vec![],
@@ -72,17 +72,13 @@ fn guarded_entry_refuses_a_reachable_exception_that_bypasses_the_preheader() {
     check.attrs.insert("value".into(), AttrValue::Int(label));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     func.label_id_map.insert(header.0, label);
-    func.blocks.insert(
+    func.insert_block(block(
         retained,
-        block(
-            retained,
-            vec![],
-            vec![check.clone()],
-            Terminator::Unreachable,
-        ),
-    );
-    func.blocks
-        .insert(preheader, block(preheader, vec![], vec![], branch));
+        vec![],
+        vec![check.clone()],
+        Terminator::Unreachable,
+    ));
+    func.insert_block(block(preheader, vec![], vec![], branch));
     let guarded_entry = |func: &TirFunction| {
         use crate::tir::analysis::Analysis;
         let forest = LoopForest::compute(func);
@@ -96,7 +92,7 @@ fn guarded_entry_refuses_a_reachable_exception_that_bypasses_the_preheader() {
         )
     };
     assert_eq!(guarded_entry(&func), Some(preheader));
-    func.blocks.get_mut(&entry).unwrap().ops.push(check);
+    func.block_mut(entry).ops.push(check);
     assert_eq!(guarded_entry(&func), None);
 }
 
@@ -116,7 +112,7 @@ fn branching_loop(seed_from_param: bool) -> Fixture {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let param = func.blocks[&func.entry_block].args[0].id;
+    let param = func.block(func.entry_block).args[0].id;
     let header = func.fresh_block();
     let guard = func.fresh_block();
     let body = func.fresh_block();
@@ -139,108 +135,86 @@ fn branching_loop(seed_from_param: bool) -> Fixture {
 
     let entry = func.entry_block;
     let init = if seed_from_param { param } else { zero };
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            func.blocks[&entry].args.clone(),
-            vec![
-                const_int(1000, n),
-                const_int(500, half),
-                const_int(0, zero),
-                const_int(1, one),
-            ],
-            Terminator::Branch {
-                target: header,
-                args: vec![init, zero],
-            },
-        ),
-    );
-    func.blocks.insert(
+        func.block(entry).args.clone(),
+        vec![
+            const_int(1000, n),
+            const_int(500, half),
+            const_int(0, zero),
+            const_int(1, one),
+        ],
+        Terminator::Branch {
+            target: header,
+            args: vec![init, zero],
+        },
+    ));
+    func.insert_block(block(
         header,
-        block(
-            header,
-            vec![arg(total), arg(i)],
-            vec![],
-            Terminator::Branch {
-                target: guard,
-                args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
+        vec![arg(total), arg(i)],
+        vec![],
+        Terminator::Branch {
+            target: guard,
+            args: vec![],
+        },
+    ));
+    func.insert_block(block(
         guard,
-        block(
-            guard,
-            vec![],
-            vec![op(OpCode::Lt, vec![i, n], vec![in_range])],
-            Terminator::CondBranch {
-                cond: in_range,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![op(OpCode::Lt, vec![i, n], vec![in_range])],
+        Terminator::CondBranch {
+            cond: in_range,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
+        },
+    ));
+    func.insert_block(block(
         body,
-        block(
-            body,
-            vec![],
-            vec![op(OpCode::Lt, vec![i, half], vec![small])],
-            Terminator::CondBranch {
-                cond: small,
-                then_block,
-                then_args: vec![],
-                else_block: join,
-                else_args: vec![total],
-            },
-        ),
-    );
-    func.blocks.insert(
-        then_block,
-        block(
+        vec![],
+        vec![op(OpCode::Lt, vec![i, half], vec![small])],
+        Terminator::CondBranch {
+            cond: small,
             then_block,
-            vec![],
-            vec![op(OpCode::InplaceAdd, vec![total, i], vec![added])],
-            Terminator::Branch {
-                target: join,
-                args: vec![added],
-            },
-        ),
-    );
-    func.blocks.insert(
+            then_args: vec![],
+            else_block: join,
+            else_args: vec![total],
+        },
+    ));
+    func.insert_block(block(
+        then_block,
+        vec![],
+        vec![op(OpCode::InplaceAdd, vec![total, i], vec![added])],
+        Terminator::Branch {
+            target: join,
+            args: vec![added],
+        },
+    ));
+    func.insert_block(block(
         join,
-        block(
-            join,
-            vec![arg(merged)],
-            vec![op(OpCode::Add, vec![i, one], vec![next])],
-            Terminator::Branch {
-                target: header,
-                args: vec![merged, next],
-            },
-        ),
-    );
-    func.blocks.insert(
+        vec![arg(merged)],
+        vec![op(OpCode::Add, vec![i, one], vec![next])],
+        Terminator::Branch {
+            target: header,
+            args: vec![merged, next],
+        },
+    ));
+    func.insert_block(block(
         exit,
-        block(
-            exit,
-            vec![],
-            vec![op(OpCode::Copy, vec![total], vec![result])],
-            Terminator::Return {
-                values: vec![result],
-            },
-        ),
-    );
+        vec![],
+        vec![op(OpCode::Copy, vec![total], vec![result])],
+        Terminator::Return {
+            values: vec![result],
+        },
+    ));
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     func.loop_cond_blocks.insert(header, guard);
     Fixture { func, exit }
 }
 
 fn count(func: &TirFunction, opcode: OpCode) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == opcode)
         .count()
@@ -260,9 +234,9 @@ fn a_branching_accumulator_loop_is_versioned() {
     // The counter is inline-safe and is not checked.
     assert_eq!(count(&func, OpCode::Add), 2);
     // Code after the loop merges the fast and slow accumulators.
-    assert_eq!(func.blocks[&exit].args.len(), 1);
-    let merged = func.blocks[&exit].args[0].id;
-    assert_eq!(func.blocks[&exit].ops[0].operands, vec![merged]);
+    assert_eq!(func.block(exit).args.len(), 1);
+    let merged = func.block(exit).args[0].id;
+    assert_eq!(func.block(exit).ops[0].operands, vec![merged]);
 }
 
 #[test]
@@ -270,15 +244,12 @@ fn the_inline_result_guard_resumes_after_the_call_and_its_exception_check() {
     use molt_ir::runtime_fn_generated::RuntimeFn;
 
     let Fixture { mut func, .. } = branching_loop(false);
-    let param = func.blocks[&func.entry_block].args[0].id;
+    let param = func.block(func.entry_block).args[0].id;
     let result = int(&mut func);
     let failure = func.fresh_block();
     let label = 70;
     func.label_id_map.insert(failure.0, label);
-    func.blocks.insert(
-        failure,
-        block(failure, vec![], vec![], Terminator::Unreachable),
-    );
+    func.insert_block(block(failure, vec![], vec![], Terminator::Unreachable));
     let mut call = op(OpCode::Call, vec![param], vec![result]);
     let entry = RuntimeFn::OperatorIndex;
     call.runtime = Some(entry);
@@ -289,8 +260,7 @@ fn the_inline_result_guard_resumes_after_the_call_and_its_exception_check() {
     check.attrs.insert("value".into(), AttrValue::Int(label));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     let body = func
-        .blocks
-        .values_mut()
+        .blocks_mut()
         .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::InplaceAdd))
         .unwrap();
     body.ops[0].operands[1] = result;
@@ -307,8 +277,7 @@ fn the_inline_result_guard_resumes_after_the_call_and_its_exception_check() {
     assert_eq!(count(&func, OpCode::Call), 2, "one call in each loop");
     assert_eq!(count(&func, OpCode::CheckedAdd), 1);
     let guarded = func
-        .blocks
-        .values()
+        .blocks()
         .find(|block| {
             block.ops.iter().map(|op| op.opcode).eq([
                 OpCode::Call,
@@ -325,12 +294,9 @@ fn the_inline_result_guard_resumes_after_the_call_and_its_exception_check() {
     else {
         panic!("the call result chooses a continuation");
     };
-    assert_eq!(
-        func.blocks[&then_block].ops[0].opcode,
-        OpCode::UnboxInlineInt
-    );
+    assert_eq!(func.block(then_block).ops[0].opcode, OpCode::UnboxInlineInt);
     assert!(
-        func.blocks[&else_block]
+        func.block(else_block)
             .ops
             .iter()
             .all(|op| op.opcode != OpCode::Call)
@@ -342,17 +308,15 @@ fn packed_buffer_load_enters_before_the_original_call_on_miss() {
     use molt_ir::runtime_fn_generated::RuntimeFn;
     for exposed in [false, true] {
         let Fixture { mut func, .. } = branching_loop(false);
-        let owner = func.blocks[&func.entry_block].args[0].id;
+        let owner = func.block(func.entry_block).args[0].id;
         let fail = func.fresh_block();
         let label = 170;
         func.label_id_map.insert(fail.0, label);
-        func.blocks
-            .insert(fail, block(fail, vec![], vec![], Terminator::Unreachable));
+        func.insert_block(block(fail, vec![], vec![], Terminator::Unreachable));
         let result = int(&mut func);
         let side = func.fresh_value();
         let body = func
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .find(|b| b.ops.iter().any(|op| op.opcode == OpCode::InplaceAdd))
             .unwrap();
         let index = body.ops[0].operands[1];
@@ -376,7 +340,7 @@ fn packed_buffer_load_enters_before_the_original_call_on_miss() {
         verify_function(&func).unwrap();
         run(&mut func, &mut AnalysisManager::new(), true);
         verify_function(&func).unwrap();
-        let probe = func.blocks.values().find(|block| {
+        let probe = func.blocks().find(|block| {
             block
                 .ops
                 .last()
@@ -402,11 +366,11 @@ fn packed_buffer_load_enters_before_the_original_call_on_miss() {
             panic!("packed load requires a failure continuation")
         };
         assert_eq!(cond, load.results[1]);
-        let slow = &func.blocks[&else_block];
+        let slow = func.block(else_block);
         assert_eq!(slow.ops[0].runtime, Some(RuntimeFn::Buffer2dGet));
         assert!(slow.ops[1].is_async_work_poll());
-        assert!(func.blocks[&then_block].ops[0].is_async_work_poll());
-        for check in [&slow.ops[1], &func.blocks[&then_block].ops[0]] {
+        assert!(func.block(then_block).ops[0].is_async_work_poll());
+        for check in [&slow.ops[1], &func.block(then_block).ops[0]] {
             assert_eq!(check.attrs.get("value"), Some(&AttrValue::Int(label)));
         }
     }
@@ -418,17 +382,15 @@ fn packed_buffer_store_commits_once_before_the_original_observation() {
     use molt_ir::runtime_fn_generated::RuntimeFn;
 
     let Fixture { mut func, .. } = branching_loop(false);
-    let owner = func.blocks[&func.entry_block].args[0].id;
+    let owner = func.block(func.entry_block).args[0].id;
     let fail = func.fresh_block();
     let label = 170;
     func.label_id_map.insert(fail.0, label);
-    func.blocks
-        .insert(fail, block(fail, vec![], vec![], Terminator::Unreachable));
+    func.insert_block(block(fail, vec![], vec![], Terminator::Unreachable));
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::None);
     let body = func
-        .blocks
-        .values_mut()
+        .blocks_mut()
         .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::InplaceAdd))
         .unwrap();
     let index = body.ops[0].operands[1];
@@ -451,8 +413,7 @@ fn packed_buffer_store_commits_once_before_the_original_observation() {
     verify_function(&func).unwrap();
 
     let probe = func
-        .blocks
-        .values()
+        .blocks()
         .find(|block| {
             block
                 .ops
@@ -472,8 +433,8 @@ fn packed_buffer_store_commits_once_before_the_original_observation() {
         panic!("a store needs a pre-commit miss continuation");
     };
     assert_eq!(store.results, [cond]);
-    let hit = &func.blocks[&then_block].ops;
-    let miss = &func.blocks[&else_block].ops;
+    let hit = &func.block(then_block).ops;
+    let miss = &func.block(else_block).ops;
     assert_eq!(hit[0].opcode, OpCode::ConstNone);
     assert_eq!(hit[0].results, [result]);
     assert_eq!(miss[0].runtime, Some(RuntimeFn::Buffer2dSet));
@@ -489,10 +450,9 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
     for observer in [None, Some(OpKind::BindingAlias), Some(OpKind::StoreVar)] {
         for payload in [false, true] {
             let Fixture { mut func, .. } = branching_loop(false);
-            let owner = func.blocks[&func.entry_block].args[0].id;
+            let owner = func.block(func.entry_block).args[0].id;
             let body_id = func
-                .blocks
-                .values()
+                .blocks()
                 .find(|b| b.ops.iter().any(|op| op.opcode == OpCode::InplaceAdd))
                 .unwrap()
                 .id;
@@ -512,11 +472,13 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
             } else {
                 vec![]
             };
-            func.blocks.insert(
+            func.insert_block(block(
                 failure,
-                block(failure, handler_args, vec![], Terminator::Unreachable),
-            );
-            let body = func.blocks.get_mut(&body_id).unwrap();
+                handler_args,
+                vec![],
+                Terminator::Unreachable,
+            ));
+            let body = func.block_mut(body_id);
             let index = body.ops[0].operands[1];
             let mut rest = std::mem::take(&mut body.ops);
             rest[0].operands[1] = merged;
@@ -549,10 +511,7 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
                     .insert("_var".into(), AttrValue::Str("published".into()));
             }
             body.ops = vec![call, check, copy];
-            func.blocks.insert(
-                continuation,
-                block(continuation, vec![arg(merged)], rest, terminator),
-            );
+            func.insert_block(block(continuation, vec![arg(merged)], rest, terminator));
             verify_function(&func).unwrap();
             run(&mut func, &mut AnalysisManager::new(), true);
             verify_function(&func).unwrap();
@@ -570,8 +529,7 @@ fn the_overflow_path_reads_the_exact_result() {
     let Fixture { mut func, .. } = branching_loop(false);
     run(&mut func, &mut AnalysisManager::new(), false);
     let checked = func
-        .blocks
-        .values()
+        .blocks()
         .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::CheckedAdd))
         .expect("a checked add exists");
     let (wrapped, flag) = {
@@ -585,7 +543,7 @@ fn the_overflow_path_reads_the_exact_result() {
         panic!("the checked add ends its block with the overflow branch");
     };
     assert_eq!(*cond, flag);
-    let transfer = &func.blocks[then_block];
+    let transfer = func.block(*then_block);
     assert_eq!(transfer.ops.len(), 1);
     assert_eq!(transfer.ops[0].opcode, OpCode::InplaceAdd);
     let exact = transfer.ops[0].results[0];
@@ -596,7 +554,7 @@ fn the_overflow_path_reads_the_exact_result() {
         if !seen.insert(bid) {
             continue;
         }
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for op in &block.ops {
             assert!(
                 !op.operands.contains(&wrapped),
@@ -609,7 +567,7 @@ fn the_overflow_path_reads_the_exact_result() {
         work.extend(block.terminator.successors());
     }
     assert!(
-        func.blocks.values().any(|block| {
+        func.blocks().any(|block| {
             let mut passes_exact = false;
             block
                 .terminator
@@ -623,10 +581,10 @@ fn the_overflow_path_reads_the_exact_result() {
 #[test]
 fn an_accumulator_seeded_by_a_parameter_is_refused() {
     let Fixture { mut func, .. } = branching_loop(true);
-    let before = func.blocks.len();
+    let before = func.block_count();
     let stats = run(&mut func, &mut AnalysisManager::new(), false);
     assert_eq!(stats.ops_added, 0);
-    assert_eq!(func.blocks.len(), before);
+    assert_eq!(func.block_count(), before);
     assert_eq!(count(&func, OpCode::CheckedAdd), 0);
 }
 
@@ -634,18 +592,17 @@ fn an_accumulator_seeded_by_a_parameter_is_refused() {
 fn a_loop_with_a_handler_region_is_refused() {
     let Fixture { mut func, .. } = branching_loop(false);
     let body = func
-        .blocks
-        .values()
+        .blocks()
         .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::InplaceAdd))
         .map(|block| block.id)
         .unwrap();
     let mut try_start = TirOp::new(OpCode::TryStart, vec![], vec![]);
     try_start.attrs.insert("value".into(), AttrValue::Int(99));
-    func.blocks.get_mut(&body).unwrap().ops.insert(0, try_start);
-    let before = func.blocks.len();
+    func.block_mut(body).ops.insert(0, try_start);
+    let before = func.block_count();
     let stats = run(&mut func, &mut AnalysisManager::new(), false);
     assert_eq!(stats.ops_added, 0);
-    assert_eq!(func.blocks.len(), before);
+    assert_eq!(func.block_count(), before);
 }
 
 /// `def f(n: exact int): i = 0; total = 0; while i < n: total += i & 7;
@@ -664,7 +621,7 @@ fn bounded_loop() -> BoundedFixture {
         molt_ir::FunctionReturnAbi::Value,
     );
     func.exact_param_types = vec![TirType::I64];
-    let n = func.blocks[&func.entry_block].args[0].id;
+    let n = func.block(func.entry_block).args[0].id;
     let header = func.fresh_block();
     let guard = func.fresh_block();
     let body = func.fresh_block();
@@ -684,93 +641,75 @@ fn bounded_loop() -> BoundedFixture {
     let next = int(&mut func);
     let result = int(&mut func);
     let entry = func.entry_block;
-    func.blocks.insert(
+    func.insert_block(block(
         entry,
-        block(
-            entry,
-            func.blocks[&entry].args.clone(),
-            vec![const_int(0, zero), const_int(1, one), const_int(7, seven)],
-            Terminator::Branch {
-                target: header,
-                args: vec![zero, zero],
-            },
-        ),
-    );
-    func.blocks.insert(
+        func.block(entry).args.clone(),
+        vec![const_int(0, zero), const_int(1, one), const_int(7, seven)],
+        Terminator::Branch {
+            target: header,
+            args: vec![zero, zero],
+        },
+    ));
+    func.insert_block(block(
         header,
-        block(
-            header,
-            vec![arg(i), arg(total)],
-            vec![],
-            Terminator::Branch {
-                target: guard,
-                args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
+        vec![arg(i), arg(total)],
+        vec![],
+        Terminator::Branch {
+            target: guard,
+            args: vec![],
+        },
+    ));
+    func.insert_block(block(
         guard,
-        block(
-            guard,
-            vec![],
-            // A local read, then the compare's boxed result and its truth, as
-            // the lift emits them for a bound not yet known to be an int.
-            vec![
-                op(OpCode::Copy, vec![i], vec![i_read]),
-                op(OpCode::Lt, vec![i_read, n], vec![compared]),
-                op(OpCode::Bool, vec![compared], vec![in_range]),
-            ],
-            Terminator::CondBranch {
-                cond: in_range,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        // A local read, then the compare's boxed result and its truth, as
+        // the lift emits them for a bound not yet known to be an int.
+        vec![
+            op(OpCode::Copy, vec![i], vec![i_read]),
+            op(OpCode::Lt, vec![i_read, n], vec![compared]),
+            op(OpCode::Bool, vec![compared], vec![in_range]),
+        ],
+        Terminator::CondBranch {
+            cond: in_range,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
+        },
+    ));
+    func.insert_block(block(
         body,
-        block(
-            body,
-            vec![],
-            vec![
-                op(OpCode::BitAnd, vec![i, seven], vec![masked]),
-                op(OpCode::Copy, vec![total], vec![total_read]),
-                op(OpCode::InplaceAdd, vec![total_read, masked], vec![added]),
-                op(OpCode::InplaceAdd, vec![i, one], vec![next]),
-            ],
-            Terminator::Branch {
-                target: header,
-                args: vec![next, added],
-            },
-        ),
-    );
-    func.blocks.insert(
+        vec![],
+        vec![
+            op(OpCode::BitAnd, vec![i, seven], vec![masked]),
+            op(OpCode::Copy, vec![total], vec![total_read]),
+            op(OpCode::InplaceAdd, vec![total_read, masked], vec![added]),
+            op(OpCode::InplaceAdd, vec![i, one], vec![next]),
+        ],
+        Terminator::Branch {
+            target: header,
+            args: vec![next, added],
+        },
+    ));
+    func.insert_block(block(
         exit,
-        block(
-            exit,
-            vec![],
-            vec![op(OpCode::Copy, vec![total], vec![result])],
-            Terminator::Return {
-                values: vec![result],
-            },
-        ),
-    );
+        vec![],
+        vec![op(OpCode::Copy, vec![total], vec![result])],
+        Terminator::Return {
+            values: vec![result],
+        },
+    ));
     // The lift keeps an unreachable `loop_end -> header` edge as metadata.
     let vestigial = func.fresh_block();
-    func.blocks.insert(
+    func.insert_block(block(
         vestigial,
-        block(
-            vestigial,
-            vec![],
-            vec![],
-            Terminator::Branch {
-                target: header,
-                args: vec![zero, zero],
-            },
-        ),
-    );
+        vec![],
+        vec![],
+        Terminator::Branch {
+            target: header,
+            args: vec![zero, zero],
+        },
+    ));
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     func.loop_cond_blocks.insert(header, guard);
     BoundedFixture { func, n }
@@ -803,20 +742,19 @@ fn an_inline_bound_guards_the_fast_loop_and_drops_its_checks() {
         else_block,
         else_args,
         ..
-    } = &func.blocks[&entry].terminator
+    } = &func.block(entry).terminator
     else {
         panic!("the loop entry tests the bound");
     };
     assert_eq!(else_args.len(), 2, "a big-int bound enters the slow loop");
-    let unbox = &func.blocks[then_block].ops[0];
+    let unbox = &func.block(*then_block).ops[0];
     assert_eq!(unbox.opcode, OpCode::UnboxInlineInt);
     assert_eq!(unbox.operands, vec![n]);
     let payload = unbox.results[0];
     // The fast loop compares against the payload; the slow loop against the
     // word.
     let compares: Vec<&TirOp> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::Lt)
         .collect();
@@ -828,8 +766,7 @@ fn an_inline_bound_guards_the_fast_loop_and_drops_its_checks() {
     // and the accumulator's add carries the proof.
     assert_eq!(count(&func, OpCode::CheckedAdd), 0);
     let proven: Vec<&TirOp> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.has_proof(ProofKind::I64Exact))
         .collect();
@@ -841,7 +778,7 @@ fn an_inline_bound_guards_the_fast_loop_and_drops_its_checks() {
     // The slow loop starts at a header of its own.
     assert_ne!(
         *else_block,
-        func.blocks[then_block].terminator.successors()[0]
+        func.block(*then_block).terminator.successors()[0]
     );
 }
 
@@ -859,8 +796,7 @@ fn an_unproven_bound_is_tested_by_its_tag() {
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);
     let payload = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::UnboxInlineInt)
         .map(|op| {
@@ -869,8 +805,7 @@ fn an_unproven_bound_is_tested_by_its_tag() {
         })
         .expect("the fast loop reads the bound's payload");
     assert!(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .any(|op| op.opcode == OpCode::Lt && op.operands[1] == payload)
     );
@@ -907,8 +842,7 @@ fn a_specialized_clone_of_a_versioned_loop_drops_the_discharged_checks() {
     verify_function(&func).expect("re-versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);
     let payload = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::UnboxInlineInt)
         .map(|op| {
@@ -917,8 +851,7 @@ fn a_specialized_clone_of_a_versioned_loop_drops_the_discharged_checks() {
         })
         .expect("the fast loop reads the bound's payload");
     assert!(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .any(|op| op.opcode == OpCode::Lt && op.operands[1] == payload)
     );
@@ -926,8 +859,7 @@ fn a_specialized_clone_of_a_versioned_loop_drops_the_discharged_checks() {
     // big-int bound keeps both.
     assert_eq!(count(&func, OpCode::CheckedAdd), 2);
     let proven = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.has_proof(ProofKind::I64Exact))
         .count();
@@ -943,32 +875,28 @@ fn a_bound_the_header_carries_unchanged_is_tested_once() {
     // payload.
     let BoundedFixture { mut func, n } = bounded_loop();
     let entry = func.entry_block;
-    let Terminator::Branch { target: header, .. } = func.blocks[&entry].terminator.clone() else {
+    let Terminator::Branch { target: header, .. } = func.block(entry).terminator.clone() else {
         panic!("the entry enters the loop");
     };
     let entered = int(&mut func);
     let carried = int(&mut func);
     let again = int(&mut func);
-    let entry_block = func.blocks.get_mut(&entry).unwrap();
+    let entry_block = func.block_mut(entry);
     entry_block
         .ops
         .push(op(OpCode::Copy, vec![n], vec![entered]));
     if let Terminator::Branch { args, .. } = &mut entry_block.terminator {
         args.push(entered);
     }
-    func.blocks
-        .get_mut(&header)
-        .unwrap()
-        .args
-        .push(arg(carried));
+    func.block_mut(header).args.push(arg(carried));
     let mut latches = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         if block.id != entry && block.terminator.successors().contains(&header) {
             latches.push(block.id);
         }
     }
     for latch in latches {
-        let block = func.blocks.get_mut(&latch).unwrap();
+        let block = func.block_mut(latch);
         let back_edge = !block.ops.is_empty();
         if back_edge {
             block.ops.push(op(OpCode::Copy, vec![carried], vec![again]));
@@ -977,7 +905,7 @@ fn a_bound_the_header_carries_unchanged_is_tested_once() {
             args.push(if back_edge { again } else { args[0] });
         }
     }
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for operation in &mut block.ops {
             if operation.opcode == OpCode::Lt {
                 operation.operands[1] = carried;
@@ -990,8 +918,7 @@ fn a_bound_the_header_carries_unchanged_is_tested_once() {
     verify_function(&func).expect("versioned function verifies");
     assert_eq!(count(&func, OpCode::IsInlineInt), 1);
     let payload = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::UnboxInlineInt)
         .map(|op| {
@@ -1000,8 +927,7 @@ fn a_bound_the_header_carries_unchanged_is_tested_once() {
         })
         .expect("the fast loop reads the bound's payload");
     assert!(
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.ops)
             .any(|op| op.opcode == OpCode::Lt && op.operands[1] == payload)
     );
@@ -1016,12 +942,8 @@ fn an_invariant_only_shifted_keeps_its_word() {
     let BoundedFixture { mut func, n } = bounded_loop();
     let limit = int(&mut func);
     let entry = func.entry_block;
-    func.blocks
-        .get_mut(&entry)
-        .unwrap()
-        .ops
-        .push(const_int(1000, limit));
-    for block in func.blocks.values_mut() {
+    func.block_mut(entry).ops.push(const_int(1000, limit));
+    for block in func.blocks_mut() {
         for op in &mut block.ops {
             if op.opcode == OpCode::Lt {
                 op.operands[1] = limit;
@@ -1047,13 +969,9 @@ fn a_bounded_subtraction_takes_the_exact_form() {
     let three = int(&mut func);
     let tripled = int(&mut func);
     let entry = func.entry_block;
-    func.blocks
-        .get_mut(&entry)
-        .unwrap()
-        .ops
-        .push(const_int(3, three));
-    let one = func.blocks[&entry].ops[1].results[0];
-    for block in func.blocks.values_mut() {
+    func.block_mut(entry).ops.push(const_int(3, three));
+    let one = func.block(entry).ops[1].results[0];
+    for block in func.blocks_mut() {
         let Some(at) = block.ops.iter().position(|op| op.opcode == OpCode::BitAnd) else {
             continue;
         };
@@ -1067,8 +985,7 @@ fn a_bounded_subtraction_takes_the_exact_form() {
     run(&mut func, &mut AnalysisManager::new(), true);
     verify_function(&func).expect("versioned function verifies");
     let proven: Vec<OpCode> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.has_proof(ProofKind::I64Exact))
         .map(|op| op.opcode)
@@ -1100,8 +1017,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
     let target = crate::tir::target_info::TargetInfo::native_release_fast();
     let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
     let polls = |f: &TirFunction| {
-        f.blocks
-            .values()
+        f.blocks()
             .flat_map(|b| &b.ops)
             .filter(|op| op.is_async_work_poll())
             .map(|op| {
@@ -1119,8 +1035,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
         .insert("frame_locals_exposed".into(), AttrValue::Bool(true));
     let pipeline = crate::tir::pass_manager::build_default_pipeline(target.clone());
     let count_admissions = |func: &TirFunction| {
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|b| &b.ops)
             .filter(|op| {
                 op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::ShortAsciiSnapshot)
@@ -1141,8 +1056,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
     let ranges = <ValueRange as crate::tir::analysis::Analysis>::compute(&func);
     let raw = crate::representation_facts::raw_i64_safe_values_for(&func, &ranges);
     let (block, shift) = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter().map(move |op| (block.id, op)))
         .find(|(_, op)| op.opcode == OpCode::Shr && ranges.const_int_of(op.operands[1]).is_none())
         .expect("packed byte selection uses a variable shift");
@@ -1170,8 +1084,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
     crate::tir::pass_manager::run_late_lowering(&mut func, &target, None);
     crate::tir::passes::run_drop_phase(&mut func, &target);
     let (shift_block, shift) = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| block.ops.iter().map(move |op| (block.id, op)))
         .find(|(_, op)| op.opcode == OpCode::Shr && op.results.as_slice() == [shifted_byte])
         .expect("the bounded variable shift survives final lowering");
@@ -1185,7 +1098,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
         .find(|body| body.contains(&shift_block))
         .expect("the bounded shift is in the fast loop");
     for &block in fast_loop {
-        let ops = &func.blocks[&block].ops;
+        let ops = &func.block(block).ops;
         if ops.iter().any(TirOp::is_async_work_poll) {
             continue;
         }
@@ -1210,7 +1123,7 @@ fn an_accumulator_entering_as_a_boxed_exact_int_takes_the_guard() {
     // carries its payload, and a big int runs the slow loop from the start.
     let Fixture { mut func, exit } = branching_loop(true);
     func.exact_param_types = vec![TirType::I64];
-    let param = func.blocks[&func.entry_block].args[0].id;
+    let param = func.block(func.entry_block).args[0].id;
     verify_function(&func).expect("fixture verifies");
     let stats = run(&mut func, &mut AnalysisManager::new(), true);
     assert!(stats.ops_added > 0, "the accumulator loop is versioned");
@@ -1220,8 +1133,7 @@ fn an_accumulator_entering_as_a_boxed_exact_int_takes_the_guard() {
     assert_eq!(count(&func, OpCode::CheckedAdd), 1);
     // The failed test enters the slow loop with the boxed word itself.
     let test = func
-        .blocks
-        .values()
+        .blocks()
         .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::IsInlineInt))
         .expect("the entry test");
     let Terminator::CondBranch { else_args, .. } = &test.terminator else {
@@ -1229,5 +1141,5 @@ fn an_accumulator_entering_as_a_boxed_exact_int_takes_the_guard() {
     };
     assert_eq!(else_args[0], param);
     // Code after the loop merges the fast and slow accumulators.
-    assert_eq!(func.blocks[&exit].args.len(), 1);
+    assert_eq!(func.block(exit).args.len(), 1);
 }

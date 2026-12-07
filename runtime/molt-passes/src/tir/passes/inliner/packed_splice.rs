@@ -22,21 +22,18 @@ pub(super) fn test_block(
     ops.push(test);
     caller.value_types.insert(predicate, TirType::Bool);
     let id = caller.fresh_block();
-    caller.blocks.insert(
+    caller.insert_block(TirBlock {
         id,
-        TirBlock {
-            id,
-            args: vec![],
-            ops,
-            terminator: Terminator::CondBranch {
-                cond: predicate,
-                then_block: accepted,
-                then_args: vec![],
-                else_block: refused,
-                else_args: vec![],
-            },
+        args: vec![],
+        ops,
+        terminator: Terminator::CondBranch {
+            cond: predicate,
+            then_block: accepted,
+            then_args: vec![],
+            else_block: refused,
+            else_args: vec![],
         },
-    );
+    });
     id
 }
 
@@ -53,13 +50,12 @@ pub(super) fn ordinary_call(
     let joined = call.results[0];
     let hot = caller.fresh_value();
     let cold = caller.fresh_value();
-    let block = caller
-        .blocks
-        .get_mut(&checked_hit)
+    let (block, value_types) = caller
+        .get_block_mut_with_value_types(checked_hit)
         .expect("checked continuation");
     let ty = block.args[0].ty.clone();
-    caller.value_types.insert(hot, ty.clone());
-    caller.value_types.insert(cold, ty.clone());
+    value_types.insert(hot, ty.clone());
+    value_types.insert(cold, ty.clone());
     block.args[0].id = hot;
     let rest = block.ops.split_off(1);
     let check = block.ops.first_mut().expect("validated caller Origin");
@@ -86,26 +82,20 @@ pub(super) fn ordinary_call(
         },
     );
     call.results[0] = cold;
-    caller.blocks.insert(
-        miss,
-        TirBlock {
-            id: miss,
-            args: vec![],
-            ops: vec![call, original_check],
-            terminator: Terminator::Branch {
-                target: tail,
-                args: vec![cold],
-            },
+    caller.insert_block(TirBlock {
+        id: miss,
+        args: vec![],
+        ops: vec![call, original_check],
+        terminator: Terminator::Branch {
+            target: tail,
+            args: vec![cold],
         },
-    );
-    caller.blocks.insert(
-        tail,
-        TirBlock {
-            id: tail,
-            args: vec![TirValue { id: joined, ty }],
-            ops: rest,
-            terminator: term,
-        },
-    );
+    });
+    caller.insert_block(TirBlock {
+        id: tail,
+        args: vec![TirValue { id: joined, ty }],
+        ops: rest,
+        terminator: term,
+    });
     caller.move_loop_terminator(checked_hit, tail);
 }

@@ -134,7 +134,7 @@ impl Activations {
                     return Binding::Direct;
                 }
                 if facts.single_use_sequences.contains(&argument) {
-                    let op = &caller.blocks[&site.block].ops[site.op_index];
+                    let op = &caller.block(site.block).ops[site.op_index];
                     // The static site has already bound its positional arguments.
                     // Locate the actual physical operand, including any callable.
                     if let Some(index) = op.operands.iter().position(|&operand| operand == argument)
@@ -222,7 +222,7 @@ impl CallerFacts {
             crate::representation_facts::analyze_representations_and_checked_calls(caller);
         let mut single_use_sequences = HashSet::default();
         if !caller.frame_locals_exposed() && !caller.has_state_machine() {
-            for op in caller.blocks.values().flat_map(|block| &block.ops) {
+            for op in caller.blocks().flat_map(|block| &block.ops) {
                 if matches!(op.opcode, OpCode::BuildList | OpCode::BuildTuple)
                     && let [result] = op.results[..]
                     && !op_result_defines_del(op)
@@ -258,7 +258,7 @@ impl CallerFacts {
         let liveness = surviving_read_liveness(caller, &aliases, &raw, rewritten_reads);
         let mut last_read = HashMap::default();
         let mut immutable_cells = HashSet::default();
-        for (&id, block) in &caller.blocks {
+        for (id, block) in caller.block_entries() {
             for (index, op) in block.ops.iter().enumerate() {
                 if op.opcode == OpCode::StaticCellLoad
                     && let [result] = op.results[..]
@@ -278,7 +278,8 @@ impl CallerFacts {
                 last_read.insert((id, aliases.root(value)), block.ops.len());
             });
         }
-        let parameters = caller.blocks[&caller.entry_block]
+        let parameters = caller
+            .block(caller.entry_block)
             .args
             .iter()
             .map(|parameter| aliases.root(parameter.id))
@@ -337,7 +338,8 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
     if releases_unowned_parameter(callee, |position| !owns(position)) {
         return None;
     }
-    let parameters: Vec<ValueId> = callee.blocks[&callee.entry_block]
+    let parameters: Vec<ValueId> = callee
+        .block(callee.entry_block)
         .args
         .iter()
         .map(|parameter| parameter.id)
@@ -348,7 +350,7 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
         .map(|position| aliases.root(parameters[position]))
         .collect();
     let mut body = callee.clone();
-    for block in body.blocks.values_mut() {
+    for block in body.blocks_mut() {
         block.ops.retain_mut(|op| {
             if op.opcode != OpCode::DelBoundary {
                 return true;
@@ -392,10 +394,9 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
         .map(|position| parameters[position])
         .collect();
     let mut exits: Vec<BlockId> = body
-        .blocks
-        .iter()
+        .block_entries()
         .filter(|(_, block)| block.terminator.exits_activation())
-        .map(|(&exit, _)| exit)
+        .map(|(exit, _)| exit)
         .collect();
     exits.sort_unstable_by_key(|exit| exit.0);
     for exit in exits {
@@ -411,7 +412,7 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
             // A parameter the activation holds no reference for ends with
             // the caller's binding, which may be a view of the caller's own
             // home, so it gets no boundary.
-            let ops = callee.blocks[&exit].ops.len();
+            let ops = callee.block(exit).ops.len();
             let mut ended: HashSet<ValueId> = releases
                 .iter()
                 .map(|&value| aliases.root(value))
@@ -429,7 +430,8 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
             releases.sort_by_key(|value| ranks.get(&aliases.root(*value)).copied());
         }
         releases.extend(&borrowed);
-        let mut values = body.blocks[&exit]
+        let mut values = body
+            .block(exit)
             .terminator
             .exit_values()
             .expect("activation exit")
@@ -446,7 +448,7 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
             }
         }
         teardown.extend(releases.into_iter().map(del_boundary));
-        let block = body.blocks.get_mut(&exit).expect("frame exit block");
+        let block = body.get_block_mut(exit).expect("frame exit block");
         block.ops.extend(teardown);
         if let Terminator::Return { values: returned } = &mut block.terminator {
             *returned = values;
@@ -463,8 +465,7 @@ pub(super) fn releases_unowned_parameter(
     unowned: impl Fn(usize) -> bool,
 ) -> bool {
     let released: Vec<ValueId> = callee
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode != OpCode::DelBoundary)
         .flat_map(released_operands)
@@ -473,7 +474,8 @@ pub(super) fn releases_unowned_parameter(
         return false;
     }
     let aliases = build_alias_union_find(callee);
-    let roots: HashSet<ValueId> = callee.blocks[&callee.entry_block]
+    let roots: HashSet<ValueId> = callee
+        .block(callee.entry_block)
         .args
         .iter()
         .enumerate()
@@ -504,8 +506,7 @@ fn del_boundary(value: ValueId) -> TirOp {
 /// The type `func` gives `value`, an op result or a block argument.
 fn value_type(func: &TirFunction, value: ValueId) -> Option<TirType> {
     func.value_types.get(&value).cloned().or_else(|| {
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| &block.args)
             .find(|argument| argument.id == value)
             .map(|argument| argument.ty.clone())

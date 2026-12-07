@@ -94,10 +94,10 @@ pub(super) fn remap_uses_dominated_by_split_continuation(
     // block-only full dominance also loses the observation's program position.
     // Rename only where the continuation's arguments reach every execution path.
     let dominance = crate::tir::dominators::ProgramPointDominance::compute_executable(func);
-    let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+    let mut blocks: Vec<_> = func.block_ids().collect();
     blocks.sort_unstable();
     for bid in blocks {
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         for (index, op) in block.ops.iter_mut().enumerate() {
             if dominance.definition_available(continuation, None, bid, index) {
                 for operand in &mut op.operands {

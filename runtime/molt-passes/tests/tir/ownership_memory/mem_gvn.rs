@@ -84,7 +84,7 @@ fn forward_same_block_store_to_load() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -93,7 +93,7 @@ fn forward_same_block_store_to_load() {
     }
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 1, "the load is forwarded");
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     // alloc@0; const@1; store@2; the load@3 becomes an owned alias of the
     // stored value: the result keeps the owned +1 the load performed, and
     // no separate reference operation is placed.
@@ -117,7 +117,7 @@ fn unknown_value_store_does_not_enable_forwarding() {
     let object = func.fresh_value();
     let loaded = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(object));
         entry.ops.push(store(object, unknown, 0));
         entry.ops.push(load(object, 0, loaded));
@@ -128,14 +128,14 @@ fn unknown_value_store_does_not_enable_forwarding() {
 
     let aliases = AliasAnalysisResult::compute(&func);
     assert_eq!(
-        aliases.region_of(&func.blocks[&func.entry_block].ops[2]),
+        aliases.region_of(&func.block(func.entry_block).ops[2]),
         molt_passes::tir::passes::alias_analysis::MemRegion::GenericHeap,
         "context-free load classification retains its fallback floor"
     );
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 0);
     assert_eq!(
-        func.blocks[&func.entry_block].ops[2].opcode,
+        func.block(func.entry_block).ops[2].opcode,
         OpCode::LoadAttr,
         "missing-marker uncertainty must keep the load callback-capable"
     );
@@ -153,7 +153,7 @@ fn replacing_store_is_not_a_forwarding_source() {
     );
     let loaded = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(store(ValueId(0), ValueId(1), 0));
         entry.ops.push(load(ValueId(0), 0, loaded));
         entry.terminator = Terminator::Return {
@@ -164,7 +164,7 @@ fn replacing_store_is_not_a_forwarding_source() {
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 0);
     assert_eq!(
-        func.blocks[&func.entry_block].ops[1].opcode,
+        func.block(func.entry_block).ops[1].opcode,
         OpCode::LoadAttr,
         "old-value finalization can reenter and change the slot"
     );
@@ -183,7 +183,7 @@ fn later_store_to_initialized_fresh_slot_is_not_a_forwarding_source() {
     let object = func.fresh_value();
     let loaded = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(object));
         entry.ops.push(store(object, first, 0));
         entry.ops.push(store(object, replacement, 0));
@@ -196,7 +196,7 @@ fn later_store_to_initialized_fresh_slot_is_not_a_forwarding_source() {
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 0);
     assert_eq!(
-        func.blocks[&func.entry_block].ops[3].opcode,
+        func.block(func.entry_block).ops[3].opcode,
         OpCode::LoadAttr,
         "replacing a heap-old value can finalize and reenter before the load"
     );
@@ -226,7 +226,7 @@ fn field_result_escape_keeps_callback_barrier_without_receiver_operands() {
         allocation_op
             .attrs
             .insert("value".into(), AttrValue::Int(16));
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             allocation_op,
             const_int(7, value),
@@ -242,18 +242,15 @@ fn field_result_escape_keeps_callback_barrier_without_receiver_operands() {
         // capture does not erase the exact physical allocation identity of a
         // direct load. The unrelated callback remains a whole-heap barrier.
         assert_eq!(
-            aliases.region_of(&func.blocks[&func.entry_block].ops[3]),
+            aliases.region_of(&func.block(func.entry_block).ops[3]),
             molt_passes::tir::passes::alias_analysis::MemRegion::GenericHeap,
         );
         assert_eq!(
-            aliases.region_of(&func.blocks[&func.entry_block].ops[4]),
+            aliases.region_of(&func.block(func.entry_block).ops[4]),
             molt_passes::tir::passes::alias_analysis::MemRegion::GenericHeap,
         );
         assert_eq!(run_fresh(&mut func).values_changed, 0);
-        assert_eq!(
-            func.blocks[&func.entry_block].ops[4].opcode,
-            OpCode::LoadAttr
-        );
+        assert_eq!(func.block(func.entry_block).ops[4].opcode, OpCode::LoadAttr);
     }
 }
 
@@ -273,7 +270,7 @@ fn forward_blocked_by_interposed_call() {
     let call_r = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(store(obj, val, 0));
         entry.ops.push(call(vec![obj], call_r));
@@ -283,7 +280,7 @@ fn forward_blocked_by_interposed_call() {
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 0, "clobbering call blocks forwarding");
     assert_eq!(
-        func.blocks[&func.entry_block].ops[3].opcode,
+        func.block(func.entry_block).ops[3].opcode,
         OpCode::LoadAttr,
         "load stays a real LoadAttr across the call barrier"
     );
@@ -311,7 +308,7 @@ fn forwarding_is_blocked_by_callback_effects_without_root_operands() {
         let callback_result = func.fresh_value();
         let loaded = func.fresh_value();
         {
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(fixed_boxed_alloc(obj));
             entry.ops.push(store(obj, val, 0));
             entry.ops.push(op(
@@ -331,7 +328,7 @@ fn forwarding_is_blocked_by_callback_effects_without_root_operands() {
             "{opcode:?} can reach a callback that mutates the stored slot"
         );
         assert_eq!(
-            func.blocks[&func.entry_block].ops[3].opcode,
+            func.block(func.entry_block).ops[3].opcode,
             OpCode::LoadAttr,
             "{opcode:?}: the load must remain after the callback barrier"
         );
@@ -353,7 +350,7 @@ fn exact_integer_add_does_not_block_forwarding() {
     let sum = func.fresh_value();
     let loaded = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -373,7 +370,7 @@ fn exact_integer_add_does_not_block_forwarding() {
         stats.values_changed, 1,
         "exact I64 addition has no callback and must preserve the reaching store"
     );
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert!(is_owned_alias(&ops[6]));
     assert_eq!(ops[6].operands, vec![val]);
     assert_eq!(ops[6].results, vec![loaded]);
@@ -393,7 +390,7 @@ fn marked_async_work_poll_blocks_forwarding() {
     let mut poll = op(OpCode::CheckException, vec![], vec![]);
     assert!(poll.mark_async_work_poll());
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(object));
         entry.ops.push(store(object, value, 0));
         entry.ops.push(poll);
@@ -406,7 +403,7 @@ fn marked_async_work_poll_blocks_forwarding() {
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 0);
     assert_eq!(
-        func.blocks[&func.entry_block].ops[3].opcode,
+        func.block(func.entry_block).ops[3].opcode,
         OpCode::LoadAttr,
         "the marked poll may run arbitrary queued work"
     );
@@ -430,7 +427,7 @@ fn forward_blocked_by_different_offset() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("other-slot", val));
         entry.ops.push(store(obj, val, 8));
@@ -442,10 +439,7 @@ fn forward_blocked_by_different_offset() {
         stats.values_changed, 0,
         "offset mismatch must block forwarding (different slot)"
     );
-    assert_eq!(
-        func.blocks[&func.entry_block].ops[3].opcode,
-        OpCode::LoadAttr
-    );
+    assert_eq!(func.block(func.entry_block).ops[3].opcode, OpCode::LoadAttr);
 }
 
 /// A proven store to a different physical word does not disturb offset 0.
@@ -463,7 +457,7 @@ fn interposed_other_offset_store_does_not_misforward() {
     let v8 = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("offset-zero", v0));
         entry.ops.push(store(obj, v0, 0));
@@ -477,7 +471,7 @@ fn interposed_other_offset_store_does_not_misforward() {
         stats.values_changed, 1,
         "the disjoint offset-8 store preserves the offset-0 reaching value"
     );
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert!(is_owned_alias(&ops[5]));
     assert_eq!(ops[5].operands, vec![v0]);
     assert_eq!(ops[5].results, vec![r]);
@@ -500,7 +494,7 @@ fn forward_cross_block_through_dominating_store() {
     let bb2 = func.fresh_block();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -509,27 +503,21 @@ fn forward_cross_block_through_dominating_store() {
             args: vec![],
         };
     }
-    func.blocks.insert(
-        bb1,
-        TirBlock {
-            id: bb1,
+    func.insert_block(TirBlock {
+        id: bb1,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: bb2,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: bb2,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        bb2,
-        TirBlock {
-            id: bb2,
-            args: vec![],
-            ops: vec![load(obj, 0, r)],
-            terminator: Terminator::Return { values: vec![r] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: bb2,
+        args: vec![],
+        ops: vec![load(obj, 0, r)],
+        terminator: Terminator::Return { values: vec![r] },
+    });
     molt_passes::tir::verify::verify_function(&func)
         .expect("fresh allocation must dominate the cross-block field load");
     let stats = run_fresh(&mut func);
@@ -537,7 +525,7 @@ fn forward_cross_block_through_dominating_store() {
         stats.values_changed, 1,
         "cross-block forward through linear chain"
     );
-    let bb2_ops = &func.blocks[&bb2].ops;
+    let bb2_ops = &func.block(bb2).ops;
     assert!(
         is_owned_alias(&bb2_ops[0]),
         "the result keeps its own reference in the use block"
@@ -569,7 +557,7 @@ fn forward_blocked_by_memory_phi_merge() {
     let bb3 = func.fresh_block();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.terminator = Terminator::CondBranch {
             cond,
@@ -579,39 +567,30 @@ fn forward_blocked_by_memory_phi_merge() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        bb1,
-        TirBlock {
-            id: bb1,
+    func.insert_block(TirBlock {
+        id: bb1,
+        args: vec![],
+        ops: vec![store(obj, v1, 0)],
+        terminator: Terminator::Branch {
+            target: bb3,
             args: vec![],
-            ops: vec![store(obj, v1, 0)],
-            terminator: Terminator::Branch {
-                target: bb3,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        bb2,
-        TirBlock {
-            id: bb2,
+    });
+    func.insert_block(TirBlock {
+        id: bb2,
+        args: vec![],
+        ops: vec![store(obj, v2, 0)],
+        terminator: Terminator::Branch {
+            target: bb3,
             args: vec![],
-            ops: vec![store(obj, v2, 0)],
-            terminator: Terminator::Branch {
-                target: bb3,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        bb3,
-        TirBlock {
-            id: bb3,
-            args: vec![],
-            ops: vec![load(obj, 0, r)],
-            terminator: Terminator::Return { values: vec![r] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: bb3,
+        args: vec![],
+        ops: vec![load(obj, 0, r)],
+        terminator: Terminator::Return { values: vec![r] },
+    });
     molt_passes::tir::verify::verify_function(&func)
         .expect("fresh allocation must dominate both memory-phi predecessors");
     let stats = run_fresh(&mut func);
@@ -619,7 +598,7 @@ fn forward_blocked_by_memory_phi_merge() {
         stats.values_changed, 0,
         "a phi-merged load has no single direct store def — forwarding blocked"
     );
-    assert_eq!(func.blocks[&bb3].ops[0].opcode, OpCode::LoadAttr);
+    assert_eq!(func.block(bb3).ops[0].opcode, OpCode::LoadAttr);
 }
 
 // ── 6. Redundant-load elimination, same block ──────────────────────────
@@ -640,7 +619,7 @@ fn redundant_load_elim_same_block() {
     let r2 = func.fresh_value();
     let sum = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(load(obj, 0, r1));
         entry.ops.push(load(obj, 0, r2));
@@ -649,7 +628,7 @@ fn redundant_load_elim_same_block() {
     }
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 1, "the second load is redundant");
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     // load@1 stays the leader; the redundant load@2 becomes an owned alias
     // of r1 (each owned load holds its own +1, so r2 still does).
     assert_eq!(ops[1].opcode, OpCode::LoadAttr, "first load is the leader");
@@ -676,7 +655,7 @@ fn redundant_load_blocked_by_clobber() {
     let call_r = func.fresh_value();
     let r2 = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(load(obj, 0, r1));
         entry.ops.push(call(vec![obj], call_r));
@@ -688,10 +667,7 @@ fn redundant_load_blocked_by_clobber() {
         stats.values_changed, 0,
         "a clobber between two loads makes the second non-redundant"
     );
-    assert_eq!(
-        func.blocks[&func.entry_block].ops[3].opcode,
-        OpCode::LoadAttr
-    );
+    assert_eq!(func.block(func.entry_block).ops[3].opcode, OpCode::LoadAttr);
 }
 
 /// Two loads of the SAME slot in non-dominating sibling blocks must NOT
@@ -714,7 +690,7 @@ fn redundant_load_not_across_sibling_blocks() {
     let r2 = func.fresh_value();
     let arg = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.terminator = Terminator::CondBranch {
             cond,
             then_block: bb1,
@@ -723,49 +699,40 @@ fn redundant_load_not_across_sibling_blocks() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        bb1,
-        TirBlock {
-            id: bb1,
-            args: vec![],
-            ops: vec![load(obj, 0, r1)],
-            terminator: Terminator::Branch {
-                target: bb3,
-                args: vec![r1],
-            },
+    func.insert_block(TirBlock {
+        id: bb1,
+        args: vec![],
+        ops: vec![load(obj, 0, r1)],
+        terminator: Terminator::Branch {
+            target: bb3,
+            args: vec![r1],
         },
-    );
-    func.blocks.insert(
-        bb2,
-        TirBlock {
-            id: bb2,
-            args: vec![],
-            ops: vec![load(obj, 0, r2)],
-            terminator: Terminator::Branch {
-                target: bb3,
-                args: vec![r2],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: bb2,
+        args: vec![],
+        ops: vec![load(obj, 0, r2)],
+        terminator: Terminator::Branch {
+            target: bb3,
+            args: vec![r2],
         },
-    );
-    func.blocks.insert(
-        bb3,
-        TirBlock {
-            id: bb3,
-            args: vec![molt_passes::tir::values::TirValue {
-                id: arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![arg] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: bb3,
+        args: vec![molt_passes::tir::values::TirValue {
+            id: arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![arg] },
+    });
     let stats = run_fresh(&mut func);
     assert_eq!(
         stats.values_changed, 0,
         "sibling-block loads must not collapse (no dominance)"
     );
-    assert_eq!(func.blocks[&bb1].ops[0].opcode, OpCode::LoadAttr);
-    assert_eq!(func.blocks[&bb2].ops[0].opcode, OpCode::LoadAttr);
+    assert_eq!(func.block(bb1).ops[0].opcode, OpCode::LoadAttr);
+    assert_eq!(func.block(bb2).ops[0].opcode, OpCode::LoadAttr);
 }
 
 // ── 8. Different objects are not forwarded ─────────────────────────────
@@ -784,7 +751,7 @@ fn forward_blocked_by_different_object() {
     let b = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(a));
         entry.ops.push(fixed_boxed_alloc(b));
         entry.ops.push(store(a, val, 0));
@@ -817,7 +784,7 @@ fn forward_through_transparent_alias() {
     let a = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(op(OpCode::Copy, vec![obj], vec![a]));
@@ -832,7 +799,7 @@ fn forward_through_transparent_alias() {
     );
     // alloc@0; const@1; Copy(obj)->a@2; store@3; load@4
     // → an owned alias Copy(val)->r@4.
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert!(is_owned_alias(&ops[4]));
     assert_eq!(ops[4].operands, vec![val]);
     assert_eq!(ops[4].results, vec![r]);
@@ -850,7 +817,7 @@ fn unknown_receiver_field_loads_remain_callback_capable() {
     let first_load = func.fresh_value();
     let second_load = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .extend([load(object, 0, first_load), load(object, 0, second_load)]);
@@ -860,7 +827,7 @@ fn unknown_receiver_field_loads_remain_callback_capable() {
     }
 
     let aliases = AliasAnalysisResult::compute(&func);
-    for operation in &func.blocks[&func.entry_block].ops {
+    for operation in &func.block(func.entry_block).ops {
         assert_eq!(
             aliases.region_of(operation),
             molt_passes::tir::passes::alias_analysis::MemRegion::GenericHeap,
@@ -868,7 +835,7 @@ fn unknown_receiver_field_loads_remain_callback_capable() {
     }
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 0);
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert_eq!(ops[0].opcode, OpCode::LoadAttr);
     assert_eq!(ops[1].opcode, OpCode::LoadAttr);
 }
@@ -916,7 +883,7 @@ fn guarded_field_get_fallback_blocks_forwarding() {
     let obj = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(store(obj, val, 8));
         entry.ops.push(gget(obj, ver, 8, r));
@@ -924,15 +891,12 @@ fn guarded_field_get_fallback_blocks_forwarding() {
     }
     let aliases = AliasAnalysisResult::compute(&func);
     assert_eq!(
-        aliases.region_of(&func.blocks[&func.entry_block].ops[2]),
+        aliases.region_of(&func.block(func.entry_block).ops[2]),
         molt_passes::tir::passes::alias_analysis::MemRegion::GenericHeap,
     );
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 0);
-    assert_eq!(
-        func.blocks[&func.entry_block].ops[2].opcode,
-        OpCode::LoadAttr
-    );
+    assert_eq!(func.block(func.entry_block).ops[2].opcode, OpCode::LoadAttr);
 }
 
 /// Plain direct slot loads still collapse across an unmarked local
@@ -950,7 +914,7 @@ fn redundant_plain_load_across_check_exception_collapses() {
     let r2 = func.fresh_value();
     let sum = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(load(obj, 8, r1));
         entry.ops.push(op(OpCode::CheckException, vec![], vec![]));
@@ -963,7 +927,7 @@ fn redundant_plain_load_across_check_exception_collapses() {
         stats.values_changed, 1,
         "an interposed CheckException must NOT block redundant-load elim"
     );
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert_eq!(ops[1].opcode, OpCode::LoadAttr);
     assert_eq!(
         ops[2].opcode,
@@ -992,7 +956,7 @@ fn run_forwards_without_ambient_disable_path() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -1003,7 +967,7 @@ fn run_forwards_without_ambient_disable_path() {
     let stats = run(&mut func, &mut am);
     assert_eq!(stats.values_changed, 1, "production pass forwards the load");
     assert!(
-        is_owned_alias(&func.blocks[&func.entry_block].ops[3]),
+        is_owned_alias(&func.block(func.entry_block).ops[3]),
         "the forwarded load keeps its owned reference"
     );
 }
@@ -1037,7 +1001,7 @@ fn every_forward_keeps_its_own_reference() {
     let r2 = func.fresh_value();
     let sum = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_str("stored", val));
         entry.ops.push(store(obj, val, 0));
@@ -1051,7 +1015,7 @@ fn every_forward_keeps_its_own_reference() {
     assert_eq!(stats.values_changed, 2, "both loads forward");
     assert_eq!(stats.ops_added, 0, "each load is rewritten in place");
 
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert_eq!(
         ops[4].opcode,
         OpCode::LoadAttr,
@@ -1088,7 +1052,7 @@ fn raw_forward_stays_a_transparent_copy() {
     let val = func.fresh_value();
     let r = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(const_int(7, val));
         entry.ops.push(store(obj, val, 0));
@@ -1097,7 +1061,7 @@ fn raw_forward_stays_a_transparent_copy() {
     }
     let stats = run_fresh(&mut func);
     assert_eq!(stats.values_changed, 1, "the load is forwarded");
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert_eq!(ops.len(), 4, "no reference operation");
     assert!(ops[3].is_plain_value_copy(), "a raw forward is transparent");
     assert_eq!(ops[3].operands, vec![val]);

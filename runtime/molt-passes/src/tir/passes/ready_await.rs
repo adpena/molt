@@ -30,7 +30,7 @@ fn ready_operand(func: &TirFunction, value: ValueId, ready_bodies: &HashSet<Func
     let mut definitions = HashMap::default();
     let mut exception_entries = HashSet::default();
     for &block in &reachable {
-        let block = &func.blocks[&block];
+        let block = func.block(block);
         exception_entries.extend(exception_successors(block, &labels));
         for (index, arg) in block.args.iter().enumerate() {
             definitions.insert(arg.id, Definition::BlockArgument(block.id, index));
@@ -84,7 +84,7 @@ fn ready_operand(func: &TirFunction, value: ValueId, ready_bodies: &HashSet<Func
                     .flatten()
                     .filter(|id| reachable.contains(id))
                 {
-                    func.blocks[predecessor]
+                    func.block(*predecessor)
                         .terminator
                         .for_each_edge(|target, args| {
                             if target == block {
@@ -106,9 +106,9 @@ fn ready_operand(func: &TirFunction, value: ValueId, ready_bodies: &HashSet<Func
 }
 
 fn ready_body(func: &TirFunction) -> bool {
-    func.blocks.values().any(|block| {
+    func.blocks().any(|block| {
         matches!(&block.terminator, Terminator::StateDispatch { cases, .. } if cases.is_empty())
-    }) && func.blocks.values().all(|block| {
+    }) && func.blocks().all(|block| {
         !matches!(&block.terminator, Terminator::StateDispatch { cases, .. } if !cases.is_empty())
             && block.ops.iter().all(|op| {
                 // A constructor can create a child without suspending this
@@ -129,7 +129,7 @@ struct AwaitSite {
 
 fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usize {
     // A caller without a local constructor cannot establish this proof.
-    if !func.blocks.values().any(|block| {
+    if !func.blocks().any(|block| {
         block.ops.iter().any(|op| {
             op.opcode == OpCode::AllocTask
                 && op
@@ -139,19 +139,20 @@ fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usi
     }) {
         return 0;
     }
-    let mut dispatches = func
-        .blocks
-        .values()
-        .filter(|block| matches!(block.terminator, Terminator::StateDispatch { .. }));
-    let Some(dispatch) = dispatches.next().map(|block| block.id) else {
-        return 0;
+    let dispatch = {
+        let mut dispatches = func
+            .blocks()
+            .filter(|block| matches!(block.terminator, Terminator::StateDispatch { .. }));
+        let Some(first) = dispatches.next() else {
+            return 0;
+        };
+        if dispatches.next().is_some() {
+            return 0;
+        }
+        first.id
     };
-    if dispatches.next().is_some() {
-        return 0;
-    }
     let constants: HashMap<_, _> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(
             |op| match (op.opcode, op.results.as_slice(), op.attrs.get("value")) {
@@ -162,7 +163,7 @@ fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usi
         .collect();
     let mut sites = Vec::new();
     let mut owners = HashMap::<i64, usize>::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, op) in block.ops.iter().enumerate() {
             if op.opcode == OpCode::StateTransition {
                 // Terminal lowering also requires a constant pending id.
@@ -193,8 +194,7 @@ fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usi
         if owners[&site.pending] != 1 {
             continue;
         }
-        let Terminator::StateDispatch { cases, .. } =
-            &mut func.blocks.get_mut(&dispatch).unwrap().terminator
+        let Terminator::StateDispatch { cases, .. } = &mut func.block_mut(dispatch).terminator
         else {
             unreachable!();
         };
@@ -215,8 +215,7 @@ fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usi
             super::drop_insertion::expose_ready_await(func, site.block, site.index, site.pending);
             changed += 1;
         } else {
-            let Terminator::StateDispatch { cases, .. } =
-                &mut func.blocks.get_mut(&dispatch).unwrap().terminator
+            let Terminator::StateDispatch { cases, .. } = &mut func.block_mut(dispatch).terminator
             else {
                 unreachable!();
             };

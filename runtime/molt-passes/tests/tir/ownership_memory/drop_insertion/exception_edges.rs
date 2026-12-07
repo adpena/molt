@@ -21,8 +21,8 @@ fn released_on_exception(func: &TirFunction, check: &TirOp) -> Vec<ValueId> {
     let mut block = labels[&label];
     let mut incoming = check.operands.clone();
     let mut released = Vec::new();
-    for _ in 0..func.blocks.len() {
-        let body = &func.blocks[&block];
+    for _ in 0..func.block_count() {
+        let body = func.block(block);
         let bound: HashMap<_, _> = body
             .args
             .iter()
@@ -55,7 +55,7 @@ fn exception_edges_release_only_prepared_unconsumed_owners() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let callee = func.blocks[&func.entry_block].args[0].id;
+    let callee = func.block(func.entry_block).args[0].id;
     let builder = func.fresh_value();
     let result = func.fresh_value();
     for value in [builder, result] {
@@ -64,7 +64,7 @@ fn exception_edges_release_only_prepared_unconsumed_owners() {
     let exit = func.fresh_block();
     func.label_id_map.insert(exit.0, 77);
     let call = call_bind(callee, builder, vec![result]);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         check(77),
         original_copy(molt_ir::OpKind::CallargsNew, vec![builder]),
@@ -76,18 +76,16 @@ fn exception_edges_release_only_prepared_unconsumed_owners() {
     entry.terminator = Terminator::Return {
         values: vec![result],
     };
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     run(&mut func, &mut AnalysisManager::new());
-    let checks: Vec<_> = func.blocks[&func.entry_block]
+    let checks: Vec<_> = func
+        .block(func.entry_block)
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::CheckException)
@@ -101,7 +99,7 @@ fn exception_edges_release_only_prepared_unconsumed_owners() {
         "identical unwind states share one cleanup"
     );
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .all(|op| op.opcode != OpCode::DecRef || !op.operands.contains(&builder)),
@@ -124,7 +122,7 @@ fn handler_live_owner_survives_normal_only_temporary_cleanup() {
     }
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 81);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         named_call("fixture_external_call", vec![], vec![owner]),
         named_call("fixture_external_call", vec![], vec![temporary]),
@@ -132,18 +130,15 @@ fn handler_live_owner_survives_normal_only_temporary_cleanup() {
         named_call("fixture_external_call", vec![temporary], vec![]),
     ];
     entry.terminator = Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![named_call("fixture_external_call", vec![owner], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![named_call("fixture_external_call", vec![owner], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     run(&mut func, &mut AnalysisManager::new());
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     let at = entry
         .ops
         .iter()
@@ -168,7 +163,7 @@ fn owner_created_in_handler_is_released_on_later_exception() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let callee = func.blocks[&func.entry_block].args[0].id;
+    let callee = func.block(func.entry_block).args[0].id;
     let handler = func.fresh_block();
     let continuation = func.fresh_block();
     let exit = func.fresh_block();
@@ -176,42 +171,34 @@ fn owner_created_in_handler_is_released_on_later_exception() {
     func.value_types.insert(builder, TirType::DynBox);
     func.label_id_map.insert(handler.0, 80);
     func.label_id_map.insert(exit.0, 81);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![check(80)];
     entry.terminator = Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original_copy(molt_ir::OpKind::CallargsNew, vec![builder])],
+        terminator: Terminator::Branch {
+            target: continuation,
             args: vec![],
-            ops: vec![original_copy(molt_ir::OpKind::CallargsNew, vec![builder])],
-            terminator: Terminator::Branch {
-                target: continuation,
-                args: vec![],
-            },
         },
-    );
+    });
     let consume = call_bind(callee, builder, vec![]);
-    func.blocks.insert(
-        continuation,
-        TirBlock {
-            id: continuation,
-            args: vec![],
-            ops: vec![check(81), consume],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: continuation,
+        args: vec![],
+        ops: vec![check(81), consume],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     run(&mut func, &mut AnalysisManager::new());
-    let check = func.blocks[&continuation]
+    let check = func
+        .block(continuation)
         .ops
         .iter()
         .find(|op| op.opcode == OpCode::CheckException)
@@ -254,8 +241,8 @@ fn fallible_operation_cleanup_belongs_to_its_observed_continuation() {
             if !separate_observation_block {
                 ops.push(check(97));
             }
-            func.blocks.get_mut(&entry).unwrap().ops = ops;
-            func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+            func.block_mut(entry).ops = ops;
+            func.block_mut(entry).terminator = Terminator::Branch {
                 target: continuation,
                 args: vec![],
             };
@@ -264,24 +251,18 @@ fn fallible_operation_cleanup_belongs_to_its_observed_continuation() {
                 ops.push(check(97));
             }
             ops.push(named_call("fixture_external_call", vec![younger], vec![]));
-            func.blocks.insert(
-                continuation,
-                TirBlock {
-                    id: continuation,
-                    args: vec![],
-                    ops,
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
-            func.blocks.insert(
-                handler,
-                TirBlock {
-                    id: handler,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            func.insert_block(TirBlock {
+                id: continuation,
+                args: vec![],
+                ops,
+                terminator: Terminator::Return { values: vec![] },
+            });
+            func.insert_block(TirBlock {
+                id: handler,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
             run(&mut func, &mut AnalysisManager::new());
             let success = super::execute(&func, 0, &[]).unwrap();
             let failure = super::execute(&func, 0, &[true]).unwrap();

@@ -14,30 +14,26 @@ fn retained_exception_alias_outlives_its_match_region() {
     func.value_types.insert(observed, TirType::DynBox);
     func.value_types.insert(retained, TirType::DynBox);
     func.label_id_map.insert(handler.0, 4);
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
+    func.block_mut(func.entry_block).ops = vec![try_start(4)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
     let mut capture = original_copy(molt_ir::OpKind::BindingAlias, vec![retained]);
     capture.operands = vec![observed];
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                original_copy(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
-                capture,
-                original_copy(molt_ir::OpKind::ExceptionClear, vec![]),
-                original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-                named_call("fixture_external_call", vec![retained], vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            original_copy(molt_ir::OpKind::ExceptionLastPending, vec![observed]),
+            capture,
+            original_copy(molt_ir::OpKind::ExceptionClear, vec![]),
+            original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
+            named_call("fixture_external_call", vec![retained], vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     run(&mut func, &mut AnalysisManager::new());
 
-    let ops = &func.blocks[&handler].ops;
+    let ops = &func.block(handler).ops;
     let drop_at = |value| {
         ops.iter()
             .position(|op| op.opcode == OpCode::DecRef && op.operands == vec![value])
@@ -62,9 +58,9 @@ fn zero_insertion_borrowed_param_function_still_marks_drop_inserted() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let param = func.blocks[&func.entry_block].args[0].id;
+    let param = func.block(func.entry_block).args[0].id;
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![named_call("fixture_external_call", vec![param], vec![])];
         entry.terminator = Terminator::Return { values: vec![] };
     }
@@ -101,44 +97,35 @@ fn exception_region_match_release_inserts_before_handler_full_drop() {
     func.label_id_map.insert(handler.0, 4);
     let exc = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![try_start(4)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: clean,
         args: vec![],
     };
-    func.blocks.insert(
-        clean,
-        TirBlock {
-            id: clean,
+    func.insert_block(TirBlock {
+        id: clean,
+        args: vec![],
+        ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original_copy(
+            molt_ir::OpKind::ExceptionLastPending,
+            vec![exc],
+        )],
+        terminator: Terminator::Branch {
+            target: handler_pop,
             args: vec![],
-            ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![original_copy(
-                molt_ir::OpKind::ExceptionLastPending,
-                vec![exc],
-            )],
-            terminator: Terminator::Branch {
-                target: handler_pop,
-                args: vec![],
-            },
-        },
-    );
-    func.blocks.insert(
-        handler_pop,
-        TirBlock {
-            id: handler_pop,
-            args: vec![],
-            ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: handler_pop,
+        args: vec![],
+        ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     let stats = run(&mut func, &mut am);
@@ -156,7 +143,7 @@ fn exception_region_match_release_inserts_before_handler_full_drop() {
         "handler functions now run on full shared DropInsertion ownership"
     );
     assert_eq!(
-        func.blocks[&clean]
+        func.block(clean)
             .ops
             .iter()
             .filter(|op| op.opcode == OpCode::DecRef)
@@ -164,7 +151,7 @@ fn exception_region_match_release_inserts_before_handler_full_drop() {
         0,
         "the sibling normal cleanup pop must not own the handler match ref"
     );
-    let handler_ops = &func.blocks[&handler_pop].ops;
+    let handler_ops = &func.block(handler_pop).ops;
     assert_eq!(handler_ops[0].opcode, OpCode::Copy);
     assert_eq!(handler_ops[1].opcode, OpCode::DecRef);
     assert_eq!(handler_ops[1].operands, vec![exc]);
@@ -172,7 +159,7 @@ fn exception_region_match_release_inserts_before_handler_full_drop() {
     let stats = run(&mut func, &mut am);
     assert_eq!(stats.ops_added, 0);
     assert_eq!(
-        func.blocks[&handler_pop]
+        func.block(handler_pop)
             .ops
             .iter()
             .filter(|op| op.opcode == OpCode::DecRef)
@@ -194,22 +181,18 @@ fn exception_creation_ref_releases_at_raise_with_handler_full_drop() {
     let exc = func.fresh_value();
     func.label_id_map.insert(handler.0, 4);
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![
+    func.block_mut(func.entry_block).ops = vec![
         try_start(4),
         original_copy(molt_ir::OpKind::ExceptionNewBuiltinOne, vec![exc]),
         op(OpCode::Raise, vec![exc], vec![]),
     ];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     let stats = run(&mut func, &mut am);
@@ -226,7 +209,7 @@ fn exception_creation_ref_releases_at_raise_with_handler_full_drop() {
         ),
         "raise-path CreationRef release composes with full handler DropInsertion"
     );
-    let entry_ops = &func.blocks[&func.entry_block].ops;
+    let entry_ops = &func.block(func.entry_block).ops;
     assert_eq!(entry_ops[2].opcode, OpCode::Raise);
     assert_eq!(entry_ops[3].opcode, OpCode::DecRef);
     assert_eq!(entry_ops[3].operands, vec![exc]);
@@ -248,30 +231,27 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
     func.value_types.insert(handler_arg, TirType::DynBox);
     func.label_id_map.insert(handler.0, 4);
 
-    let param = func.blocks[&func.entry_block].args[0].id;
+    let param = func.block(func.entry_block).args[0].id;
     let mut check = op(OpCode::CheckException, vec![param], vec![]);
     check.attrs.insert("value".into(), AttrValue::Int(4));
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![try_start(4), check];
         entry.terminator = Terminator::Return { values: vec![] };
     }
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![TirValue {
-                id: handler_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![named_call(
-                "fixture_external_call",
-                vec![handler_arg],
-                vec![],
-            )],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![TirValue {
+            id: handler_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![named_call(
+            "fixture_external_call",
+            vec![handler_arg],
+            vec![],
+        )],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     let stats = run(&mut func, &mut am);
@@ -280,7 +260,7 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
         stats.ops_added, 2,
         "one landing retain for the borrowed payload plus the handler arg release"
     );
-    let entry_ops = &func.blocks[&func.entry_block].ops;
+    let entry_ops = &func.block(func.entry_block).ops;
     assert!(
         entry_ops
             .iter()
@@ -302,7 +282,7 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
         .map(|(&block, _)| BlockId(block))
         .expect("the check targets a labelled block");
     assert_ne!(landing, handler, "the retain needs a landing on this edge");
-    let landing_block = &func.blocks[&landing];
+    let landing_block = func.block(landing);
     let [forwarded] = landing_block.args.as_slice() else {
         panic!("the landing takes the payload: {:?}", landing_block.args);
     };
@@ -314,7 +294,7 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
         Terminator::Branch { target, args } if *target == handler && args == &vec![forwarded.id]
     ));
 
-    let handler_ops = &func.blocks[&handler].ops;
+    let handler_ops = &func.block(handler).ops;
     assert_eq!(handler_ops[0].opcode, OpCode::Call);
     assert_eq!(handler_ops[1].opcode, OpCode::DecRef);
     assert_eq!(handler_ops[1].operands, vec![handler_arg]);
@@ -337,13 +317,13 @@ fn try_start_registration_retains_nothing_for_its_payload() {
     func.value_types.insert(handler_arg, TirType::DynBox);
     func.label_id_map.insert(handler.0, 4);
 
-    let param = func.blocks[&func.entry_block].args[0].id;
+    let param = func.block(func.entry_block).args[0].id;
     let mut start = op(OpCode::TryStart, vec![param], vec![]);
     start.attrs.insert("value".into(), AttrValue::Int(4));
     let mut check = op(OpCode::CheckException, vec![param], vec![]);
     check.attrs.insert("value".into(), AttrValue::Int(4));
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             start,
             named_call("fixture_external_call", vec![], vec![]),
@@ -351,22 +331,19 @@ fn try_start_registration_retains_nothing_for_its_payload() {
         ];
         entry.terminator = Terminator::Return { values: vec![] };
     }
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![TirValue {
-                id: handler_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![named_call(
-                "fixture_external_call",
-                vec![handler_arg],
-                vec![],
-            )],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![TirValue {
+            id: handler_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![named_call(
+            "fixture_external_call",
+            vec![handler_arg],
+            vec![],
+        )],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     let stats = run(&mut func, &mut am);
@@ -375,7 +352,7 @@ fn try_start_registration_retains_nothing_for_its_payload() {
         stats.ops_added, 2,
         "the check's landing retain plus the handler arg release"
     );
-    let entry_ops = &func.blocks[&func.entry_block].ops;
+    let entry_ops = &func.block(func.entry_block).ops;
     assert!(
         entry_ops
             .iter()
@@ -404,7 +381,7 @@ fn exception_creation_ref_release_is_path_local_for_alternative_raises() {
     let exc = func.fresh_value();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             op(OpCode::Copy, vec![cond_input], vec![cond]),
             original_copy(molt_ir::OpKind::ExceptionNewBuiltinOne, vec![exc]),
@@ -418,15 +395,12 @@ fn exception_creation_ref_release_is_path_local_for_alternative_raises() {
         };
     }
     for block in [then_raise, else_raise] {
-        func.blocks.insert(
-            block,
-            TirBlock {
-                id: block,
-                args: vec![],
-                ops: vec![op(OpCode::Raise, vec![exc], vec![])],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: block,
+            args: vec![],
+            ops: vec![op(OpCode::Raise, vec![exc], vec![])],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
 
     let mut am = AnalysisManager::new();
@@ -434,7 +408,7 @@ fn exception_creation_ref_release_is_path_local_for_alternative_raises() {
 
     assert_eq!(stats.ops_added, 2);
     for block in [then_raise, else_raise] {
-        let ops = &func.blocks[&block].ops;
+        let ops = &func.block(block).ops;
         assert_eq!(ops[0].opcode, OpCode::Raise);
         assert_eq!(ops[1].opcode, OpCode::DecRef);
         assert_eq!(ops[1].operands, vec![exc]);
@@ -458,28 +432,24 @@ fn handler_match_ref_is_not_released_at_reraise() {
     let exc = func.fresh_value();
     func.label_id_map.insert(handler.0, 4);
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
-                op(OpCode::Raise, vec![exc], vec![]),
-                original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(func.entry_block).ops = vec![try_start(4)];
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
+            op(OpCode::Raise, vec![exc], vec![]),
+            original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     let stats = run(&mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
-    let handler_ops = &func.blocks[&handler].ops;
+    let handler_ops = &func.block(handler).ops;
     assert_eq!(handler_ops[1].opcode, OpCode::Raise);
     assert_eq!(
         handler_ops[2].opcode,
@@ -524,70 +494,58 @@ fn two_exception_region_releases_in_one_block_keep_carrier_indices() {
 
     // entry opens outer (4) then inner (5); the try_start ops create the
     // exception-transfer edges to their handler blocks.
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4), try_start(5)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![try_start(4), try_start(5)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: body,
         args: vec![],
     };
     // Normal (non-raising) body path just returns; the interesting flow is the
     // two exception handlers converging on a shared pop block.
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     // Inner handler (region 5) reads its MatchRef, then forwards to the shared
     // cleanup which pops both regions.
-    func.blocks.insert(
-        inner_handler,
-        TirBlock {
-            id: inner_handler,
+    func.insert_block(TirBlock {
+        id: inner_handler,
+        args: vec![],
+        ops: vec![original_copy(
+            molt_ir::OpKind::ExceptionLastPending,
+            vec![inner_exc],
+        )],
+        terminator: Terminator::Branch {
+            target: shared_pops,
             args: vec![],
-            ops: vec![original_copy(
-                molt_ir::OpKind::ExceptionLastPending,
-                vec![inner_exc],
-            )],
-            terminator: Terminator::Branch {
-                target: shared_pops,
-                args: vec![],
-            },
         },
-    );
+    });
     // Outer handler (region 4) reads its MatchRef, then forwards to the shared
     // cleanup which pops both regions.
-    func.blocks.insert(
-        outer_handler,
-        TirBlock {
-            id: outer_handler,
+    func.insert_block(TirBlock {
+        id: outer_handler,
+        args: vec![],
+        ops: vec![original_copy(
+            molt_ir::OpKind::ExceptionLastPending,
+            vec![outer_exc],
+        )],
+        terminator: Terminator::Branch {
+            target: shared_pops,
             args: vec![],
-            ops: vec![original_copy(
-                molt_ir::OpKind::ExceptionLastPending,
-                vec![outer_exc],
-            )],
-            terminator: Terminator::Branch {
-                target: shared_pops,
-                args: vec![],
-            },
         },
-    );
+    });
     // Shared cleanup pops BOTH regions (LIFO: inner 5 then outer 4): two
     // exception_pop carriers => two release positions in ONE block.
-    func.blocks.insert(
-        shared_pops,
-        TirBlock {
-            id: shared_pops,
-            args: vec![],
-            ops: vec![
-                original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-                original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-            ],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: shared_pops,
+        args: vec![],
+        ops: vec![
+            original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
+            original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
+        ],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let mut am = AnalysisManager::new();
     // Pre-fix, ascending processing panics here on the carrier-kind assertion.
@@ -601,7 +559,7 @@ fn two_exception_region_releases_in_one_block_keep_carrier_indices() {
         stats.ops_added >= 1,
         "at least one handler MatchRef release must be inserted"
     );
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (idx, op) in block.ops.iter().enumerate() {
             if op.opcode == OpCode::Copy
                 && matches!(op.origin, Some(kind) if kind == molt_ir::OpKind::ExceptionPop)
@@ -633,83 +591,68 @@ fn exception_region_match_release_splits_shared_pop_by_dominating_edge() {
     let exc = func.fresh_value();
     let matched = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![try_start(4)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: normal,
         args: vec![],
     };
-    func.blocks.insert(
-        normal,
-        TirBlock {
-            id: normal,
+    func.insert_block(TirBlock {
+        id: normal,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: shared_pop,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: shared_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        shared_pop,
-        TirBlock {
-            id: shared_pop,
+    });
+    func.insert_block(TirBlock {
+        id: shared_pop,
+        args: vec![],
+        ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
+        terminator: Terminator::Branch {
+            target: after_pop,
             args: vec![],
-            ops: vec![original_copy(molt_ir::OpKind::ExceptionPop, vec![])],
-            terminator: Terminator::Branch {
-                target: after_pop,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        after_pop,
-        TirBlock {
-            id: after_pop,
+    });
+    func.insert_block(TirBlock {
+        id: after_pop,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
+            op(OpCode::Copy, vec![exc], vec![matched]),
+        ],
+        terminator: Terminator::Branch {
+            target: handler_body,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
+    });
+    func.insert_block(TirBlock {
+        id: handler_body,
+        args: vec![],
+        ops: vec![op(OpCode::Copy, vec![matched], vec![])],
+        terminator: Terminator::Branch {
+            target: shared_pop,
             args: vec![],
-            ops: vec![
-                original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
-                op(OpCode::Copy, vec![exc], vec![matched]),
-            ],
-            terminator: Terminator::Branch {
-                target: handler_body,
-                args: vec![],
-            },
         },
-    );
-    func.blocks.insert(
-        handler_body,
-        TirBlock {
-            id: handler_body,
-            args: vec![],
-            ops: vec![op(OpCode::Copy, vec![matched], vec![])],
-            terminator: Terminator::Branch {
-                target: shared_pop,
-                args: vec![],
-            },
-        },
-    );
+    });
 
     let mut am = AnalysisManager::new();
-    let before_blocks = func.blocks.len();
+    let before_blocks = func.block_count();
     let stats = run(&mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
     assert!(
-        func.blocks.len() >= before_blocks + 2,
+        func.block_count() >= before_blocks + 2,
         "shared pop release must split out a post-pop continuation and a handler pop clone"
     );
     assert_eq!(
-        func.blocks[&shared_pop]
+        func.block(shared_pop)
             .ops
             .iter()
             .filter(|op| op.opcode == OpCode::DecRef)
@@ -717,7 +660,7 @@ fn exception_region_match_release_splits_shared_pop_by_dominating_edge() {
         0,
         "normal path must not see a handler-only MatchRef DecRef"
     );
-    let handler_successor = match &func.blocks[&handler_body].terminator {
+    let handler_successor = match &func.block(handler_body).terminator {
         Terminator::Branch { target, .. } => *target,
         other => panic!("handler edge should remain unconditional, got {other:?}"),
     };
@@ -725,7 +668,7 @@ fn exception_region_match_release_splits_shared_pop_by_dominating_edge() {
         handler_successor, shared_pop,
         "handler edge should be retargeted to a split pop block"
     );
-    let split_ops = &func.blocks[&handler_successor].ops;
+    let split_ops = &func.block(handler_successor).ops;
     assert_eq!(split_ops[0].opcode, OpCode::Copy);
     assert_eq!(split_ops[1].opcode, OpCode::DecRef);
     assert_eq!(split_ops[1].operands, vec![exc]);
@@ -752,80 +695,68 @@ fn exception_region_match_release_splits_shared_pop_with_block_args() {
     let pop_arg = func.fresh_value();
     let tail_value = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4)];
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).ops = vec![try_start(4)];
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: normal,
         args: vec![],
     };
-    func.blocks.insert(
-        normal,
-        TirBlock {
-            id: normal,
+    func.insert_block(TirBlock {
+        id: normal,
+        args: vec![],
+        ops: vec![const_str(normal_arg)],
+        terminator: Terminator::Branch {
+            target: shared_pop,
+            args: vec![normal_arg],
+        },
+    });
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![
+            original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
+            const_str(handler_arg),
+        ],
+        terminator: Terminator::Branch {
+            target: handler_body,
             args: vec![],
-            ops: vec![const_str(normal_arg)],
-            terminator: Terminator::Branch {
-                target: shared_pop,
-                args: vec![normal_arg],
-            },
         },
-    );
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![
-                original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
-                const_str(handler_arg),
-            ],
-            terminator: Terminator::Branch {
-                target: handler_body,
-                args: vec![],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: handler_body,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: shared_pop,
+            args: vec![handler_arg],
         },
-    );
-    func.blocks.insert(
-        handler_body,
-        TirBlock {
-            id: handler_body,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: shared_pop,
-                args: vec![handler_arg],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: shared_pop,
+        args: vec![TirValue {
+            id: pop_arg,
+            ty: TirType::Str,
+        }],
+        ops: vec![
+            original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
+            op(OpCode::Copy, vec![pop_arg], vec![tail_value]),
+        ],
+        terminator: Terminator::Return {
+            values: vec![tail_value],
         },
-    );
-    func.blocks.insert(
-        shared_pop,
-        TirBlock {
-            id: shared_pop,
-            args: vec![TirValue {
-                id: pop_arg,
-                ty: TirType::Str,
-            }],
-            ops: vec![
-                original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-                op(OpCode::Copy, vec![pop_arg], vec![tail_value]),
-            ],
-            terminator: Terminator::Return {
-                values: vec![tail_value],
-            },
-        },
-    );
+    });
 
     let mut am = AnalysisManager::new();
-    let before_blocks = func.blocks.len();
+    let before_blocks = func.block_count();
     let stats = run(&mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
     assert_eq!(
-        func.blocks.len(),
+        func.block_count(),
         before_blocks + 2,
         "block-arg shared pop needs exactly one continuation and one handler split"
     );
     assert_eq!(
-        func.blocks[&shared_pop]
+        func.block(shared_pop)
             .ops
             .iter()
             .filter(|op| op.opcode == OpCode::DecRef)
@@ -834,7 +765,7 @@ fn exception_region_match_release_splits_shared_pop_with_block_args() {
         "normal path must not see a handler-only MatchRef DecRef"
     );
 
-    let continuation = match &func.blocks[&shared_pop].terminator {
+    let continuation = match &func.block(shared_pop).terminator {
         Terminator::Branch { target, args } => {
             assert_eq!(
                 args,
@@ -845,7 +776,7 @@ fn exception_region_match_release_splits_shared_pop_with_block_args() {
         }
         other => panic!("shared pop must branch to a continuation, got {other:?}"),
     };
-    let continuation_block = &func.blocks[&continuation];
+    let continuation_block = func.block(continuation);
     assert_eq!(continuation_block.args.len(), 1);
     let continuation_arg = continuation_block.args[0].id;
     assert_ne!(
@@ -855,7 +786,7 @@ fn exception_region_match_release_splits_shared_pop_with_block_args() {
     assert_eq!(continuation_block.ops[0].opcode, OpCode::Copy);
     assert_eq!(continuation_block.ops[0].operands, vec![continuation_arg]);
 
-    let handler_successor = match &func.blocks[&handler_body].terminator {
+    let handler_successor = match &func.block(handler_body).terminator {
         Terminator::Branch { target, .. } => *target,
         other => panic!("handler edge should remain unconditional, got {other:?}"),
     };
@@ -863,7 +794,7 @@ fn exception_region_match_release_splits_shared_pop_with_block_args() {
         handler_successor, shared_pop,
         "handler edge should be retargeted to a path-specific pop clone"
     );
-    let split = &func.blocks[&handler_successor];
+    let split = func.block(handler_successor);
     assert_eq!(split.ops[0].opcode, OpCode::Copy);
     assert_eq!(split.ops[1].opcode, OpCode::DecRef);
     assert_eq!(split.ops[1].operands, vec![exc]);
@@ -906,83 +837,68 @@ fn exception_region_match_release_remaps_dominated_successor_uses() {
         let pop_alias = func.fresh_value();
         let tail_value = func.fresh_value();
 
-        func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![try_start(4)];
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        func.block_mut(func.entry_block).ops = vec![try_start(4)];
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target: normal,
             args: vec![],
         };
-        func.blocks.insert(
-            normal,
-            TirBlock {
-                id: normal,
+        func.insert_block(TirBlock {
+            id: normal,
+            args: vec![],
+            ops: vec![const_str(normal_arg)],
+            terminator: Terminator::Branch {
+                target: shared_pop,
+                args: vec![normal_arg],
+            },
+        });
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![],
+            ops: vec![
+                original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
+                const_str(handler_arg),
+            ],
+            terminator: Terminator::Branch {
+                target: handler_body,
                 args: vec![],
-                ops: vec![const_str(normal_arg)],
-                terminator: Terminator::Branch {
-                    target: shared_pop,
-                    args: vec![normal_arg],
-                },
             },
-        );
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
+        });
+        func.insert_block(TirBlock {
+            id: handler_body,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: shared_pop,
+                args: vec![handler_arg],
+            },
+        });
+        func.insert_block(TirBlock {
+            id: shared_pop,
+            args: vec![TirValue {
+                id: pop_arg,
+                ty: TirType::Str,
+            }],
+            ops: vec![
+                original_copy_with_operands(
+                    molt_ir::OpKind::LoadVar,
+                    vec![pop_arg],
+                    vec![pop_alias],
+                ),
+                original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
+            ],
+            terminator: Terminator::Branch {
+                target: after_pop,
                 args: vec![],
-                ops: vec![
-                    original_copy(molt_ir::OpKind::ExceptionLastPending, vec![exc]),
-                    const_str(handler_arg),
-                ],
-                terminator: Terminator::Branch {
-                    target: handler_body,
-                    args: vec![],
-                },
             },
-        );
-        func.blocks.insert(
-            handler_body,
-            TirBlock {
-                id: handler_body,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: shared_pop,
-                    args: vec![handler_arg],
-                },
+        });
+        func.insert_block(TirBlock {
+            id: after_pop,
+            args: vec![],
+            ops: vec![op(OpCode::Copy, vec![pop_alias], vec![tail_value])],
+            terminator: Terminator::Return {
+                values: vec![tail_value],
             },
-        );
-        func.blocks.insert(
-            shared_pop,
-            TirBlock {
-                id: shared_pop,
-                args: vec![TirValue {
-                    id: pop_arg,
-                    ty: TirType::Str,
-                }],
-                ops: vec![
-                    original_copy_with_operands(
-                        molt_ir::OpKind::LoadVar,
-                        vec![pop_arg],
-                        vec![pop_alias],
-                    ),
-                    original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-                ],
-                terminator: Terminator::Branch {
-                    target: after_pop,
-                    args: vec![],
-                },
-            },
-        );
-        func.blocks.insert(
-            after_pop,
-            TirBlock {
-                id: after_pop,
-                args: vec![],
-                ops: vec![op(OpCode::Copy, vec![pop_alias], vec![tail_value])],
-                terminator: Terminator::Return {
-                    values: vec![tail_value],
-                },
-            },
-        );
+        });
 
         if exceptional_entry {
             // The whole protected body is reached only through an observation.
@@ -992,28 +908,24 @@ fn exception_region_match_release_remaps_dominated_successor_uses() {
             func.label_id_map.insert(protected_entry.0, 77);
             let mut observe = op(OpCode::CheckException, vec![], vec![]);
             observe.attrs.insert("value".into(), AttrValue::Int(77));
-            func.blocks.insert(
-                outer_entry,
-                TirBlock {
-                    id: outer_entry,
-                    args: vec![],
-                    ops: vec![observe],
-                    terminator: Terminator::Unreachable,
-                },
-            );
+            func.insert_block(TirBlock {
+                id: outer_entry,
+                args: vec![],
+                ops: vec![observe],
+                terminator: Terminator::Unreachable,
+            });
             func.entry_block = outer_entry;
         }
 
         let mut am = AnalysisManager::new();
-        let before_blocks = func.blocks.len();
+        let before_blocks = func.block_count();
         let stats = run(&mut func, &mut am);
 
         if !exceptional_entry {
             assert_eq!(stats.ops_added, 1);
         }
         assert_eq!(
-            func.blocks
-                .values()
+            func.blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.opcode == OpCode::DecRef && op.operands == [exc])
                 .count(),
@@ -1021,22 +933,22 @@ fn exception_region_match_release_remaps_dominated_successor_uses() {
             "both entry modes release the handler's matched exception exactly once"
         );
         assert_eq!(
-            func.blocks.len(),
+            func.block_count(),
             before_blocks + 2,
             "shared pop needs a continuation plus the handler-specific release split"
         );
 
-        let continuation = match &func.blocks[&shared_pop].terminator {
+        let continuation = match &func.block(shared_pop).terminator {
             Terminator::Branch { target, args } => {
                 assert_eq!(args, &vec![pop_arg]);
                 *target
             }
             other => panic!("shared pop must branch to a continuation, got {other:?}"),
         };
-        let continuation_arg = func.blocks[&continuation].args[0].id;
+        let continuation_arg = func.block(continuation).args[0].id;
         assert_ne!(continuation_arg, pop_arg);
         assert_eq!(
-            func.blocks[&after_pop].ops[0].operands,
+            func.block(after_pop).ops[0].operands,
             vec![continuation_arg],
             "dominated successor must read the post-split continuation arg, not the stale pre-split phi"
         );

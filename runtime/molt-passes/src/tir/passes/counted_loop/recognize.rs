@@ -47,7 +47,7 @@ pub(crate) fn recognize_counted_loop_with_loop_forest(
         return None;
     }
     trace!("BEGIN recognition");
-    let header_block = func.blocks.get(&header)?;
+    let header_block = func.get_block(header)?;
 
     let natural_body = loop_forest.bodies.get(&header)?;
     // Prefer a material guard. Only terminal structured loops need the
@@ -120,7 +120,7 @@ pub(crate) fn recognize_counted_loop_with_loop_forest(
     } else {
         let mut latches = body_path.iter().copied().filter(|block| {
             let mut to_header = false;
-            func.blocks[block]
+            func.block(*block)
                 .terminator
                 .for_each_edge(|target, _| to_header |= target == header);
             to_header
@@ -144,7 +144,7 @@ pub(crate) fn recognize_counted_loop_with_loop_forest(
     let labels = dominators::exception_label_to_block(func);
     let mut has_side_exits = false;
     for &bid in &region {
-        let block = func.blocks.get(&bid)?;
+        let block = func.get_block(bid)?;
         // A join inside a branching body takes block arguments; the guard path
         // and a straight body never do.
         if bid != header
@@ -224,7 +224,7 @@ pub(crate) fn recognize_counted_loop_with_loop_forest(
 
     // The latch must end with the back-edge `Branch -> header(back_args)` with
     // one arg per header block-arg.
-    let body_block = func.blocks.get(&latch)?;
+    let body_block = func.get_block(latch)?;
     let back_args = match &body_block.terminator {
         Terminator::Branch { target, args }
             if *target == header && args.len() == header_block.args.len() =>
@@ -293,7 +293,7 @@ pub(crate) fn recognize_counted_loop_with_loop_forest(
     // An implicit entry to the header has no recurrence argument payload.
     if preds.get(&header)?.iter().any(|pred| {
         reachable.contains(pred)
-            && dominators::exception_successors(&func.blocks[pred], &labels).contains(&header)
+            && dominators::exception_successors(func.block(*pred), &labels).contains(&header)
     }) {
         return None;
     }
@@ -301,7 +301,7 @@ pub(crate) fn recognize_counted_loop_with_loop_forest(
     let mut preheader_count = 0usize;
     let mut backedge_count = 0usize;
     let mut start: Option<i64> = None;
-    for (&pred_id, pred_block) in &func.blocks {
+    for (pred_id, pred_block) in func.block_entries() {
         if !reachable.contains(&pred_id) {
             continue;
         }

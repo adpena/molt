@@ -92,7 +92,7 @@ fn observer(
     blocks.sort_unstable();
     let borrowed = OnceCell::new();
     for block in blocks {
-        let body = &func.blocks[&block];
+        let body = func.block(block);
         for op in &body.ops {
             match frame_op(op) {
                 Some(FrameOp::Drop) => continue,
@@ -103,7 +103,7 @@ fn observer(
                     if !exact.contains_key(value)
                         && !borrowed
                             .get_or_init(|| {
-                                func.blocks[&func.entry_block]
+                                func.block(func.entry_block)
                                     .args
                                     .iter()
                                     .take(func.param_types.len())
@@ -196,7 +196,7 @@ pub fn run(func: &mut TirFunction) -> bool {
     if frame_observer(func).is_some() {
         return false;
     }
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         block.ops.retain_mut(|op| {
             if op.opcode == OpCode::CheckException {
                 return false;

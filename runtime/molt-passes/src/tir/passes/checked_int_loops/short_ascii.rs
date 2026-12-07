@@ -30,7 +30,7 @@ impl ShortAscii {
         let mut lengths = Vec::new();
         let mut ordinals = Vec::new();
         for bid in body {
-            for op in &func.blocks[bid].ops {
+            for op in &func.block(*bid).ops {
                 let input = if let Some(input) = op.length_argument() {
                     lengths.push(op.results[0]);
                     input
@@ -53,7 +53,7 @@ impl ShortAscii {
         }
         let owner = owner?;
         if body.iter().any(|bid| {
-            let block = &func.blocks[bid];
+            let block = func.block(*bid);
             block.args.iter().any(|arg| arg.id == owner)
                 || block.ops.iter().any(|op| op.results.contains(&owner))
         }) {
@@ -109,7 +109,7 @@ impl ShortAscii {
         let (byte_mask, byte_mask_op) = constant(func, 127);
         let (bits_per_byte, width_op) = constant(func, i64::from(u8::BITS));
         let setup = func.fresh_block();
-        let preheader = func.blocks.get_mut(&self.preheader).unwrap();
+        let preheader = func.block_mut(self.preheader);
         let Terminator::Branch { args, .. } = &preheader.terminator else {
             unreachable!("verified single plain preheader")
         };
@@ -139,22 +139,19 @@ impl ShortAscii {
             TirOp::new(OpCode::BitAnd, vec![upper, length_mask], vec![length]),
         ];
         let mut added = 2 + setup_ops.len();
-        func.blocks.insert(
-            setup,
-            TirBlock {
-                id: setup,
-                args: vec![],
-                ops: setup_ops,
-                terminator: Terminator::Branch {
-                    target: self.header,
-                    args,
-                },
+        func.insert_block(TirBlock {
+            id: setup,
+            args: vec![],
+            ops: setup_ops,
+            terminator: Terminator::Branch {
+                target: self.header,
+                args,
             },
-        );
+        });
         let mut ordered: Vec<_> = body.iter().copied().collect();
         ordered.sort_unstable();
         for bid in ordered {
-            let old = std::mem::take(&mut func.blocks.get_mut(&bid).unwrap().ops);
+            let old = std::mem::take(&mut func.block_mut(bid).ops);
             let mut ops = Vec::with_capacity(old.len());
             for original in old {
                 if original.length_argument() == Some(self.owner) {
@@ -184,7 +181,7 @@ impl ShortAscii {
                     ops.push(original);
                 }
             }
-            func.blocks.get_mut(&bid).unwrap().ops = ops;
+            func.block_mut(bid).ops = ops;
         }
         added
     }

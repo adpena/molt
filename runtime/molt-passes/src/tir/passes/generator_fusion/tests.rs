@@ -9,8 +9,7 @@ use crate::tir::values::ValueId;
 fn canonical_function_bytes(function: &TirFunction) -> Vec<u8> {
     // Rows named by index cover every callee: equal bodies, equal bytes.
     let rows = function
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(|op| op.callee)
         .map(|id| id.index() + 1)
@@ -59,7 +58,7 @@ fn iterator_frame_cost_belongs_to_the_current_splice_and_a_repeating_block() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = func.entry_block;
-    let iterator = func.blocks[&entry].args[0].id;
+    let iterator = func.block(entry).args[0].id;
     let looping = func.fresh_block();
     let frame = func.fresh_value();
     let item = func.fresh_value();
@@ -73,19 +72,16 @@ fn iterator_frame_cost_belongs_to_the_current_splice_and_a_repeating_block() {
         target: looping,
         args: vec![],
     };
-    func.blocks.get_mut(&entry).unwrap().terminator = enters_loop.clone();
-    func.blocks.insert(
-        looping,
-        TirBlock {
-            id: looping,
-            args: vec![],
-            ops: vec![link, step, pop],
-            terminator: enters_loop,
-        },
-    );
+    func.block_mut(entry).terminator = enters_loop.clone();
+    func.insert_block(TirBlock {
+        id: looping,
+        args: vec![],
+        ops: vec![link, step, pop],
+        terminator: enters_loop,
+    });
     assert!(repeated_iterator_bracket(&func, frame.0));
     assert!(!repeated_iterator_bracket(&func, frame.0 + 1));
-    func.blocks.get_mut(&looping).unwrap().terminator = Terminator::Return { values: vec![] };
+    func.block_mut(looping).terminator = Terminator::Return { values: vec![] };
     assert!(!repeated_iterator_bracket(&func, frame.0));
 }
 
@@ -133,7 +129,7 @@ fn counter_poll() -> TirFunction {
     // entry
     let zero = const_int(&mut f, 0);
     {
-        let e = f.blocks.get_mut(&f.entry_block).unwrap();
+        let e = f.block_mut(f.entry_block);
         e.ops.push(op_v(OpCode::ConstInt, vec![], vec![zero], 0));
         e.ops.push(op_v(
             OpCode::ClosureStore,
@@ -156,39 +152,33 @@ fn counter_poll() -> TirFunction {
     f.value_types.insert(cond, TirType::Bool);
     let notc = f.fresh_value();
     f.value_types.insert(notc, TirType::Bool);
-    f.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
+    f.insert_block(TirBlock {
+        id: header,
+        args: vec![],
+        ops: vec![
+            op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![i_h], 56),
+            op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![n_h], 48),
+            op(OpCode::Lt, vec![i_h, n_h], vec![cond]),
+            op(OpCode::Not, vec![cond], vec![notc]),
+        ],
+        terminator: Terminator::Branch {
+            target: test,
             args: vec![],
-            ops: vec![
-                op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![i_h], 56),
-                op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![n_h], 48),
-                op(OpCode::Lt, vec![i_h, n_h], vec![cond]),
-                op(OpCode::Not, vec![cond], vec![notc]),
-            ],
-            terminator: Terminator::Branch {
-                target: test,
-                args: vec![],
-            },
         },
-    );
+    });
     // test: cond_br not -> exhausted : body
-    f.blocks.insert(
-        test,
-        TirBlock {
-            id: test,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: notc,
-                then_block: exhausted,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    f.insert_block(TirBlock {
+        id: test,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: notc,
+            then_block: exhausted,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
+    });
     // body: x=load56; yield x; post: i2=load56+1; store56; br header
     let x = f.fresh_value();
     f.value_types.insert(x, TirType::DynBox);
@@ -197,57 +187,48 @@ fn counter_poll() -> TirFunction {
     let one = const_int(&mut f, 1);
     let i2 = f.fresh_value();
     f.value_types.insert(i2, TirType::DynBox);
-    f.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![x], 56),
-                op_v(OpCode::StateYield, vec![x], vec![], 5),
-                op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![i_b], 56),
-                op_v(OpCode::ConstInt, vec![], vec![one], 1),
-                op(OpCode::Add, vec![i_b, one], vec![i2]),
-                op_v(OpCode::ClosureStore, vec![ValueId(0), i2], vec![], 56),
-                {
-                    let mut poll = op_v(OpCode::CheckException, vec![], vec![], 91);
-                    poll.mark_async_work_poll();
-                    poll
-                },
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![],
+    f.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![x], 56),
+            op_v(OpCode::StateYield, vec![x], vec![], 5),
+            op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![i_b], 56),
+            op_v(OpCode::ConstInt, vec![], vec![one], 1),
+            op(OpCode::Add, vec![i_b, one], vec![i2]),
+            op_v(OpCode::ClosureStore, vec![ValueId(0), i2], vec![], 56),
+            {
+                let mut poll = op_v(OpCode::CheckException, vec![], vec![], 91);
+                poll.mark_async_work_poll();
+                poll
             },
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![],
         },
-    );
+    });
     // exhausted: report completion; ret None
     let none_v = f.fresh_value();
     f.value_types.insert(none_v, TirType::None);
-    f.blocks.insert(
-        exhausted,
-        TirBlock {
-            id: exhausted,
-            args: vec![],
-            ops: vec![
-                op(OpCode::ConstNone, vec![], vec![none_v]),
-                completion_report(),
-            ],
-            terminator: Terminator::Return {
-                values: vec![none_v],
-            },
+    f.insert_block(TirBlock {
+        id: exhausted,
+        args: vec![],
+        ops: vec![
+            op(OpCode::ConstNone, vec![], vec![none_v]),
+            completion_report(),
+        ],
+        terminator: Terminator::Return {
+            values: vec![none_v],
         },
-    );
+    });
     f.label_id_map.insert(exception_exit.0, 91);
-    f.blocks.insert(
-        exception_exit,
-        TirBlock {
-            id: exception_exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    f.insert_block(TirBlock {
+        id: exception_exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     f
 }
 
@@ -302,7 +283,7 @@ fn append_counter_consumer(
     let isnone = f.fresh_value();
     f.value_types.insert(isnone, TirType::Bool);
     {
-        let e = f.blocks.entry(entry).or_insert_with(|| TirBlock {
+        let e = f.get_or_insert_block_with(entry, || TirBlock {
             id: entry,
             args: vec![],
             ops: vec![],
@@ -329,102 +310,84 @@ fn append_counter_consumer(
             args: vec![],
         };
     }
-    f.blocks.insert(
-        guard,
-        TirBlock {
-            id: guard,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: isnone,
-                then_block: exit,
-                then_args: vec![],
-                else_block: loophdr,
-                else_args: vec![],
-            },
+    f.insert_block(TirBlock {
+        id: guard,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: isnone,
+            then_block: exit,
+            then_args: vec![],
+            else_block: loophdr,
+            else_args: vec![],
         },
-    );
-    f.blocks.insert(
-        loophdr,
-        TirBlock {
-            id: loophdr,
+    });
+    f.insert_block(TirBlock {
+        id: loophdr,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: condb,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: condb,
-                args: vec![],
-            },
         },
-    );
+    });
     let elem = f.fresh_value();
     f.value_types.insert(elem, TirType::DynBox);
     let done = f.fresh_value();
     f.value_types.insert(done, TirType::Bool);
-    f.blocks.insert(
-        condb,
-        TirBlock {
-            id: condb,
-            args: vec![],
-            ops: vec![
-                op(OpCode::IterNextUnboxed, vec![it], vec![elem, done]),
-                origin_check(ITERATION_HANDLER_LABEL + label_offset),
-            ],
-            terminator: Terminator::CondBranch {
-                cond: done,
-                then_block: exit,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    f.insert_block(TirBlock {
+        id: condb,
+        args: vec![],
+        ops: vec![
+            op(OpCode::IterNextUnboxed, vec![it], vec![elem, done]),
+            origin_check(ITERATION_HANDLER_LABEL + label_offset),
+        ],
+        terminator: Terminator::CondBranch {
+            cond: done,
+            then_block: exit,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
+    });
     let elem_use = f.fresh_value();
     f.value_types.insert(elem_use, TirType::DynBox);
-    f.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                // a trivial use of elem
-                op(OpCode::Copy, vec![elem], vec![elem_use]),
-                {
-                    let mut poll = op_v(OpCode::CheckException, vec![], vec![], 90 + label_offset);
-                    poll.mark_async_work_poll();
-                    poll
-                },
-            ],
-            terminator: Terminator::Branch {
-                target: loophdr,
-                args: vec![],
+    f.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            // a trivial use of elem
+            op(OpCode::Copy, vec![elem], vec![elem_use]),
+            {
+                let mut poll = op_v(OpCode::CheckException, vec![], vec![], 90 + label_offset);
+                poll.mark_async_work_poll();
+                poll
             },
+        ],
+        terminator: Terminator::Branch {
+            target: loophdr,
+            args: vec![],
         },
-    );
+    });
     f.loop_roles
         .insert(loophdr, crate::tir::blocks::LoopRole::LoopHeader);
     f.loop_cond_blocks.insert(loophdr, condb);
     f.loop_pairs.insert(loophdr, exit);
     f.label_id_map.insert(exit.0, 90 + label_offset);
-    f.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    f.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     f.label_id_map
         .insert(handler.0, ITERATION_HANDLER_LABEL + label_offset);
-    f.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    f.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     loophdr
 }
 
@@ -439,7 +402,7 @@ fn origin_check(label: i64) -> TirOp {
 /// check observes the addition, and the poll after it only polls (Unwind).
 fn unwind_polled_counter_poll() -> TirFunction {
     let mut poll = counter_poll();
-    for block in poll.blocks.values_mut() {
+    for block in poll.blocks_mut() {
         if let Some(add) = block.ops.iter().position(|op| op.opcode == OpCode::Add) {
             block.ops.insert(add + 1, origin_check(91));
         }
@@ -472,24 +435,21 @@ fn constant_poll(looping: bool) -> TirFunction {
         completion_report(),
     ];
     if looping {
-        f.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+        f.block_mut(entry).terminator = Terminator::Branch {
             target: body,
             args: vec![],
         };
-        f.blocks.insert(
-            body,
-            TirBlock {
-                id: body,
+        f.insert_block(TirBlock {
+            id: body,
+            args: vec![],
+            ops,
+            terminator: Terminator::Branch {
+                target: body,
                 args: vec![],
-                ops,
-                terminator: Terminator::Branch {
-                    target: body,
-                    args: vec![],
-                },
             },
-        );
+        });
     } else {
-        let block = f.blocks.get_mut(&entry).unwrap();
+        let block = f.block_mut(entry);
         block.ops = ops;
         block.terminator = Terminator::Return { values: vec![none] };
     }
@@ -546,7 +506,7 @@ fn clone_late_bail_is_byte_identical_including_id_allocators() {
     // Strip the yield's operand. The clone discovers this malformed yield
     // only after it has allocated every value/block id and inserted earlier
     // cloned blocks into its staging function.
-    for block in poll.blocks.values_mut() {
+    for block in poll.blocks_mut() {
         for operation in &mut block.ops {
             if operation.opcode == OpCode::StateYield {
                 operation.operands.clear();
@@ -583,23 +543,20 @@ fn unentered_poll_predecessor_of_a_join_is_pruned() {
     // A block the poll never enters branches to its loop header, where the
     // counter slot joins. It holds no slot state: its edge passes placeholders
     // for the join, and the splice prunes it with the other dead blocks.
-    let header = match poll.blocks[&poll.entry_block].terminator {
+    let header = match poll.block(poll.entry_block).terminator {
         Terminator::Branch { target, .. } => target,
         ref other => panic!("counter entry must branch to its header, got {other:?}"),
     };
     let unentered = poll.fresh_block();
-    poll.blocks.insert(
-        unentered,
-        TirBlock {
-            id: unentered,
+    poll.insert_block(TirBlock {
+        id: unentered,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: header,
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![],
-            },
         },
-    );
+    });
 
     let mut stats = FusionStats::default();
     assert!(apply_fusion(
@@ -622,9 +579,7 @@ fn fusion_rejects_old_loop_label_and_structural_obligations_before_staging() {
         if let Some(opcode) = opcode {
             caller.label_id_map.insert(candidate.cond_block.0, 12345);
             caller
-                .blocks
-                .get_mut(&caller.entry_block)
-                .unwrap()
+                .block_mut(caller.entry_block)
                 .ops
                 .push(op_v(opcode, vec![], vec![], 12345));
         } else {
@@ -656,7 +611,7 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
             let body = candidate.body_block;
             let zero = const_int(&mut caller, 0);
             let original = {
-                let ops = &mut caller.blocks.get_mut(&body).unwrap().ops;
+                let ops = &mut caller.block_mut(body).ops;
                 ops.insert(0, op_v(OpCode::ConstInt, vec![], vec![zero], 0));
                 ops[1].opcode = opcode;
                 if opcode == OpCode::Call {
@@ -674,21 +629,18 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
             if split_latch {
                 let latch = caller.fresh_block();
                 let terminator = std::mem::replace(
-                    &mut caller.blocks.get_mut(&body).unwrap().terminator,
+                    &mut caller.block_mut(body).terminator,
                     Terminator::Branch {
                         target: latch,
                         args: vec![],
                     },
                 );
-                caller.blocks.insert(
-                    latch,
-                    TirBlock {
-                        id: latch,
-                        args: vec![],
-                        ops: vec![],
-                        terminator,
-                    },
-                );
+                caller.insert_block(TirBlock {
+                    id: latch,
+                    args: vec![],
+                    ops: vec![],
+                    terminator,
+                });
             }
             let candidate = only_candidate(&poll, &caller);
             let mut stats = FusionStats::default();
@@ -701,14 +653,14 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
             ));
             // The consumer body runs once per fused iteration: its latch poll
             // stays the fused loop's poll, in the consumer's own frame.
-            let observation = caller.blocks[&body].ops.last().unwrap();
+            let observation = caller.block(body).ops.last().unwrap();
             let mut expected = original;
             assert_eq!(observation.opcode, OpCode::CheckException, "{opcode:?}");
             let Some(AttrValue::Int(release_label)) = observation.attrs.get("value") else {
                 panic!("consumer poll must still transfer exceptional control");
             };
             let release_label = *release_label;
-            let release = &caller.blocks[&block_of_label(&caller, release_label)];
+            let release = &caller.block(block_of_label(&caller, release_label));
             assert!(release.ops.iter().any(|op| {
                 op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFrameFinish)
             }));
@@ -732,7 +684,7 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
             // all these bodies can raise, so it must preserve the transfer.
             super::super::check_exception_elim::run(&mut caller);
             assert!(
-                caller.blocks[&body].ops.iter().any(|op| {
+                caller.block(body).ops.iter().any(|op| {
                     op.opcode == OpCode::CheckException
                         && op.attrs.get("value") == Some(&AttrValue::Int(release_label))
                 }),
@@ -751,11 +703,7 @@ fn static_cycle_poll_is_refused_by_module_driver_without_mutation() {
     recursion
         .attrs
         .insert("s_value".into(), AttrValue::Str("counter_poll".into()));
-    poll.blocks
-        .get_mut(&entry)
-        .unwrap()
-        .ops
-        .insert(0, recursion);
+    poll.block_mut(entry).ops.insert(0, recursion);
     let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
     let before: Vec<_> = module
         .functions
@@ -809,7 +757,7 @@ fn opaque_call_poll_is_fused_by_module_driver() {
 #[test]
 fn callback_free_poll_is_fused_by_module_driver() {
     let mut caller = consumer();
-    for operation in caller.blocks.values_mut().flat_map(|block| &mut block.ops) {
+    for operation in caller.blocks_mut().flat_map(|block| &mut block.ops) {
         if operation.opcode == OpCode::AllocTask {
             operation
                 .attrs
@@ -831,8 +779,7 @@ fn callback_free_poll_is_fused_by_module_driver() {
     let caller = &module.functions[1];
     assert!(
         !caller
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .any(|operation| matches!(
                 operation.opcode,
@@ -851,7 +798,7 @@ fn two_counter_consumers() -> (TirFunction, crate::tir::blocks::BlockId) {
     );
     let left = caller.fresh_block();
     let right = caller.fresh_block();
-    let entry = caller.blocks.get_mut(&caller.entry_block).unwrap();
+    let entry = caller.block_mut(caller.entry_block);
     entry.terminator = Terminator::CondBranch {
         cond: entry.args[0].id,
         then_block: left,
@@ -920,7 +867,7 @@ fn an_unserviced_resume_loop_fails_the_fusion_precondition() {
     let mut poll =
         crate::tir::lower_from_simple::lower_to_tir_for_target(&counter_poll_ir(false), &target);
     super::super::run_pipeline(&mut poll, &target);
-    for op in poll.blocks.values_mut().flat_map(|b| &mut b.ops) {
+    for op in poll.blocks_mut().flat_map(|b| &mut b.ops) {
         op.clear_async_work_poll();
     }
     let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
@@ -940,8 +887,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let mut poll = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
         super::super::run_pipeline(&mut poll, &target);
         let observed = poll
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|b| &b.ops)
             .find(|op| op.source_op_index() == Some(106) && op.opcode == OpCode::CheckException)
             .expect("the resumed backedge must retain the frontend observation");
@@ -953,8 +899,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         assert_eq!(attr_value_int(observed), Some(90));
 
         assert_eq!(
-            poll.blocks
-                .values()
+            poll.blocks()
                 .flat_map(|b| &b.ops)
                 .filter(|op| op.is_async_work_poll()
                     && op.exception_edge_kind() == Some(ExceptionEdgeKind::Unwind))
@@ -965,8 +910,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
 
         let mut unobserved = poll.clone();
         unobserved
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .flat_map(|b| &mut b.ops)
             .find(|op| op.source_op_index() == Some(106) && op.opcode == OpCode::CheckException)
             .unwrap()
@@ -991,8 +935,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         assert!(check_fused_coverage(caller).is_ok());
         assert!(
             !caller
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|b| &b.ops)
                 .any(|op| op.opcode == OpCode::AllocTask)
         );
@@ -1009,9 +952,8 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
 fn bypass_the_pending_test(caller: &TirFunction) -> TirFunction {
     let mut bypass = caller.clone();
     let (gate, join) = bypass
-        .blocks
-        .iter()
-        .find_map(|(&id, block)| {
+        .block_entries()
+        .find_map(|(id, block)| {
             let Terminator::CondBranch { else_block, .. } = block.terminator else {
                 return None;
             };
@@ -1022,10 +964,9 @@ fn bypass_the_pending_test(caller: &TirFunction) -> TirFunction {
                 .then_some((id, else_block))
         })
         .expect("fusion must condition the original poll on pending work");
-    let condition = bypass.blocks[&bypass.entry_block].args[0].id;
+    let condition = bypass.block(bypass.entry_block).args[0].id;
     let source = bypass
-        .blocks
-        .values_mut()
+        .blocks_mut()
         .find(
             |block| matches!(block.terminator, Terminator::Branch { target, .. } if target == gate),
         )
@@ -1079,20 +1020,17 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
             // A nonempty structured header cannot be retired. Recognition of
             // its single-use value still succeeds before splice preflight.
             let extra = const_int(&mut caller, 12);
-            caller.blocks.get_mut(&header).unwrap().ops.push(op_v(
-                OpCode::ConstInt,
-                vec![],
-                vec![extra],
-                12,
-            ));
+            caller
+                .block_mut(header)
+                .ops
+                .push(op_v(OpCode::ConstInt, vec![], vec![extra], 12));
         }
         // A real Python call followed by its marked observation in the first
         // instance must retain that boundary when the second site is fused.
         let mut poll = counter_poll();
         let result = poll.fresh_value();
         let body = poll
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::StateYield))
             .unwrap();
         let yield_index = body
@@ -1114,8 +1052,7 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
         let caller = &module.functions[1];
         assert_eq!(
             caller
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.opcode == OpCode::AllocTask)
                 .count(),
@@ -1177,7 +1114,7 @@ fn a_spliced_latch_requires_a_marked_poll_without_an_intervening_guest_operation
 #[test]
 fn identity_comparison_to_another_object_keeps_the_iterator() {
     let mut caller = consumer();
-    let entry = caller.blocks.get_mut(&caller.entry_block).unwrap();
+    let entry = caller.block_mut(caller.entry_block);
     // This is the sentinel used for a fused iterator. Identity against it
     // must remain false, just as identity against another iterator must.
     let constant = entry
@@ -1214,15 +1151,13 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
     // it, because the elided frame has no object to release.
     let mut caller = consumer();
     let it = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::Is)
         .unwrap()
         .operands[0];
     let exit = caller
-        .blocks
-        .values_mut()
+        .blocks_mut()
         .find(|block| matches!(block.terminator, Terminator::Return { .. }))
         .unwrap();
     exit.ops.push(op(OpCode::DecRef, vec![it], vec![]));
@@ -1235,8 +1170,7 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
         stats.refused_polls
     );
     let releases = module.functions[1]
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::DecRef && op.operands == [it])
         .count();
@@ -1257,8 +1191,7 @@ fn fusion_drops_the_generators_location_stores() {
     );
     let mut caller = consumer();
     let stores = |func: &TirFunction| -> Vec<i64> {
-        func.blocks
-            .values()
+        func.blocks()
             .flat_map(|block| block.ops.iter())
             .filter(|op| op.opcode == OpCode::FrameSetLocation)
             .filter_map(|op| match op.attrs.get("value") {
@@ -1309,11 +1242,7 @@ fn single_yield_in_loop_recognized_and_spliced() {
         "the single-yield-in-loop generator must fuse"
     );
     // No AllocTask / StateYield / IterNextUnboxed remain.
-    let has = |op: OpCode| {
-        cons.blocks
-            .values()
-            .any(|b| b.ops.iter().any(|o| o.opcode == op))
-    };
+    let has = |op: OpCode| cons.blocks().any(|b| b.ops.iter().any(|o| o.opcode == op));
     assert!(!has(OpCode::AllocTask), "AllocTask must be deleted");
     assert!(!has(OpCode::StateYield), "StateYield must be gone");
     assert!(
@@ -1321,9 +1250,8 @@ fn single_yield_in_loop_recognized_and_spliced() {
         "IterNextUnboxed must be deleted"
     );
     let poll_sites: Vec<_> = cons
-        .blocks
-        .iter()
-        .flat_map(|(&block, body)| {
+        .block_entries()
+        .flat_map(|(block, body)| {
             body.ops
                 .iter()
                 .filter(|op| op.is_async_work_poll())
@@ -1355,14 +1283,14 @@ fn single_yield_in_loop_recognized_and_spliced() {
     // block that carries the backedge.
     let on_backedge = |block: &crate::tir::blocks::BlockId,
                        header: &crate::tir::blocks::BlockId| {
-        cons.blocks[block].terminator.has_successor(*header)
+        cons.block(*block).terminator.has_successor(*header)
     };
     assert!(
         poll_sites
             .iter()
             .any(|(poll_block, _)| loops.headers.iter().any(|header| {
                 loops.bodies[header].contains(poll_block)
-                    && match &cons.blocks[poll_block].terminator {
+                    && match &cons.block(*poll_block).terminator {
                         Terminator::Branch { target, .. } => {
                             on_backedge(poll_block, header) || on_backedge(target, header)
                         }
@@ -1372,7 +1300,7 @@ fn single_yield_in_loop_recognized_and_spliced() {
         "the preserved marker must remain on the actual fused backedge"
     );
     let serviced = poll_sites.iter().any(|(poll_block, _)| {
-        cons.blocks.values().any(|block| {
+        cons.blocks().any(|block| {
             matches!(
                 &block.terminator,
                 Terminator::CondBranch { cond, then_block, .. }
@@ -1397,18 +1325,15 @@ fn fusion_rejects_retained_cond_entries_before_staging() {
         let mut caller = consumer();
         let candidate = only_candidate(&poll, &caller);
         let outside = caller.fresh_block();
-        caller.blocks.insert(
-            outside,
-            TirBlock {
-                id: outside,
+        caller.insert_block(TirBlock {
+            id: outside,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Branch {
+                target: candidate.cond_block,
                 args: vec![],
-                ops: vec![],
-                terminator: Terminator::Branch {
-                    target: candidate.cond_block,
-                    args: vec![],
-                },
             },
-        );
+        });
         if structural {
             caller.loop_cond_blocks.insert(caller.entry_block, outside);
         }
@@ -1456,18 +1381,15 @@ fn fusion_admits_unreachable_predecessor_to_explicitly_rewired_header() {
     let mut caller = consumer();
     let candidate = only_candidate(&poll, &caller);
     let outside = caller.fresh_block();
-    caller.blocks.insert(
-        outside,
-        TirBlock {
-            id: outside,
+    caller.insert_block(TirBlock {
+        id: outside,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: candidate.loop_header.unwrap(),
             args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: candidate.loop_header.unwrap(),
-                args: vec![],
-            },
         },
-    );
+    });
     crate::tir::verify::verify_function(&caller)
         .expect("unreachable header predecessor must be valid before fusion");
     let mut stats = FusionStats::default();
@@ -1498,7 +1420,7 @@ fn echo_poll() -> TirFunction {
     let none_v = f.fresh_value();
     f.value_types.insert(none_v, TirType::None);
     let entry = f.entry_block;
-    let e = f.blocks.get_mut(&entry).unwrap();
+    let e = f.block_mut(entry);
     e.ops = vec![
         op(OpCode::StateSwitch, vec![], vec![]),
         op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![x], 48),
@@ -1514,8 +1436,7 @@ fn echo_poll() -> TirFunction {
 
 /// The block of `poll` that yields.
 fn yield_block(poll: &mut TirFunction) -> &mut TirBlock {
-    poll.blocks
-        .values_mut()
+    poll.blocks_mut()
         .find(|block| {
             block
                 .ops
@@ -1527,8 +1448,7 @@ fn yield_block(poll: &mut TirFunction) -> &mut TirBlock {
 
 /// The op of `func` that defines `value`.
 fn definition(func: &TirFunction, value: ValueId) -> &TirOp {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .find(|operation| operation.results.contains(&value))
         .unwrap_or_else(|| panic!("{value:?} has no defining op"))
@@ -1584,8 +1504,7 @@ fn fused_element_is_owned_once_by_its_yield() {
     ));
     assert!(
         !caller
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .any(|operation| matches!(operation.opcode, OpCode::IncRef | OpCode::DecRef)),
         "fusion places no reference operation"
@@ -1598,8 +1517,7 @@ fn fused_element_is_owned_once_by_its_yield() {
     );
     let naming_element = |opcode: OpCode| {
         caller
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .filter(|operation| {
                 operation.opcode == opcode && operation.operands.contains(&candidate.elem_val)
@@ -1665,16 +1583,16 @@ fn conditionally_stored_slot_joins_at_a_block_argument() {
 
     let mut poll = counter_poll();
     let entry = poll.entry_block;
-    let zero = poll.blocks[&entry].ops[0].results[0];
-    let header = match poll.blocks[&entry].terminator {
+    let zero = poll.block(entry).ops[0].results[0];
+    let header = match poll.block(entry).terminator {
         Terminator::Branch { target, .. } => target,
         ref other => panic!("counter entry must branch to its header, got {other:?}"),
     };
-    let test = match poll.blocks[&header].terminator {
+    let test = match poll.block(header).terminator {
         Terminator::Branch { target, .. } => target,
         ref other => panic!("counter header must branch to its test, got {other:?}"),
     };
-    let (cond, body) = match poll.blocks[&test].terminator {
+    let (cond, body) = match poll.block(test).terminator {
         Terminator::CondBranch {
             cond, else_block, ..
         } => (cond, else_block),
@@ -1682,47 +1600,39 @@ fn conditionally_stored_slot_joins_at_a_block_argument() {
     };
     // test -> choose; choose -> bump | body; bump stores the slot -> body.
     let (choose, bump) = (poll.fresh_block(), poll.fresh_block());
-    if let Terminator::CondBranch { else_block, .. } =
-        &mut poll.blocks.get_mut(&test).unwrap().terminator
-    {
+    if let Terminator::CondBranch { else_block, .. } = &mut poll.block_mut(test).terminator {
         *else_block = choose;
     }
-    poll.blocks.insert(
-        choose,
-        TirBlock {
-            id: choose,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: bump,
-                then_args: vec![],
-                else_block: body,
-                else_args: vec![],
-            },
+    poll.insert_block(TirBlock {
+        id: choose,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: bump,
+            then_args: vec![],
+            else_block: body,
+            else_args: vec![],
         },
-    );
-    poll.blocks.insert(
-        bump,
-        TirBlock {
-            id: bump,
+    });
+    poll.insert_block(TirBlock {
+        id: bump,
+        args: vec![],
+        ops: vec![op_v(
+            OpCode::ClosureStore,
+            vec![ValueId(0), zero],
+            vec![],
+            56,
+        )],
+        terminator: Terminator::Branch {
+            target: body,
             args: vec![],
-            ops: vec![op_v(
-                OpCode::ClosureStore,
-                vec![ValueId(0), zero],
-                vec![],
-                56,
-            )],
-            terminator: Terminator::Branch {
-                target: body,
-                args: vec![],
-            },
         },
-    );
+    });
 
     // A second, observer-only slot has no initial binding on the other arm.
     let optional_offset = GEN_CONTROL_BYTES + 16;
-    poll.blocks.get_mut(&bump).unwrap().ops.push(op_v(
+    poll.block_mut(bump).ops.push(op_v(
         OpCode::ClosureStore,
         vec![ValueId(0), zero],
         vec![],
@@ -1740,8 +1650,7 @@ fn conditionally_stored_slot_joins_at_a_block_argument() {
     let read = yielded_read(&caller, &candidate);
     assert_eq!(read.opcode, OpCode::Copy, "{read:?}");
     let joined = caller
-        .blocks
-        .values()
+        .blocks()
         .find(|block| {
             block
                 .ops
@@ -1753,10 +1662,10 @@ fn conditionally_stored_slot_joins_at_a_block_argument() {
     // The common publication call gets the value and its independently joined
     // presence. Neither None nor a falsey bound value decides whether to bind.
     let mut published = false;
-    for op in caller.blocks.values().flat_map(|block| &block.ops) {
+    for op in caller.blocks().flat_map(|block| &block.ops) {
         if op.runtime == Some(RuntimeFn::SplicedFrameBindHome)
             && attr_value_int(definition(&caller, op.operands[1])) == Some(optional_offset)
-            && caller.blocks.values().any(|block| {
+            && caller.blocks().any(|block| {
                 block
                     .args
                     .iter()
@@ -1784,10 +1693,10 @@ fn frame_publication_reads_branch_bindings_without_a_closure_load() {
     );
     let entry = poll.entry_block;
     let (left, right, join) = (poll.fresh_block(), poll.fresh_block(), poll.fresh_block());
-    let frame = poll.blocks[&entry].args[0].id;
+    let frame = poll.block(entry).args[0].id;
     let condition = poll.fresh_value();
     poll.value_types.insert(condition, TirType::Bool);
-    let body = poll.blocks.get_mut(&entry).unwrap();
+    let body = poll.block_mut(entry);
     // The frame can escape before either arm. At yield, the surviving
     // reference observes the selected binding even when the poll never loads it.
     body.ops.push(op(OpCode::Call, vec![], vec![]));
@@ -1802,36 +1711,30 @@ fn frame_publication_reads_branch_bindings_without_a_closure_load() {
     };
     for (id, number) in [(left, 11), (right, 22)] {
         let value = const_int(&mut poll, number);
-        poll.blocks.insert(
+        poll.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![
-                    op_v(OpCode::ConstInt, vec![], vec![value], number),
-                    op_v(
-                        OpCode::ClosureStore,
-                        vec![frame, value],
-                        vec![],
-                        GEN_CONTROL_BYTES,
-                    ),
-                ],
-                terminator: Terminator::Branch {
-                    target: join,
-                    args: vec![],
-                },
-            },
-        );
-    }
-    poll.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
             args: vec![],
-            ops: vec![op(OpCode::StateYield, vec![condition], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+            ops: vec![
+                op_v(OpCode::ConstInt, vec![], vec![value], number),
+                op_v(
+                    OpCode::ClosureStore,
+                    vec![frame, value],
+                    vec![],
+                    GEN_CONTROL_BYTES,
+                ),
+            ],
+            terminator: Terminator::Branch {
+                target: join,
+                args: vec![],
+            },
+        });
+    }
+    poll.insert_block(TirBlock {
+        id: join,
+        args: vec![],
+        ops: vec![op(OpCode::StateYield, vec![condition], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let plan = plan_slots(&poll, 0).expect("both observer predecessors bind the slot");
     assert!(plan.reads.is_empty());
@@ -1853,7 +1756,7 @@ fn frame_publication_reads_branch_bindings_without_a_closure_load() {
     }
 
     assert!(plan.optional_joins.is_empty());
-    poll.blocks.get_mut(&right).unwrap().ops.pop();
+    poll.block_mut(right).ops.pop();
     let plan = plan_slots(&poll, 0).expect("a frame can publish a mixed slot");
     assert_eq!(
         plan.optional_joins.into_iter().collect::<Vec<_>>(),
@@ -1867,12 +1770,12 @@ fn frame_publication_reads_branch_bindings_without_a_closure_load() {
         })
     );
     assert_eq!(plan.exits[&right][0], None);
-    poll.blocks.get_mut(&entry).unwrap().ops.remove(0);
+    poll.block_mut(entry).ops.remove(0);
     let plan = plan_slots(&poll, 0).expect("a yield with no first observer needs no snapshot");
     assert!(plan.joins.is_empty());
     let read = poll.fresh_value();
     poll.value_types.insert(read, TirType::DynBox);
-    poll.blocks.get_mut(&join).unwrap().ops.insert(
+    poll.block_mut(join).ops.insert(
         0,
         op_v(
             OpCode::ClosureLoad,
@@ -1900,7 +1803,7 @@ fn straight_line_parameter_slot_keeps_the_frame_reference() {
     let text = caller.fresh_value();
     caller.value_types.insert(text, TirType::DynBox);
     let entry = caller.entry_block;
-    let ops = &mut caller.blocks.get_mut(&entry).unwrap().ops;
+    let ops = &mut caller.block_mut(entry).ops;
     let allocation = ops
         .iter()
         .position(|operation| operation.opcode == OpCode::AllocTask)
@@ -1926,7 +1829,7 @@ fn straight_line_parameter_slot_keeps_the_frame_reference() {
         true
     ));
     assert!(
-        caller.blocks.contains_key(&candidate.body_block),
+        caller.contains_block(candidate.body_block),
         "the consumer body runs"
     );
     let read = yielded_read(&caller, &candidate);
@@ -1962,7 +1865,7 @@ fn block_of_label(func: &TirFunction, label: i64) -> crate::tir::blocks::BlockId
 /// and its latch poll an Origin check too.
 fn observable_counter_poll() -> TirFunction {
     let mut poll = counter_poll();
-    for block in poll.blocks.values_mut() {
+    for block in poll.blocks_mut() {
         for op in &mut block.ops {
             if op.opcode == OpCode::CheckException {
                 op.set_exception_edge_kind(
@@ -1990,46 +1893,38 @@ fn linearized_poll_resumes_where_its_yield_saves_state() {
     let none = poll.fresh_value();
     poll.value_types.insert(none, TirType::None);
     let entry = poll.entry_block;
-    poll.blocks.get_mut(&entry).unwrap().terminator = Terminator::StateDispatch {
+    poll.block_mut(entry).terminator = Terminator::StateDispatch {
         cases: vec![(8, resume, vec![])],
         default: start,
         default_args: vec![],
     };
-    poll.blocks.insert(
-        start,
-        TirBlock {
-            id: start,
-            args: vec![],
-            ops: vec![
-                op(OpCode::ConstNone, vec![], vec![none]),
-                op_v(OpCode::StateYield, vec![none], vec![], 8),
-            ],
-            terminator: Terminator::Unreachable,
-        },
-    );
-    poll.blocks.insert(
-        resume,
-        TirBlock {
-            id: resume,
-            args: vec![],
-            ops: vec![completion_report()],
-            terminator: Terminator::Return { values: vec![none] },
-        },
-    );
+    poll.insert_block(TirBlock {
+        id: start,
+        args: vec![],
+        ops: vec![
+            op(OpCode::ConstNone, vec![], vec![none]),
+            op_v(OpCode::StateYield, vec![none], vec![], 8),
+        ],
+        terminator: Terminator::Unreachable,
+    });
+    poll.insert_block(TirBlock {
+        id: resume,
+        args: vec![],
+        ops: vec![completion_report()],
+        terminator: Terminator::Return { values: vec![none] },
+    });
     let linear = super::linearize::linearize_poll(&poll).expect("one yield, one case");
     assert!(matches!(
-        &linear.blocks[&start].terminator,
+        &linear.block(start).terminator,
         Terminator::Branch { target, args } if *target == resume && args.is_empty()
     ));
     assert!(matches!(
-        &linear.blocks[&entry].terminator,
+        &linear.block(entry).terminator,
         Terminator::Branch { target, args } if *target == start && args.is_empty()
     ));
     // A yield whose state no case resumes is no linear poll.
     let mut unresumed = poll.clone();
-    if let Terminator::StateDispatch { cases, .. } =
-        &mut unresumed.blocks.get_mut(&entry).unwrap().terminator
-    {
+    if let Terminator::StateDispatch { cases, .. } = &mut unresumed.block_mut(entry).terminator {
         cases[0].0 = 9;
     }
     assert!(super::linearize::linearize_poll(&unresumed).is_none());
@@ -2043,7 +1938,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
     // The body never reads the second argument. It remains a frame binding
     // when the caller observes an exception from the generator.
     let unread = const_int(&mut caller, 42);
-    let ops = &mut caller.blocks.get_mut(&caller.entry_block).unwrap().ops;
+    let ops = &mut caller.block_mut(caller.entry_block).ops;
     let allocation = ops
         .iter()
         .position(|operation| operation.opcode == OpCode::AllocTask)
@@ -2069,7 +1964,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
     // generator's record (its function, then its slot bindings), inserts its
     // entry and reaches the iteration's handler.
     let mut origin_edges = 0;
-    for block in caller.blocks.values() {
+    for block in caller.blocks() {
         for check in block.ops.iter().filter(|op| {
             op.opcode == OpCode::CheckException
                 && op.exception_edge_kind()
@@ -2083,7 +1978,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
             if *label == ITERATION_HANDLER_LABEL || *label == 90 || check.is_async_work_poll() {
                 continue;
             }
-            let cold = &caller.blocks[&block_of_label(&caller, *label)];
+            let cold = &caller.block(block_of_label(&caller, *label));
             let calls: Vec<_> = cold.ops.iter().filter_map(runtime_of).collect();
             assert_eq!(
                 calls.first(),
@@ -2123,7 +2018,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
                 panic!("the origin must leave through its release landing");
             };
             assert!(args.is_empty());
-            let release = &caller.blocks[target];
+            let release = caller.block(*target);
             assert!(release.ops.iter().any(|op| {
                 op.runtime == Some(RuntimeFn::SplicedFrameFinish)
                     && op.operands == [link.operands[2]]
@@ -2138,7 +2033,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
     assert!(origin_edges > 0, "the poll's Origin edge keeps its frame");
     // A poll with an Origin edge also observes the exception of the operation
     // before it, so it never moves behind the pending-work test.
-    for block in caller.blocks.values() {
+    for block in caller.blocks() {
         if let Terminator::CondBranch {
             cond, then_block, ..
         } = &block.terminator
@@ -2148,7 +2043,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
                 .any(|op| op.opcode == OpCode::AsyncWorkPending && op.results == [*cond])
         {
             assert!(
-                !caller.blocks[then_block].ops.iter().any(|op| {
+                !caller.block(*then_block).ops.iter().any(|op| {
                     op.is_async_work_poll()
                         && op.exception_edge_kind()
                             == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin)
@@ -2161,7 +2056,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
     // The comparison and the addition on untyped slots may call Python: each
     // runs inside the generator's linked record.
     let bracketed = |opcode: OpCode| {
-        caller.blocks.values().any(|block| {
+        caller.blocks().any(|block| {
             block.ops.iter().enumerate().any(|(index, op)| {
                 op.opcode == opcode
                     && block.ops[..index]
@@ -2218,20 +2113,17 @@ fn proven_operations_lose_their_brackets_after_reoptimization() {
     // The generator's poll keeps its bracket for signal handlers. A yield
     // snapshots the frame only when an observer already materialized it.
     let unlinks = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.runtime == Some(RuntimeFn::SplicedFramePop))
         .count();
     let polls = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.is_async_work_poll())
         .count();
     let snapshots = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::SplicedFrameObserved)
         .count();
@@ -2277,7 +2169,7 @@ fn accumulating_consumer() -> (TirFunction, ValueId) {
     let header = *f.loop_pairs.keys().next().unwrap();
     let cond = f.loop_cond_blocks[&header];
     let handler = block_of_label(&f, ITERATION_HANDLER_LABEL);
-    let body = match &f.blocks[&cond].terminator {
+    let body = match &f.block(cond).terminator {
         Terminator::CondBranch { else_block, .. } => *else_block,
         _ => unreachable!(),
     };
@@ -2287,13 +2179,11 @@ fn accumulating_consumer() -> (TirFunction, ValueId) {
     let next = f.fresh_value();
     f.value_types.insert(next, TirType::DynBox);
     let entry = f.entry_block;
-    f.blocks
-        .get_mut(&entry)
-        .unwrap()
+    f.block_mut(entry)
         .ops
         .insert(0, op_v(OpCode::ConstInt, vec![], vec![zero], 0));
     // Every edge into the header carries the accumulator.
-    for block in f.blocks.values_mut() {
+    for block in f.blocks_mut() {
         let source = block.id;
         block.terminator.for_each_edge_mut(|target, args| {
             if *target == header {
@@ -2301,28 +2191,22 @@ fn accumulating_consumer() -> (TirFunction, ValueId) {
             }
         });
     }
-    f.blocks
-        .get_mut(&header)
-        .unwrap()
-        .args
-        .push(crate::tir::values::TirValue {
-            id: acc,
-            ty: TirType::DynBox,
-        });
-    let elem = f.blocks[&body].ops[0].operands[0];
-    let body_ops = &mut f.blocks.get_mut(&body).unwrap().ops;
+    f.block_mut(header).args.push(crate::tir::values::TirValue {
+        id: acc,
+        ty: TirType::DynBox,
+    });
+    let elem = f.block(body).ops[0].operands[0];
+    let body_ops = &mut f.block_mut(body).ops;
     body_ops.insert(1, op(OpCode::Add, vec![acc, elem], vec![next]));
     // The iteration's check hands the accumulator to its handler.
-    for op in &mut f.blocks.get_mut(&cond).unwrap().ops {
+    for op in &mut f.block_mut(cond).ops {
         if op.opcode == OpCode::CheckException {
             op.operands.push(acc);
         }
     }
     let caught = f.fresh_value();
     f.value_types.insert(caught, TirType::DynBox);
-    f.blocks
-        .get_mut(&handler)
-        .unwrap()
+    f.block_mut(handler)
         .args
         .push(crate::tir::values::TirValue {
             id: caught,
@@ -2351,8 +2235,7 @@ fn carried_consumer_values_thread_through_the_fused_loop() {
     // that reaches them, as the iteration's check did.
     let handler = block_of_label(&caller, ITERATION_HANDLER_LABEL);
     let into_handler: Vec<&Vec<ValueId>> = caller
-        .blocks
-        .values()
+        .blocks()
         .filter_map(|block| match &block.terminator {
             Terminator::Branch { target, args } if *target == handler => Some(args),
             _ => None,

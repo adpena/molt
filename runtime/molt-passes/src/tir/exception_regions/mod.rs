@@ -198,7 +198,7 @@ fn observe_anonymous_handler_destinations(
         else {
             continue;
         };
-        let Some(block) = func.blocks.get(&position.block) else {
+        let Some(block) = func.get_block(position.block) else {
             continue;
         };
         let candidate = block.ops.get(position.op_index).and_then(|op| {
@@ -289,8 +289,7 @@ pub fn compute_exception_region_facts(func: &TirFunction) -> ExceptionRegionFact
     );
     for (position, sources) in event_sources {
         let Some(op) = func
-            .blocks
-            .get(&position.block)
+            .get_block(position.block)
             .and_then(|b| b.ops.get(position.op_index))
         else {
             continue;
@@ -307,7 +306,7 @@ pub fn compute_exception_region_facts(func: &TirFunction) -> ExceptionRegionFact
         {
             facts.diagnostics.push(ExceptionRegionDiagnostic {
                 kind: ExceptionRegionDiagnosticKind::AmbiguousEventSource, value: None, position,
-                message: format!("exceptional check {:?} consumes incompatible pending sources {:?}; split the producer; block operations: {:?}", declared, sources, func.blocks[&position.block].ops.iter().take(8).map(|producer| (producer.opcode, producer.origin, producer.exception_source_kind())).collect::<Vec<_>>()),
+                message: format!("exceptional check {:?} consumes incompatible pending sources {:?}; split the producer; block operations: {:?}", declared, sources, func.block(position.block).ops.iter().take(8).map(|producer| (producer.opcode, producer.origin, producer.exception_source_kind())).collect::<Vec<_>>()),
             });
         }
     }

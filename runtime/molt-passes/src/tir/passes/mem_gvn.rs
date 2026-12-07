@@ -140,8 +140,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     // The diagnostic also inspects other memory operations.
     let diag = backend_env::var(BackendEnv::MOLT_MEMGVN_DIAG).as_deref() == Ok("1");
     if !func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| &b.ops)
         .any(|op| diag || op.plain_typed_slot_load().is_some())
     {
@@ -177,7 +176,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
             ver, block, op_idx, ..
         } = access
             && mem.slot_access.stores.contains_key(&(*block, *op_idx))
-            && let Some(op) = func.blocks.get(block).and_then(|b| b.ops.get(*op_idx))
+            && let Some(op) = func.get_block(*block).and_then(|b| b.ops.get(*op_idx))
             && let Some((target, value, offset)) = typed_slot_store_value(op)
         {
             store_def_slot.insert(ver.0, (alias.root(target), offset, value));
@@ -197,7 +196,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         let mut n_load = 0usize;
         let mut n_store = 0usize;
         let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
-        for b in func.blocks.values() {
+        for b in func.blocks() {
             for o in &b.ops {
                 if matches!(o.opcode, OpCode::LoadAttr | OpCode::StoreAttr) {
                     if o.opcode == OpCode::LoadAttr {
@@ -226,7 +225,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
             .map(|p| func.name.contains(&p))
             .unwrap_or(false)
         {
-            for (&bid, b) in &func.blocks {
+            for (bid, b) in func.block_entries() {
                 for (oi, o) in b.ops.iter().enumerate() {
                     let defv = mem.def_at(bid, oi).map(|v| v.0);
                     let usev = mem.reaching_def_for_use(bid, oi).map(|v| v.0);
@@ -249,7 +248,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     use_positions.sort_unstable_by_key(|(b, i)| (b.0, *i));
 
     for (block, op_idx) in use_positions {
-        let Some(load_op) = func.blocks.get(&block).and_then(|b| b.ops.get(op_idx)) else {
+        let Some(load_op) = func.get_block(block).and_then(|b| b.ops.get(op_idx)) else {
             continue;
         };
         if diag {
@@ -360,8 +359,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     let mut owners = Replacements::new(func);
     for fwd in &forwards {
         let Some(load) = func
-            .blocks
-            .get_mut(&fwd.block)
+            .get_block_mut(fwd.block)
             .and_then(|block| block.ops.get_mut(fwd.op_idx))
         else {
             continue;

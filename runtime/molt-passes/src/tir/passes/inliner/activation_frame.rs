@@ -15,15 +15,12 @@ use crate::tir::values::ValueId;
 /// Insert a fresh block of `ops` ending in `terminator`.
 pub(super) fn insert(func: &mut TirFunction, ops: Vec<TirOp>, terminator: Terminator) -> BlockId {
     let id = func.fresh_block();
-    func.blocks.insert(
+    func.insert_block(TirBlock {
         id,
-        TirBlock {
-            id,
-            args: vec![],
-            ops,
-            terminator,
-        },
-    );
+        args: vec![],
+        ops,
+        terminator,
+    });
     id
 }
 

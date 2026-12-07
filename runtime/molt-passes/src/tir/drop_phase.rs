@@ -221,7 +221,7 @@ impl TerminalFunctionDependencies {
     pub fn of_body(function: &TirFunction) -> Self {
         let mut references = BTreeSet::new();
         let mut literal_cells = BTreeSet::new();
-        for op in function.blocks.values().flat_map(|block| &block.ops) {
+        for op in function.blocks().flat_map(|block| &block.ops) {
             if let Some(callee) = op.callee {
                 references.insert(callee);
                 if op.opcode == super::OpCode::StringLiteralCellReady {
@@ -654,10 +654,9 @@ fn emit_drop_function_audit(
     {
         return;
     }
-    let blocks = func.blocks.len();
+    let blocks = func.block_count();
     let ops = func
-        .blocks
-        .values()
+        .blocks()
         .fold(0usize, |count, block| count.saturating_add(block.ops.len()));
     eprintln!(
         "[molt-drop-stage-audit] stage={stage} function={} index={} total={} blocks={} ops={} value_types={} attrs={} changed={} elapsed_ms={} peak_rss_mib={}",
@@ -779,7 +778,7 @@ impl<'a> DirectRaiseForwarding<'a> {
         handlers: molt_ir::deterministic_hash::HashSet<super::blocks::BlockId>,
     ) -> Self {
         let mut resume_targets = molt_ir::deterministic_hash::HashSet::default();
-        for block in function.blocks.values() {
+        for block in function.blocks() {
             if matches!(
                 block.terminator,
                 super::blocks::Terminator::StateDispatch { .. }
@@ -811,7 +810,7 @@ impl<'a> DirectRaiseForwarding<'a> {
                 self.summaries.insert(current, None);
                 break;
             }
-            let Some(block) = self.function.blocks.get(&current) else {
+            let Some(block) = self.function.get_block(current) else {
                 self.summaries.insert(current, None);
                 break;
             };
@@ -834,7 +833,7 @@ impl<'a> DirectRaiseForwarding<'a> {
             }
         }
         for block_id in path.into_iter().rev() {
-            let block = &self.function.blocks[&block_id];
+            let block = self.function.block(block_id);
             let Terminator::Branch { target, args } = &block.terminator else {
                 unreachable!("only unconditional empty blocks enter a forwarding chain");
             };
@@ -843,7 +842,7 @@ impl<'a> DirectRaiseForwarding<'a> {
                     .as_ref()
                     .map(|summary| {
                         match substitute_shared_edge_values(
-                            &self.function.blocks[target].args,
+                            &self.function.block(*target).args,
                             args,
                             &summary.args,
                             block.args.len().saturating_add(args.len()),
@@ -864,7 +863,7 @@ impl<'a> DirectRaiseForwarding<'a> {
         Some(DirectRaiseEdge {
             target: summary.target,
             args: substitute_shared_edge_values(
-                &self.function.blocks.get(&target)?.args,
+                &self.function.get_block(target)?.args,
                 args,
                 &summary.args,
                 args.len(),
@@ -887,8 +886,7 @@ impl<'a> DirectRaiseForwarding<'a> {
 fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
     use super::ops::{OpCode, TirOp};
     if !func
-        .blocks
-        .values()
+        .blocks()
         .any(|block| block.ops.iter().any(|op| op.opcode == OpCode::Raise))
     {
         return false;
@@ -909,7 +907,7 @@ fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
         })
     };
     let mut remove = molt_ir::deterministic_hash::HashSet::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         let n = block.ops.len();
         if n < 2 || block.ops[n - 2].opcode != OpCode::Raise {
             continue;
@@ -926,7 +924,7 @@ fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
     // intervening check is therefore legal only along this precise raise path.
     // Arbitrary constructors/calls and intervening operations are not admitted.
     let mut constructor_checks = Vec::new();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, pair) in block.ops.windows(2).enumerate() {
             let [producer, check] = pair else {
                 unreachable!()
@@ -981,7 +979,7 @@ fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
                 {
                     continue;
                 }
-                let target = &func.blocks[&entry.target];
+                let target = func.block(entry.target);
                 let mut operations = target
                     .ops
                     .iter()
@@ -1033,7 +1031,7 @@ fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
     }
     drop(forwarding);
     remove.extend(constructor_checks);
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         let mut index = 0;
         block.ops.retain(|_| {
             let keep = !remove.contains(&(block.id, index));
@@ -1147,7 +1145,7 @@ fn finalize_with_guarded_targets(
     // Exceptional cleanup may introduce the first use of the physical
     // word outside the normal continuation. Preserve that distinction in
     // the final SSA consumed by representation and linkage planning.
-    if func.blocks.values().any(|block| {
+    if func.blocks().any(|block| {
         block
             .ops
             .iter()
@@ -1242,7 +1240,7 @@ pub fn finalize_document_drops<'a>(
             let mut direct = BTreeSet::new();
             let mut guarded = BTreeSet::new();
             if final_tir {
-                for op in f.blocks.values().flat_map(|block| &block.ops) {
+                for op in f.blocks().flat_map(|block| &block.ops) {
                     if let Some(target) = super::call_targets::direct_callee(op) {
                         direct.insert(target);
                         targets.insert(target);
@@ -1550,7 +1548,7 @@ mod tests {
         let mut call = TirOp::new(OpCode::Call, vec![ValueId(0), ValueId(1)], vec![result]);
         call.origin = Some(molt_ir::OpKind::CallGuarded);
         call.callee = Some(molt_ir::FunctionId(0));
-        let entry = source.blocks.get_mut(&source.entry_block).unwrap();
+        let entry = source.block_mut(source.entry_block);
         entry.ops.push(call);
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -1566,8 +1564,7 @@ mod tests {
         let effect = finalize_function_drops(&mut fresh, &target, Some(&signatures));
         assert!(
             fresh
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|b| &b.ops)
                 .any(|op| op.opcode == OpCode::DirectCall)
         );
@@ -1593,8 +1590,7 @@ mod tests {
         let moved_ids = moved.ids().map(|id| (moved.symbol(id), id)).collect();
         let moved_signatures = vec![signatures[1], signatures[0]];
         let mut rebound = source.clone();
-        rebound.blocks.get_mut(&rebound.entry_block).unwrap().ops[0].callee =
-            Some(molt_ir::FunctionId(1));
+        rebound.block_mut(rebound.entry_block).ops[0].callee = Some(molt_ir::FunctionId(1));
         let hits = cache.store.stats().telemetry.memory_hits;
         let calls = guarded_calls_for_test(&rebound, &moved_signatures);
         assert_eq!(
@@ -1627,8 +1623,7 @@ mod tests {
             );
             assert!(
                 !restored
-                    .blocks
-                    .values()
+                    .blocks()
                     .flat_map(|b| &b.ops)
                     .any(|op| op.opcode == OpCode::DirectCall)
             );
@@ -1672,7 +1667,7 @@ mod tests {
         probe
             .attrs
             .insert("bytes".into(), AttrValue::Bytes(b"key".to_vec()));
-        let entry = caller.blocks.get_mut(&caller.entry_block).unwrap();
+        let entry = caller.block_mut(caller.entry_block);
         entry.ops.push(probe);
         entry.terminator = Terminator::Return {
             values: vec![ready],
@@ -1740,11 +1735,7 @@ mod tests {
             TirType::DynBox,
             molt_ir::FunctionReturnAbi::Value,
         );
-        callee
-            .blocks
-            .get_mut(&callee.entry_block)
-            .unwrap()
-            .terminator = Terminator::Return {
+        callee.block_mut(callee.entry_block).terminator = Terminator::Return {
             values: vec![ValueId(0)],
         };
         let mut caller = TirFunction::new(
@@ -1765,7 +1756,7 @@ mod tests {
             call.origin = Some(molt_ir::OpKind::CallGuarded);
             call.set_proven_target(proven);
         }
-        let entry = caller.blocks.get_mut(&caller.entry_block).unwrap();
+        let entry = caller.block_mut(caller.entry_block);
         entry.ops.push(call);
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -1803,8 +1794,7 @@ mod tests {
         let first = finish(source.clone(), Some(&mut cache));
         let has_op = |module: &TirModule, predicate: fn(&TirOp) -> bool| {
             module.functions[0]
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|b| &b.ops)
                 .any(predicate)
         };
@@ -1841,9 +1831,7 @@ mod tests {
         // A DynBox release can call a Python finalizer, even without a direct
         // compiled call. Early ABI metadata cannot certify this target a leaf.
         releasing[1]
-            .blocks
-            .get_mut(&source[1].entry_block)
-            .unwrap()
+            .block_mut(source[1].entry_block)
             .ops
             .push(TirOp::new(OpCode::DecRef, vec![ValueId(0)], vec![]));
         let fresh = finish(releasing.clone(), None);
@@ -1927,9 +1915,9 @@ mod tests {
             };
             let mut typed = crate::tir::lower_from_simple::lower_to_tir(&source);
             let entry = typed.entry_block;
-            let payload = typed.blocks[&entry].args[0].id;
-            let other = typed.blocks[&entry].args[1].id;
-            let condition = typed.blocks[&entry].args[2].id;
+            let payload = typed.block(entry).args[0].id;
+            let other = typed.block(entry).args[1].id;
+            let condition = typed.block(entry).args[2].id;
             // Strict dominance lets the lift use entry values directly in
             // these handlers. Give the payload comparison a real explicit SSA
             // transport contract instead of depending on redundant phi args
@@ -1937,21 +1925,18 @@ mod tests {
             // arity, so changing only a check's target remains valid TIR too.
             let alternate = typed.fresh_block();
             typed.label_id_map.insert(alternate.0, 10);
-            typed.blocks.insert(
-                alternate,
-                TirBlock {
-                    id: alternate,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            typed.insert_block(TirBlock {
+                id: alternate,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
             let labels = crate::tir::dominators::exception_label_to_block(&typed);
             for (label, incoming) in [(9, payload), (10, other)] {
                 let handler = labels[&label];
                 let parameter = typed.fresh_value();
                 typed.value_types.insert(parameter, TirType::DynBox);
-                let block = typed.blocks.get_mut(&handler).unwrap();
+                let block = typed.block_mut(handler);
                 assert!(block.args.is_empty());
                 if label == 9 {
                     assert!(matches!(
@@ -1966,7 +1951,7 @@ mod tests {
                 block.terminator = Terminator::Return {
                     values: vec![parameter],
                 };
-                for block in typed.blocks.values_mut() {
+                for block in typed.blocks_mut() {
                     block.terminator.for_each_edge_mut(|target, args| {
                         if *target == handler {
                             assert!(args.is_empty());
@@ -1984,8 +1969,7 @@ mod tests {
                 }
             }
             let raise_block = typed
-                .blocks
-                .values()
+                .blocks()
                 .find(|block| block.ops.iter().any(|op| op.opcode == OpCode::Raise))
                 .unwrap()
                 .id;
@@ -1996,21 +1980,15 @@ mod tests {
             let Terminator::Branch {
                 target: forwarding_block,
                 ..
-            } = typed.blocks[&raise_block].terminator
+            } = typed.block(raise_block).terminator
             else {
                 panic!("the real post-check continuation must be an unconditional block");
             };
-            assert!(typed.blocks[&forwarding_block].ops.is_empty());
+            assert!(typed.block(forwarding_block).ops.is_empty());
             let effect = |opcode| TirOp::new(opcode, vec![other], vec![]).with_span((17, 23));
             match case {
                 "different_pre_payload" | "pre_poll" => {
-                    let check = typed
-                        .blocks
-                        .get_mut(&entry)
-                        .unwrap()
-                        .ops
-                        .last_mut()
-                        .unwrap();
+                    let check = typed.block_mut(entry).ops.last_mut().unwrap();
                     if case == "pre_poll" {
                         check.mark_async_work_poll();
                     } else {
@@ -2019,13 +1997,7 @@ mod tests {
                     }
                 }
                 "different_post_payload" | "different_target" | "post_poll" => {
-                    let check = typed
-                        .blocks
-                        .get_mut(&raise_block)
-                        .unwrap()
-                        .ops
-                        .last_mut()
-                        .unwrap();
+                    let check = typed.block_mut(raise_block).ops.last_mut().unwrap();
                     if case == "post_poll" {
                         check.mark_async_work_poll();
                     } else if case == "different_target" {
@@ -2036,7 +2008,7 @@ mod tests {
                     }
                 }
                 "release_before_check" => {
-                    let block = typed.blocks.get_mut(&raise_block).unwrap();
+                    let block = typed.block_mut(raise_block);
                     block
                         .ops
                         .insert(block.ops.len() - 1, effect(OpCode::DecRef));
@@ -2050,15 +2022,10 @@ mod tests {
                     if case == "callback_after_check" {
                         operation.set_name(Some("user_callback".into()));
                     }
-                    typed
-                        .blocks
-                        .get_mut(&forwarding_block)
-                        .unwrap()
-                        .ops
-                        .push(operation);
+                    typed.block_mut(forwarding_block).ops.push(operation);
                 }
                 "constructor_override" => {
-                    typed.blocks.get_mut(&entry).unwrap().ops[0].set_routing(
+                    typed.block_mut(entry).ops[0].set_routing(
                         molt_ir::tir::op_routing::OpRouting {
                             runtime_symbol: Some("user_constructor".into()),
                             ..Default::default()
@@ -2066,10 +2033,10 @@ mod tests {
                     );
                 }
                 "wrong_raised_value" => {
-                    typed.blocks.get_mut(&raise_block).unwrap().ops[0].operands = vec![other];
+                    typed.block_mut(raise_block).ops[0].operands = vec![other];
                 }
                 "cycle" | "conditional" | "state_dispatch" => {
-                    let block = typed.blocks.get_mut(&forwarding_block).unwrap();
+                    let block = typed.block_mut(forwarding_block);
                     let Terminator::Branch { target, args } = block.terminator.clone() else {
                         unreachable!()
                     };
@@ -2101,7 +2068,7 @@ mod tests {
                 "{case}: input"
             );
             let mut expected_survivors = typed.clone();
-            for block in expected_survivors.blocks.values_mut() {
+            for block in expected_survivors.blocks_mut() {
                 block.ops.retain(|op| op.opcode != OpCode::CheckException);
             }
             canonicalize_direct_raise_edges(&mut typed);
@@ -2111,8 +2078,7 @@ mod tests {
                 "{case}: output"
             );
             let checks = typed
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .filter(|op| op.opcode == OpCode::CheckException)
                 .count();
@@ -2143,7 +2109,7 @@ mod tests {
                         && op.source_op_idx == Some(700)),
                 "{case}: constructor provenance"
             );
-            for block in typed.blocks.values_mut() {
+            for block in typed.blocks_mut() {
                 block.ops.retain(|op| op.opcode != OpCode::CheckException);
             }
             assert_eq!(
@@ -2167,13 +2133,13 @@ mod tests {
                 molt_ir::FunctionReturnAbi::Void,
             );
             let entry = function.entry_block;
-            let exception = function.blocks[&entry].args[0].id;
-            let condition = function.blocks[&entry].args[1].id;
+            let exception = function.block(entry).args[0].id;
+            let condition = function.block(entry).args[1].id;
             let forwarding = function.fresh_block();
             let handler = function.fresh_block();
             function.label_id_map.insert(handler.0, 9);
             function.has_exception_handling = true;
-            function.blocks.get_mut(&entry).unwrap().ops = vec![
+            function.block_mut(entry).ops = vec![
                 TirOp::new(OpCode::Raise, vec![exception], vec![]),
                 // Raise captures its own Origin; its transport check forwards.
                 TirOp::new(OpCode::CheckException, vec![], vec![])
@@ -2182,45 +2148,36 @@ mod tests {
                         crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind,
                     ),
             ];
-            function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+            function.block_mut(entry).terminator = Terminator::Branch {
                 target: forwarding,
                 args: vec![],
             };
-            function.blocks.insert(
-                forwarding,
-                TirBlock {
-                    id: forwarding,
+            function.insert_block(TirBlock {
+                id: forwarding,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Branch {
+                    target: handler,
                     args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Branch {
-                        target: handler,
-                        args: vec![],
-                    },
                 },
-            );
-            function.blocks.insert(
-                handler,
-                TirBlock {
-                    id: handler,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            });
+            function.insert_block(TirBlock {
+                id: handler,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
             if boundary == "loop" {
                 // The protected empty block is an actual header with a backedge,
                 // not just a role annotation on an acyclic malformed fixture.
                 let exit = function.fresh_block();
-                function.blocks.insert(
-                    exit,
-                    TirBlock {
-                        id: exit,
-                        args: vec![],
-                        ops: vec![],
-                        terminator: Terminator::Return { values: vec![] },
-                    },
-                );
-                function.blocks.get_mut(&handler).unwrap().terminator = Terminator::CondBranch {
+                function.insert_block(TirBlock {
+                    id: exit,
+                    args: vec![],
+                    ops: vec![],
+                    terminator: Terminator::Return { values: vec![] },
+                });
+                function.block_mut(handler).terminator = Terminator::CondBranch {
                     cond: condition,
                     then_block: forwarding,
                     then_args: vec![],
@@ -2232,20 +2189,17 @@ mod tests {
                 // Move the parameter definitions into the real dispatch entry;
                 // they still dominate both initial execution and resumed entry.
                 let dispatch = function.fresh_block();
-                let args = std::mem::take(&mut function.blocks.get_mut(&entry).unwrap().args);
-                function.blocks.insert(
-                    dispatch,
-                    TirBlock {
-                        id: dispatch,
-                        args,
-                        ops: vec![],
-                        terminator: Terminator::StateDispatch {
-                            cases: vec![(1, forwarding, vec![])],
-                            default: entry,
-                            default_args: vec![],
-                        },
+                let args = std::mem::take(&mut function.block_mut(entry).args);
+                function.insert_block(TirBlock {
+                    id: dispatch,
+                    args,
+                    ops: vec![],
+                    terminator: Terminator::StateDispatch {
+                        cases: vec![(1, forwarding, vec![])],
+                        default: entry,
+                        default_args: vec![],
                     },
-                );
+                });
                 function.entry_block = dispatch;
             }
             assert_eq!(
@@ -2289,7 +2243,7 @@ mod tests {
                 molt_ir::FunctionReturnAbi::Void,
             );
             let entry = function.entry_block;
-            let value = function.blocks[&entry].args[0].id;
+            let value = function.block(entry).args[0].id;
             let chain: Vec<_> = (0..CHAIN).map(|_| function.fresh_block()).collect();
             let handler = function.fresh_block();
             let mut parameters = Vec::new();
@@ -2301,15 +2255,12 @@ mod tests {
                     ty: TirType::DynBox,
                 });
             }
-            function.blocks.insert(
-                handler,
-                TirBlock {
-                    id: handler,
-                    args: parameters,
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            function.insert_block(TirBlock {
+                id: handler,
+                args: parameters,
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
             for (index, id) in chain.iter().copied().enumerate() {
                 let local = if transported {
                     function.fresh_value()
@@ -2320,34 +2271,31 @@ mod tests {
                     function.value_types.insert(local, TirType::DynBox);
                 }
                 let target = chain.get(index + 1).copied().unwrap_or(handler);
-                function.blocks.insert(
+                function.insert_block(TirBlock {
                     id,
-                    TirBlock {
-                        id,
-                        args: if transported {
-                            vec![TirValue {
-                                id: local,
-                                ty: TirType::DynBox,
-                            }]
+                    args: if transported {
+                        vec![TirValue {
+                            id: local,
+                            ty: TirType::DynBox,
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    ops: vec![],
+                    terminator: Terminator::Branch {
+                        target,
+                        args: if target == handler {
+                            vec![local; WIDTH]
+                        } else if transported {
+                            vec![local]
                         } else {
                             vec![]
                         },
-                        ops: vec![],
-                        terminator: Terminator::Branch {
-                            target,
-                            args: if target == handler {
-                                vec![local; WIDTH]
-                            } else if transported {
-                                vec![local]
-                            } else {
-                                vec![]
-                            },
-                        },
                     },
-                );
+                });
             }
             let incoming = if transported { vec![value] } else { vec![] };
-            function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+            function.block_mut(entry).terminator = Terminator::Branch {
                 target: chain[0],
                 args: incoming.clone(),
             };
@@ -2355,8 +2303,7 @@ mod tests {
             // Input size is measured independently from the summaries. A
             // Cartesian chain-by-handler expansion violates this bound.
             let input_values: usize = function
-                .blocks
-                .values()
+                .blocks()
                 .map(|block| {
                     let mut count = block.args.len();
                     block
@@ -2410,8 +2357,8 @@ mod tests {
                 molt_ir::FunctionReturnAbi::Void,
             );
             let entry = function.entry_block;
-            let selector = function.blocks[&entry].args[0].id;
-            let payload = function.blocks[&entry].args[1].id;
+            let selector = function.block(entry).args[0].id;
+            let payload = function.block(entry).args[1].id;
             let narrow_handler = function.fresh_block();
             let wide_handler = function.fresh_block();
             let raise_block = function.fresh_block();
@@ -2434,15 +2381,12 @@ mod tests {
                         ty: TirType::DynBox,
                     });
                 }
-                function.blocks.insert(
-                    block,
-                    TirBlock {
-                        id: block,
-                        args,
-                        ops: vec![],
-                        terminator: Terminator::Return { values: vec![] },
-                    },
-                );
+                function.insert_block(TirBlock {
+                    id: block,
+                    args,
+                    ops: vec![],
+                    terminator: Terminator::Return { values: vec![] },
+                });
             }
             let operation = |opcode, operands, results, attrs| {
                 TirOp::new(opcode, operands, results).with_attrs(attrs)
@@ -2460,13 +2404,13 @@ mod tests {
                 )
                 .with_exception_edge_kind(edge)
             };
-            let raised = function.blocks[&raise_block].args[0].id;
+            let raised = function.block(raise_block).args[0].id;
             let exit_args = if wide_entry {
                 vec![]
             } else {
                 vec![payload; WIDTH]
             };
-            function.blocks.get_mut(&raise_block).unwrap().ops = vec![
+            function.block_mut(raise_block).ops = vec![
                 operation(OpCode::Raise, vec![raised], vec![], Default::default()),
                 check(
                     if wide_entry { 9 } else { 10 },
@@ -2474,7 +2418,7 @@ mod tests {
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind,
                 ),
             ];
-            function.blocks.get_mut(&raise_block).unwrap().terminator = Terminator::Branch {
+            function.block_mut(raise_block).terminator = Terminator::Branch {
                 target: if wide_entry {
                     narrow_handler
                 } else {
@@ -2485,11 +2429,7 @@ mod tests {
             if wide_entry {
                 // Every narrow predecessor sees the same unchanged wide entry
                 // summary; the eventual raised value is not its constructor.
-                function
-                    .blocks
-                    .get_mut(&forwarding_block)
-                    .unwrap()
-                    .terminator = Terminator::Branch {
+                function.block_mut(forwarding_block).terminator = Terminator::Branch {
                     target: raise_block,
                     args: vec![payload; WIDTH],
                 };
@@ -2499,42 +2439,39 @@ mod tests {
                 let block = function.fresh_block();
                 let constructed = function.fresh_value();
                 function.value_types.insert(constructed, TirType::DynBox);
-                function.blocks.insert(
-                    block,
-                    TirBlock {
-                        id: block,
-                        args: vec![],
-                        ops: vec![
-                            operation(
-                                OpCode::Copy,
-                                vec![],
-                                vec![constructed],
-                                [("value".into(), AttrValue::Int(5))].into_iter().collect(),
-                            )
-                            .with_origin(molt_ir::OpKind::ExceptionNewBuiltinEmpty),
-                            check(
-                                9,
-                                vec![],
-                                crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
-                            ),
-                        ],
-                        terminator: Terminator::Branch {
-                            target: if wide_entry {
-                                forwarding_block
-                            } else {
-                                raise_block
-                            },
-                            args: if wide_entry {
-                                vec![]
-                            } else {
-                                vec![constructed]
-                            },
+                function.insert_block(TirBlock {
+                    id: block,
+                    args: vec![],
+                    ops: vec![
+                        operation(
+                            OpCode::Copy,
+                            vec![],
+                            vec![constructed],
+                            [("value".into(), AttrValue::Int(5))].into_iter().collect(),
+                        )
+                        .with_origin(molt_ir::OpKind::ExceptionNewBuiltinEmpty),
+                        check(
+                            9,
+                            vec![],
+                            crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
+                        ),
+                    ],
+                    terminator: Terminator::Branch {
+                        target: if wide_entry {
+                            forwarding_block
+                        } else {
+                            raise_block
+                        },
+                        args: if wide_entry {
+                            vec![]
+                        } else {
+                            vec![constructed]
                         },
                     },
-                );
+                });
                 cases.push((index as i64, block, vec![]));
             }
-            function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Switch {
+            function.block_mut(entry).terminator = Terminator::Switch {
                 value: selector,
                 default: cases[0].1,
                 default_args: vec![],
@@ -2542,8 +2479,7 @@ mod tests {
             };
             assert_eq!(crate::tir::verify::verify_function(&function), Ok(()));
             let input_entries: usize = function
-                .blocks
-                .values()
+                .blocks()
                 .map(|block| {
                     let mut count = 1 + block.args.len() + block.ops.len();
                     for op in &block.ops {
@@ -2565,8 +2501,7 @@ mod tests {
             assert_eq!(crate::tir::verify::verify_function(&function), Ok(()));
             assert_eq!(
                 function
-                    .blocks
-                    .values()
+                    .blocks()
                     .flat_map(|block| &block.ops)
                     .filter(|op| op.opcode == OpCode::CheckException)
                     .count(),
@@ -2614,8 +2549,7 @@ mod tests {
         ));
         assert!(
             module.functions[0]
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| block.ops.iter())
                 .all(|op| op.opcode != super::super::ops::OpCode::DecRef
                     && op.opcode != super::super::ops::OpCode::IncRef),
@@ -2680,7 +2614,7 @@ mod tests {
         let value = tir.fresh_value();
         tir.value_types
             .insert(value, crate::tir::types::TirType::I64);
-        tir.blocks.get_mut(&tir.entry_block).unwrap().ops = vec![
+        tir.block_mut(tir.entry_block).ops = vec![
             crate::tir::ops::TirOp::new(crate::tir::ops::OpCode::ConstInt, vec![], vec![value])
                 .with_attrs({
                     let mut attrs = crate::tir::ops::AttrDict::default();
@@ -2688,10 +2622,9 @@ mod tests {
                     attrs
                 }),
         ];
-        tir.blocks.get_mut(&tir.entry_block).unwrap().terminator =
-            crate::tir::blocks::Terminator::Return {
-                values: vec![value],
-            };
+        tir.block_mut(tir.entry_block).terminator = crate::tir::blocks::Terminator::Return {
+            values: vec![value],
+        };
 
         let mut custody = std::collections::BTreeMap::new();
         custody.insert("custody".into(), tir);

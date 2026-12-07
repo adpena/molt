@@ -23,7 +23,7 @@ fn unused_constant_removed() {
     );
     let v0 = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         make_op(OpCode::ConstInt, vec![], vec![v0]).with_attrs(AttrDict::from_iter([(
             "value".into(),
@@ -34,7 +34,7 @@ fn unused_constant_removed() {
 
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 1);
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
+    assert!(func.block(func.entry_block).ops.is_empty());
 }
 
 /// A source literal allocates a fixed size, whose failure ends the process
@@ -50,12 +50,12 @@ fn unused_heap_literal_materialization_is_dead() {
             molt_ir::FunctionReturnAbi::Void,
         );
         let value = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(make_op(opcode, vec![], vec![value]));
         entry.terminator = Terminator::Return { values: vec![] };
         let stats = run(&mut func);
         assert_eq!(stats.ops_removed, 1, "{opcode:?} is dead");
-        assert!(func.blocks[&func.entry_block].ops.is_empty());
+        assert!(func.block(func.entry_block).ops.is_empty());
     }
 }
 
@@ -74,7 +74,7 @@ fn unused_arithmetic_removed() {
     let p1 = func.fresh_value();
     let sum = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         make_op(OpCode::ConstInt, vec![], vec![p0]).with_attrs(AttrDict::from_iter([(
             "value".into(),
@@ -94,7 +94,7 @@ fn unused_arithmetic_removed() {
 
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 3);
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
+    assert!(func.block(func.entry_block).ops.is_empty());
 }
 
 // -----------------------------------------------------------------------
@@ -110,7 +110,7 @@ fn used_value_kept() {
     );
     let v0 = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         make_op(OpCode::ConstInt, vec![], vec![v0]).with_attrs(AttrDict::from_iter([(
             "value".into(),
@@ -121,7 +121,7 @@ fn used_value_kept() {
 
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
-    assert_eq!(func.blocks[&func.entry_block].ops.len(), 1);
+    assert_eq!(func.block(func.entry_block).ops.len(), 1);
 }
 
 // -----------------------------------------------------------------------
@@ -138,7 +138,7 @@ fn unused_call_result_with_runtime_effect_is_kept() {
     let callee = func.fresh_value();
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     // Pretend callee is a "known" value: const for the callee pointer.
     entry
         .ops
@@ -155,7 +155,7 @@ fn unused_call_result_with_runtime_effect_is_kept() {
 
     let stats = run(&mut func);
     // The Call itself must never be removed.
-    let ops = &func.blocks[&func.entry_block].ops;
+    let ops = &func.block(func.entry_block).ops;
     assert!(ops.iter().any(|o| o.opcode == OpCode::Call));
     // The ConstInt feeding the Call is used by it, so it stays too.
     let _ = stats;
@@ -173,7 +173,7 @@ fn index_kept_when_result_dead() {
     let key = ValueId(1);
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Index, vec![container, key], vec![result]));
@@ -184,7 +184,7 @@ fn index_kept_when_result_dead() {
     assert_eq!(stats.ops_removed, 0);
     assert!(is_potentially_throwing(OpCode::Index));
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::Index),
@@ -204,7 +204,7 @@ fn ord_at_kept_when_result_dead() {
     let key = ValueId(1);
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::OrdAt, vec![container, key], vec![result]));
@@ -215,7 +215,7 @@ fn ord_at_kept_when_result_dead() {
     assert_eq!(stats.ops_removed, 0);
     assert!(is_potentially_throwing(OpCode::OrdAt));
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::OrdAt),
@@ -235,7 +235,7 @@ fn module_get_attr_kept_when_result_dead() {
     let attr_name = ValueId(1);
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ModuleGetAttr,
         vec![module, attr_name],
@@ -248,7 +248,7 @@ fn module_get_attr_kept_when_result_dead() {
     assert_eq!(stats.ops_removed, 0);
     assert!(is_potentially_throwing(OpCode::ModuleGetAttr));
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::ModuleGetAttr),
@@ -267,7 +267,7 @@ fn module_cache_get_kept_when_result_dead() {
     let module_name = ValueId(0);
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ModuleCacheGet,
         vec![module_name],
@@ -280,7 +280,7 @@ fn module_cache_get_kept_when_result_dead() {
     assert_eq!(stats.ops_removed, 0);
     assert!(is_potentially_throwing(OpCode::ModuleCacheGet));
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::ModuleCacheGet),
@@ -308,7 +308,7 @@ fn dead_module_class_lookup_chain_is_preserved() {
         vec![class_ref],
     );
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(cache_get);
     entry.ops.push(attr_get);
     entry.terminator = Terminator::Return { values: vec![] };
@@ -317,14 +317,14 @@ fn dead_module_class_lookup_chain_is_preserved() {
 
     assert_eq!(stats.ops_removed, 0);
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::ModuleCacheGet),
         "module cache lookup must remain because lookup and exceptions are observable"
     );
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::ModuleGetAttr),
@@ -344,7 +344,7 @@ fn module_get_global_kept_when_result_dead() {
     let name = ValueId(1);
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ModuleGetGlobal,
         vec![module, name],
@@ -357,7 +357,7 @@ fn module_get_global_kept_when_result_dead() {
     assert_eq!(stats.ops_removed, 0);
     assert!(is_potentially_throwing(OpCode::ModuleGetGlobal));
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::ModuleGetGlobal),
@@ -377,7 +377,7 @@ fn module_get_name_kept_when_result_dead() {
     let name = ValueId(1);
     let result = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ModuleGetName,
         vec![module, name],
@@ -390,7 +390,7 @@ fn module_get_name_kept_when_result_dead() {
     assert_eq!(stats.ops_removed, 0);
     assert!(is_potentially_throwing(OpCode::ModuleGetName));
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == OpCode::ModuleGetName),
@@ -406,7 +406,7 @@ fn assert_module_mutation_kept_when_result_dead(opcode: OpCode, operands: Vec<Va
         molt_ir::FunctionReturnAbi::Void,
     );
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(opcode, operands, vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -418,7 +418,7 @@ fn assert_module_mutation_kept_when_result_dead(opcode: OpCode, operands: Vec<Va
         "{opcode:?} must be modeled as potentially throwing"
     );
     assert!(
-        func.blocks[&func.entry_block]
+        func.block(func.entry_block)
             .ops
             .iter()
             .any(|op| op.opcode == opcode),
@@ -478,7 +478,7 @@ fn cascade_removal() {
     let b = func.fresh_value();
     let c = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
             "value".into(),
@@ -491,7 +491,7 @@ fn cascade_removal() {
 
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 3);
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
+    assert!(func.block(func.entry_block).ops.is_empty());
 }
 
 // -----------------------------------------------------------------------
@@ -517,7 +517,7 @@ fn dead_loop_block_arg_and_its_incoming_are_removed() {
     {
         // Produce the initial arg value (before borrowing blocks mutably).
         let init = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(
@@ -546,16 +546,16 @@ fn dead_loop_block_arg_and_its_incoming_are_removed() {
             args: vec![v_arg_id],
         },
     };
-    func.blocks.insert(loop_id, loop_block);
+    func.insert_block(loop_block);
 
     let stats = run(&mut func);
 
-    assert!(func.blocks[&loop_id].args.is_empty());
+    assert!(func.block(loop_id).args.is_empty());
     assert!(matches!(
-        &func.blocks[&loop_id].terminator,
+        &func.block(loop_id).terminator,
         Terminator::Branch { target, args } if *target == loop_id && args.is_empty()
     ));
-    assert!(func.blocks[&func.entry_block].ops.is_empty());
+    assert!(func.block(func.entry_block).ops.is_empty());
     assert_eq!(stats.ops_removed, 1);
 }
 

@@ -31,35 +31,37 @@ fn is_yield(op: &TirOp) -> bool {
 /// case that no yield saves.
 pub(super) fn linearize_poll(poll: &TirFunction) -> Option<TirFunction> {
     let mut linear = poll.clone();
-    let mut dispatches = linear
-        .blocks
-        .values()
-        .filter(|block| matches!(block.terminator, Terminator::StateDispatch { .. }));
-    let Some(dispatch) = dispatches.next().map(|block| block.id) else {
+    let dispatch = {
+        let mut dispatches = linear
+            .blocks()
+            .filter(|block| matches!(block.terminator, Terminator::StateDispatch { .. }));
+        let first = dispatches.next().map(|block| block.id);
+        if dispatches.next().is_some() {
+            return None;
+        }
+        first
+    };
+    let Some(dispatch) = dispatch else {
         // No resume edges: the poll is already plain control flow.
         return Some(linear);
     };
-    if dispatches.next().is_some() {
-        return None;
-    }
     let Terminator::StateDispatch {
         cases,
         default,
         default_args,
-    } = linear.blocks[&dispatch].terminator.clone()
+    } = linear.block(dispatch).terminator.clone()
     else {
         unreachable!("selected a dispatch");
     };
     let mut resumed = 0usize;
     let mut yield_blocks: Vec<_> = linear
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| block.ops.iter().any(is_yield))
         .map(|block| block.id)
         .collect();
     yield_blocks.sort_unstable();
     for block in yield_blocks {
-        let body = &linear.blocks[&block];
+        let body = linear.block(block);
         let last = body.ops.last()?;
         if !is_yield(last)
             || body.ops.iter().filter(|op| is_yield(op)).count() != 1
@@ -73,11 +75,7 @@ pub(super) fn linearize_poll(poll: &TirFunction) -> Option<TirFunction> {
             return None;
         }
         resumed += 1;
-        linear
-            .blocks
-            .get_mut(&block)
-            .expect("yield block")
-            .terminator = Terminator::Branch {
+        linear.get_block_mut(block).expect("yield block").terminator = Terminator::Branch {
             target: *target,
             args: Vec::new(),
         };
@@ -86,8 +84,7 @@ pub(super) fn linearize_poll(poll: &TirFunction) -> Option<TirFunction> {
         return None;
     }
     linear
-        .blocks
-        .get_mut(&dispatch)
+        .get_block_mut(dispatch)
         .expect("dispatch block")
         .terminator = Terminator::Branch {
         target: default,

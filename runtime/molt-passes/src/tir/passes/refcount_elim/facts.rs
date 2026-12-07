@@ -37,7 +37,7 @@ pub(super) fn collect_guarded_rc_sites(
 ) -> HashSet<(BlockId, usize)> {
     let mut sites = HashSet::default();
     let mut tests = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if opcode_proves_immediate_on_true(op.opcode)
                 && let ([operand], [result]) = (op.operands.as_slice(), op.results.as_slice())
@@ -53,7 +53,7 @@ pub(super) fn collect_guarded_rc_sites(
     let predecessors = am.cached::<PredMap>().expect("prepared predecessors");
     let labels = exception_label_to_block(func);
     let mut guards = HashMap::default();
-    for (&source, block) in &func.blocks {
+    for (source, block) in func.block_entries() {
         let Terminator::CondBranch {
             cond,
             then_block,
@@ -98,7 +98,7 @@ pub(super) fn collect_guarded_rc_sites(
             pending.push((block_id, Some(word)));
         }
         if !active.is_empty() {
-            for (index, op) in func.blocks[&block_id].ops.iter().enumerate() {
+            for (index, op) in func.block(block_id).ops.iter().enumerate() {
                 if refcount_balance_role(op.opcode).is_refcount_balance()
                     && let [word] = op.operands.as_slice()
                     && active.contains(&alias.root(*word))

@@ -94,7 +94,7 @@ pub(super) fn home_slot(op: &TirOp) -> Option<usize> {
 /// Reverse-post-order is not required for correctness; a sorted order keeps
 /// iteration deterministic.
 pub(super) fn block_order(func: &TirFunction) -> Vec<BlockId> {
-    let mut order: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut order: Vec<BlockId> = func.block_ids().collect();
     order.sort_by_key(|id| id.0);
     order
 }
@@ -109,8 +109,7 @@ pub(super) fn block_order(func: &TirFunction) -> Vec<BlockId> {
 type Slots = Vec<bool>;
 
 fn slot_count(func: &TirFunction) -> usize {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::Copy && op.origin.is_some_and(is_frame_home_kind))
         .filter_map(home_slot)
@@ -260,7 +259,7 @@ fn reaching_slot_entries<T: Copy + Eq>(
     while let Some(bid) = pending.pop() {
         enqueued.remove(&bid);
         let mut slots = entry[&bid].clone();
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         let mut propagate = |succ, state: &[T]| {
             if join_slots(&mut entry, succ, state, meet) && enqueued.insert(succ) {
                 pending.push(succ);
@@ -273,7 +272,7 @@ fn reaching_slot_entries<T: Copy + Eq>(
             transfer(bid, index, op, &mut slots);
         }
         for succ in dominators::terminator_successors(&block.terminator) {
-            if func.blocks.contains_key(&succ) {
+            if func.contains_block(succ) {
                 propagate(succ, &slots);
             }
         }
@@ -324,7 +323,7 @@ pub fn unowned_home_releases(
 ) -> HashSet<(BlockId, usize)> {
     use molt_ir::OpKind;
 
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     if func.frame_locals_exposed()
         || func.execution_context != ExecutionContextPolicy::Local
         || entry.ops.first().and_then(|op| op.origin) != Some(OpKind::TraceEnterSlot)
@@ -373,7 +372,7 @@ fn binding_release_facts(
         let Some(mut slots) = entry.get(&block).cloned() else {
             continue;
         };
-        for (index, op) in func.blocks[&block].ops.iter().enumerate() {
+        for (index, op) in func.block(block).ops.iter().enumerate() {
             match transfer(block, index, op, &mut slots) {
                 BindingRelease::NotARelease => {}
                 BindingRelease::Proven => {
@@ -414,7 +413,8 @@ pub(super) fn held_call_arguments(
     };
 
     let labels = dominators::exception_label_to_block(func);
-    let Some(entry_failure) = func.blocks[&func.entry_block]
+    let Some(entry_failure) = func
+        .block(func.entry_block)
         .ops
         .get(1)
         .and_then(|op| check_handler(op, &labels))
@@ -430,7 +430,7 @@ pub(super) fn held_call_arguments(
     let requested: HashSet<_> = sites
         .iter()
         .flat_map(|&(id, at)| {
-            func.blocks[&id]
+            func.block(id)
                 .ops
                 .get(at)
                 .into_iter()
@@ -442,7 +442,7 @@ pub(super) fn held_call_arguments(
         .collect();
     let mut view_slots = HashMap::default();
     let mut tracked_slots = HashMap::default();
-    for (&id, block) in &func.blocks {
+    for (id, block) in func.block_entries() {
         let mut exited = false;
         for (at, op) in block.ops.iter().enumerate() {
             if op.origin == Some(OpKind::TraceEnterSlot) && (id != func.entry_block || at != 0) {
@@ -530,7 +530,7 @@ pub(super) fn held_call_arguments(
         let Some(mut state) = entries.get(&id).cloned() else {
             continue;
         };
-        for (at, op) in func.blocks[&id].ops.iter().enumerate() {
+        for (at, op) in func.block(id).ops.iter().enumerate() {
             if op.origin == Some(OpKind::TraceExit) {
                 break;
             }
@@ -605,7 +605,7 @@ fn for_each_reaching_word(
     let mut pending = vec![func.entry_block];
     while let Some(bid) = pending.pop() {
         let mut word = entry[&bid].expect("queued block has a location fact");
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         let mut propagate = |succ, word| {
             if join_word(entry.entry(succ).or_default(), word) {
                 pending.push(succ);
@@ -624,7 +624,7 @@ fn for_each_reaching_word(
             word = word.after_poll(op);
         }
         for succ in dominators::terminator_successors(&block.terminator) {
-            if func.blocks.contains_key(&succ) {
+            if func.contains_block(succ) {
                 propagate(succ, word);
             }
         }
@@ -633,7 +633,7 @@ fn for_each_reaching_word(
         let Some(Some(mut word)) = entry.get(&bid).copied() else {
             continue;
         };
-        for (index, op) in func.blocks[&bid].ops.iter().enumerate() {
+        for (index, op) in func.block(bid).ops.iter().enumerate() {
             if op.opcode == OpCode::FrameSetLocation {
                 if let Some(AttrValue::Int(location)) = op.attrs.get("value") {
                     word = Word::Known(*location);
@@ -672,7 +672,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         name: "frame_location_placement",
         ..Default::default()
     };
-    let has_publication = func.blocks.values().any(|block| {
+    let has_publication = func.blocks().any(|block| {
         block
             .ops
             .iter()
@@ -696,7 +696,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         }
     });
     for (bid, index, location) in attached {
-        func.blocks.get_mut(&bid).expect("analyzed block").ops[index].set_frame_location(location);
+        func.get_block_mut(bid).expect("analyzed block").ops[index].set_frame_location(location);
         stats.attrs_changed += 1;
     }
 
@@ -714,7 +714,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     let mut incoming: HashMap<BlockId, Vec<Publication>> = HashMap::default();
     let mut pending = Vec::new();
     for &bid in &order {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         let mut definition = Publication::Entry(bid);
         for (index, op) in block.ops.iter().enumerate() {
             if op.opcode == OpCode::FrameSetLocation {
@@ -750,7 +750,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         }
     }
     for bid in &order {
-        let block = func.blocks.get_mut(bid).expect("analyzed block");
+        let block = func.get_block_mut(*bid).expect("analyzed block");
         let before = block.ops.len();
         let mut index = 0usize;
         block.ops.retain(|op| {

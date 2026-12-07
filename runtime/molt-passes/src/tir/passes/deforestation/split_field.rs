@@ -53,7 +53,7 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
         ..Default::default()
     };
     if backend_env::var(BackendEnv::MOLT_DISABLE_SPLIT_FIELD_DEFOREST).is_ok()
-        || !func.blocks.values().any(|block| {
+        || !func.blocks().any(|block| {
             block
                 .ops
                 .iter()
@@ -65,7 +65,7 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
     let mut uses = HashMap::<ValueId, Vec<(crate::tir::blocks::BlockId, usize, usize)>>::default();
     let mut escaped = HashSet::default();
     let mut definitions = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for (index, op) in block.ops.iter().enumerate() {
             for &result in &op.results {
                 definitions.insert(result, (block.id, index));
@@ -82,10 +82,10 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
     }
     let dominance = ProgramPointDominance::compute_executable_graph(func);
     let mut candidates = Vec::new();
-    let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+    let mut blocks: Vec<_> = func.block_ids().collect();
     blocks.sort_unstable();
     for &bid in &blocks {
-        let block = &func.blocks[&bid];
+        let block = func.block(bid);
         for (index, op) in block.ops.iter().enumerate() {
             if kind(op) != Some(molt_ir::OpKind::StringSplitField)
                 || op.operands.len() != 3
@@ -113,7 +113,7 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
             };
             let mut admitted = true;
             for &(use_bid, at, position) in reads {
-                let user = &func.blocks[&use_bid].ops[at];
+                let user = &func.block(use_bid).ops[at];
                 // A successful producer observation must dominate each use;
                 // a handler use cannot assume an allocated string exists.
                 if !dominance.definition_available(bid, Some(index + 1), use_bid, at)
@@ -132,7 +132,7 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
                     Some(molt_ir::OpKind::Eq) if user.operands.len() == 2 => definitions
                         .get(&user.operands[1 - position])
                         .is_some_and(|&(b, i)| {
-                            let producer = &func.blocks[&b].ops[i];
+                            let producer = &func.block(b).ops[i];
                             kind(producer) == Some(molt_ir::OpKind::ConstStr)
                                 && producer.has_valid_shape()
                                 && dominance.definition_available(b, Some(i), use_bid, at)
@@ -151,7 +151,7 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
     }
     let mut replacements = HashMap::default();
     for (bid, index, value, reads) in candidates {
-        let producer = func.blocks[&bid].ops[index].clone();
+        let producer = func.block(bid).ops[index].clone();
         let [hay, sep, field_index] = producer.operands.as_slice() else {
             unreachable!()
         };
@@ -164,7 +164,7 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
                 .insert(result, crate::tir::types::TirType::I64);
         }
         for (use_bid, at, _) in reads {
-            let user = &mut func.blocks.get_mut(&use_bid).unwrap().ops[at];
+            let user = &mut func.block_mut(use_bid).ops[at];
             match kind(user) {
                 Some(molt_ir::OpKind::Len) => {
                     replace_kind(user, molt_ir::OpKind::CopyVar, vec![length]);
@@ -209,7 +209,7 @@ pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
         return stats;
     }
     for bid in blocks {
-        let block = func.blocks.get_mut(&bid).unwrap();
+        let block = func.block_mut(bid);
         let mut ops = Vec::with_capacity(block.ops.len());
         for (index, op) in std::mem::take(&mut block.ops).into_iter().enumerate() {
             if let Some(span) = replacements.remove(&(bid, index)) {

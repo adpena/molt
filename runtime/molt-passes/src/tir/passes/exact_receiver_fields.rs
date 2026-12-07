@@ -253,7 +253,7 @@ fn publication_check(func: &TirFunction, maker: ValueId) -> Result<(BlockId, usi
     use super::exception_observation::{
         PostOperationObservation, check_label, post_operation_observation,
     };
-    let mut inits = func.blocks.iter().flat_map(|(&block, body)| {
+    let mut inits = func.block_entries().flat_map(|(block, body)| {
         body.ops.iter().enumerate().filter_map(move |(index, op)| {
             (op.origin == Some(OpKind::FunctionInitCompiled) && op.operands.first() == Some(&maker))
                 .then_some((block, index))
@@ -266,7 +266,7 @@ fn publication_check(func: &TirFunction, maker: ValueId) -> Result<(BlockId, usi
     let raise = super::check_exception_elim::classify::RaiseFacts::of(func);
     match post_operation_observation(func, block, index, &predecessors, &raise) {
         Some(PostOperationObservation::Check(check_block, check)) => {
-            let op = &func.blocks[&check_block].ops[check];
+            let op = &func.block(check_block).ops[check];
             if op.is_async_work_poll() {
                 Err(Refusal::AsyncCheck)
             } else if check_label(op).is_none() {
@@ -321,7 +321,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
         let mut publications = HashMap::default();
         let mut class_points = HashMap::default();
         let mut methods = Vec::new();
-        for (&block, body) in &function.blocks {
+        for (block, body) in function.block_entries() {
             for (index, op) in body.ops.iter().enumerate() {
                 if op.origin == Some(OpKind::ClassSetDefinition)
                     && let Some(definition) = &op.routing().class_definition
@@ -645,7 +645,7 @@ pub(super) fn run_with_cells(
     targets: &MethodTargets,
     refused: &mut Vec<RefusedLoad>,
 ) -> (usize, usize) {
-    if !func.blocks.values().flat_map(|b| &b.ops).any(|op| {
+    if !func.blocks().flat_map(|b| &b.ops).any(|op| {
         (!table.fields.is_empty() && field_rewrite(op).is_some())
             || (!table.methods.is_empty()
                 && opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None)
@@ -665,7 +665,7 @@ pub(super) fn run_with_cells(
         // `super` path), which a direct call cannot take. Its pair is
         // admitted only when the load becomes the function cell's read.
         let uses = (!table.supers.is_empty()).then(|| super::dce::build_use_counts(func));
-        for (&block, body) in &mut func.blocks {
+        for (block, body) in func.block_entries_mut() {
             for (index, op) in body.ops.iter_mut().enumerate() {
                 let Some((pair, receiver, lookup)) = method_load(op) else {
                     continue;
@@ -719,7 +719,7 @@ pub(super) fn run_with_cells(
         }
     }
     let mut cell_reads = HashMap::default();
-    for (&block_id, block) in &mut func.blocks {
+    for (block_id, block) in func.block_entries_mut() {
         for (index, op) in block.ops.iter_mut().enumerate() {
             if let Some((pair, args)) = method_call(op)
                 && let Some(entry) = pairs.get(&pair)
@@ -784,10 +784,10 @@ fn replace_cell_loads(
     }
     let uses = super::dce::build_use_counts(func);
     let mut count = 0;
-    let mut blocks: Vec<_> = func.blocks.keys().copied().collect();
+    let mut blocks: Vec<_> = func.block_ids().collect();
     blocks.sort_unstable();
     for block in blocks {
-        let ops = std::mem::take(&mut func.blocks.get_mut(&block).unwrap().ops);
+        let ops = std::mem::take(&mut func.block_mut(block).ops);
         let mut result = Vec::with_capacity(ops.len());
         for op in ops {
             if let Some(((callable, bound_self), receiver, _)) = method_load(&op)
@@ -818,7 +818,7 @@ fn replace_cell_loads(
                 result.push(op);
             }
         }
-        func.blocks.get_mut(&block).unwrap().ops = result;
+        func.block_mut(block).ops = result;
     }
     count
 }

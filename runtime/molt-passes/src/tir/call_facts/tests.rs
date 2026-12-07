@@ -21,7 +21,7 @@ fn func_calling(
     let call_results: Vec<ValueId> = (0..callees.len()).map(|_| func.fresh_value()).collect();
     let filler: Vec<ValueId> = (0..extra_ops).map(|_| func.fresh_value()).collect();
     let first_result = call_results.first().copied();
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     for (callee, &res) in callees.iter().zip(&call_results) {
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str((*callee).to_string()));
@@ -44,7 +44,7 @@ fn leaf_callee(name: &str, ret: TirType) -> TirFunction {
     let mut f = TirFunction::new(name.into(), vec![], ret, molt_ir::FunctionReturnAbi::Value);
     let entry = f.entry_block;
     let v = f.fresh_value();
-    let block = f.blocks.get_mut(&entry).unwrap();
+    let block = f.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::ConstNone, vec![], vec![v]));
@@ -61,7 +61,7 @@ fn callee_with_handlers(name: &str) -> TirFunction {
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = f.entry_block;
-    let block = f.blocks.get_mut(&entry).unwrap();
+    let block = f.block_mut(entry);
     for oc in [OpCode::TryStart, OpCode::TryEnd] {
         block.ops.push(TirOp::new(oc, vec![], vec![]));
     }
@@ -129,7 +129,7 @@ fn opaque_spellings_do_not_gain_module_facts_from_incidental_symbols() {
     ] {
         for symbol in ["molt_gpu_thread_id", "module_function"] {
             let (mut caller, result) = func_calling("caller", TirType::None, &[symbol], 0);
-            caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0].origin = Some(kind);
+            caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             let m = module(vec![caller, leaf_callee(symbol, TirType::None)]);
             let table = module_table_for(&m, "caller");
             let facts = table.get(result.unwrap()).unwrap();
@@ -160,7 +160,7 @@ fn gpu_named_module_calls_keep_direct_call_facts_without_gpu_provenance() {
         ] {
             let (mut caller, result) = func_calling("caller", TirType::None, &[symbol], 0);
             if let Some(kind) = original {
-                caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0].origin = Some(kind);
+                caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             }
             let m = module(vec![caller, leaf_callee(symbol, TirType::DynBox)]);
             let table = module_table_for(&m, "caller");
@@ -187,7 +187,7 @@ fn genuine_gpu_calls_remain_opaque_runtime_facts() {
         (molt_ir::OpKind::GpuBarrier, "molt_gpu_barrier"),
     ] {
         let (mut caller, result) = func_calling("caller", TirType::None, &[symbol], 0);
-        caller.blocks.get_mut(&caller.entry_block).unwrap().ops[0].origin = Some(kind);
+        caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
         let m = module(vec![caller]);
         let table = module_table_for(&m, "caller");
         let facts = table.get(result.unwrap()).unwrap();
@@ -301,11 +301,9 @@ fn handlerless_leaf_does_not_prove_call_admission_nothrow() {
 #[test]
 fn handlerless_raising_and_transitive_calls_never_mint_nothrow_facts() {
     let mut raising = leaf_callee("b", TirType::None);
-    let value = raising.blocks[&raising.entry_block].ops[0].results[0];
+    let value = raising.block(raising.entry_block).ops[0].results[0];
     raising
-        .blocks
-        .get_mut(&raising.entry_block)
-        .unwrap()
+        .block_mut(raising.entry_block)
         .ops
         .push(TirOp::new(OpCode::Raise, vec![value], vec![]));
     let (transitive, _) = func_calling("b", TirType::None, &["external"], 0);
@@ -332,7 +330,7 @@ fn builtin_names_do_not_prove_argument_admission_or_effects() {
             );
             let operands: Vec<_> = (0..arity).map(|_| caller.fresh_value()).collect();
             let result = caller.fresh_value();
-            let block = caller.blocks.get_mut(&caller.entry_block).unwrap();
+            let block = caller.block_mut(caller.entry_block);
             for &operand in &operands {
                 block
                     .ops
@@ -551,13 +549,14 @@ fn namespace_acquisition_callbacks_remain_opaque_and_prevent_leaf_proofs() {
             TirType::DynBox,
             molt_ir::FunctionReturnAbi::Value,
         );
-        let operands = caller.blocks[&caller.entry_block]
+        let operands = caller
+            .block(caller.entry_block)
             .args
             .iter()
             .map(|argument| argument.id)
             .collect();
         let result = caller.fresh_value();
-        let block = caller.blocks.get_mut(&caller.entry_block).unwrap();
+        let block = caller.block_mut(caller.entry_block);
         block.ops.push(TirOp::new(opcode, operands, vec![result]));
         block.terminator = Terminator::Return {
             values: vec![result],
@@ -599,9 +598,7 @@ fn a_call_into_an_allocating_callee_proves_nothing() {
     let mut b = leaf_callee("b", TirType::None);
     let list = b.fresh_value();
     let entry = b.entry_block;
-    b.blocks
-        .get_mut(&entry)
-        .unwrap()
+    b.block_mut(entry)
         .ops
         .push(TirOp::new(OpCode::BuildList, vec![], vec![list]));
     let m = module(vec![caller, b]);

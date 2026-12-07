@@ -60,7 +60,7 @@ pub(super) fn splice_call_site(
     let split_polls = activations.split_polls;
 
     let (mut call_args, call_result, call_span, captured_callable, first_parameter) = {
-        let block = &caller.blocks[&block_id];
+        let block = caller.block(block_id);
         let op = &block.ops[op_index];
         if op.opcode != OpCode::Call || op.results.len() > 1 {
             return None;
@@ -70,7 +70,7 @@ pub(super) fn splice_call_site(
         let call = crate::tir::call_targets::static_call(op)?;
         let arguments = call.bind(callee)?;
         let first = arguments.first_positional();
-        if callee.blocks[&callee.entry_block].args.len() != first + arguments.positional.len() {
+        if callee.block(callee.entry_block).args.len() != first + arguments.positional.len() {
             return None;
         }
         (
@@ -83,7 +83,7 @@ pub(super) fn splice_call_site(
     };
 
     // REFCOUNT guard (invariant 2).
-    if call_site_has_arg_incref(&caller.blocks[&block_id], op_index, &call_args) {
+    if call_site_has_arg_incref(caller.block(block_id), op_index, &call_args) {
         return None;
     }
 
@@ -112,7 +112,8 @@ pub(super) fn splice_call_site(
             ObservableSite::prepare(
                 caller,
                 callee,
-                caller.blocks[&block_id]
+                caller
+                    .block(block_id)
                     .ops
                     .get(op_index + 1)
                     .filter(|_| success_only && captured_callable.is_some()),
@@ -129,13 +130,12 @@ pub(super) fn splice_call_site(
     let reachable = std::cell::OnceCell::new();
     let check = (observable.is_some()
         || callee
-            .blocks
-            .values()
+            .blocks()
             .any(|block| matches!(block.terminator, Terminator::Unwind)))
     .then(|| {
         checked_unwind_observer(
             caller,
-            caller.blocks[&block_id].ops.get(op_index + 1),
+            caller.block(block_id).ops.get(op_index + 1),
             success_only,
         )
     })
@@ -143,7 +143,7 @@ pub(super) fn splice_call_site(
     if observable.is_some() && check.is_none() {
         return None;
     }
-    for block in callee.blocks.values() {
+    for block in callee.blocks() {
         let exceptional = observable
             .as_ref()
             .is_some_and(|site| site.exits_exceptionally(block.id));
@@ -173,7 +173,7 @@ pub(super) fn splice_call_site(
     // the caller's own solver cannot derive again. The binding carries it as
     // the binding op's `exact_result_proof`, so the inlined body keeps the
     // facts its clone was compiled under.
-    let callee_entry = &callee.blocks[&callee.entry_block];
+    let callee_entry = callee.block(callee.entry_block);
     let mut binding_ops = Vec::new();
     let held_callable = captured_callable
         .filter(|_| needs_callable_owner || observable.is_some())
@@ -243,8 +243,7 @@ pub(super) fn splice_call_site(
 
     // Split the caller block. Take the original block out, partition its ops.
     let original = caller
-        .blocks
-        .remove(&block_id)
+        .remove_block(block_id)
         .expect("splice: caller block vanished");
     let TirBlock {
         id: _,
@@ -284,7 +283,7 @@ pub(super) fn splice_call_site(
     let cont_arity = cont_args.len();
     debug_assert!(cont_arity <= 1);
     for &cloned_bid in &cloned.cloned_blocks {
-        let Some(values) = caller.blocks[&cloned_bid].terminator.exit_values() else {
+        let Some(values) = caller.block(cloned_bid).terminator.exit_values() else {
             continue;
         };
         let branch_args = values.first().copied().filter(|_| cont_arity == 1);
@@ -320,16 +319,14 @@ pub(super) fn splice_call_site(
                 next,
             );
             caller
-                .blocks
-                .get_mut(&cloned_bid)
+                .get_block_mut(cloned_bid)
                 .expect("cloned activation exit")
                 .terminator = super::activation_frame::jump(retire);
             continue;
         }
-        let unwind = matches!(caller.blocks[&cloned_bid].terminator, Terminator::Unwind);
+        let unwind = matches!(caller.block(cloned_bid).terminator, Terminator::Unwind);
         let block = caller
-            .blocks
-            .get_mut(&cloned_bid)
+            .get_block_mut(cloned_bid)
             .expect("cloned activation exit");
 
         if let Some(held) = held_callable {
@@ -356,30 +353,24 @@ pub(super) fn splice_call_site(
     }
 
     // Insert B_pre (original id, ops 0..call, branch into cloned entry).
-    caller.blocks.insert(
-        block_id,
-        TirBlock {
-            id: block_id,
-            args: pre_args,
-            ops: pre_ops,
-            terminator: Terminator::Branch {
-                target: cloned.entry,
-                args: Vec::new(),
-            },
+    caller.insert_block(TirBlock {
+        id: block_id,
+        args: pre_args,
+        ops: pre_ops,
+        terminator: Terminator::Branch {
+            target: cloned.entry,
+            args: Vec::new(),
         },
-    );
+    });
 
     // Insert B_cont (continuation: the cont arg + the post-call ops + original
     // terminator).
-    caller.blocks.insert(
-        cont_block_id,
-        TirBlock {
-            id: cont_block_id,
-            args: cont_args,
-            ops: cont_ops,
-            terminator: original_term,
-        },
-    );
+    caller.insert_block(TirBlock {
+        id: cont_block_id,
+        args: cont_args,
+        ops: cont_ops,
+        terminator: original_term,
+    });
 
     caller.move_loop_terminator(block_id, cont_block_id);
     if let Some(exits) = observed {
@@ -391,7 +382,7 @@ pub(super) fn splice_call_site(
 /// The type the callee returns, derived from its `Return` terminators'
 /// value_types (best-effort, for annotating the continuation block arg).
 fn callee_return_value_type(callee: &TirFunction) -> Option<TirType> {
-    for block in callee.blocks.values() {
+    for block in callee.blocks() {
         if let Terminator::Return { values } = &block.terminator
             && let Some(v) = values.first()
             && let Some(ty) = callee.value_types.get(v)

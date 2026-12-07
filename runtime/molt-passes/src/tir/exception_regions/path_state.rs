@@ -63,8 +63,7 @@ impl<'a> ExceptionPathInputs<'a> {
 /// to enter the handler's continuation, `local_raise_transfer`).
 fn lazy_regions(func: &TirFunction) -> (BTreeSet<i64>, BTreeSet<ExceptionOpPosition>) {
     let labels: BTreeSet<i64> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| {
             op.opcode == OpCode::TryStart && op.exception_frame_metadata().lazy_handler_level
@@ -75,7 +74,7 @@ fn lazy_regions(func: &TirFunction) -> (BTreeSet<i64>, BTreeSet<ExceptionOpPosit
         op.opcode == OpCode::TryEnd && label_value(op).is_some_and(|label| labels.contains(&label))
     };
     let mut pushes = BTreeSet::new();
-    for (&block, body) in &func.blocks {
+    for (block, body) in func.block_entries() {
         for (op_index, pair) in body.ops.windows(2).enumerate() {
             if is_exception_push(&pair[0]) && ends_lazy(&pair[1]) {
                 pushes.insert(ExceptionOpPosition { block, op_index });
@@ -99,9 +98,9 @@ pub fn lazy_region_labels(func: &TirFunction) -> BTreeSet<i64> {
 }
 
 pub(super) fn iter_ops(func: &TirFunction) -> impl Iterator<Item = (ExceptionOpPosition, &TirOp)> {
-    let mut blocks: Vec<_> = func.blocks.iter().collect();
+    let mut blocks: Vec<_> = func.block_entries().collect();
     blocks.sort_unstable_by_key(|(block, _)| block.0);
-    blocks.into_iter().flat_map(|(&block, tir_block)| {
+    blocks.into_iter().flat_map(|(block, tir_block)| {
         tir_block
             .ops
             .iter()
@@ -595,7 +594,7 @@ fn collect_state_resume_stacks_once(
         if !visited.insert((block, op_index, state.clone())) {
             continue;
         }
-        let Some(tir_block) = func.blocks.get(&block) else {
+        let Some(tir_block) = func.get_block(block) else {
             continue;
         };
         if op_index >= tir_block.ops.len() {
@@ -666,8 +665,7 @@ pub(super) fn compute_state_resume_stacks(
     let empty_constants = ConstIntValues::new();
     if !inputs
         .func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .any(|op| state_id(op, &empty_constants) != Ok(None))
     {
@@ -731,7 +729,7 @@ pub(super) fn reachable_region_pops(
         if !visited.insert((block, op_index, state.clone(), entry_pred)) {
             continue;
         }
-        let Some(tir_block) = func.blocks.get(&block) else {
+        let Some(tir_block) = func.get_block(block) else {
             continue;
         };
         if op_index >= tir_block.ops.len() {
@@ -801,7 +799,7 @@ pub(super) fn path_states_before(
             states.insert(state);
             continue;
         }
-        let Some(tir_block) = func.blocks.get(&block) else {
+        let Some(tir_block) = func.get_block(block) else {
             continue;
         };
         if op_index >= tir_block.ops.len() {
@@ -857,7 +855,7 @@ pub(super) fn lexical_handlers_before(
         if !visited.insert((block, op_index, state.clone())) {
             continue;
         }
-        let Some(tir_block) = func.blocks.get(&block) else {
+        let Some(tir_block) = func.get_block(block) else {
             continue;
         };
         handlers
@@ -913,7 +911,7 @@ pub(super) fn event_sources_before(
         if !visited.insert((block, op_index, state.clone())) {
             continue;
         }
-        let Some(tir_block) = func.blocks.get(&block) else {
+        let Some(tir_block) = func.get_block(block) else {
             continue;
         };
         if op_index >= tir_block.ops.len() {
@@ -991,7 +989,7 @@ pub fn exception_pop_owner_states(
             }
             continue;
         }
-        let Some(tir_block) = func.blocks.get(&block) else {
+        let Some(tir_block) = func.get_block(block) else {
             continue;
         };
         if op_index >= tir_block.ops.len() {

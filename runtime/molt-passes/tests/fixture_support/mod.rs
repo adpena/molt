@@ -11,7 +11,7 @@ use molt_ir::tir::{
 pub(crate) fn append_parameter(func: &mut TirFunction, ty: TirType) -> ValueId {
     assert_eq!(func.param_names.len(), func.param_types.len());
     assert_eq!(
-        func.blocks[&func.entry_block].args.len(),
+        func.block(func.entry_block).args.len(),
         func.param_types.len()
     );
     let mut custody: Vec<_> = (0..func.param_types.len())
@@ -22,9 +22,7 @@ pub(crate) fn append_parameter(func: &mut TirFunction, ty: TirType) -> ValueId {
         .push(format!("__fixture_input_{}", value.0));
     func.param_types.push(ty.clone());
     func.value_types.insert(value, ty.clone());
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
+    func.block_mut(func.entry_block)
         .args
         .push(TirValue { id: value, ty });
     custody.push(ParameterCustody::Borrowed);

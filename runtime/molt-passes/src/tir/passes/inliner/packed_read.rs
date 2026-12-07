@@ -139,7 +139,7 @@ pub(super) fn extract<'a>(
     }
     let frame = SyncFrame::analyze(func).ok()?;
     let labels = exception_label_to_block(func);
-    let entry = func.blocks.get(&func.entry_block)?;
+    let entry = func.get_block(func.entry_block)?;
     if entry.args.len() != func.param_types.len() {
         return None;
     }
@@ -164,7 +164,7 @@ pub(super) fn extract<'a>(
         if !visited.insert(id) {
             return None;
         }
-        let block = func.blocks.get(&id)?;
+        let block = func.get_block(id)?;
         for (index, op) in block.ops.iter().enumerate() {
             let site = Site { block: id, index };
             if retirement.is_some()
@@ -380,7 +380,7 @@ pub(super) fn extract<'a>(
             | Terminator::Unwind
             | Terminator::Unreachable => return None,
         };
-        let params = &func.blocks.get(&next)?.args;
+        let params = &func.get_block(next)?.args;
         if params.len() != args.len() {
             return None;
         }
@@ -424,9 +424,10 @@ mod tests {
         let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
         let class = ClassId(37);
         let ty = TirType::Class(class);
-        let receiver = &mut func.blocks.get_mut(&func.entry_block).unwrap().args[1];
+        let receiver = &mut func.block_mut(func.entry_block).args[1];
         receiver.ty = ty.clone();
-        func.value_types.insert(receiver.id, ty.clone());
+        let id = receiver.id;
+        func.value_types.insert(id, ty.clone());
         func.exact_param_types = vec![TirType::DynBox, ty, TirType::DynBox];
 
         let plan = extract(&func, |_| None).expect("typed field and direct runtime read");
@@ -472,26 +473,21 @@ mod tests {
         );
 
         let mut changed = func.clone();
-        let call = &mut changed
-            .blocks
-            .get_mut(&plan.buffer_access.block)
-            .unwrap()
-            .ops[plan.buffer_access.index];
+        let call = &mut changed.block_mut(plan.buffer_access.block).ops[plan.buffer_access.index];
         call.runtime = None;
         assert!(
             extract(&changed, |_| None).is_none(),
             "the printed name does not prove the target"
         );
         let mut changed = func.clone();
-        let field =
-            &mut changed.blocks.get_mut(&plan.field_load.block).unwrap().ops[plan.field_load.index];
+        let field = &mut changed.block_mut(plan.field_load.block).ops[plan.field_load.index];
         field.origin = None;
         assert!(
             extract(&changed, |_| None).is_none(),
             "a dynamic field may run Python"
         );
         let cut = plan.origins[1].site;
-        func.blocks.get_mut(&cut.block).unwrap().ops[cut.index].mark_async_work_poll();
+        func.block_mut(cut.block).ops[cut.index].mark_async_work_poll();
         assert!(
             extract(&func, |_| None).is_none(),
             "an extra service may replace the field before use"

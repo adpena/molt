@@ -44,7 +44,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager, tti: &TargetInfo) -
             continue;
         }
 
-        let block = match func.blocks.get_mut(&header) {
+        let block = match func.get_block_mut(header) {
             Some(b) => b,
             None => continue,
         };

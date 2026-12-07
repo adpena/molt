@@ -28,7 +28,7 @@ struct ValueFlow {
 /// finalizer sensitivity. The terminator owns the complete CFG-edge vocabulary.
 fn value_flows(func: &TirFunction) -> ValueEdges<ValueId, ValueFlow> {
     let mut flows = ValueEdges::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if let Some(source) = no_heap_alias_source(op) {
                 flows.add(
@@ -41,7 +41,7 @@ fn value_flows(func: &TirFunction) -> ValueEdges<ValueId, ValueFlow> {
             }
         }
         block.terminator.for_each_edge(|target, args| {
-            if let Some(destination) = func.blocks.get(&target) {
+            if let Some(destination) = func.get_block(target) {
                 for (&source, parameter) in args.iter().zip(&destination.args) {
                     flows.add(
                         source,
@@ -86,8 +86,7 @@ fn analyze_with_calls(
     noncapturing_operand: impl FnMut(&TirOp, usize) -> bool,
 ) -> HashMap<ValueId, EscapeState> {
     let allocations: HashSet<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| is_alloc_site(op.opcode))
         .flat_map(|op| op.results.iter().copied())
@@ -176,7 +175,7 @@ pub(crate) fn operand_binds_noncapturing(
 pub(crate) fn noncapturing_parameters(func: &TirFunction) -> Vec<bool> {
     use super::super::frame_elision::{op_observer, terminator_observer};
     use crate::tir::blocks::Terminator;
-    let entry = &func.blocks[&func.entry_block];
+    let entry = func.block(func.entry_block);
     if func.execution_context != molt_ir::ExecutionContextPolicy::None
         || func.frame_locals_exposed()
         || func.is_codegen_partition()
@@ -191,7 +190,7 @@ pub(crate) fn noncapturing_parameters(func: &TirFunction) -> Vec<bool> {
     // Empty type evidence is conservative. An annotated operand cannot rule
     // out a callback through a protocol, a branch or a release.
     let types = HashMap::default();
-    if func.blocks.values().any(|block| {
+    if func.blocks().any(|block| {
         matches!(block.terminator, Terminator::Unwind)
             || terminator_observer(&block.terminator, &types).is_some()
             || block
@@ -242,7 +241,7 @@ fn analyze_roots(
     // The parent can retain a child through an explicitly offset-keyed field.
     // Generic attribute/index stores may call Python and never enter this lane.
     let mut retained = ValueEdges::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             if copy_value_source(op).is_some() || opcode_has_local_only_operands_table(op.opcode) {
                 continue;
@@ -346,8 +345,7 @@ pub(crate) fn finalizer_alloc_roots(func: &TirFunction) -> HashSet<ValueId> {
 }
 
 fn finalizer_seeds(func: &TirFunction) -> HashSet<ValueId> {
-    func.blocks
-        .values()
+    func.blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op_result_defines_del(op))
         .flat_map(|op| op.results.iter().copied())

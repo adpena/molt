@@ -36,12 +36,12 @@ pub(super) fn solve(
         }
         // Keep even source-free parameters in the graph so removal below
         // records demand for them without a second value-sized table.
-        if let Some(entry) = func.blocks.get(&func.entry_block) {
+        if let Some(entry) = func.get_block(func.entry_block) {
             for arg in entry.args.iter().take(func.param_names.len()) {
                 graph.add_node((body, arg.id));
             }
         }
-        for (&block_id, block) in &func.blocks {
+        for (block_id, block) in func.block_entries() {
             for (index, op) in block.ops.iter().enumerate() {
                 if let Some(source) = forwarded_python_value_source(op) {
                     for &result in &op.results {
@@ -62,7 +62,7 @@ pub(super) fn solve(
                     let callee_index =
                         body_index[callee_id.index()].expect("a resolved site names a body");
                     let callee = &module.functions[callee_index];
-                    if let Some(entry) = callee.blocks.get(&callee.entry_block) {
+                    if let Some(entry) = callee.get_block(callee.entry_block) {
                         let first = usize::from(callee.has_closure_parameter());
                         for (position, actual) in site.parameter_arguments(first) {
                             if let Some(formal) = entry.args.get(position) {
@@ -78,7 +78,7 @@ pub(super) fn solve(
                 .terminator
                 .for_each_direct_value(|value| pending.push((body, value)));
             block.terminator.for_each_edge(|target, args| {
-                if let Some(successor) = func.blocks.get(&target) {
+                if let Some(successor) = func.get_block(target) {
                     for (actual, formal) in args.iter().zip(&successor.args) {
                         graph.add((body, formal.id), (body, *actual));
                     }
@@ -105,8 +105,7 @@ pub(super) fn solve(
         .zip(participates)
         .map(|((func, body), &participates)| {
             let entry_args = func
-                .blocks
-                .get(&func.entry_block)
+                .get_block(func.entry_block)
                 .map(|entry| entry.args.as_slice());
             (0..func.param_names.len())
                 .map(|position| {

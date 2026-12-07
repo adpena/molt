@@ -31,7 +31,7 @@ impl RegionClone {
         };
         for &id in blocks {
             region.blocks.insert(id, func.fresh_block());
-            let body = &original.blocks[&id];
+            let body = original.block(id);
             for (value, ty) in body.args.iter().map(|arg| (arg.id, arg.ty.clone())).chain(
                 body.ops
                     .iter()
@@ -54,7 +54,7 @@ impl RegionClone {
             }
         }
         for &id in blocks {
-            let source = &original.blocks[&id];
+            let source = original.block(id);
             let mut terminator = source.terminator.clone();
             terminator.for_each_value_mut(|value| *value = region.value(*value));
             terminator.for_each_edge_mut(|target, _| {
@@ -85,7 +85,7 @@ impl RegionClone {
                 terminator,
             };
             region.ops_added += cloned.ops.len();
-            func.blocks.insert(cloned.id, cloned);
+            func.insert_block(cloned);
         }
         region
     }

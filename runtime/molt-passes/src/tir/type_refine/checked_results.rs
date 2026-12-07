@@ -68,8 +68,7 @@ pub(crate) fn checked_result_observer(
             .copied()
     })
     .filter(|target| {
-        func.blocks
-            .get(target)
+        func.get_block(*target)
             .is_some_and(|block| block.args.len() == op.exception_payload().len())
     })
 }
@@ -79,7 +78,7 @@ pub(crate) fn checked_result_observer(
 pub(crate) fn bind_checked_invocations(func: &mut TirFunction) -> bool {
     let labels = OnceCell::new();
     let mut bindings = Vec::new();
-    for body in func.blocks.values() {
+    for body in func.blocks() {
         for (index, check) in body.ops.iter().enumerate() {
             if check.opcode == OpCode::CheckException
                 && !check.has_checked_invocation_binding()
@@ -93,7 +92,7 @@ pub(crate) fn bind_checked_invocations(func: &mut TirFunction) -> bool {
     }
     let changed = !bindings.is_empty();
     for (block, index, word) in bindings {
-        func.blocks.get_mut(&block).unwrap().ops[index].bind_checked_invocation(word);
+        func.block_mut(block).ops[index].bind_checked_invocation(word);
     }
     changed
 }
@@ -121,7 +120,7 @@ impl CheckedResults {
         let mut sites = HashMap::default();
         let mut unproven = HashSet::default();
         for &block in order {
-            let ops = &func.blocks[&block].ops;
+            let ops = &func.block(block).ops;
             let mut pending_call = None;
             for (check, op) in ops.iter().enumerate() {
                 if op.opcode != OpCode::CheckException {
@@ -144,7 +143,7 @@ impl CheckedResults {
                 let (call, word, compiled) = if op.has_checked_invocation_binding() {
                     let labels = labels.get_or_init(|| exception_label_to_block(func));
                     let Some(edge) = crate::tir::dominators::checked_invocation(
-                        &func.blocks[&block],
+                        func.block(block),
                         check,
                         labels,
                     ) else {
@@ -155,8 +154,7 @@ impl CheckedResults {
                     };
                     if physical != edge.physical
                         || !func
-                            .blocks
-                            .get(&edge.exceptional)
+                            .get_block(edge.exceptional)
                             .is_some_and(|handler| handler.args.len() == edge.payload.len())
                     {
                         continue;
@@ -205,7 +203,7 @@ impl CheckedResults {
         if !sites.is_empty() {
             let points = OnceCell::new();
             for &block in order {
-                let body = &func.blocks[&block];
+                let body = func.block(block);
                 let mut observe = |word, index, projection| {
                     if let Some(site) = sites.get_mut(&word) {
                         if site.available(func, &points, block, index) {
@@ -250,7 +248,7 @@ impl CheckedResults {
         self.sites
             .iter()
             .filter_map(|(&word, site)| {
-                let op = &func.blocks[&site.block].ops[site.call];
+                let op = &func.block(site.block).ops[site.call];
                 (site.compiled
                     && !site.physical_use
                     && (static_call(op).is_some()
@@ -271,7 +269,7 @@ impl CheckedResults {
         let projection = self.projections.get(&result);
         let site = self.sites.get(projection.unwrap_or(&result))?;
         (site.compiled && (projection.is_some() || !site.physical_use))
-            .then(|| &func.blocks[&site.block].ops[site.call])
+            .then(|| &func.block(site.block).ops[site.call])
     }
 
     pub(crate) fn checked_call_values<T>(
@@ -279,7 +277,7 @@ impl CheckedResults {
         func: &TirFunction,
         fact_of: impl Fn(&TirOp) -> Option<T>,
     ) -> Vec<(ValueId, T)> {
-        let fact = |site: &Site| fact_of(&func.blocks[&site.block].ops[site.call]);
+        let fact = |site: &Site| fact_of(&func.block(site.block).ops[site.call]);
         self.sites
             .iter()
             .filter(|(_, site)| site.compiled && !site.physical_use)
@@ -322,7 +320,7 @@ pub(crate) fn project_checked_call_results(
                 && site.normal_use
                 && site.physical_use
                 && !site.projected
-                && eligible(&func.blocks[&site.block].ops[site.call])
+                && eligible(&func.block(site.block).ops[site.call])
         })
         .collect();
     if sites.is_empty() {
@@ -335,7 +333,7 @@ pub(crate) fn project_checked_call_results(
     }
     let points = ProgramPointDominance::compute_executable(func);
     for block in order {
-        let body = func.blocks.get_mut(&block).unwrap();
+        let body = func.block_mut(block);
         let rewrite = |word: &mut ValueId, index| {
             if let Some(&(site, success)) = replacements.get(word)
                 && points.definition_available(site.block, Some(site.check), block, index)
@@ -354,15 +352,13 @@ pub(crate) fn project_checked_call_results(
     for (word, site) in sites.into_iter().rev() {
         let success = replacements[&word].1;
         let mut projection = TirOp::checked_call_result(word, success);
-        let body = func.blocks.get_mut(&site.block).unwrap();
+        let body = func.block_mut(site.block);
         projection.source_span = body.ops[site.call].source_span;
-        func.value_types.insert(
-            success,
-            body.ops[site.call]
-                .exact_result_proof()
-                .unwrap_or(crate::tir::types::TirType::DynBox),
-        );
+        let result_type = body.ops[site.call]
+            .exact_result_proof()
+            .unwrap_or(crate::tir::types::TirType::DynBox);
         body.ops.insert(site.check + 1, projection);
+        func.value_types.insert(success, result_type);
     }
     true
 }

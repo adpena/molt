@@ -73,14 +73,14 @@ fn remove_dead_ops(
         let mut uses = build_use_counts(func);
 
         // Collect block ids to iterate (avoids borrow issues).
-        let block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+        let block_ids: Vec<BlockId> = func.block_ids().collect();
 
         // Note: removed_this_round is cumulative across all blocks in this round.
         // The retain is harmless on blocks with no removals.
         let mut removed_this_round = 0usize;
 
         for bid in &block_ids {
-            let block = match func.blocks.get_mut(bid) {
+            let block = match func.get_block_mut(*bid) {
                 Some(b) => b,
                 None => continue,
             };

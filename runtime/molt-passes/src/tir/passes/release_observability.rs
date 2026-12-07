@@ -115,7 +115,7 @@ fn value_classes(func: &TirFunction) -> HashMap<ValueId, ClassId> {
         super::value_identity::forwarded_python_value_source,
     );
     let mut allocated = HashMap::default();
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         if let (Some(class), [result]) = (allocation_class(op), op.results.as_slice()) {
             allocated.insert(*result, class);
         }
@@ -195,7 +195,7 @@ pub fn analyze(module: &TirModule, registry: Option<&ModuleRegistryIR>) -> Relea
     }
     for func in &module.functions {
         let mut classes: Option<HashMap<ValueId, ClassId>> = None;
-        for op in func.blocks.values().flat_map(|block| &block.ops) {
+        for op in func.blocks().flat_map(|block| &block.ops) {
             let Some(runtime) = op.runtime else {
                 continue;
             };
@@ -304,7 +304,8 @@ pub fn run(
     let verdicts = quiet_classes(&facts, class_fields);
     let mut outcome = ReleaseObservabilityOutcome::default();
     for (&id, func) in module.ids.iter().zip(&mut module.functions) {
-        for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+        let (function_name, blocks) = func.blocks_mut_with_name();
+        for op in blocks.flat_map(|block| &mut block.ops) {
             let Some(class) = allocation_class(op) else {
                 continue;
             };
@@ -314,7 +315,7 @@ pub fn run(
             if super::escape_analysis::op_result_defines_del(op) {
                 outcome
                     .refusals
-                    .push(format!("{}: the class defines __del__", func.name));
+                    .push(format!("{}: the class defines __del__", function_name));
                 continue;
             }
             match verdicts.get(&class) {
@@ -323,10 +324,12 @@ pub fn run(
                     outcome.marked += 1;
                     outcome.written.insert(id);
                 }
-                Some(Err(reason)) => outcome.refusals.push(format!("{}: {reason}", func.name)),
+                Some(Err(reason)) => outcome
+                    .refusals
+                    .push(format!("{}: {reason}", function_name)),
                 None => outcome.refusals.push(format!(
                     "{}: the class statement records no fields",
-                    func.name
+                    function_name
                 )),
             }
         }
@@ -412,7 +415,7 @@ fn mark_quiet_containers(func: &mut TirFunction) -> usize {
         let quiet = release_unobservable_instances(func);
         let types = &func.value_types;
         let mut found: Vec<(crate::tir::blocks::BlockId, usize)> = Vec::new();
-        for (&bid, block) in &func.blocks {
+        for (bid, block) in func.block_entries() {
             for (index, op) in block.ops.iter().enumerate() {
                 if !op.has_proof(ProofKind::ReleaseUnobservable)
                     && container_release_runs_no_code(op, types, &quiet)
@@ -426,7 +429,7 @@ fn mark_quiet_containers(func: &mut TirFunction) -> usize {
         }
         marked += found.len();
         for (bid, index) in found {
-            func.blocks.get_mut(&bid).expect("found block").ops[index]
+            func.get_block_mut(bid).expect("found block").ops[index]
                 .mark_proof(ProofKind::ReleaseUnobservable);
         }
     }
@@ -514,7 +517,7 @@ pub(crate) fn release_runs_no_code(
 pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<ValueId> {
     let mut quiet = HashSet::default();
     let mut nones = HashSet::default();
-    for op in func.blocks.values().flat_map(|block| &block.ops) {
+    for op in func.blocks().flat_map(|block| &block.ops) {
         if let [result] = op.results.as_slice() {
             if op.has_proof(ProofKind::ReleaseUnobservable) {
                 quiet.insert(*result);
@@ -533,9 +536,9 @@ pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<Valu
     let root = |value: ValueId| super::value_identity::resolve_copy(&object_of, value);
     // Every block parameter's incoming arguments, by root.
     let mut inputs: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         block.terminator.for_each_edge(|target, args| {
-            if let Some(params) = func.blocks.get(&target).map(|t| &t.args) {
+            if let Some(params) = func.get_block(target).map(|t| &t.args) {
                 for (param, &arg) in params.iter().zip(args) {
                     inputs.entry(param.id).or_default().push(root(arg));
                 }
@@ -545,8 +548,7 @@ pub(crate) fn release_unobservable_instances(func: &TirFunction) -> HashSet<Valu
     // A handler's parameters arrive on exception edges too: never admitted.
     let handlers = crate::tir::type_refine::handler_entry_blocks(func);
     let mut joins: HashSet<ValueId> = func
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| !handlers.contains(&block.id))
         .flat_map(|block| block.args.iter().map(|arg| arg.id))
         .filter(|param| inputs.contains_key(param))
@@ -604,7 +606,7 @@ pub fn prove_quiet_releases(func: &mut TirFunction) -> super::PassStats {
         ExplicitReleaseOperands, opcode_explicit_release_operands_table,
     };
     let types = crate::tir::type_refine::extract_exact_scalar_map(func);
-    for op in func.blocks.values_mut().flat_map(|block| &mut block.ops) {
+    for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
         if op.has_proof(ProofKind::CallbackFree) || op.is_async_work_poll() {
             continue;
         }

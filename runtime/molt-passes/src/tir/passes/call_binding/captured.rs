@@ -99,8 +99,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
             continue;
         }
         let publications: HashMap<_, _> = body
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|b| &b.ops)
             .filter_map(published_function)
             .collect();
@@ -109,9 +108,9 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
         }
         let forwards = build_forwarding_map(body, forwarded_python_value_source);
         // Block splits allocate SSA and block IDs in document order.
-        let mut blocks: Vec<_> = body.blocks.iter().collect();
-        blocks.sort_unstable_by_key(|(id, _)| **id);
-        for (&block_id, block) in blocks {
+        let mut blocks: Vec<_> = body.block_entries().collect();
+        blocks.sort_unstable_by_key(|(id, _)| *id);
+        for (block_id, block) in blocks {
             // Later calls split first, leaving each earlier selection at its
             // original instruction index.
             for (index, op) in block.ops.iter().enumerate().rev() {
@@ -234,7 +233,7 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
             .iter()
             .all(|s| matches!(s, ParameterSource::Supplied(_)))
         {
-            let call = &mut body.blocks.get_mut(&block).expect("selected block").ops[index];
+            let call = &mut body.get_block_mut(block).expect("selected block").ops[index];
             call.callee = Some(target);
             call.origin = Some(OpKind::CallGuarded);
             call.set_proven_target(true);

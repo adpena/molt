@@ -21,7 +21,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         ..Default::default()
     };
 
-    if func.blocks.len() <= 1 && func.blocks.values().all(|b| b.ops.is_empty()) {
+    if func.block_count() <= 1 && func.blocks().all(|b| b.ops.is_empty()) {
         return stats;
     }
 
@@ -43,7 +43,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
 
     // Track which block each value is defined in.
     let mut value_def_block: HashMap<ValueId, BlockId> = HashMap::default();
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for arg in &block.args {
             value_def_block.insert(arg.id, bid);
         }
@@ -66,7 +66,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     // its scope.  Defaults to identity (a value is its own leader).  This
     // is what propagates cross-block value numbers through operand keys.
     let mut value_number: HashMap<ValueId, ValueId> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for arg in &block.args {
             value_number.insert(arg.id, arg.id);
         }
@@ -130,7 +130,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
                 if !visited.insert(bid) {
                     continue;
                 }
-                let block = match func.blocks.get(&bid) {
+                let block = match func.get_block(bid) {
                     Some(b) => b,
                     None => continue,
                 };
@@ -294,7 +294,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     }
     let mut owners = Replacements::new(func);
     for (bid, op_idx, leader) in &replacements {
-        if let Some(block) = func.blocks.get_mut(bid)
+        if let Some(block) = func.get_block_mut(*bid)
             && *op_idx < block.ops.len()
         {
             let old = block.ops[*op_idx].clone();

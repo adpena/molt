@@ -101,7 +101,7 @@ fn region_value_escapes(func: &TirFunction, loop_info: &CountedLoop) -> bool {
     // block-args are handled by the threading and intentionally excluded here.
     let mut region_defs: HashSet<ValueId> = HashSet::default();
     for &bid in &region {
-        if let Some(block) = func.blocks.get(&bid) {
+        if let Some(block) = func.get_block(bid) {
             for op in &block.ops {
                 for r in &op.results {
                     region_defs.insert(*r);
@@ -110,7 +110,7 @@ fn region_value_escapes(func: &TirFunction, loop_info: &CountedLoop) -> bool {
         }
     }
 
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         if region.contains(&bid) {
             continue;
         }
@@ -144,21 +144,17 @@ fn side_exits_observe_carried_state(func: &TirFunction, c: &CountedLoop) -> bool
         return false;
     }
     let region = counted_loop::region_blocks(c);
-    let carried: HashSet<_> = func.blocks[&c.header]
-        .args
-        .iter()
-        .map(|arg| arg.id)
-        .collect();
+    let carried: HashSet<_> = func.block(c.header).args.iter().map(|arg| arg.id).collect();
     let labels = crate::tir::dominators::exception_label_to_block(func);
     for &bid in &region {
-        for target in crate::tir::dominators::exception_successors(&func.blocks[&bid], &labels) {
-            if !func.blocks[&target].args.is_empty() {
+        for target in crate::tir::dominators::exception_successors(func.block(bid), &labels) {
+            if !func.block(target).args.is_empty() {
                 return true;
             }
         }
     }
-    func.blocks.iter().any(|(bid, block)| {
-        !region.contains(bid)
+    func.block_entries().any(|(bid, block)| {
+        !region.contains(&bid)
             && (block
                 .ops
                 .iter()
@@ -201,7 +197,7 @@ fn find_unroll_candidates(func: &TirFunction, tti: &TargetInfo) -> Vec<CountedLo
         if loop_info
             .body_path
             .iter()
-            .any(|bid| matches!(&func.blocks[bid].terminator, Terminator::CondBranch { .. }))
+            .any(|bid| matches!(&func.block(*bid).terminator, Terminator::CondBranch { .. }))
         {
             continue;
         }
@@ -224,7 +220,7 @@ fn find_unroll_candidates(func: &TirFunction, tti: &TargetInfo) -> Vec<CountedLo
         // anti-bloat body cap.
         let region_ops: usize = counted_loop::region_blocks(&loop_info)
             .iter()
-            .map(|bid| func.blocks[bid].ops.len())
+            .map(|bid| func.block(*bid).ops.len())
             .sum();
         if region_ops > tti.unroll_max_body() {
             continue;
@@ -283,7 +279,7 @@ pub fn run(func: &mut TirFunction, tti: &TargetInfo) -> PassStats {
 /// arguments with their final-iteration values substituted in.
 fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut PassStats) {
     // Snapshot the region we are about to clone, before any mutation.
-    let header_block = match func.blocks.get(&c.header) {
+    let header_block = match func.get_block(c.header) {
         Some(b) => b.clone(),
         None => return,
     };
@@ -298,16 +294,16 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
     let cond_ops: Vec<TirOp> = c
         .guard_path
         .iter()
-        .flat_map(|bid| func.blocks[bid].ops.iter().cloned())
+        .flat_map(|bid| func.block(*bid).ops.iter().cloned())
         .collect();
     let body_ops: Vec<TirOp> = c
         .body_path
         .iter()
-        .flat_map(|bid| func.blocks[bid].ops.iter().cloned())
+        .flat_map(|bid| func.block(*bid).ops.iter().cloned())
         .collect();
 
     // Preheader's args to the header give the initial loop-carried values.
-    let preheader_args: Vec<ValueId> = match func.blocks.get(&c.preheader) {
+    let preheader_args: Vec<ValueId> = match func.get_block(c.preheader) {
         Some(b) => match header_args_from(&b.terminator, c.header) {
             Some(a) if a.len() == header_arg_ids.len() => a.to_vec(),
             _ => return,
@@ -462,15 +458,14 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
             args: new_exit_args,
         },
     };
-    func.blocks.insert(landing, landing_block);
+    func.insert_block(landing_block);
 
     // Redirect every predecessor of the header to the landing block (dropping
     // the now-unused header args — the landing block has no block args).
     let region = counted_loop::region_blocks(c);
     let preds: Vec<BlockId> = func
-        .blocks
-        .iter()
-        .filter_map(|(&bid, b)| {
+        .block_entries()
+        .filter_map(|(bid, b)| {
             if region.contains(&bid) || bid == landing {
                 return None;
             }
@@ -482,7 +477,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
         })
         .collect();
     for pred in preds {
-        if let Some(b) = func.blocks.get_mut(&pred) {
+        if let Some(b) = func.get_block_mut(pred) {
             redirect_terminator(&mut b.terminator, c.header, landing);
         }
     }
@@ -508,9 +503,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
     // A marker still reachable or owned by another loop remains intact.
     let reachable = super::reachability::metadata_preserving_reachable_blocks(func);
     let retained = func
-        .blocks
-        .keys()
-        .copied()
+        .block_ids()
         .filter(|bid| {
             !region.contains(bid) && (Some(*bid) != end_marker || reachable.contains(bid))
         })
@@ -531,7 +524,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
     // are already removed; the landing block consumes only fresh values, so it
     // is unaffected.
     if !final_by_header.is_empty() {
-        for block in func.blocks.values_mut() {
+        for block in func.blocks_mut() {
             if block.id == landing {
                 continue;
             }

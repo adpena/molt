@@ -21,7 +21,7 @@ fn clone_produces_disjoint_ids() {
     assert!(caller.next_value > before_next_value, "value ids advanced");
     assert!(caller.next_block > before_next_block, "block ids advanced");
     // The cloned entry block exists and has NO args (params bound to a, b).
-    let entry = &caller.blocks[&cloned.entry];
+    let entry = caller.block(cloned.entry);
     assert!(
         entry.args.is_empty(),
         "cloned entry has no args (params bound)"
@@ -46,7 +46,7 @@ fn clone_entry_has_empty_args() {
     let a = caller.fresh_value();
     let b = caller.fresh_value();
     let cloned = clone_function_body_with_fresh_ids(&callee, &mut caller, &[a, b]);
-    assert!(caller.blocks[&cloned.entry].args.is_empty());
+    assert!(caller.block(cloned.entry).args.is_empty());
 }
 
 #[test]
@@ -64,18 +64,15 @@ fn clone_transfers_all_loop_metadata() {
     // Give the entry a branch into the header; header/end/cond are trivial
     // blocks so the clone walk has them to remap.
     for bid in [header, end, cond] {
-        callee.blocks.insert(
-            bid,
-            TirBlock {
-                id: bid,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        callee.insert_block(TirBlock {
+            id: bid,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     let entry = callee.entry_block;
-    callee.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
+    callee.block_mut(entry).terminator = Terminator::Branch {
         target: header,
         args: vec![],
     };
@@ -177,7 +174,7 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
         let mut load_attrs = AttrDict::default();
 
         load_attrs.insert("_var".into(), AttrValue::Str("i".into()));
-        let block = callee.blocks.get_mut(&entry).unwrap();
+        let block = callee.block_mut(entry);
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![param], vec![stored])
                 .with_origin(molt_ir::OpKind::StoreVar)
@@ -208,7 +205,7 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
         let mut attrs = AttrDict::default();
 
         attrs.insert("_var".into(), AttrValue::Str("i".into()));
-        caller.blocks.get_mut(&entry).unwrap().ops.push(
+        caller.block_mut(entry).ops.push(
             TirOp::new(OpCode::Copy, vec![arg], vec![caller_slot])
                 .with_origin(molt_ir::OpKind::StoreVar)
                 .with_attrs(attrs),
@@ -216,7 +213,7 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
     }
 
     let cloned = clone_function_body_with_fresh_ids(&callee, &mut caller, &[arg]);
-    let cloned_entry = &caller.blocks[&cloned.entry];
+    let cloned_entry = caller.block(cloned.entry);
     let cloned_vars: Vec<String> = cloned_entry
         .ops
         .iter()
@@ -243,8 +240,7 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
     );
 
     let caller_i_count = caller
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.attrs.get("_var") == Some(&AttrValue::Str("i".into())))
         .count();
@@ -285,7 +281,7 @@ fn clone_drops_dead_initial_missing_store_to_private_callee_local() {
         let mut load_attrs = AttrDict::default();
 
         load_attrs.insert("_var".into(), AttrValue::Str("ij".into()));
-        let block = callee.blocks.get_mut(&entry).unwrap();
+        let block = callee.block_mut(entry);
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![], vec![missing])
                 .with_origin(molt_ir::OpKind::Missing)
@@ -323,7 +319,7 @@ fn clone_drops_dead_initial_missing_store_to_private_callee_local() {
     );
     let arg = caller.fresh_value();
     let cloned = clone_function_body_with_fresh_ids(&callee, &mut caller, &[arg]);
-    let cloned_entry = &caller.blocks[&cloned.entry];
+    let cloned_entry = caller.block(cloned.entry);
     let private_slot_ops: Vec<&TirOp> = cloned_entry
         .ops
         .iter()
@@ -377,7 +373,7 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(1));
         attrs.insert("_simple_out".into(), AttrValue::Str("collide".into()));
-        let block = callee.blocks.get_mut(&entry).unwrap();
+        let block = callee.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::ConstInt, vec![], vec![cv]).with_attrs(attrs));
@@ -401,7 +397,7 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
         own_attrs.insert("_simple_out".into(), AttrValue::Str("collide".into()));
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str("c".into()));
-        let block = g.blocks.get_mut(&entry).unwrap();
+        let block = g.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::ConstInt, vec![], vec![own]).with_attrs(own_attrs));
@@ -420,8 +416,7 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
     assert_eq!(stats.sites_inlined, 1, "c() inlined into g");
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();
     let collide_count: usize = g
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.ops.iter())
         .filter(|op| op.attrs.get("_simple_out") == Some(&AttrValue::Str("collide".into())))
         .count();

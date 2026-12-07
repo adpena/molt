@@ -70,7 +70,7 @@ fn count_terminator_uses(term: &Terminator, uses: &mut HashMap<ValueId, usize>) 
 /// Build a full use-count map from all ops and terminators in the function.
 pub(in crate::tir::passes) fn build_use_counts(func: &TirFunction) -> HashMap<ValueId, usize> {
     let mut uses: HashMap<ValueId, usize> = HashMap::default();
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         for op in &block.ops {
             for v in &op.operands {
                 *uses.entry(*v).or_insert(0) += 1;

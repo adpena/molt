@@ -55,7 +55,7 @@ pub(super) fn build_def_index<'a>(
     let copy_src = facts.forwarding();
     let reachable = crate::tir::dominators::executable_reachable_blocks(func);
 
-    for (&bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for arg in &block.args {
             def_block.insert(arg.id, bid);
         }

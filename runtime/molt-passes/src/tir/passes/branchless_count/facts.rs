@@ -19,7 +19,7 @@ impl BranchlessFacts {
         let type_map = crate::tir::type_refine::extract_exact_scalar_map(func);
         let mut const_map = HashMap::default();
 
-        for block in func.blocks.values() {
+        for block in func.blocks() {
             for op in &block.ops {
                 if op.opcode == OpCode::ConstInt
                     && op.has_valid_shape()

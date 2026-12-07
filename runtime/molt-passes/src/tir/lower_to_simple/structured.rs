@@ -60,7 +60,7 @@ pub(super) fn emit_structured_loop_region(
     _loop_consumed: &mut HashSet<BlockId>,
 ) {
     let region = loop_regions.get(&header).expect("loop region missing");
-    let block = func.blocks.get(&header).expect("loop header block missing");
+    let block = func.get_block(header).expect("loop header block missing");
 
     // Collect deferred raise-path blocks from guard CondBranches
     // where the raise successor is targeted by br_if (not fallthrough).
@@ -105,7 +105,7 @@ pub(super) fn emit_structured_loop_region(
             let mut cur = header;
             let mut walk_visited: HashSet<BlockId> = HashSet::default();
             walk_visited.insert(header);
-            while let Some(blk) = func.blocks.get(&cur) {
+            while let Some(blk) = func.get_block(cur) {
                 let next = match &blk.terminator {
                     Terminator::Branch { target, .. } => *target,
                     Terminator::CondBranch {
@@ -150,7 +150,7 @@ pub(super) fn emit_structured_loop_region(
         let guard_set: HashSet<BlockId> = region.guard_chain.iter().copied().collect();
 
         for (region_idx, region_bid) in header_region.iter().enumerate() {
-            let Some(region_block) = func.blocks.get(region_bid) else {
+            let Some(region_block) = func.get_block(*region_bid) else {
                 continue;
             };
             // Emit ops for this block.
@@ -170,7 +170,7 @@ pub(super) fn emit_structured_loop_region(
                         // Store args for the Branch target, load args for
                         // the next block in the emission sequence.
                         emit_block_arg_stores(*target, args, block_param_vars, out);
-                        if let Some(next_block) = func.blocks.get(&next_bid) {
+                        if let Some(next_block) = func.get_block(next_bid) {
                             emit_block_arg_loads(next_block, block_param_vars, out);
                         }
                     }
@@ -213,7 +213,7 @@ pub(super) fn emit_structured_loop_region(
                                 out,
                             );
                             // Load args for next block in emission sequence.
-                            if let Some(next_block) = func.blocks.get(&next_bid) {
+                            if let Some(next_block) = func.get_block(next_bid) {
                                 emit_block_arg_loads(next_block, block_param_vars, out);
                             }
                         } else {
@@ -257,7 +257,7 @@ pub(super) fn emit_structured_loop_region(
                                 block_param_vars,
                                 out,
                             );
-                            if let Some(next_block) = func.blocks.get(&next_bid) {
+                            if let Some(next_block) = func.get_block(next_bid) {
                                 emit_block_arg_loads(next_block, block_param_vars, out);
                             }
                         }
@@ -303,7 +303,7 @@ pub(super) fn emit_structured_loop_region(
         .iter()
         .copied()
         .filter(|bid| {
-            func.blocks.get(bid).is_some_and(|blk| {
+            func.get_block(*bid).is_some_and(|blk| {
                 matches!(
                     blk.terminator,
                     Terminator::Return { .. } | Terminator::Unwind | Terminator::Unreachable
@@ -323,7 +323,7 @@ pub(super) fn emit_structured_loop_region(
             continue;
         }
 
-        let Some(body_block) = func.blocks.get(body_bid) else {
+        let Some(body_block) = func.get_block(*body_bid) else {
             continue;
         };
         let body_role = func
@@ -363,7 +363,7 @@ pub(super) fn emit_structured_loop_region(
                 let mut cur = *body_bid;
                 let mut visited = HashSet::default();
                 visited.insert(cur);
-                while let Some(blk) = func.blocks.get(&cur) {
+                while let Some(blk) = func.get_block(cur) {
                     match &blk.terminator {
                         Terminator::Branch { target, .. } => {
                             if !visited.insert(*target) || *target == inner_region.cond_block {
@@ -380,8 +380,7 @@ pub(super) fn emit_structured_loop_region(
                         } => {
                             // Guard: follow non-raise path, consume both
                             let then_raises = func
-                                .blocks
-                                .get(then_block)
+                                .get_block(*then_block)
                                 .map(|b| b.ops.iter().any(|op| op.opcode == OpCode::Raise))
                                 .unwrap_or(false);
                             let raise_bid = if then_raises {
@@ -396,7 +395,7 @@ pub(super) fn emit_structured_loop_region(
                             };
                             inner_consumed.insert(raise_bid);
                             // Follow raise path successors
-                            if let Some(rblk) = func.blocks.get(&raise_bid) {
+                            if let Some(rblk) = func.get_block(raise_bid) {
                                 for succ in rblk.terminator.successors() {
                                     inner_consumed.insert(succ);
                                 }
@@ -526,7 +525,7 @@ pub(super) fn emit_structured_loop_region(
     // them inside the linear loop body breaks the structured `loop_continue`
     // → `loop_end` region shape for native lowering.
     for body_bid in deferred_terminal_body_blocks {
-        let Some(body_block) = func.blocks.get(&body_bid) else {
+        let Some(body_block) = func.get_block(body_bid) else {
             continue;
         };
         out.push(OpIR {
@@ -578,7 +577,7 @@ pub(super) fn emit_guard_raise_path(
     let mut cur = start_bid;
     let mut visited: HashSet<BlockId> = HashSet::default();
     while visited.insert(cur) {
-        let Some(blk) = func.blocks.get(&cur) else {
+        let Some(blk) = func.get_block(cur) else {
             break;
         };
 

@@ -132,14 +132,14 @@ fn fixture(class: bool) -> (TirFunction, ValueId) {
     if !class {
         alloc.operands.clear();
     }
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(alloc);
     entry.terminator = Terminator::Return { values: vec![] };
     (func, object)
 }
 
 fn append(func: &mut TirFunction, operation: TirOp) -> AccessSite {
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let site = (entry.id, entry.ops.len());
     entry.ops.push(operation);
     site
@@ -264,7 +264,7 @@ fn unproved_reads_clobber_other_receivers_without_operand_overlap() {
         let (mut func, object) = fixture(false);
         let first = read(&mut func, object, 0);
         let unknown = read(&mut func, ValueId(0), 0);
-        func.blocks.get_mut(&unknown.0).unwrap().ops[unknown.1].origin = Some(kind);
+        func.block_mut(unknown.0).ops[unknown.1].origin = Some(kind);
         let last = read(&mut func, object, 0);
         let facts = plan(&func);
         assert_eq!(facts.loads, BTreeSet::from([first]), "{kind}");
@@ -293,7 +293,7 @@ fn linear_normal_edges_transfer_access_facts_not_exception_or_back_edges() {
         let successor = func.fresh_block();
         let other = func.fresh_block();
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&entry_id).unwrap();
+        let entry = func.block_mut(entry_id);
         entry.terminator = Terminator::Branch {
             target: successor,
             args: vec![],
@@ -313,35 +313,29 @@ fn linear_normal_edges_transfer_access_facts_not_exception_or_back_edges() {
                 else_block: other,
                 else_args: vec![],
             };
-            func.blocks.insert(
-                other,
-                TirBlock {
-                    id: other,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Branch {
-                        target: successor,
-                        args: vec![],
-                    },
-                },
-            );
-        }
-        func.blocks.insert(
-            successor,
-            TirBlock {
-                id: successor,
+            func.insert_block(TirBlock {
+                id: other,
                 args: vec![],
-                ops: vec![field(OpCode::LoadAttr, object, result, 0)],
-                terminator: if boundary == "backedge" {
-                    Terminator::Branch {
-                        target: successor,
-                        args: vec![],
-                    }
-                } else {
-                    Terminator::Return { values: vec![] }
+                ops: vec![],
+                terminator: Terminator::Branch {
+                    target: successor,
+                    args: vec![],
                 },
+            });
+        }
+        func.insert_block(TirBlock {
+            id: successor,
+            args: vec![],
+            ops: vec![field(OpCode::LoadAttr, object, result, 0)],
+            terminator: if boundary == "backedge" {
+                Terminator::Branch {
+                    target: successor,
+                    args: vec![],
+                }
+            } else {
+                Terminator::Return { values: vec![] }
             },
-        );
+        });
         assert_eq!(
             plan(&func).loads.contains(&(successor, 0)),
             boundary == "normal",
@@ -379,17 +373,14 @@ fn mid_block_exception_exit_keeps_stores_visible_to_handler() {
     func.has_exception_handling = true;
     func.label_id_map.insert(handler.0, 42);
     let handler_value = func.fresh_value();
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![],
-            ops: vec![field(OpCode::LoadAttr, object, handler_value, 0)],
-            terminator: Terminator::Return {
-                values: vec![object],
-            },
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![field(OpCode::LoadAttr, object, handler_value, 0)],
+        terminator: Terminator::Return {
+            values: vec![object],
         },
-    );
+    });
     let facts = plan(&func);
     assert!(facts.stores.contains_key(&first));
     assert!(!facts.stores.contains_key(&second));
@@ -405,13 +396,9 @@ fn mid_block_exception_exit_keeps_stores_visible_to_handler() {
         stats.values_changed, 1,
         "only the normal-path read forwards"
     );
-    assert_eq!(forwarded.blocks[&handler].ops[0].opcode, OpCode::LoadAttr);
+    assert_eq!(forwarded.block(handler).ops[0].opcode, OpCode::LoadAttr);
     // The edge alone must protect the store, independently of the normal read.
-    func.blocks
-        .get_mut(&normal_read.0)
-        .unwrap()
-        .ops
-        .remove(normal_read.1);
+    func.block_mut(normal_read.0).ops.remove(normal_read.1);
     assert!(plan(&func).dead_stores.is_empty());
     let stats = crate::tir::passes::dead_store_elim::run(&mut func, &mut AnalysisManager::new());
     assert_eq!(
@@ -578,7 +565,7 @@ fn a_join_keeps_only_what_every_path_proves() {
     let else_block = func.fresh_block();
     let join = func.fresh_block();
     let entry = func.entry_block;
-    func.blocks.get_mut(&entry).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(entry).terminator = Terminator::CondBranch {
         cond: flag,
         then_block,
         then_args: vec![],
@@ -617,7 +604,7 @@ fn a_join_keeps_only_what_every_path_proves() {
     join_ops.ops.push(field(OpCode::StoreAttr, object, zero, 8));
     join_ops.terminator = Terminator::Return { values: vec![] };
     for block in [then_ops, else_ops, join_ops] {
-        func.blocks.insert(block.id, block);
+        func.insert_block(block);
     }
     let sites = fresh_sites(&func);
     assert!(sites.contains(&(then_block, 0)));

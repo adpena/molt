@@ -25,7 +25,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
 
         let mut removed_block_args = 0usize;
         for (bid, dead_positions) in &prune {
-            let Some(block) = func.blocks.get_mut(bid) else {
+            let Some(block) = func.get_block_mut(*bid) else {
                 continue;
             };
             let dead_values: Vec<ValueId> = dead_positions
@@ -39,7 +39,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         }
 
         let mut removed_edge_args = 0usize;
-        for block in func.blocks.values_mut() {
+        for block in func.blocks_mut() {
             removed_edge_args += prune_terminator_payloads(&mut block.terminator, &prune);
         }
         removed_edge_args += prune_exception_payloads(func, &prune);

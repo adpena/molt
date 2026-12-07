@@ -25,7 +25,7 @@ pub(super) fn infer_list_container_type(
     // the first definition wins, as in the original lookup.
     let mut definitions = HashMap::default();
     for &bid in block_ids {
-        let Some(block) = func.blocks.get(&bid) else {
+        let Some(block) = func.get_block(bid) else {
             continue;
         };
         for op in &block.ops {

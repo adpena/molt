@@ -12,24 +12,21 @@ fn activation() -> (TirFunction, BlockId, BlockId, ValueId) {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let frame = func.blocks[&func.entry_block].args[0].id;
+    let frame = func.block(func.entry_block).args[0].id;
     let first = func.fresh_block();
     let resume = func.fresh_block();
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(9, resume, vec![])],
         default: first,
         default_args: vec![],
     };
     for id in [first, resume] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     (func, first, resume, frame)
 }
@@ -45,7 +42,7 @@ fn activation_dispatch_transport_preserves_alias_states_and_rejects_bad_targets(
     use molt_ir::OpIR;
     let (mut func, first, resume, _) = activation();
     func.label_id_map.insert(resume.0, 71);
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(9, resume, vec![]), (4001, resume, vec![])],
         default: first,
         default_args: vec![],
@@ -99,23 +96,23 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
     let element = fresh(&mut func, TirType::DynBox);
     let pair = fresh(&mut func, TirType::Tuple(vec![TirType::DynBox]));
     let reloaded = fresh(&mut func, TirType::DynBox);
-    func.blocks.get_mut(&first).unwrap().ops = vec![
+    func.block_mut(first).ops = vec![
         named_call("fixture_external_call", vec![], vec![element]),
         set_state(op(OpCode::ClosureStore, vec![frame, element], vec![]), 24),
         op(OpCode::BuildTuple, vec![element], vec![pair]),
         set_state(op(OpCode::StateYield, vec![pair], vec![]), 9),
     ];
-    func.blocks.get_mut(&first).unwrap().terminator = Terminator::Unreachable;
-    func.blocks.get_mut(&resume).unwrap().ops = vec![set_state(
+    func.block_mut(first).terminator = Terminator::Unreachable;
+    func.block_mut(resume).ops = vec![set_state(
         op(OpCode::ClosureLoad, vec![frame], vec![reloaded]),
         24,
     )];
-    func.blocks.get_mut(&resume).unwrap().terminator = Terminator::Return {
+    func.block_mut(resume).terminator = Terminator::Return {
         values: vec![reloaded],
     };
     run(&mut func, &mut AnalysisManager::new());
     assert_eq!(func.attrs[DROP_INSERTED_ATTR], AttrValue::Bool(true));
-    let first = &func.blocks[&first];
+    let first = func.block(first);
     assert!(matches!(&first.terminator, Terminator::Return { values } if values == &[pair]));
     assert_eq!(
         first
@@ -127,13 +124,14 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
     );
     assert!(!first.ops.iter().any(|op| matches!(op.opcode, OpCode::IncRef | OpCode::DecRef) && op.operands == [pair]));
     assert!(
-        !func.blocks[&resume]
+        !func
+            .block(resume)
             .ops
             .iter()
             .any(|op| matches!(op.opcode, OpCode::IncRef | OpCode::DecRef)
                 && op.operands == [reloaded])
     );
-    assert!(func.blocks.values().all(|block| {
+    assert!(func.blocks().all(|block| {
         block
             .ops
             .iter()
@@ -171,14 +169,14 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
     let (mut func, first, resume, frame) = activation();
     // Both first entry and resumption reach the same poll site; every invocation
     // reloads an owned reference from the persistent frame.
-    func.blocks.get_mut(&first).unwrap().terminator = Terminator::Branch {
+    func.block_mut(first).terminator = Terminator::Branch {
         target: resume,
         args: vec![],
     };
     let future = fresh(&mut func, TirType::DynBox);
     let pending = fresh(&mut func, TirType::I64);
     let result = fresh(&mut func, TirType::DynBox);
-    let block = func.blocks.get_mut(&resume).unwrap();
+    let block = func.block_mut(resume);
     block.ops = vec![
         set_state(op(OpCode::ClosureLoad, vec![frame], vec![future]), 24),
         set_state(
@@ -201,7 +199,7 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
         values: vec![result],
     };
     run(&mut func, &mut AnalysisManager::new());
-    let poll = &func.blocks[&resume];
+    let poll = func.block(resume);
     let Terminator::CondBranch {
         then_block,
         else_block,
@@ -211,7 +209,7 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
         panic!("poll must expose both exits")
     };
     for (target, waiting) in [(then_block, true), (else_block, false)] {
-        let block = &func.blocks[&target];
+        let block = func.block(target);
         assert!(matches!(&block.terminator, Terminator::Return { values } if values == &[result]));
         let releases: Vec<_> = block
             .ops

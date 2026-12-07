@@ -25,7 +25,7 @@ fn function() -> TirFunction {
 }
 
 fn entry_ops(func: &TirFunction) -> Vec<TirOp> {
-    func.blocks[&func.entry_block].ops.clone()
+    func.block(func.entry_block).ops.clone()
 }
 
 fn verify(func: &TirFunction) {
@@ -44,7 +44,7 @@ fn a_slotted_read_becomes_a_base_and_a_slot_read_with_the_by_name_operands() {
     );
     op.set_global_slot(Some(&slot(3)));
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(op);
     block.terminator = Terminator::Return { values: vec![read] };
 
@@ -90,7 +90,7 @@ fn slotted_stores_call_the_store_by_index_with_their_by_name_fallback() {
     frame_store.origin = Some(molt_ir::OpKind::DictSet);
     frame_store.set_global_slot(Some(&slot(2)));
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(module_store);
     block.ops.push(frame_store);
     block.terminator = Terminator::Return {
@@ -135,7 +135,7 @@ fn a_store_whose_result_is_read_keeps_its_by_name_op() {
     frame_store.origin = Some(molt_ir::OpKind::DictSet);
     frame_store.set_global_slot(Some(&slot(2)));
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(frame_store);
     block.terminator = Terminator::Return {
         values: vec![dict_result],
@@ -156,7 +156,7 @@ fn reads_of_one_module_share_one_base_after_the_cleanup_round() {
     func.value_types.insert(first, TirType::DynBox);
     func.value_types.insert(second, TirType::DynBox);
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     for (result, index) in [(first, 0), (second, 4)] {
         let mut op = TirOp::new(
             OpCode::ModuleGetGlobal,
@@ -239,7 +239,7 @@ fn a_cell_read_reads_the_static_block_and_a_cell_store_makes_no_call() {
     frame_store.origin = Some(molt_ir::OpKind::DictSet);
     frame_store.set_global_slot(Some(&cell(2)));
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.extend([get, module_store, frame_store]);
     block.terminator = Terminator::Return { values: vec![read] };
 
@@ -302,7 +302,7 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
     );
     second.set_global_slot(Some(&cell(5)));
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.extend([
         first,
         second,
@@ -357,7 +357,7 @@ fn function_cell_ops_arrive_final_and_keep_their_slots() {
     let mut load = TirOp::new(OpCode::StaticCellLoad, vec![], vec![read]);
     load.set_global_slot(Some(&read_slot));
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.extend([block_op, store, load]);
     block.terminator = Terminator::Return { values: vec![read] };
 

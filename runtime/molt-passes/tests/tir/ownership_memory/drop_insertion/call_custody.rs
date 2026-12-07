@@ -39,7 +39,7 @@ fn function(name: &str, parameters: &[ParameterCustody]) -> TirFunction {
 }
 
 fn parameter(func: &TirFunction, position: usize) -> ValueId {
-    func.blocks[&func.entry_block].args[position].id
+    func.block(func.entry_block).args[position].id
 }
 
 fn owned(func: &mut TirFunction) -> ValueId {
@@ -102,7 +102,7 @@ fn done(values: Vec<ValueId>) -> Terminator {
 
 fn body(func: &mut TirFunction, ops: Vec<TirOp>, terminator: Terminator) {
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops = ops;
     block.terminator = terminator;
 }
@@ -282,8 +282,7 @@ fn moved_owner_is_released_by_neither_continuation() {
         vec![produce(value), transfer(vec![value]), observe(41), marker()],
         done(vec![]),
     );
-    func.blocks
-        .insert(handler, block(handler, vec![marker()], done(vec![])));
+    func.insert_block(block(handler, vec![marker()], done(vec![])));
     insert(&mut func);
     for raises in [false, true] {
         assert_eq!(trace(&func, 0, &[raises]), [Event::Freed(0), Event::Marker]);
@@ -330,8 +329,7 @@ fn loaded_method_pair_moves_into_its_call_or_ends_at_a_raise() {
             ],
             done(vec![]),
         );
-        func.blocks
-            .insert(handler, block(handler, vec![marker()], done(vec![])));
+        func.insert_block(block(handler, vec![marker()], done(vec![])));
         insert(&mut func);
         func
     };
@@ -380,10 +378,11 @@ fn owner_the_handler_reads_is_retained_for_the_call() {
         vec![produce(value), transfer(vec![value]), observe(42), marker()],
         done(vec![]),
     );
-    func.blocks.insert(
+    func.insert_block(block(
         handler,
-        block(handler, vec![borrow(vec![value]), marker()], done(vec![])),
-    );
+        vec![borrow(vec![value]), marker()],
+        done(vec![]),
+    ));
     insert(&mut func);
     for raises in [false, true] {
         assert_eq!(trace(&func, 0, &[raises]), [Event::Freed(0), Event::Marker]);
@@ -409,14 +408,9 @@ fn owner_moved_on_one_arm_is_released_on_the_other() {
         ],
         choose(cond, then_block, else_block),
     );
-    func.blocks.insert(
-        then_block,
-        block(then_block, vec![transfer(vec![value])], jump(join)),
-    );
-    func.blocks
-        .insert(else_block, block(else_block, vec![], jump(join)));
-    func.blocks
-        .insert(join, block(join, vec![marker()], done(vec![])));
+    func.insert_block(block(then_block, vec![transfer(vec![value])], jump(join)));
+    func.insert_block(block(else_block, vec![], jump(join)));
+    func.insert_block(block(join, vec![marker()], done(vec![])));
     insert(&mut func);
     for taken in [true, false] {
         assert_eq!(trace(&func, 0, &[taken]), [Event::Freed(0), Event::Marker]);
@@ -442,16 +436,13 @@ fn owner_read_after_the_join_is_retained_on_its_arm() {
         ],
         choose(cond, then_block, else_block),
     );
-    func.blocks.insert(
-        then_block,
-        block(then_block, vec![transfer(vec![value])], jump(join)),
-    );
-    func.blocks
-        .insert(else_block, block(else_block, vec![], jump(join)));
-    func.blocks.insert(
+    func.insert_block(block(then_block, vec![transfer(vec![value])], jump(join)));
+    func.insert_block(block(else_block, vec![], jump(join)));
+    func.insert_block(block(
         join,
-        block(join, vec![borrow(vec![value]), marker()], done(vec![])),
-    );
+        vec![borrow(vec![value]), marker()],
+        done(vec![]),
+    ));
     insert(&mut func);
     for taken in [true, false] {
         assert_eq!(trace(&func, 0, &[taken]), [Event::Freed(0), Event::Marker]);
@@ -470,20 +461,13 @@ fn loop_invariant_owner_is_retained_on_every_iteration() {
     let (header, loop_body, exit) = (func.fresh_block(), func.fresh_block(), func.fresh_block());
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     body(&mut func, vec![produce(value)], jump(header));
-    func.blocks.insert(
+    func.insert_block(block(
         header,
-        block(
-            header,
-            vec![op(OpCode::Copy, vec![more_input], vec![more])],
-            choose(more, loop_body, exit),
-        ),
-    );
-    func.blocks.insert(
-        loop_body,
-        block(loop_body, vec![transfer(vec![value])], jump(header)),
-    );
-    func.blocks
-        .insert(exit, block(exit, vec![marker()], done(vec![])));
+        vec![op(OpCode::Copy, vec![more_input], vec![more])],
+        choose(more, loop_body, exit),
+    ));
+    func.insert_block(block(loop_body, vec![transfer(vec![value])], jump(header)));
+    func.insert_block(block(exit, vec![marker()], done(vec![])));
     insert(&mut func);
     for iterations in 0..3 {
         let mut choices = vec![true; iterations];
@@ -532,8 +516,7 @@ fn transferred_parameter_is_released_on_the_exceptional_exit() {
         vec![borrow(vec![]), observe(43), marker()],
         done(vec![]),
     );
-    func.blocks
-        .insert(handler, block(handler, vec![], done(vec![])));
+    func.insert_block(block(handler, vec![], done(vec![])));
     insert(&mut func);
     assert_eq!(trace(&func, 0, &[false]), [Event::Marker, Event::Freed(0)]);
     assert_eq!(trace(&func, 0, &[true]), [Event::Freed(0)]);
@@ -776,8 +759,7 @@ fn lift_inline_fixture(simple: &molt_ir::FunctionIR) -> TirFunction {
     molt_passes::tir::verify::verify_function(&lifted)
         .expect("the inliner fixture must enter through valid canonical SSA");
     for op in lifted
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::Is)
     {
@@ -943,13 +925,8 @@ fn every_inlined_exit_clears_the_frame() {
         vec![op(OpCode::Is, vec![param, other], vec![same])],
         choose(same, early, late),
     );
-    callee
-        .blocks
-        .insert(early, block(early, vec![marker()], done(vec![])));
-    callee.blocks.insert(
-        late,
-        block(late, vec![read(vec![param]), marker()], done(vec![])),
-    );
+    callee.insert_block(block(early, vec![marker()], done(vec![])));
+    callee.insert_block(block(late, vec![read(vec![param]), marker()], done(vec![])));
     let mut caller = function("calls_with_an_early_return", &[BORROWED]);
     let own = parameter(&caller, 0);
     let value = owned(&mut caller);
@@ -1028,9 +1005,7 @@ fn inlined_raise_clears_the_frame_before_the_caller_handler() {
         vec![read(vec![param]), observe(44), marker()],
         done(vec![]),
     );
-    callee
-        .blocks
-        .insert(exit, block(exit, vec![], done(vec![])));
+    callee.insert_block(block(exit, vec![], done(vec![])));
     let mut caller = function("handles", &[]);
     caller.has_exception_handling = true;
     let value = owned(&mut caller);
@@ -1046,12 +1021,10 @@ fn inlined_raise_clears_the_frame_before_the_caller_handler() {
         ],
         done(vec![]),
     );
-    caller
-        .blocks
-        .insert(handler, block(handler, vec![marker()], done(vec![])));
+    caller.insert_block(block(handler, vec![marker()], done(vec![])));
     let merged = inline(caller, callee);
     assert!(
-        !merged.blocks.values().flat_map(|b| &b.ops).any(|op| {
+        !merged.blocks().flat_map(|b| &b.ops).any(|op| {
             op.opcode == OpCode::CheckException
                 && op.attrs.get("value") == Some(&AttrValue::Int(44))
         }),
