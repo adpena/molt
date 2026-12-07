@@ -822,8 +822,29 @@ def _unlock(handle: BinaryIO) -> None:
 
 
 def _holder(lock: Path) -> str:
+    """The lock holder's record, if the lock is held.
+
+    The operating system releases a killed holder's lock but not its record,
+    so the lock decides: a lock this probe can take has no holder, and its
+    record is stale (2026-12-07: a dead consumer gate's record was named as
+    the holder for hours).
+    """
+    record = lock.with_suffix(".holder")
     try:
-        return lock.with_suffix(".holder").read_text(encoding="utf-8").strip()
+        probe = open(lock, "a+b")  # noqa: SIM115 - closed below
+    except OSError:
+        return "an unrecorded holder"
+    try:
+        if _try_exclusive(probe):
+            try:
+                record.unlink(missing_ok=True)
+            except OSError:
+                pass  # a reader still has it open; the next probe removes it
+            return "no holder (earlier waiters or host memory)"
+    finally:
+        probe.close()
+    try:
+        return record.read_text(encoding="utf-8").strip()
     except OSError:
         return "an unrecorded holder"
 

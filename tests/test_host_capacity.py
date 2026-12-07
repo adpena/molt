@@ -659,6 +659,23 @@ def test_a_try_run_queues_ahead_of_earlier_development_work(tmp_path: Path) -> N
         host_capacity._drop_ticket(earlier, earlier_handle)
 
 
+def test_a_dead_holders_record_never_names_it_as_the_holder(tmp_path: Path) -> None:
+    """2026-12-07: a killed consumer gate's record outlived its lock."""
+    lock = tmp_path / "development.lock"
+    lock.touch()
+    record = lock.with_suffix(".holder")
+    record.write_text("consumer gate (pid 79524)\n", encoding="utf-8")
+    assert "pid 79524" not in host_capacity._holder(lock)
+    assert not record.exists()
+    handle = host_capacity._acquire(
+        lock, "live gate", lambda _: None, time.monotonic, 1
+    )
+    try:
+        assert host_capacity._holder(lock).startswith("live gate")
+    finally:
+        host_capacity._release(lock, handle)
+
+
 _GIB_BYTES = 1024**3
 _BUDGET = host_capacity.HostWorkBudget(cpus=18, memory_bytes=100 * _GIB_BYTES)
 
