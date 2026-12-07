@@ -3145,6 +3145,8 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     iter_use_roles = [
         {"opcode": "IterNextUnboxed", "role": "next_use"},
         {"opcode": "Is", "role": "none_guard"},
+        # HF-492's loop-exit release of the iterator, deleted with the frame.
+        {"opcode": "DecRef", "role": "exit_release"},
     ]
     assert data["generator_fusion_iter_use_roles"] == iter_use_roles
 
@@ -3170,6 +3172,9 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     )
     assert "OpCode::IterNext => GeneratorFusionIterUseRole::None," in iter_use_block
     assert "OpCode::Is => GeneratorFusionIterUseRole::NoneGuard," in iter_use_block
+    assert (
+        "OpCode::DecRef => GeneratorFusionIterUseRole::ExitRelease," in iter_use_block
+    )
     assert "OpCode::Add => GeneratorFusionIterUseRole::None," in iter_use_block
 
     production = _rs_production_source(generator_fusion)
@@ -3187,11 +3192,14 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     assert "OpCode::AllocTask" not in body
     assert ".filter(|op| op.opcode == OpCode::StateYield)" not in production
     iter_body = production.split(
-        "fn iter_uses_are_next_and_optional_none_guard", maxsplit=1
+        "fn accepted_iter_uses", maxsplit=1
     )[1].split("fn terminator_uses", maxsplit=1)[0]
     assert "opcode_generator_fusion_iter_use_role_table(op.opcode)" in iter_body
     assert "GeneratorFusionIterUseRole::NextUse" in iter_body
     assert "GeneratorFusionIterUseRole::NoneGuard" in iter_body
+    assert "GeneratorFusionIterUseRole::ExitRelease" in iter_body
+    # A use with no accepting role is a recorded refusal, never a silent skip.
+    assert "PollRefusal::IteratorUse(op.opcode)" in iter_body
     assert "match op.opcode" not in iter_body
     assert "OpCode::IterNext if" not in iter_body
     assert "OpCode::Is =>" not in iter_body
