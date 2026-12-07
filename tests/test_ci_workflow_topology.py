@@ -2656,7 +2656,7 @@ def test_native_integration_provisions_target_cpython_before_proofs() -> None:
     install = next(
         step
         for step in action_steps
-        if step.get("name") == "Install supported target CPython lines"
+        if step.get("name") == "Install required target CPython lines"
     )
     assert install["if"] == "steps.inputs.outputs.target-pythons == 'true'"
 

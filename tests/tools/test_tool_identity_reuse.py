@@ -1399,11 +1399,28 @@ def selected_runtime_fixture(tmp_path, monkeypatch):
     from molt import python_runtime_admission
     from molt.python_file_node_custody import PythonFileCaptureContext
 
+    # The harness stands in for a runtime: the real loader derives the policy
+    # of its minor from a catalog that requires exactly that minor.
     minor = f"{sys.version_info.major}.{sys.version_info.minor}"
-    policy = next(
-        p
-        for p in proof_plan.ProofPlan.load().toolchain_policies
-        if p.python_identity_role == "runtime" and p.data["python_version"] == minor
+    catalog = tmp_path / "catalog/src/molt/target_python_policy.py"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(f"REQUIRED_TARGET_PYTHON_SHORT_VERSIONS = ({minor!r},)\n")
+    policy = replace(
+        next(
+            p
+            for p in proof_plan.load_toolchain_policies(
+                {
+                    "toolchain_policy": [
+                        {"name": "uv", "executable": "uv"},
+                        {"name": "target-pythons", "python_versions": "required-targets"},
+                    ]
+                },
+                root=catalog.parents[2],
+                names=("target-pythons",),
+            )
+            if p.python_identity_role == "runtime"
+        ),
+        root=proof_plan.ROOT,
     )
     uv = tmp_path / ("uv.exe" if os.name == "nt" else "uv")
     uv.write_bytes(b"unchanged fixture selector image")

@@ -5155,10 +5155,6 @@
         "tools/venv_exec.py",
         "python3",
         "tests/molt_diff.py",
-        "--python-version",
-        "3.12",
-        "--molt-target-python",
-        "3.12",
         "--compiler-profile",
         "dev",
         "--build-profile",
@@ -10032,7 +10028,7 @@
       "local.runtime-name-registry.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/test_gen_runtime_names.py",
       "local.runtime-profile-schema-authority.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.75 tests/test_gen_runtime_profile_schema.py tests/test_runtime_profile_schema.py",
       "local.runtime-regex.0": "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-python-codec -p molt-python-text -p molt-text-storage --no-default-features --no-fail-fast --lib -- regex:: text_storage_tests:: source_encoding:: codec_registry:: python_string_tests::",
-      "local.runtime-regex.1": "python tests/molt_diff.py --python-version 3.12 --molt-target-python 3.12 --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/fixtures/unicode_surrogate_docstring.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\"",
+      "local.runtime-regex.1": "python tests/molt_diff.py --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/fixtures/unicode_surrogate_docstring.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\"",
       "local.runtime-regex.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_stdlib_re.py",
       "local.runtime-vfs.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked -p molt-runtime-vfs --all-targets --all-features",
       "local.runtime-vfs.1": "cargo test --locked -p molt-runtime-vfs --all-features --no-fail-fast",
@@ -13116,7 +13112,7 @@
         "description": "Typed regex parser/matcher and shared lossless text codec: one fast-profile Rust cohort, facade contracts and actual native/WASM CPython comparisons.",
         "gates": [
           "cargo test --locked --profile dev-fast -p molt-runtime-regex -p molt-python-codec -p molt-python-text -p molt-text-storage --no-default-features --no-fail-fast --lib -- regex:: text_storage_tests:: source_encoding:: codec_registry:: python_string_tests::",
-          "python tests/molt_diff.py --python-version 3.12 --molt-target-python 3.12 --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/fixtures/unicode_surrogate_docstring.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\""
+          "python tests/molt_diff.py --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/fixtures/unicode_surrogate_docstring.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\""
         ],
         "globs": [
           "runtime/molt-runtime-regex/**/*.rs",
@@ -14778,108 +14774,6 @@
         "--no-project",
         "--no-python-downloads",
         "--python",
-        "3.12",
-        "python",
-        "-B",
-        "-I",
-        "-S",
-        "-c",
-        "import sys;print(sys.executable)"
-      ],
-      "dependencies": [
-        "uv"
-      ],
-      "executable": "uv",
-      "name": "target-pythons.3.12",
-      "python_identity_role": "runtime",
-      "python_version": "3.12",
-      "selection_only": true,
-      "setup_command": "uv python install 3.12",
-      "setup_evidence": [
-        "src/molt/target_python_policy.py::SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS"
-      ],
-      "setup_value": "3.12",
-      "version_args": [
-        "--version"
-      ],
-      "version_from_content_path": true,
-      "version_pattern": "^Python 3\\.12\\.[0-9]+$"
-    },
-    {
-      "content_path_command": [
-        "uv",
-        "run",
-        "--no-project",
-        "--no-python-downloads",
-        "--python",
-        "3.13",
-        "python",
-        "-B",
-        "-I",
-        "-S",
-        "-c",
-        "import sys;print(sys.executable)"
-      ],
-      "dependencies": [
-        "uv"
-      ],
-      "executable": "uv",
-      "name": "target-pythons.3.13",
-      "python_identity_role": "runtime",
-      "python_version": "3.13",
-      "selection_only": true,
-      "setup_command": "uv python install 3.13",
-      "setup_evidence": [
-        "src/molt/target_python_policy.py::SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS"
-      ],
-      "setup_value": "3.13",
-      "version_args": [
-        "--version"
-      ],
-      "version_from_content_path": true,
-      "version_pattern": "^Python 3\\.13\\.[0-9]+$"
-    },
-    {
-      "content_path_command": [
-        "uv",
-        "run",
-        "--no-project",
-        "--no-python-downloads",
-        "--python",
-        "3.14",
-        "python",
-        "-B",
-        "-I",
-        "-S",
-        "-c",
-        "import sys;print(sys.executable)"
-      ],
-      "dependencies": [
-        "uv"
-      ],
-      "executable": "uv",
-      "name": "target-pythons.3.14",
-      "python_identity_role": "runtime",
-      "python_version": "3.14",
-      "selection_only": true,
-      "setup_command": "uv python install 3.14",
-      "setup_evidence": [
-        "src/molt/target_python_policy.py::SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS"
-      ],
-      "setup_value": "3.14",
-      "version_args": [
-        "--version"
-      ],
-      "version_from_content_path": true,
-      "version_pattern": "^Python 3\\.14\\.[0-9]+$"
-    },
-    {
-      "content_path_command": [
-        "uv",
-        "run",
-        "--no-project",
-        "--no-python-downloads",
-        "--python",
         "3.15",
         "python",
         "-B",
@@ -14898,7 +14792,7 @@
       "selection_only": true,
       "setup_command": "uv python install 3.15",
       "setup_evidence": [
-        "src/molt/target_python_policy.py::SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS"
+        "src/molt/target_python_policy.py::REQUIRED_TARGET_PYTHON_SHORT_VERSIONS"
       ],
       "setup_value": "3.15",
       "version_args": [
@@ -14909,13 +14803,10 @@
     },
     {
       "members": [
-        "target-pythons.3.12",
-        "target-pythons.3.13",
-        "target-pythons.3.14",
         "target-pythons.3.15"
       ],
       "name": "target-pythons",
-      "python_versions": "supported-targets"
+      "python_versions": "required-targets"
     },
     {
       "generator_manifest": "tools/generator_manifest.toml",

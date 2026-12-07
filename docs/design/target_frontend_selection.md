@@ -302,8 +302,8 @@ Look-alike sites left unchanged:
   host-support matrix for tooling, and its minor request is its contract. A run
   without `--python-version` there keeps the harness as frontend (decision 3).
 - The product CLI oracle: decision 2.
-- `[[toolchain_policy]] target-pythons` admits any patch of each minor for the
-  Unicode generator. It is not a frontend.
+- `[[toolchain_policy]] target-pythons` admits any patch of each required minor
+  (`REQUIRED_TARGET_PYTHON_SHORT_VERSIONS`). It is not a frontend.
 
 A sibling with the same defect, not migrated in slice 1:
 `tests/compliance/py313` and `py314` `test_spec.py` compile with

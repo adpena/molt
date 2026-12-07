@@ -15,3 +15,8 @@ SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS: tuple[TargetPythonShortVersion, ...] = (
 )
 # The default and only Tier 1 target (owner decision 2026-11-16).
 DEFAULT_TARGET_PYTHON_SHORT_VERSION: TargetPythonShortVersion = "3.15"
+# Every proof tier selects only these cells; other admitted versions are
+# deferred, never deleted (owner decision 2026-12-07: 3.15 first).
+REQUIRED_TARGET_PYTHON_SHORT_VERSIONS: tuple[TargetPythonShortVersion, ...] = (
+    DEFAULT_TARGET_PYTHON_SHORT_VERSION,
+)

@@ -13568,7 +13568,7 @@ def test_integrate_uses_selected_committed_target_catalog_without_import_rebindi
     _commit_file(
         work,
         "src/molt/target_python_policy.py",
-        "from molt._selected_test_catalog import VERSIONS\nSUPPORTED_TARGET_PYTHON_SHORT_VERSIONS = VERSIONS\n",
+        "from molt._selected_test_catalog import VERSIONS\nREQUIRED_TARGET_PYTHON_SHORT_VERSIONS = VERSIONS\n",
         "selected target catalog",
     )
     _commit_file(
@@ -13583,7 +13583,7 @@ executable = "uv"
 version_pattern = '^ok$'
 [[toolchain_policy]]
 name = "target-pythons"
-python_versions = "supported-targets"
+python_versions = "required-targets"
 [[matrix_cell]]
 id = "target-python-cell"
 [[command]]

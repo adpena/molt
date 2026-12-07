@@ -68,6 +68,7 @@ from molt.portable_paths import portable_relative_path  # noqa: E402
 from molt.process_guard import run_completed_command  # noqa: E402
 from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder  # noqa: E402
 from molt.toolchain_identity import find_executable  # noqa: E402
+from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS  # noqa: E402
 from tools.git_identity import (  # noqa: E402
     changed_paths,
     clean_checkout_status_arguments,
@@ -545,7 +546,7 @@ def _selected_target_python_versions(root: Path) -> tuple[str, ...]:
                 "expected = pathlib.Path(sys.argv[1]).resolve(strict=True)\n"
                 "if pathlib.Path(policy.__file__).resolve(strict=True) != expected:\n"
                 "    raise RuntimeError('selected target-Python policy origin mismatch')\n"
-                "print(json.dumps(policy.SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS))",
+                "print(json.dumps(policy.REQUIRED_TARGET_PYTHON_SHORT_VERSIONS))",
                 str(source),
             ],
             cwd=root,
@@ -594,7 +595,7 @@ def load_toolchain_policies(
             dependencies = list(entry.get("dependencies", [])) + list(
                 entry.get("members", [])
             )
-            if entry.get("python_versions") == "supported-targets":
+            if entry.get("python_versions") == "required-targets":
                 dependencies.append("uv")
             if "generator_manifest" in entry:
                 with (root / entry["generator_manifest"]).open("rb") as handle:
@@ -629,7 +630,7 @@ def load_toolchain_policies(
                     *row.get("setup_evidence", []),
                 ],
             )
-        if row.get("python_versions") == "supported-targets":
+        if row.get("python_versions") == "required-targets":
             row["members"] = []
             for version in _selected_target_python_versions(root):
                 child = f"{name}.{version}"
@@ -663,7 +664,7 @@ def load_toolchain_policies(
                             "version_pattern": rf"^Python {re.escape(version)}\.[0-9]+$",
                             "setup_value": version,
                             "setup_evidence": [
-                                "src/molt/target_python_policy.py::SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS"
+                                "src/molt/target_python_policy.py::REQUIRED_TARGET_PYTHON_SHORT_VERSIONS"
                             ],
                             "setup_command": f"uv python install {version}",
                         },
@@ -1955,6 +1956,19 @@ def excluded_backend_crates(excluded: frozenset[str]) -> frozenset[str]:
     return frozenset(f"molt-backend-{name}" for name in excluded)
 
 
+def deferred_target_python_selection(argv: Sequence[object]) -> str | None:
+    """The target-Python flag of ``argv`` that names a version no tier requires."""
+    tokens = [str(token) for token in argv]
+    for index, token in enumerate(tokens):
+        flag, equals, inline = token.partition("=")
+        if flag not in ("--python-version", "--molt-target-python"):
+            continue
+        value = inline if equals else (tokens[index + 1] if index + 1 < len(tokens) else "")
+        if value not in REQUIRED_TARGET_PYTHON_SHORT_VERSIONS:
+            return f"{flag} {value}"
+    return None
+
+
 def experimental_backend_selection(
     argv: Sequence[object], cwd: object, excluded: frozenset[str]
 ) -> str | None:
@@ -2438,6 +2452,13 @@ class ProofPlan:
             for gate in rule.get("gates", ())
         ]
         for owner, argv, cwd in selections:
+            # A named lane may hold a deferred version's cell; tiers may not.
+            deferred = deferred_target_python_selection(argv)
+            if deferred is not None and not owner.startswith("named lane "):
+                errors.append(
+                    f"{owner} selects a deferred target Python ({deferred}); tiers "
+                    "run only REQUIRED_TARGET_PYTHON_SHORT_VERSIONS"
+                )
             selected = experimental_backend_selection(argv, cwd, excluded)
             if selected is not None:
                 errors.append(

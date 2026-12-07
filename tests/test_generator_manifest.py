@@ -1281,7 +1281,7 @@ def test_generator_selected_preflight_reports_all_before_any_render(
     source = tmp_path / "src/molt/target_python_policy.py"
     source.parent.mkdir(parents=True)
     source.write_text(
-        "SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS = ('3.13', '3.14')\n", encoding="utf-8"
+        "REQUIRED_TARGET_PYTHON_SHORT_VERSIONS = ('3.13', '3.14')\n", encoding="utf-8"
     )
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools/proof_plan.toml").write_text(
@@ -1292,7 +1292,7 @@ executable = "uv"
 version_pattern = '^ok$'
 [[toolchain_policy]]
 name = "target-pythons"
-python_versions = "supported-targets"
+python_versions = "required-targets"
 [[toolchain_policy]]
 name = "node"
 executable = "node"
@@ -1478,7 +1478,7 @@ def test_all_missing_selected_unicode_providers_refuse_before_any_generator_impo
     source = tmp_path / "src/molt/target_python_policy.py"
     source.parent.mkdir(parents=True)
     source.write_text(
-        f"SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS = ({current!r}, {other!r})\n",
+        f"REQUIRED_TARGET_PYTHON_SHORT_VERSIONS = ({current!r}, {other!r})\n",
         encoding="utf-8",
     )
     (tmp_path / "tools").mkdir()
@@ -1491,7 +1491,7 @@ version_args = ["--version"]
 version_pattern = '^uv 0.13.1$'
 [[toolchain_policy]]
 name = "target-pythons"
-python_versions = "supported-targets"
+python_versions = "required-targets"
 """,
         encoding="utf-8",
     )

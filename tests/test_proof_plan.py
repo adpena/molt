@@ -3246,16 +3246,12 @@ def test_runtime_import_conformance_receivers_execute_both_targets() -> None:
         ("--jobs", "1"),
         ("--build-profile", "dev"),
         ("--stdlib-profile", "full"),
-        ("--python-version", "3.12"),
-        ("--molt-target-python", "3.12"),
         ("--evidence-dir", "runtime-import"),
     ):
         assert row.argv[row.argv.index(option) + 1] == value
     # One runner invocation declares the complete execution selection. First
     # outcomes are terminal under the runner contract, without recovery flags.
     assert {token for token in row.argv if token.startswith("--")} == {
-        "--python-version",
-        "--molt-target-python",
         "--compiler-profile",
         "--build-profile",
         "--stdlib-profile",
@@ -10586,7 +10582,7 @@ def test_selected_target_python_family_uses_canonical_catalog(
     source = tmp_path / "src/molt/target_python_policy.py"
     source.parent.mkdir(parents=True)
     source.write_text(
-        f"SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS = {catalog!r}\n", encoding="utf-8"
+        f"REQUIRED_TARGET_PYTHON_SHORT_VERSIONS = {catalog!r}\n", encoding="utf-8"
     )
     driver_catalog = target_python_policy.SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
     driver_path = list(sys.path)
@@ -10594,7 +10590,7 @@ def test_selected_target_python_family_uses_canonical_catalog(
         {
             "toolchain_policy": [
                 {"name": "uv", "executable": "uv"},
-                {"name": "target-pythons", "python_versions": "supported-targets"},
+                {"name": "target-pythons", "python_versions": "required-targets"},
                 {
                     "name": "unrelated",
                     "node_package": "missing",
@@ -11058,6 +11054,8 @@ def test_selected_runtime_fingerprint_and_receipt_bind_consumed_unicode(
     assert after["identity_sha256"] != before["identity_sha256"]
 
     command = next(item for item in PLAN.commands if item.id == "python.static.ty")
+    # The fixture runtime is the harness minor, which no tier requires.
+    plan = replace(PLAN, toolchain_policies=(*PLAN.toolchain_policies, fixture.policy))
     receipt_root = tmp_path / "receipts"
     receipt_root.mkdir()
     for sibling in PLAN.commands:
@@ -11069,7 +11067,7 @@ def test_selected_runtime_fingerprint_and_receipt_bind_consumed_unicode(
     receipt["toolchains"][fixture.policy.name] = after
     path = receipt_root / "selected-python.json"
     path.write_text(json.dumps(receipt), encoding="utf-8")
-    assert _verify_receipts(PLAN, [command.family], receipt_root) == []
+    assert _verify_receipts(plan, [command.family], receipt_root) == []
     for missing in ("python_runtime", "python_runtime_sha256"):
         broken = copy.deepcopy(receipt)
         identity = broken["toolchains"][fixture.policy.name]
@@ -11078,7 +11076,7 @@ def test_selected_runtime_fingerprint_and_receipt_bind_consumed_unicode(
         path.write_text(json.dumps(broken), encoding="utf-8")
         assert any(
             "runtime fingerprint is invalid" in error
-            for error in _verify_receipts(PLAN, [command.family], receipt_root)
+            for error in _verify_receipts(plan, [command.family], receipt_root)
         )
 
 

@@ -324,14 +324,14 @@ runs:
 
     # Python downloads belong to setup, never to later test discovery, so the
     # target lines install here; afterwards UV_PYTHON_DOWNLOADS stays never.
-    - name: Install supported target CPython lines
+    - name: Install required target CPython lines
       if: steps.inputs.outputs.target-pythons == 'true'
       shell: bash
       run: |
         set -euo pipefail
-        catalog=$(uv run --no-sync python3 -c 'import sys; from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS as versions; sys.stdout.buffer.write((" ".join(versions) + "\n").encode("utf-8"))') || exit "$?"
+        catalog=$(uv run --no-sync python3 -c 'import sys; from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS as versions; sys.stdout.buffer.write((" ".join(versions) + "\n").encode("utf-8"))') || exit "$?"
         if [[ -z "$catalog" ]]; then
-          echo "supported target CPython catalog is empty" >&2
+          echo "required target CPython catalog is empty" >&2
           exit 2
         fi
         read -r -a versions <<< "$catalog"

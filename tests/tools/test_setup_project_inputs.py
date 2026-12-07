@@ -525,7 +525,7 @@ def _run_target_python_setup(tmp_path: Path, failure: str):
     action = (ROOT / ".github/actions/setup-project/action.yml").read_text(
         encoding="utf-8"
     )
-    step = action.split("    - name: Install supported target CPython lines\n", 1)[1]
+    step = action.split("    - name: Install required target CPython lines\n", 1)[1]
     step = step.split("\n    - ", 1)[0]
     body = step.split("      run: |\n", 1)[1]
     script = tmp_path / "target-python-setup.sh"
@@ -543,7 +543,7 @@ def _run_target_python_setup(tmp_path: Path, failure: str):
             if failure == "crlf"
             else ""
         )
-        + "SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS = ('3.14', '3.12')\n",
+        + "REQUIRED_TARGET_PYTHON_SHORT_VERSIONS = ('3.14', '3.12')\n",
         encoding="utf-8",
     )
     (package / "target_python.py").write_text(
