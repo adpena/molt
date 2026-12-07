@@ -1190,6 +1190,7 @@ mod tests {
 
     #[test]
     fn roundtrip_passthrough_preserves_metadata() {
+        let task = molt_ir::task_kind::TaskKind::Coroutine;
         let ops = vec![
             OpIR {
                 kind: molt_ir::OpKind::Cast,
@@ -1197,7 +1198,7 @@ mod tests {
                 ..OpIR::new(molt_ir::OpKind::Cast)
             }
             .with_cold(|cold| {
-                cold.task_kind = Some("coroutine".into());
+                cold.task_kind = Some(task.token().into());
                 cold.container_type = Some("list".into());
             }),
             op_args(molt_ir::OpKind::Ret, &["t"]),
@@ -1208,7 +1209,7 @@ mod tests {
         let a = asp.unwrap();
         assert_eq!(
             a.cold().task_kind.as_deref(),
-            Some("coroutine"),
+            Some(task.token()),
             "task_kind must be preserved"
         );
         assert_eq!(

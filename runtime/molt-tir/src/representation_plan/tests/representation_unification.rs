@@ -113,7 +113,7 @@ fn bounded_loop_body_op_tir(int_op: IntOp, stop: i64) -> (TirFunction, ValueId) 
     let exit = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             tir_cint(startc, 0),
             tir_cint(stopc, stop),
@@ -132,49 +132,40 @@ fn bounded_loop_body_op_tir(int_op: IntOp, stop: i64) -> (TirFunction, ValueId) 
     for v in [startc, stopc, stepc, rhsc, iv, body, next] {
         func.value_types.insert(v, TirType::I64);
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: iv,
-                ty: TirType::I64,
-            }],
-            ops: vec![tir_op(OpCode::Lt, vec![iv, stopc], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body_block,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: iv,
+            ty: TirType::I64,
+        }],
+        ops: vec![tir_op(OpCode::Lt, vec![iv, stopc], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body_block,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body_block,
-        TirBlock {
-            id: body_block,
-            args: vec![],
-            ops: vec![
-                tir_op(int_op.tir_opcode, vec![iv, rhsc], vec![body]),
-                tir_op_nsw(OpCode::Add, vec![iv, stepc], vec![next]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next],
-            },
+    func.insert_block(TirBlock {
+        id: body_block,
+        args: vec![],
+        ops: vec![
+            tir_op(int_op.tir_opcode, vec![iv, rhsc], vec![body]),
+            tir_op_nsw(OpCode::Add, vec![iv, stepc], vec![next]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
     (func, body)
 }
@@ -354,7 +345,7 @@ fn check_full_agreement(
         }
         Ok(())
     };
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         // Block arguments (phis) are carrier-bearing values too - the loop IV
         // phi is the canonical proven-inline phi the dual fragmentation targets.
         for arg in &block.args {
@@ -417,8 +408,7 @@ fn fragmented_carrier_map_fails_the_gate() {
     // The IV phi `i` IS value-range-proven inline; demoting it to MaybeBigInt
     // breaks agreement in the other direction.
     let iv = func
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|b| b.args.iter())
         .map(|a| a.id)
         .find(|&v| vr.fits_inline_int47(v))

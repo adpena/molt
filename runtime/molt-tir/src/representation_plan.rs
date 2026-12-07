@@ -41,8 +41,7 @@ pub(crate) fn effective_param_types_from_repr(
     repr_by_value: &HashMap<ValueId, Repr>,
 ) -> Vec<TirType> {
     let entry_args = tir_func
-        .blocks
-        .get(&tir_func.entry_block)
+        .get_block(tir_func.entry_block)
         .map(|block| block.args.as_slice())
         .unwrap_or(&[]);
     tir_func
@@ -85,8 +84,7 @@ fn return_carriers(
     let mut result = TirType::Never;
     let mut unwinds = false;
     for block in tir_func
-        .blocks
-        .values()
+        .blocks()
         .filter(|block| reachable.contains(&block.id))
     {
         if matches!(block.terminator, Terminator::Unwind) {

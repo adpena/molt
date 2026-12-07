@@ -36,11 +36,11 @@ pub fn to_mlir_text(func: &TirFunction) -> String {
     )
     .unwrap();
 
-    let mut block_ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = func.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
 
     for bid in &block_ids {
-        let block = &func.blocks[bid];
+        let block = func.block(*bid);
         let args: Vec<String> = block
             .args
             .iter()
@@ -161,14 +161,14 @@ pub fn to_mlir_text(func: &TirFunction) -> String {
 /// Validate MLIR compatibility requirements.
 pub fn validate_mlir_compat(func: &TirFunction) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
-    if !func.blocks.contains_key(&func.entry_block) {
+    if !func.contains_block(func.entry_block) {
         errors.push(format!(
             "entry block ^bb{} does not exist",
             func.entry_block.0
         ));
     }
     let mut defined: HashSet<ValueId> = HashSet::default();
-    for (bid, block) in &func.blocks {
+    for (bid, block) in func.block_entries() {
         for arg in &block.args {
             if !defined.insert(arg.id) {
                 errors.push(format!("^bb{}: duplicate ValueId %{}", bid.0, arg.id.0));
@@ -182,7 +182,7 @@ pub fn validate_mlir_compat(func: &TirFunction) -> Result<(), Vec<String>> {
             }
         }
         block.terminator.for_each_edge(|target, _| {
-            if !func.blocks.contains_key(&target) {
+            if !func.contains_block(target) {
                 errors.push(format!("^bb{}: target ^bb{} missing", bid.0, target.0));
             }
         });
@@ -247,7 +247,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let v2 = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(TirOp::new(
             OpCode::Add,
             vec![ValueId(0), ValueId(1)],
@@ -273,11 +273,7 @@ mod tests {
             TirType::None,
             molt_ir::FunctionReturnAbi::Value,
         );
-        function
-            .blocks
-            .get_mut(&function.entry_block)
-            .unwrap()
-            .terminator = Terminator::Return { values: vec![] };
+        function.block_mut(function.entry_block).terminator = Terminator::Return { values: vec![] };
         let text = to_mlir_text(&function);
         assert!(text.contains("func.func @none_value() -> i64"));
         assert!(text.contains("return %none_bb0 : i64"));
@@ -307,7 +303,7 @@ mod tests {
     #[test]
     fn validate_duplicate_value_fails() {
         let mut f = make_add_func();
-        let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+        let entry = f.block_mut(f.entry_block);
         entry.ops.push(
             TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(0)]).with_attrs(AttrDict::from_iter(
                 [("value".into(), molt_ir::tir::ops::AttrValue::Int(10))],
@@ -335,35 +331,29 @@ mod tests {
         let eb = f.fresh_block();
         let v1 = f.fresh_value();
         let v2 = f.fresh_value();
-        f.blocks.get_mut(&f.entry_block).unwrap().terminator = Terminator::CondBranch {
+        f.block_mut(f.entry_block).terminator = Terminator::CondBranch {
             cond: ValueId(0),
             then_block: tb,
             then_args: vec![],
             else_block: eb,
             else_args: vec![],
         };
-        f.blocks.insert(
-            tb,
-            TirBlock {
-                id: tb,
-                args: vec![],
-                terminator: Terminator::Return { values: vec![v1] },
-                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(
-                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(11))]),
-                )],
-            },
-        );
-        f.blocks.insert(
-            eb,
-            TirBlock {
-                id: eb,
-                args: vec![],
-                terminator: Terminator::Return { values: vec![v2] },
-                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(
-                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(12))]),
-                )],
-            },
-        );
+        f.insert_block(TirBlock {
+            id: tb,
+            args: vec![],
+            terminator: Terminator::Return { values: vec![v1] },
+            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(
+                AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(11))]),
+            )],
+        });
+        f.insert_block(TirBlock {
+            id: eb,
+            args: vec![],
+            terminator: Terminator::Return { values: vec![v2] },
+            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(
+                AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(12))]),
+            )],
+        });
         let text = to_mlir_text(&f);
         assert!(text.contains("cond_br"));
         assert!(text.contains("^bb1"));
@@ -379,7 +369,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let waiting = f.fresh_value();
-        let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+        let entry = f.block_mut(f.entry_block);
         for (opcode, operands, results) in [
             (OpCode::StateSet, vec![], vec![]),
             (OpCode::IsPending, vec![ValueId(1)], vec![waiting]),

@@ -62,7 +62,7 @@ fn wide_binding_carrier_fixture() -> (TirFunction, [ValueId; 5]) {
     let sum = func.fresh_value();
     let overflow = func.fresh_value();
     let compared = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         tir_cint(wide, 1_i64 << 62),
         binding_store(wide, view, 0),
@@ -115,11 +115,7 @@ fn boxed_binding_observations_preserve_math_but_constrain_physical_carriers() {
             "another_home" => binding_store(alias, result, 1),
             _ => unreachable!(),
         };
-        func.blocks
-            .get_mut(&func.entry_block)
-            .unwrap()
-            .ops
-            .push(observation);
+        func.block_mut(func.entry_block).ops.push(observation);
         // These expected mathematical facts come from the literal producer,
         // independent of its physical storage and the consumer under test.
         let exact = crate::tir::type_refine::extract_exact_scalar_map(&func);
@@ -143,11 +139,7 @@ fn a_raw_binding_alias_keeps_the_full_width_lane() {
     let read = func.fresh_value();
     let mut capture = tir_op(TirOpCode::Copy, vec![alias], vec![read]);
     capture.origin = Some(molt_ir::OpKind::BindingAlias);
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
-        .ops
-        .push(capture);
+    func.block_mut(func.entry_block).ops.push(capture);
     assert_canonical_binding_carriers(&func, &[], &[wide, view, alias, sum, read]);
 }
 
@@ -167,7 +159,7 @@ fn boxed_binding_demand_closes_inline_bitwise_copies_phis_and_checked_results() 
         let sum = func.fresh_value();
         let overflow = func.fresh_value();
         let join = func.fresh_block();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             tir_op(TirOpCode::BitAnd, vec![alias, step], vec![masked]),
             tir_op(TirOpCode::Copy, vec![masked], vec![copied]),
@@ -179,22 +171,19 @@ fn boxed_binding_demand_closes_inline_bitwise_copies_phis_and_checked_results() 
             target: join,
             args: vec![copied],
         };
-        func.blocks.insert(
-            join,
-            TirBlock {
-                id: join,
-                args: vec![TirValue {
-                    id: joined,
-                    ty: TirType::I64,
-                }],
-                ops: vec![tir_op(
-                    TirOpCode::CheckedAdd,
-                    vec![joined, step],
-                    vec![sum, overflow],
-                )],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: join,
+            args: vec![TirValue {
+                id: joined,
+                ty: TirType::I64,
+            }],
+            ops: vec![tir_op(
+                TirOpCode::CheckedAdd,
+                vec![joined, step],
+                vec![sum, overflow],
+            )],
+            terminator: Terminator::Return { values: vec![] },
+        });
         let ranges = value_range_for(&func);
         // Independent mathematical oracle: (2**62 & 1) is exactly zero.
         assert_eq!(
@@ -226,7 +215,7 @@ fn boxed_phi_observations_reach_binding_inputs_even_in_mixed_joins() {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        let condition = func.blocks[&func.entry_block].args[0].id;
+        let condition = func.block(func.entry_block).args[0].id;
         let left_value = func.fresh_value();
         let right_value = func.fresh_value();
         let left_view = func.fresh_value();
@@ -236,7 +225,7 @@ fn boxed_phi_observations_reach_binding_inputs_even_in_mixed_joins() {
         let left = func.fresh_block();
         let right = func.fresh_block();
         let join = func.fresh_block();
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+        func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
             cond: condition,
             then_block: left,
             then_args: vec![],
@@ -251,34 +240,28 @@ fn boxed_phi_observations_reach_binding_inputs_even_in_mixed_joins() {
             if publish {
                 ops.push(binding_store(value, view, 0));
             }
-            func.blocks.insert(
-                block,
-                TirBlock {
-                    id: block,
-                    args: vec![],
-                    ops,
-                    terminator: Terminator::Branch {
-                        target: join,
-                        args: vec![if publish { view } else { value }],
-                    },
+            func.insert_block(TirBlock {
+                id: block,
+                args: vec![],
+                ops,
+                terminator: Terminator::Branch {
+                    target: join,
+                    args: vec![if publish { view } else { value }],
                 },
-            );
+            });
         }
-        func.blocks.insert(
-            join,
-            TirBlock {
-                id: join,
-                args: vec![TirValue {
-                    id: joined,
-                    ty: TirType::I64,
-                }],
-                ops: vec![
-                    tir_op(TirOpCode::Copy, vec![joined], vec![copied]),
-                    tir_op(TirOpCode::Call, vec![copied], vec![]),
-                ],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: join,
+            args: vec![TirValue {
+                id: joined,
+                ty: TirType::I64,
+            }],
+            ops: vec![
+                tir_op(TirOpCode::Copy, vec![joined], vec![copied]),
+                tir_op(TirOpCode::Call, vec![copied], vec![]),
+            ],
+            terminator: Terminator::Return { values: vec![] },
+        });
         let mut boxed = vec![left_view, joined, copied];
         if both_views {
             boxed.push(right_view);
@@ -297,8 +280,8 @@ fn boxed_merge_fixture(define_in_entry: bool) -> (TirFunction, [ValueId; 3]) {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let condition = func.blocks[&func.entry_block].args[0].id;
-    let boxed = func.blocks[&func.entry_block].args[1].id;
+    let condition = func.block(func.entry_block).args[0].id;
+    let boxed = func.block(func.entry_block).args[1].id;
     let wide = func.fresh_value();
     let view = func.fresh_value();
     let joined = func.fresh_value();
@@ -306,7 +289,7 @@ fn boxed_merge_fixture(define_in_entry: bool) -> (TirFunction, [ValueId; 3]) {
     let right = func.fresh_block();
     let join = func.fresh_block();
     let binding_ops = vec![tir_cint(wide, 1_i64 << 62), binding_store(wide, view, 0)];
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     if define_in_entry {
         entry.ops = binding_ops.clone();
     }
@@ -325,36 +308,30 @@ fn boxed_merge_fixture(define_in_entry: bool) -> (TirFunction, [ValueId; 3]) {
         ),
         (right, vec![], boxed),
     ] {
-        func.blocks.insert(
-            block,
-            TirBlock {
-                id: block,
-                args: vec![],
-                ops,
-                terminator: Terminator::Branch {
-                    target: join,
-                    args: vec![passed],
-                },
+        func.insert_block(TirBlock {
+            id: block,
+            args: vec![],
+            ops,
+            terminator: Terminator::Branch {
+                target: join,
+                args: vec![passed],
             },
-        );
+        });
     }
     let mut join_ops = vec![tir_op(TirOpCode::Call, vec![joined], vec![])];
     if define_in_entry {
         let compared = func.fresh_value();
         join_ops.push(tir_op(TirOpCode::Lt, vec![view, wide], vec![compared]));
     }
-    func.blocks.insert(
-        join,
-        TirBlock {
-            id: join,
-            args: vec![TirValue {
-                id: joined,
-                ty: TirType::I64,
-            }],
-            ops: join_ops,
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: join,
+        args: vec![TirValue {
+            id: joined,
+            ty: TirType::I64,
+        }],
+        ops: join_ops,
+        terminator: Terminator::Return { values: vec![] },
+    });
     (func, [wide, view, joined])
 }
 
@@ -396,23 +373,16 @@ fn boxed_handler_payload_observes_the_original_binding() {
     func.label_id_map.insert(handler.0, 51);
     let mut check = tir_op(TirOpCode::CheckException, vec![alias], vec![]);
     check.attrs.insert("value".into(), TirAttrValue::Int(51));
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
-        .ops
-        .push(check);
-    func.blocks.insert(
-        handler,
-        TirBlock {
-            id: handler,
-            args: vec![TirValue {
-                id: argument,
-                ty: TirType::I64,
-            }],
-            ops: vec![tir_op(TirOpCode::Call, vec![argument], vec![])],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    func.block_mut(func.entry_block).ops.push(check);
+    func.insert_block(TirBlock {
+        id: handler,
+        args: vec![TirValue {
+            id: argument,
+            ty: TirType::I64,
+        }],
+        ops: vec![tir_op(TirOpCode::Call, vec![argument], vec![])],
+        terminator: Terminator::Return { values: vec![] },
+    });
     assert_canonical_binding_carriers(&func, &[view, alias, sum, argument], &[wide]);
 }
 
@@ -422,8 +392,7 @@ fn binding_observation_constraints_close_checked_recurrences() {
         let (mut func, accumulator, sum) = checked_loop_with_none_vestige(false);
         let view = func.fresh_value();
         let body = func
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .find(|block| block.ops.iter().any(|op| op.results.first() == Some(&sum)))
             .unwrap();
         body.ops.push(binding_store(sum, view, 0));
@@ -436,8 +405,7 @@ fn binding_observation_constraints_close_checked_recurrences() {
         });
         if observed {
             let exit = func
-                .blocks
-                .values_mut()
+                .blocks_mut()
                 .find(|block| matches!(block.terminator, Terminator::Return { .. }))
                 .unwrap();
             exit.ops
@@ -493,7 +461,7 @@ fn range_loop_tir(start_v: i64, stop: i64) -> (TirFunction, ValueId, ValueId) {
     let exit = func.fresh_block();
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             tir_cint(startc, start_v),
             tir_cint(stopc, stop),
@@ -510,50 +478,41 @@ fn range_loop_tir(start_v: i64, stop: i64) -> (TirFunction, ValueId, ValueId) {
     for v in [startc, stopc, stepc, iv, body_val, one, next] {
         func.value_types.insert(v, TirType::I64);
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: iv,
-                ty: TirType::I64,
-            }],
-            ops: vec![tir_op(TirOpCode::Lt, vec![iv, stopc], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: iv,
+            ty: TirType::I64,
+        }],
+        ops: vec![tir_op(TirOpCode::Lt, vec![iv, stopc], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                tir_cint(one, 1),
-                tir_op(TirOpCode::Add, vec![iv, one], vec![body_val]),
-                tir_op_nsw(TirOpCode::Add, vec![iv, stepc], vec![next]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            tir_cint(one, 1),
+            tir_op(TirOpCode::Add, vec![iv, one], vec![body_val]),
+            tir_op_nsw(TirOpCode::Add, vec![iv, stepc], vec![next]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
     (func, iv, next)
 }
@@ -607,9 +566,8 @@ fn range_loop_floordiv_const_is_raw_i64_safe_from_value_range() {
     func.value_types.insert(q, TirType::I64);
     // Prepend `d = 3; q = i // 3` to the loop body — the block carrying the
     // `no_signed_wrap` IV update.
-    let body_id = *func
-        .blocks
-        .iter()
+    let body_id = func
+        .block_entries()
         .find(|(_, b)| {
             b.ops
                 .iter()
@@ -617,7 +575,7 @@ fn range_loop_floordiv_const_is_raw_i64_safe_from_value_range() {
         })
         .map(|(id, _)| id)
         .expect("loop body with the nsw IV update");
-    let block = func.blocks.get_mut(&body_id).unwrap();
+    let block = func.block_mut(body_id);
     let mut new_ops = vec![
         tir_cint(d, 3),
         tir_op(TirOpCode::FloorDiv, vec![iv, d], vec![q]),
@@ -681,7 +639,7 @@ fn bool_select_range_proof_does_not_promote_to_raw_i64() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(tir_op(
         TirOpCode::And,
         vec![ValueId(0), ValueId(1)],
@@ -702,7 +660,7 @@ fn bool_select_range_proof_does_not_promote_to_raw_i64() {
 
     let left = func.fresh_value();
     let right = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops[0].operands = vec![left, right];
     entry
         .ops
@@ -737,7 +695,7 @@ fn return_slots_join_raw_full_width_and_boxed_integer_producers_as_boxed() {
     let wide = func.fresh_value();
     let raw_exit = func.fresh_block();
     let boxed_exit = func.fresh_block();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(tir_cint(wide, i64::MAX));
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
@@ -747,17 +705,14 @@ fn return_slots_join_raw_full_width_and_boxed_integer_producers_as_boxed() {
         else_args: vec![],
     };
     for (block, value) in [(raw_exit, wide), (boxed_exit, ValueId(1))] {
-        func.blocks.insert(
-            block,
-            TirBlock {
-                id: block,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![value],
-                },
+        func.insert_block(TirBlock {
+            id: block,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![value],
             },
-        );
+        });
     }
     let ranges = value_range_for(&func);
     let repr = repr_by_value_for(&func, Some(&ranges));
@@ -775,7 +730,7 @@ fn annotated_parameters_and_refined_call_results_do_not_mint_scalar_carriers() {
             ty.clone(),
             molt_ir::FunctionReturnAbi::Value,
         );
-        let parameter = func.blocks[&func.entry_block].args[0].id;
+        let parameter = func.block(func.entry_block).args[0].id;
         let copied = func.fresh_value();
         let called = func.fresh_value();
         let called_copy = func.fresh_value();
@@ -784,7 +739,7 @@ fn annotated_parameters_and_refined_call_results_do_not_mint_scalar_carriers() {
             // It cannot stand in for an exact producer at any of them.
             func.value_types.insert(value, ty.clone());
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             tir_op(TirOpCode::Copy, vec![parameter], vec![copied]),
             tir_op(TirOpCode::Call, vec![], vec![called]),
@@ -843,8 +798,8 @@ fn exact_scalar_phi_carriers_require_every_executable_incoming() {
                 ty.clone(),
                 molt_ir::FunctionReturnAbi::Value,
             );
-            let condition = func.blocks[&func.entry_block].args[0].id;
-            let opaque = func.blocks[&func.entry_block].args[1].id;
+            let condition = func.block(func.entry_block).args[0].id;
+            let opaque = func.block(func.entry_block).args[1].id;
             let left = func.fresh_value();
             let right = func.fresh_value();
             let phi = func.fresh_value();
@@ -877,7 +832,7 @@ fn exact_scalar_phi_carriers_require_every_executable_incoming() {
             for value in [phi, copied] {
                 func.value_types.insert(value, ty.clone());
             }
-            func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+            func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
                 cond: condition,
                 then_block: left_block,
                 then_args: vec![],
@@ -885,37 +840,31 @@ fn exact_scalar_phi_carriers_require_every_executable_incoming() {
                 else_args: vec![],
             };
             for (block, value, is_left) in [(left_block, left, true), (right_block, right, false)] {
-                func.blocks.insert(
-                    block,
-                    TirBlock {
-                        id: block,
-                        args: vec![],
-                        ops: vec![constant(value, !is_left)],
-                        terminator: Terminator::Branch {
-                            target: join,
-                            args: vec![if opaque_on_left == Some(is_left) {
-                                opaque
-                            } else {
-                                value
-                            }],
-                        },
+                func.insert_block(TirBlock {
+                    id: block,
+                    args: vec![],
+                    ops: vec![constant(value, !is_left)],
+                    terminator: Terminator::Branch {
+                        target: join,
+                        args: vec![if opaque_on_left == Some(is_left) {
+                            opaque
+                        } else {
+                            value
+                        }],
                     },
-                );
+                });
             }
-            func.blocks.insert(
-                join,
-                TirBlock {
-                    id: join,
-                    args: vec![TirValue {
-                        id: phi,
-                        ty: ty.clone(),
-                    }],
-                    ops: vec![tir_op(TirOpCode::Copy, vec![phi], vec![copied])],
-                    terminator: Terminator::Return {
-                        values: vec![copied],
-                    },
+            func.insert_block(TirBlock {
+                id: join,
+                args: vec![TirValue {
+                    id: phi,
+                    ty: ty.clone(),
+                }],
+                ops: vec![tir_op(TirOpCode::Copy, vec![phi], vec![copied])],
+                terminator: Terminator::Return {
+                    values: vec![copied],
                 },
-            );
+            });
             let range = value_range_for(&func);
             let repr = repr_by_value_for(&func, Some(&range));
             let native = ProducerCarrierPlan::build(&func).repr_by_value;
@@ -995,7 +944,7 @@ fn indexed_checked_status_and_exact_boolean_copies_keep_distinct_carriers() {
         for value in [left, right, arithmetic, overflow, both, either, copied] {
             func.value_types.insert(value, TirType::DynBox);
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             tir_cint(left, i64::MAX),
             tir_cint(right, 2),
@@ -1058,7 +1007,7 @@ fn unbounded_accumulator_stays_maybe_bigint() {
     let body = func.fresh_block();
     let exit = func.fresh_block();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             tir_cint(startc, 0),
             tir_cint(stopc, 10),
@@ -1076,55 +1025,46 @@ fn unbounded_accumulator_stays_maybe_bigint() {
     for v in [startc, stopc, stepc, total0, iv, total, total_next, next] {
         func.value_types.insert(v, TirType::I64);
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![
-                TirValue {
-                    id: iv,
-                    ty: TirType::I64,
-                },
-                TirValue {
-                    id: total,
-                    ty: TirType::I64,
-                },
-            ],
-            ops: vec![tir_op(TirOpCode::Lt, vec![iv, stopc], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![
+            TirValue {
+                id: iv,
+                ty: TirType::I64,
             },
+            TirValue {
+                id: total,
+                ty: TirType::I64,
+            },
+        ],
+        ops: vec![tir_op(TirOpCode::Lt, vec![iv, stopc], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                tir_op(TirOpCode::Add, vec![total, iv], vec![total_next]),
-                tir_op_nsw(TirOpCode::Add, vec![iv, stepc], vec![next]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![next, total_next],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            tir_op(TirOpCode::Add, vec![total, iv], vec![total_next]),
+            tir_op_nsw(TirOpCode::Add, vec![iv, stepc], vec![next]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![next, total_next],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
 
     let vr = value_range_for(&func);
@@ -1167,7 +1107,7 @@ fn gpu_index_intrinsics_are_pre_seeded_raw_i64_safe() {
     // spelling alone must not seed an ordinary call's scalar representation.
     call.origin = Some(molt_ir::OpKind::GpuThreadId);
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![call];
         entry.terminator = Terminator::Return { values: vec![tid] };
     }
@@ -1194,7 +1134,7 @@ fn gpu_index_intrinsics_are_pre_seeded_raw_i64_safe() {
         TirAttrValue::Str("molt_some_runtime".into()),
     );
     {
-        let entry = func2.blocks.get_mut(&func2.entry_block).unwrap();
+        let entry = func2.block_mut(func2.entry_block);
         entry.ops = vec![other];
         entry.terminator = Terminator::Return { values: vec![r] };
     }
@@ -1239,7 +1179,7 @@ fn checked_loop_with_none_vestige(reachable_vestige: bool) -> (TirFunction, Valu
     func.value_types.insert(none_v, TirType::None);
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![tir_cint(init, 0)];
         entry.terminator = if reachable_vestige {
             // Wire the vestige into the executable CFG: its None arg can
@@ -1258,64 +1198,52 @@ fn checked_loop_with_none_vestige(reachable_vestige: bool) -> (TirFunction, Valu
             }
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: acc,
-                ty: TirType::I64,
-            }],
-            ops: vec![tir_op(TirOpCode::Lt, vec![acc, init], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: acc,
+            ty: TirType::I64,
+        }],
+        ops: vec![tir_op(TirOpCode::Lt, vec![acc, init], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                tir_cint(step, -20_000_000),
-                tir_op(TirOpCode::CheckedAdd, vec![acc, step], vec![sum, of]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![sum],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            tir_cint(step, -20_000_000),
+            tir_op(TirOpCode::CheckedAdd, vec![acc, step], vec![sum, of]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![sum],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     // The vestigial loop-end: materializes a None and re-enters the header
     // with it. In the live lift this block has NO executable predecessor —
     // it survives purely as loop metadata.
-    func.blocks.insert(
-        vestige,
-        TirBlock {
-            id: vestige,
-            args: vec![],
-            ops: vec![tir_op(TirOpCode::ConstNone, vec![], vec![none_v])],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![none_v],
-            },
+    func.insert_block(TirBlock {
+        id: vestige,
+        args: vec![],
+        ops: vec![tir_op(TirOpCode::ConstNone, vec![], vec![none_v])],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![none_v],
         },
-    );
+    });
     func.loop_roles.insert(vestige, LoopRole::LoopEnd);
     (func, acc, sum)
 }
@@ -1392,7 +1320,7 @@ fn reachable_heap_incoming_poisons_raw_loop_phi() {
     func.value_types.insert(heap_value, TirType::DynBox);
 
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![tir_cint(init, 0)];
         entry.terminator = Terminator::CondBranch {
             cond: init,
@@ -1402,61 +1330,49 @@ fn reachable_heap_incoming_poisons_raw_loop_phi() {
             else_args: vec![],
         };
     }
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: acc,
-                ty: TirType::I64,
-            }],
-            ops: vec![tir_op(TirOpCode::Lt, vec![acc, init], vec![cond])],
-            terminator: Terminator::CondBranch {
-                cond,
-                then_block: body,
-                then_args: vec![],
-                else_block: exit,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: acc,
+            ty: TirType::I64,
+        }],
+        ops: vec![tir_op(TirOpCode::Lt, vec![acc, init], vec![cond])],
+        terminator: Terminator::CondBranch {
+            cond,
+            then_block: body,
+            then_args: vec![],
+            else_block: exit,
+            else_args: vec![],
         },
-    );
+    });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                tir_cint(step, 1),
-                tir_op(TirOpCode::CheckedAdd, vec![acc, step], vec![sum, overflow]),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![sum],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            tir_cint(step, 1),
+            tir_op(TirOpCode::CheckedAdd, vec![acc, step], vec![sum, overflow]),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![sum],
         },
-    );
-    func.blocks.insert(
-        heap_pred,
-        TirBlock {
-            id: heap_pred,
-            args: vec![],
-            ops: vec![tir_op(TirOpCode::Call, vec![], vec![heap_value])],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![heap_value],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: heap_pred,
+        args: vec![],
+        ops: vec![tir_op(TirOpCode::Call, vec![], vec![heap_value])],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![heap_value],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
 
     let vr = value_range_for(&func);
     let repr = repr_by_value_for(&func, Some(&vr));

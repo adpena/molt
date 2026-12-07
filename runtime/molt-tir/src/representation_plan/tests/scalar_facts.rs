@@ -18,7 +18,7 @@ fn packed_extents_follow_the_constructor_word_through_a_frame_home() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = tir.entry_block;
-    let parameter = tir.blocks[&entry].args[0].id;
+    let parameter = tir.block(entry).args[0].id;
     let rows = tir.fresh_value();
     let cols = tir.fresh_value();
     let zero = tir.fresh_value();
@@ -33,7 +33,7 @@ fn packed_extents_follow_the_constructor_word_through_a_frame_home() {
     let mut store_home = TirOp::new(OpCode::Copy, vec![local], vec![home]);
     store_home.origin = Some(molt_ir::OpKind::FrameHomeStore);
     store_home.attrs.insert("value".into(), AttrValue::Int(0));
-    tir.blocks.get_mut(&entry).unwrap().ops = vec![(rows, 1), (cols, 64), (zero, 0)]
+    tir.block_mut(entry).ops = vec![(rows, 1), (cols, 64), (zero, 0)]
         .into_iter()
         .map(|(value, n)| {
             let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![value]);
@@ -97,8 +97,7 @@ fn const_float(out: &str, value: f64) -> OpIR {
 
 fn final_result(function: &TirFunction, opcode: crate::tir::ops::OpCode) -> ValueId {
     function
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == opcode)
         .unwrap()
@@ -125,7 +124,7 @@ fn final_carriers_follow_ssa_identity_across_authored_name_collisions() {
         );
         let target = crate::tir::TargetInfo::native_release_fast();
         let mut typed = lower_to_tir_for_target(&source, &target);
-        for block in typed.blocks.values_mut() {
+        for block in typed.blocks_mut() {
             for operation in &mut block.ops {
                 if !operation.results.is_empty() {
                     operation
@@ -145,7 +144,7 @@ fn final_carriers_follow_ssa_identity_across_authored_name_collisions() {
             before,
             "fact extraction must not mutate or optimize final SSA"
         );
-        let parameter = typed.blocks[&typed.entry_block].args[0].id;
+        let parameter = typed.block(typed.entry_block).args[0].id;
         let integer = final_result(&typed, crate::tir::ops::OpCode::ConstInt);
         let boolean = final_result(&typed, crate::tir::ops::OpCode::ConstBool);
         assert_ne!(parameter, integer);
@@ -237,7 +236,7 @@ fn final_carriers_keep_checked_value_flag_and_owned_alias_distinct() {
         lower_to_tir_for_target(&source, &crate::tir::TargetInfo::native_release_fast());
     refine_types(&mut typed);
     let plan = ProducerCarrierPlan::build(&typed);
-    let ops = &typed.blocks[&typed.entry_block].ops;
+    let ops = &typed.block(typed.entry_block).ops;
     let checked = ops
         .iter()
         .find(|op| op.opcode == crate::tir::ops::OpCode::CheckedMul)
@@ -297,7 +296,7 @@ fn namespace_base_addresses_are_always_boxed_without_heap_ownership() {
         );
         body.code_temperature = temperature;
         let entry = body.entry_block;
-        let unknown_int = body.blocks[&entry].args[0].id;
+        let unknown_int = body.block(entry).args[0].id;
         let global_base = body.fresh_value();
         let static_base = body.fresh_value();
         let wide = body.fresh_value();
@@ -310,7 +309,7 @@ fn namespace_base_addresses_are_always_boxed_without_heap_ownership() {
             "s_value".into(),
             AttrValue::Str("1267650600228229401496703205376".into()),
         );
-        body.blocks.get_mut(&entry).unwrap().ops = vec![
+        body.block_mut(entry).ops = vec![
             TirOp::new(OpCode::GlobalSlotBase, vec![unknown_int], vec![global_base]),
             static_op,
             wide_op,

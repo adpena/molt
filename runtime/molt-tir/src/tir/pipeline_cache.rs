@@ -1110,8 +1110,7 @@ where
 /// lowering stage, or a final-TIR target's mid pipeline, introduced.
 fn has_final_tir_operations(body: &TirFunction) -> bool {
     use molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table;
-    body.blocks
-        .values()
+    body.blocks()
         .flat_map(|block| &block.ops)
         .any(|op| opcode_canonical_kind_table(op.opcode).is_none())
 }
@@ -1382,10 +1381,9 @@ fn optimize_tir_input(
 fn trace_tir_blocks(name: &str, stage: &str, tir_func: &TirFunction) {
     eprintln!(
         "[TIR-TRACE] {name} {stage}: blocks={} ops={}",
-        tir_func.blocks.len(),
+        tir_func.block_count(),
         tir_func
-            .blocks
-            .values()
+            .blocks()
             .map(|block| block.ops.len())
             .sum::<usize>()
     );
@@ -1677,7 +1675,7 @@ mod tests {
                     },
                 );
                 let body = &final_module.functions[1].1;
-                let calls_entry = body.blocks.values().flat_map(|block| &block.ops).any(|op| {
+                let calls_entry = body.blocks().flat_map(|block| &block.ops).any(|op| {
                     op.opcode == super::super::OpCode::DirectCall
                         && op.callee == Some(FunctionId(0))
                 });
@@ -1763,14 +1761,10 @@ mod tests {
             assert_eq!(warm.skipped_native_preparations, skipped);
             let warm_caller = &warm.cached_tir.optimized_tir_by_name["caller"];
             assert_eq!(
-                warm_caller
-                    .blocks
-                    .values()
-                    .flat_map(|block| &block.ops)
-                    .any(|op| {
-                        op.callee
-                            .is_some_and(|callee| table.symbol(callee) == provider_name)
-                    }),
+                warm_caller.blocks().flat_map(|block| &block.ops).any(|op| {
+                    op.callee
+                        .is_some_and(|callee| table.symbol(callee) == provider_name)
+                }),
                 bound
             );
             // Run the original eager phi writer in an empty directory for
@@ -2202,8 +2196,7 @@ mod tests {
             assert!(ir.functions.iter().all(|f| f.ops.is_empty()));
             assert!(sources.keys().any(|chunk| {
                 cache.optimized_tir_by_name[chunk]
-                    .blocks
-                    .values()
+                    .blocks()
                     .flat_map(|block| &block.ops)
                     .any(|op| op.opcode == super::super::ops::OpCode::Index)
             }));
@@ -2285,9 +2278,9 @@ mod tests {
         let mut body =
             super::super::lower_from_simple::lower_to_tir_for_target(&ir.functions[0], &target);
         let entry = body.entry_block;
-        let input = body.blocks[&entry].args[0].id;
+        let input = body.block(entry).args[0].id;
         let guard = body.fresh_value();
-        body.blocks.get_mut(&entry).unwrap().ops.insert(
+        body.block_mut(entry).ops.insert(
             0,
             super::super::ops::TirOp::new(
                 super::super::ops::OpCode::IsInlineInt,
