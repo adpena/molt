@@ -184,8 +184,70 @@ Each slice that consumes a new fact passes three independent checks before it la
 | V3 | part 4 for allocations whose only escapes are cold | `bench_struct` LLVM 373 -> at most 20; `struct_point` the same |
 | V4 | part 4 for tuples and keyword dicts | the tuple-unpack cell below CPython; `d = {"memo": None}` at or below 528 |
 | V5 | retire `escape_analysis`, `sroa` and the SimpleIR escape pass | deletions; every V1-V4 cell unchanged or better |
+| V6 | tuples across a return (next section) | barnes_hut and pprint: no `molt_tuple_from_values` or `molt_unpack_sequence` per call of a proven callee |
 
 Each slice states its numbers on LLVM, Cranelift and wasm32 before it lands.
+
+## V6: tuples across a return (design, 2026-12-07)
+
+**Cost.** A tuple returned and unpacked by its caller escapes at its birth, so part 4 cannot
+remove it. Per iteration (release LLVM, arm64, 3.15, runtime call census), barnes_hut runs
+2,260,982 `molt_tuple_from_values` and 2,260,982 `molt_unpack_sequence`, plus the tuple's release.
+pprint runs 2,200,003 and 1,300,000. CPython executes 6.51M returned tuple displays per loop over
+the corpus. Census: CPython 3.15 Lib has 1,132 `return <tuple>` of 16,591 returns and 1,502
+unpacked call results; SQLGlot has 43 and 69; pyperformance has 18 and 11.
+
+**Fact.** `TirFunction::return_shape: ReturnShape` is `Boxed` or `Tuple { arity }`. One module
+pass after V4 sets `Tuple { arity: N }` when every `Return` returns a `fresh_container` tuple of
+N items, or a call result whose callee is itself `Tuple { arity: N }`. The pass iterates to a
+fixed point over each call-graph SCC, so recursion (`calculate_force`) and forwarding (pprint's
+`format` returns `self._safe_repr(...)`) both qualify. Generator, coroutine and async-generator
+bodies stay `Boxed`, because their return value travels in `StopIteration`. N must fit the
+target's return registers, a constant from the typed target capability plan.
+
+**Primitive.** The one late-TIR pair is `ReturnMulti(v1..vN)` in the callee and `CallMulti` in
+the caller, with N SSA results. Both backends lower it, and wasm32 lowers it too, from one
+`molt-codegen-abi` generator. Cranelift and wasm multi-value return N words. LLVM returns a
+first-class struct. The exception protocol is the boxed entry's: the pending-exception byte,
+read after the call.
+
+**Callers.** A `Tuple` function gets two entries: the N-value body, and the existing boxed entry
+as a generated wrapper that calls the body and builds the tuple. A call site uses `CallMulti`
+only when its callee is bound at compile time and `tuple_scalarize` reads every item of the
+result. Every other caller keeps the boxed entry and pays today's cost. Those callers include
+callable values, reflection, callbacks, decorators, guarded method sites and C-API callers.
+
+**What keeps the tuple.** A result that is stored, passed on, returned to a `Boxed` caller,
+compared or tested for identity; a result bound to a name a frame observer or handler can read
+(V4 materializes it there from the N values); an unbound or `Boxed` callee. Each is a per-site
+choice of entry, not a refusal of the callee.
+
+**Diagnostic.** Under `MOLT_TIR_TRACE_FUNC`, the trace prints one line per kept site:
+`[TIR-MVR] FUNC (BlockId(b), i) kept boxed: REASON`. REASON names the callee binding (the site
+record and HF-847), the escaping use, or the callee return that is not a tuple.
+`opt_explorer refusals` tabulates these lines with partial escape's lines.
+
+**Order.** The N-value entry needs a compile-time callee. In barnes_hut, `calculate_force`
+recurses through a stage-4 method site: an inline class-version guard, then an indirect call of
+the entry loaded from the site record. pprint's `self.format` is the same kind of site. So
+HF-847's compile-time method binding lands first. The 1,997,908 `molt_call_func_owned` calls per
+barnes_hut iteration are `math.sqrt`: they equal the `molt_math_sqrt` count, so HF-843 owns
+them, not V6.
+
+**Proof.** No new test. The existing differentials cover what can break: frame observers,
+tracebacks through the callee, identity, an exception raised in the callee before the unpack,
+and an arity mismatch on 3.12 and 3.15. Translation validation checks the rewrite. Measure
+instructions retired and runtime calls per iteration before and after on barnes_hut, pprint and
+SQLGlot, with `perf_instructions` and the census. SQLGlot is the no-regression cell.
+
+**Budget.** About 400 lines of Rust: the fact pass 150, the primitive and its lowerings 150, the
+wrapper entry 60, the diagnostic 20. `molt_unpack_sequence` stays for unproven sites.
+
+**Prior art.** mypyc's `RTuple` (mypy, MIT license; ideas only, no code). It represents a
+fixed-length tuple of known item types as a C struct, returns it by value from native
+functions, and boxes it only in the Python-visible wrapper. Go's multiple return values give
+the same calling convention. WebAssembly multi-value and Cranelift's multi-return signatures
+give the backends' own form.
 
 ## Prior art
 
