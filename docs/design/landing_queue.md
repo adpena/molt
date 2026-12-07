@@ -230,7 +230,12 @@ Health reporting keeps the most recent decisive verdict. Cancelled and
 inconclusive attempts stay visible in the receipt list while an earlier red
 continues to select its failures for a repair landing: its failing tests as
 one try-run pytest gate, and each failed gate as itself. `land --fast` pushes
-on a red main only when its precheck ran and passed every failure.
+on a red main only when its precheck ran and passed every failure. It refuses
+before any gate when this host cannot run one of them. A verdict that turns
+red while the gates run adds failures: `land --fast` then runs only those, on
+the same tree, and pushes or refuses. On 2026-12-07 a landing had passed 13
+gates in 2,177 s when a post-submit turned red; it was refused for one test
+it could have run in seconds.
 
 Red receipts list every commit since the previous green as suspect. Restoration
 commands walk first parents newest first, using `git revert --no-edit -m 1` for

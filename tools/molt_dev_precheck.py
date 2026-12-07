@@ -331,6 +331,18 @@ class PrecheckResult:
         )
 
 
+def merge_precheck(first: PrecheckResult, later: PrecheckResult) -> PrecheckResult:
+    """One landing's precheck after a later run on the same tree: its gates
+    and logs join the receipt, and the later run's refusal, if any, stands."""
+    return replace(
+        first,
+        passed=(*first.passed, *later.passed),
+        refusal=later.refusal,
+        runs=(*first.runs, *later.runs),
+        seconds=(*first.seconds, *later.seconds),
+    )
+
+
 def keep_going_report(result: PrecheckResult) -> tuple[str, bool]:
     """One row per gate run: exit code, failed tests, and the failed node ids
     grouped by the first line of their error, each class once with its count;
@@ -412,6 +424,8 @@ def precheck_landing(
     proven: Callable[[SelectedGate], bool] | None = None,
     upstream_advanced: Callable[[], bool] = lambda: False,
     keep_going: bool = False,
+    stop_the_line: bool = False,
+    run_only: tuple[SelectedGate, ...] | None = None,
 ) -> PrecheckResult:
     """Run ``head``'s static gates, then its try run within ``budget``.
 
@@ -424,6 +438,13 @@ def precheck_landing(
     reuse. Static gates always run unless ``proven`` accepts them:
     ``proven`` names the gates the consumer gate's receipt already ran on
     this exact tree, static or try-run, and the precheck skips them.
+
+    ``stop_the_line`` (``land --fast``) refuses before any gate when main's
+    post-submit is red and this tree's runnable gates leave a failure unrun:
+    a failed gate this host cannot run, or a test no runnable gate names.
+    ``run_only`` runs those gates instead of the selection, under the same
+    policy and environment: ``land --fast`` runs the failures a red verdict
+    added during its gates this way, on the same tree.
 
     ``keep_going`` (``land --fast --keep-going``) runs every selected gate
     here: pytest cohorts without ``--maxfail=1``, no result cache, no
@@ -465,6 +486,8 @@ def precheck_landing(
         gate for gate in gates if gate.precheck and (gate.static or not static_only)
     ]
     waived = tuple(gate for gate in gates if gate not in selected)
+    if run_only is not None:
+        selected, waived = list(run_only), ()
     skipped: tuple[SelectedGate, ...] = ()
     if proven is not None:
         skipped = tuple(gate for gate in selected if proven(gate))
@@ -508,6 +531,19 @@ def precheck_landing(
         ),
     )
     runnable = prepared.runnable()
+    if stop_the_line:
+        from tools.molt_dev_queue import main_red_failures
+
+        left = molt_dev_policy.red_failures_left(
+            git, head, main_red_failures(queue_paths(repo)), [*runnable, *skipped]
+        )
+        if left:
+            raise CandidateFailure(
+                f"main's post-submit is red and this host cannot run {len(left)} "
+                "of its failure(s) on this landing: "
+                + ", ".join(failure.name for failure in left)
+                + ". Land a fix or a revert where they run; no gate ran."
+            )
     static = [gate for gate in runnable if gate.static]
     trial = [gate for gate in runnable if not gate.static]
     from molt.dx import RunContext

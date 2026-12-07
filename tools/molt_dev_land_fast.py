@@ -494,7 +494,9 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     from tools.molt_dev_lanes import validate_lane_handoff
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.molt_dev_precheck import (
+        PrecheckResult,
         keep_going_report,
+        merge_precheck,
         precheck_landing,
         repair_landing,
     )
@@ -525,7 +527,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
-    from tools.molt_dev_policy import uncovered_red_failures
+    from tools.molt_dev_policy import red_failure_gates, red_failures_left
     from tools.molt_dev_queue import main_health_report, main_red_failures, queue_paths
 
     health = main_health_report(queue_paths(repo))
@@ -593,37 +595,62 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 runnable, prior_records = carry_prior(runnable)
                 return runnable, consumer_records + prior_records
 
-            # Stop at once when main moves: the push would refuse this run.
-            watch = (
-                nullcontext(threading.Event())
-                if args.no_push
-                else drv._watch_landing_base(
-                    lambda: git.remote_head(args.remote, args.branch, timeout=5.0),
-                    base,
-                )
-            )
-            try:
-                with watch as advanced:
-                    precheck = precheck_landing(
-                        git,
-                        repo,
-                        head=head,
-                        upstream=base,
-                        session_id=session_id,
-                        budget=FAST_LANDING_BUDGET,
-                        carry_prior=carry_proven,
-                        upstream_advanced=advanced.is_set,
-                        keep_going=args.keep_going,
+            def gates_on_base(
+                *,
+                carry_prior: Callable[
+                    [list[SelectedGate]], tuple[list[SelectedGate], list[dict]]
+                ]
+                | None = None,
+                keep_going: bool = False,
+                stop_the_line: bool = False,
+                run_only: tuple[SelectedGate, ...] | None = None,
+            ) -> PrecheckResult | None:
+                """The precheck of ``head``, stopped at once when main moves
+                (the push would refuse it): None, and the next attempt tests
+                the new merge."""
+                watch = (
+                    nullcontext(threading.Event())
+                    if args.no_push
+                    else drv._watch_landing_base(
+                        lambda: git.remote_head(args.remote, args.branch, timeout=5.0),
+                        base,
                     )
-            except GateCancellation as exc:
-                if exc.reason is not CancelReason.UPSTREAM_ADVANCED or exc.unresolved:
-                    raise
-                moved = git.remote_head(args.remote, args.branch) or "unknown"
-                _warn(
-                    f"{args.remote}/{args.branch} moved {git.short(base)} -> "
-                    f"{moved[:12]} during the gates; they stopped, and the next "
-                    "attempt tests the new merge"
                 )
+                try:
+                    with watch as advanced:
+                        return precheck_landing(
+                            git,
+                            repo,
+                            head=head,
+                            upstream=base,
+                            session_id=session_id,
+                            budget=FAST_LANDING_BUDGET,
+                            upstream_advanced=advanced.is_set,
+                            carry_prior=carry_prior,
+                            keep_going=keep_going,
+                            stop_the_line=stop_the_line,
+                            run_only=run_only,
+                        )
+                except GateCancellation as exc:
+                    if (
+                        exc.reason is not CancelReason.UPSTREAM_ADVANCED
+                        or exc.unresolved
+                    ):
+                        raise
+                    moved = git.remote_head(args.remote, args.branch) or "unknown"
+                    _warn(
+                        f"{args.remote}/{args.branch} moved {git.short(base)} -> "
+                        f"{moved[:12]} during the gates; they stopped, and the next "
+                        "attempt tests the new merge"
+                    )
+                    return None
+
+            precheck = gates_on_base(
+                carry_prior=carry_proven,
+                keep_going=args.keep_going,
+                stop_the_line=not args.keep_going,
+            )
+            if precheck is None:
                 head = git.head_sha()
                 continue
             if args.keep_going:
@@ -640,26 +667,33 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 return EXIT_FAIL
             # Stop the line: on a red main only a landing that runs and passes
             # every red test and failed gate (a fix, a revert, or work on a
-            # since-repaired main) is pushed.
+            # since-repaired main) is pushed. The try run selected every red
+            # failure known when it started (molt_dev_policy.select_landing_gates);
+            # a verdict that turned red during the gates adds failures, and only
+            # those run now, on the same tree.
             red = main_red_failures(queue_paths(repo))
-            # The try run selected every uncovered red failure
-            # (molt_dev_policy.select_landing_gates); a test whose file this
-            # landing deletes is fixed by the deletion.
-            missing = tuple(
-                failure.name
-                for failure in uncovered_red_failures(red, precheck.passed)
-                if failure.gate is not None
-                or git._run(
-                    ["cat-file", "-e", f"{head}:{failure.name.partition('::')[0]}"],
-                    check=False,
-                ).returncode
-                == 0
-            )
+            if missing := red_failures_left(git, head, red, precheck.passed):
+                late = red_failure_gates(missing)
+                _step(
+                    f"main's post-submit turned red during the gates; running its "
+                    f"{len(missing)} new failure(s) on {git.short(head)}"
+                )
+                caught_up = gates_on_base(run_only=tuple(late))
+                if caught_up is None:
+                    head = git.head_sha()
+                    continue
+                precheck = merge_precheck(precheck, caught_up)
+                missing = red_failures_left(git, head, red, precheck.passed)
+                if not precheck.complete:
+                    _fail(
+                        f"land --fast pushes only a complete run; {git.short(head)} is not landed"
+                    )
+                    return EXIT_FAIL
             if missing:
-                shown = ", ".join(missing[:3])
+                shown = ", ".join(failure.name for failure in missing[:3])
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
                 _fail(
-                    f"main's post-submit is red and this landing's precheck did not run "
+                    f"main's post-submit is red and this landing did not run "
                     f"{len(missing)} of its failure(s): {shown}{more}. Land a fix "
                     "or a revert that runs them, then land this."
                 )

@@ -1572,6 +1572,36 @@ def uncovered_red_failures(
     )
 
 
+def red_failures_left(
+    git: Git, head: str, red: Sequence[MainFailure], gates: Sequence[SelectedGate]
+) -> tuple[MainFailure, ...]:
+    """The red main's failures ``gates`` leave unrun on ``head``.
+
+    A test whose file ``head`` deletes is fixed by the deletion; every other
+    uncovered failure blocks the push (stop the line).
+    """
+    return tuple(
+        failure
+        for failure in uncovered_red_failures(red, gates)
+        if failure.gate is not None
+        or git._run(
+            ["cat-file", "-e", f"{head}:{failure.name.partition('::')[0]}"],
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def red_failure_gates(failures: Sequence[MainFailure]) -> list[SelectedGate]:
+    """The gates that run ``failures``: their tests as one try-run pytest gate,
+    each failed gate as itself."""
+    tests = [failure.name for failure in failures if failure.gate is None]
+    return [
+        *([red_test_gate(tests)] if tests else []),
+        *(failure.gate for failure in failures if failure.gate is not None),
+    ]
+
+
 def select_landing_gates(
     git: Git,
     repo: Path,
@@ -1696,20 +1726,13 @@ def select_landing_gates(
         # whose file this landing deletes is fixed by the deletion.
         from tools.molt_dev_queue import main_red_failures, queue_paths
 
-        red = uncovered_red_failures(main_red_failures(queue_paths(repo)), gates)
-        tests = [
-            failure.name
-            for failure in red
-            if failure.gate is None
-            and git._run(
-                ["cat-file", "-e", f"{commit}:{failure.name.partition('::')[0]}"],
-                check=False,
-            ).returncode
-            == 0
-        ]
-        if tests:
-            gates.append(red_test_gate(tests))
-        gates.extend(failure.gate for failure in red if failure.gate is not None)
+        gates.extend(
+            red_failure_gates(
+                red_failures_left(
+                    git, commit, main_red_failures(queue_paths(repo)), gates
+                )
+            )
+        )
 
     try:
         gates = [
