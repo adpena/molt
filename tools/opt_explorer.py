@@ -10,6 +10,15 @@ Commands:
            passes' own reports on, and print per function the fixed-layout
            allocations SROA saw with each refusal, the home words placement
            kept eager with its reason, and the final TIR (design 79).
+  refusals Partial escape's declined allocations over the whole program, by
+           allocation kind and reason (a declined tuple or dict without a
+           release proof names why), with the release-observability report:
+           build once with every function traced, or read `--log`.
+  displays Executed tuple, dict and set displays per loop under CPython (the
+           semantic oracle), by the bytecode that consumes each (isinstance
+           tuple, except tuple, return, call argument...); with `--refusals
+           LOG`, joined by function to partial escape's refusals. The
+           program runs twice with argv[-1] = each `--loops` count.
   profile  Sample one run (macOS `/usr/bin/sample`) and split self time into
            cost buckets: compiled code, runtime entry, reference counting,
            allocation, attribute access, call dispatch, exceptions, other
@@ -23,12 +32,16 @@ existing binary. Compiled functions are the symbols `<module>__<qualname>`;
 Usage:
     python3 tools/opt_explorer.py anatomy prog.py [--function REGEX] [--json]
     python3 tools/opt_explorer.py facts prog.py --function main [--json]
+    python3 tools/opt_explorer.py refusals prog.py [--log LOG] [--json] [-- BUILD_ARGS]
+    python3 tools/opt_explorer.py displays prog.py --loops 1 3 [--refusals LOG] [-- ARGS]
     python3 tools/opt_explorer.py profile prog.py [--callers SYMBOL] [--json]
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import dis
 import json
 import os
 import re
@@ -36,7 +49,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -606,6 +619,259 @@ def build_facts(source: Path, function: str, out_dir: Path) -> str:
     return (result.stdout or "") + (result.stderr or "")
 
 
+_PEA_REFUSAL = re.compile(
+    r"\[TIR-PEA\] (?P<function>\S+) (?P<site>\(BlockId\(\d+\), \d+\)) "
+    r"(?P<kind>\w*): refused: (?P<reason>[^\[]*?)\s*$"
+)
+_HANDLER_BLOCK = re.compile(r" at BlockId\(\d+\)")
+_RELEASE_REPORT = "[release_observability] "
+
+
+@dataclass
+class Refusals:
+    """Partial escape's declined allocations, one per (function, site)."""
+
+    sites: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
+    report: Counter[str] = field(default_factory=Counter)
+    # Trace lines another writer's output split: counted, never guessed.
+    unreadable: int = 0
+
+    def table(self) -> Counter[tuple[str, str]]:
+        return Counter(self.sites.values())
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "sites": len(self.sites),
+            "unreadable": self.unreadable,
+            "refusals": [
+                {"kind": kind, "reason": reason, "sites": count}
+                for (kind, reason), count in self.table().most_common()
+            ],
+            "release_observability": dict(self.report),
+        }
+
+
+def parse_refusals(lines: Iterable[str]) -> Refusals:
+    """Every `[TIR-PEA]` refusal and `[release_observability]` report line.
+
+    A pass may run more than once on a function; the last refusal of a site
+    counts. A handler's block id differs per function, so it is dropped.
+    """
+    found = Refusals()
+    for raw in lines:
+        line = raw.rstrip("\n")
+        if line.startswith(_RELEASE_REPORT):
+            found.report[line.removeprefix(_RELEASE_REPORT)] += 1
+        elif "[TIR-PEA]" in line:
+            if (match := _PEA_REFUSAL.search(line)) is None:
+                found.unreadable += 1
+                continue
+            reason = _HANDLER_BLOCK.sub("", match["reason"])
+            found.sites[(match["function"], match["site"])] = (match["kind"], reason)
+    return found
+
+
+def build_refusals(source: Path, out_dir: Path, build_args: list[str]) -> Path:
+    """Build ``source`` with every function's partial-escape trace; return the log.
+
+    The backend runs in this process with a fresh cache: the daemon relays
+    only the last MiB of its log, and a cached function is not compiled, so
+    neither would show every site. Decisions are the same either way.
+    """
+    cache = out_dir / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    log = out_dir / "build.log"
+    env = dict(
+        os.environ,
+        MOLT_CACHE=str(cache),
+        MOLT_BACKEND_DAEMON="0",
+        MOLT_TIR_TRACE_FUNC="1",
+        MOLT_INLINE_STATS="1",
+    )
+    command = [sys.executable, "-m", "molt.cli", "build", "--build-profile", "release"]
+    _COMMANDS.run(
+        [*command, "--backend", "llvm", "--verbose", "--out-dir", str(out_dir)]
+        + [*build_args, str(source)],
+        env=env,
+        capture_output=True,
+        stdout_capture_path=out_dir / "build.stdout",
+        stderr_capture_path=log,
+        capture_tail_bytes=1 << 16,
+        check=True,
+        timeout=7200,
+    )
+    return log
+
+
+def render_refusals(found: Refusals) -> str:
+    table = found.table()
+    kinds = Counter(kind for kind, _ in found.sites.values())
+    lines = [
+        f"{len(found.sites)} declined site(s) in "
+        f"{len({function for function, _ in found.sites})} function(s); "
+        f"{found.unreadable} unreadable trace line(s)"
+    ]
+    for kind, total in kinds.most_common():
+        lines.append(f"{kind or '(no origin)'}: {total}")
+        lines.extend(
+            f"  {count:7} {reason}"
+            for (other, reason), count in table.most_common()
+            if other == kind
+        )
+    lines.extend(f"release_observability: {line}" for line in found.report)
+    return "\n".join(lines)
+
+
+_DISPLAY_KINDS = {
+    "BUILD_TUPLE": "TupleNew",
+    "BUILD_MAP": "DictNew",
+    "BUILD_CONST_KEY_MAP": "DictNew",
+    "BUILD_SET": "SetNew",
+}
+_TYPE_TESTS = frozenset({"isinstance", "issubclass"})
+
+
+def _display_consumer(instructions: list[dis.Instruction], index: int) -> str:
+    """The bytecode that consumes the display built at ``index``."""
+    if index + 1 >= len(instructions):
+        return "end"
+    consumer = instructions[index + 1]
+    if consumer.opname == "CHECK_EXC_MATCH":
+        return "except (A, B)"
+    if consumer.opname == "CALL":
+        # `isinstance(x, (A, B))` loads its callee a few words earlier.
+        for earlier in reversed(instructions[max(0, index - 16) : index]):
+            if earlier.opname == "LOAD_GLOBAL" and earlier.argval in _TYPE_TESTS:
+                return f"{earlier.argval}(x, (A, B))"
+        return "call argument"
+    return consumer.opname
+
+
+@dataclass(frozen=True)
+class DisplaySite:
+    module: str
+    qualname: str
+    kind: str
+    consumer: str
+
+
+def executed_displays(
+    script: Path, loops: tuple[int, int], args: list[str]
+) -> Counter[DisplaySite]:
+    """Each tuple, dict and set display's executions per loop under this
+    interpreter (CPython, the semantic oracle).
+
+    The program runs twice as ``__main__`` with ``argv[-1]`` the loop count;
+    the difference divided by the loop difference removes import and setup.
+    """
+    import runpy
+
+    opcodes = {dis.opmap[name]: kind for name, kind in _DISPLAY_KINDS.items()}
+    sys.path.insert(0, str(script.parent))
+    monitoring = sys.monitoring
+    tool = monitoring.PROFILER_ID
+
+    def run(count: int) -> Counter[tuple[object, int]]:
+        hits: Counter[tuple[object, int]] = Counter()
+
+        def on_instruction(code: object, offset: int) -> None:
+            if code.co_code[offset] in opcodes:  # type: ignore[attr-defined]
+                hits[(code, offset)] += 1
+
+        monitoring.use_tool_id(tool, "opt_explorer displays")
+        monitoring.register_callback(
+            tool, monitoring.events.INSTRUCTION, on_instruction
+        )
+        monitoring.set_events(tool, monitoring.events.INSTRUCTION)
+        sys.argv = [str(script), *args, str(count)]
+        try:
+            # The program's own output is not this report's.
+            with (
+                open(os.devnull, "w", encoding="utf-8") as quiet,
+                contextlib.redirect_stdout(quiet),
+            ):
+                runpy.run_path(str(script), run_name="__main__")
+        finally:
+            monitoring.set_events(tool, 0)
+            monitoring.free_tool_id(tool)
+        return hits
+
+    low, high = run(loops[0]), run(loops[1])
+    modules = {
+        str(Path(module.__file__).resolve()): name
+        for name, module in list(sys.modules.items())
+        if getattr(module, "__file__", None)
+    }
+    found: Counter[DisplaySite] = Counter()
+    for code, offset in high:
+        executions = (high[(code, offset)] - low[(code, offset)]) / (
+            loops[1] - loops[0]
+        )
+        if executions <= 0:
+            continue
+        instructions = list(dis.get_instructions(code))  # type: ignore[arg-type]
+        index = next(i for i, ins in enumerate(instructions) if ins.offset == offset)
+        filename = str(Path(code.co_filename).resolve())  # type: ignore[attr-defined]
+        site = DisplaySite(
+            modules.get(filename, Path(filename).stem),
+            code.co_qualname,  # type: ignore[attr-defined]
+            opcodes[code.co_code[offset]],  # type: ignore[attr-defined]
+            _display_consumer(instructions, index),
+        )
+        found[site] += executions
+    return found
+
+
+def join_displays(
+    displays: Counter[DisplaySite], refusals: Refusals
+) -> Counter[tuple[str, str]]:
+    """Executions per loop by (kind, partial-escape refusal), joined by
+    function. A function with several refusals of a kind splits its
+    executions by site count; one without any is `no declined site`."""
+    reasons: dict[tuple[str, str], Counter[str]] = {}
+    for (function, _site), (kind, reason) in refusals.sites.items():
+        reasons.setdefault((function.removesuffix("_poll"), kind), Counter())[
+            reason
+        ] += 1
+    joined: Counter[tuple[str, str]] = Counter()
+    for site, executions in displays.items():
+        compiled = f"py.{site.module}.{site.qualname.replace('.', '_')}"
+        found = reasons.get((compiled, site.kind))
+        if not found:
+            joined[(site.kind, "no declined site (virtual, or not traced)")] += (
+                executions
+            )
+            continue
+        total = sum(found.values())
+        for reason, count in found.items():
+            joined[(site.kind, reason)] += executions * count / total
+    return joined
+
+
+def render_displays(
+    displays: Counter[DisplaySite], joined: Counter[tuple[str, str]] | None
+) -> str:
+    shapes: Counter[tuple[str, str]] = Counter()
+    for site, executions in displays.items():
+        shapes[(site.kind, site.consumer)] += executions
+    lines = [f"{sum(displays.values()):.0f} display executions per loop, by consumer:"]
+    lines.extend(
+        f"  {n:12.0f} {kind} {shape}" for (kind, shape), n in shapes.most_common()
+    )
+    lines.append("hottest functions:")
+    for site, executions in displays.most_common(8):
+        lines.append(
+            f"  {executions:12.0f} {site.kind} {site.consumer} {site.module}.{site.qualname}"
+        )
+    if joined is not None:
+        lines.append("by partial-escape refusal (joined by function):")
+        lines.extend(
+            f"  {n:12.0f} {kind}: {reason}"
+            for (kind, reason), n in joined.most_common()
+        )
+    return "\n".join(lines)
+
+
 def render_facts(facts: list[FunctionFacts], show_tir: bool) -> str:
     lines: list[str] = []
     for found in facts:
@@ -862,6 +1128,19 @@ def main(argv: list[str] | None = None) -> int:
     facts.add_argument("--out-dir", type=Path, help="build directory")
     facts.add_argument("--tir", action="store_true", help="print each final TIR")
     facts.add_argument("--json", action="store_true")
+    refusals = sub.add_parser("refusals")
+    refusals.add_argument("target", type=Path, help="a .py file")
+    refusals.add_argument("--out-dir", type=Path, help="build directory")
+    refusals.add_argument("--log", type=Path, help="read this build log instead")
+    refusals.add_argument("--json", action="store_true")
+    refusals.add_argument("build_args", nargs="*", help="after --: molt build args")
+    displays = sub.add_parser("displays")
+    displays.add_argument("target", type=Path, help="a .py file")
+    displays.add_argument("--loops", type=int, nargs=2, default=(1, 3))
+    displays.add_argument("--refusals", type=Path, help="a `refusals` build log")
+    displays.add_argument(
+        "args", nargs="*", help="after --: arguments before the loop count"
+    )
     for name in ("anatomy", "profile"):
         command = sub.add_parser(name)
         command.add_argument("target", type=Path, help="a .py file or a built binary")
@@ -886,6 +1165,34 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps([item.to_json() for item in found], indent=2))
         else:
             print(render_facts(found, args.tir))
+        return 0
+
+    if args.command == "refusals":
+        log = args.log or build_refusals(
+            args.target,
+            args.out_dir or Path(tempfile.mkdtemp(prefix="molt-opt-refusals-")),
+            args.build_args,
+        )
+        with log.open(encoding="utf-8", errors="replace") as lines:
+            found = parse_refusals(lines)
+        print(
+            json.dumps(found.to_json(), indent=2)
+            if args.json
+            else render_refusals(found)
+        )
+        return 0
+
+    if args.command == "displays":
+        if args.loops[1] <= args.loops[0]:
+            raise SystemExit("opt_explorer: --loops needs LO < HI")
+        displays = executed_displays(
+            args.target.resolve(), tuple(args.loops), args.args
+        )
+        joined = None
+        if args.refusals is not None:
+            with args.refusals.open(encoding="utf-8", errors="replace") as lines:
+                joined = join_displays(displays, parse_refusals(lines))
+        print(render_displays(displays, joined))
         return 0
 
     module = args.module or args.target.stem.removesuffix("_molt")

@@ -323,10 +323,24 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     let (stats, declined) = run_recording(func);
     for DeclinedSite { site, refusal } in declined {
         let kind = kind_at(&before, site);
-        eprintln!(
-            "[TIR-PEA] {} {site:?} {kind}: refused: {refusal}",
+        let cause = match refusal {
+            EscapeRefusal::NotQuiet => before.blocks[&site.0].ops.get(site.1).map_or("", |op| {
+                super::release_observability::unproven_release_cause(&before, op)
+            }),
+            _ => "",
+        };
+        let cause = if cause.is_empty() {
+            String::new()
+        } else {
+            format!(" ({cause})")
+        };
+        // One write per line: backend workers share the log, and a line
+        // written in pieces interleaves with theirs.
+        let line = format!(
+            "[TIR-PEA] {} {site:?} {kind}: refused: {refusal}{cause}\n",
             func.name
         );
+        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes());
     }
     stats
 }

@@ -414,25 +414,9 @@ fn mark_quiet_containers(func: &mut TirFunction) -> usize {
         let mut found: Vec<(crate::tir::blocks::BlockId, usize)> = Vec::new();
         for (&bid, block) in &func.blocks {
             for (index, op) in block.ops.iter().enumerate() {
-                if op.has_proof(ProofKind::ReleaseUnobservable) {
-                    continue;
-                }
-                let releases = |value: &ValueId| release_runs_no_code(types, &quiet, *value);
-                let ok = match op.fresh_container() {
-                    Some(FreshContainer::Tuple(items)) => items.iter().all(releases),
-                    Some(FreshContainer::Dict(pairs)) => {
-                        pairs.iter().all(releases)
-                            && pairs.iter().step_by(2).all(|key| {
-                                types.get(key).is_some_and(|ty| {
-                                    crate::tir::op_semantics::hashes_without_code(
-                                        ty.semantic_type(),
-                                    )
-                                })
-                            })
-                    }
-                    Some(FreshContainer::Set(_)) | None => false,
-                };
-                if ok {
+                if !op.has_proof(ProofKind::ReleaseUnobservable)
+                    && container_release_runs_no_code(op, types, &quiet)
+                {
                     found.push((bid, index));
                 }
             }
@@ -445,6 +429,50 @@ fn mark_quiet_containers(func: &mut TirFunction) -> usize {
             func.blocks.get_mut(&bid).expect("found block").ops[index]
                 .mark_proof(ProofKind::ReleaseUnobservable);
         }
+    }
+}
+
+/// Whether `op` is a fresh tuple or dict whose release runs no code: each
+/// item, key and value releases no code, and each key hashes and compares
+/// without code. A set is never marked.
+fn container_release_runs_no_code(
+    op: &TirOp,
+    types: &HashMap<ValueId, TirType>,
+    quiet: &HashSet<ValueId>,
+) -> bool {
+    let releases = |value: &ValueId| release_runs_no_code(types, quiet, *value);
+    match op.fresh_container() {
+        Some(FreshContainer::Tuple(items)) => items.iter().all(releases),
+        Some(FreshContainer::Dict(pairs)) => {
+            pairs.iter().all(releases)
+                && pairs.iter().step_by(2).all(|key| {
+                    types.get(key).is_some_and(|ty| {
+                        crate::tir::op_semantics::hashes_without_code(ty.semantic_type())
+                    })
+                })
+        }
+        Some(FreshContainer::Set(_)) | None => false,
+    }
+}
+
+/// Why an allocation in `func` carries no `ReleaseUnobservable` proof, read
+/// from the facts at this point of the pipeline. Only the partial-escape
+/// trace reads it.
+pub(crate) fn unproven_release_cause(func: &TirFunction, op: &TirOp) -> &'static str {
+    if allocation_class(op).is_some() {
+        return "a field of the class keeps no quiet fact";
+    }
+    match op.fresh_container() {
+        Some(FreshContainer::Set(_)) => "sets are never marked",
+        Some(_) => {
+            let quiet = release_unobservable_instances(func);
+            if container_release_runs_no_code(op, &func.value_types, &quiet) {
+                "the marking rule accepts it now: it was created or typed after marking"
+            } else {
+                "an element's type does not prove a quiet release"
+            }
+        }
+        None => "not a fresh container or class allocation",
     }
 }
 
