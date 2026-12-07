@@ -467,7 +467,9 @@ def precheck_landing(
     farm_host = None if static_only or keep_going else gate_host(repo)
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
-    recent = recent_postsubmit_failures(queue_paths(repo))
+    recent = molt_dev_policy.live_red_tests(
+        git, head, recent_postsubmit_failures(queue_paths(repo))
+    )
     policy, config, touched, gates, _matched = select_landing_gates(
         git,
         repo,

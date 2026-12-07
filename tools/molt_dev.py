@@ -227,6 +227,7 @@ from tools.molt_dev_policy import (  # noqa: E402
     LandingMode,
     SelectedGate,
     left_to_postsubmit,
+    live_red_tests,
     select_landing_gates,
 )
 from tools.dirty_tree_policy import (  # noqa: E402
@@ -1548,7 +1549,9 @@ def _integrate_exclusive(
     from tools.trunk_landing import gate_host
 
     farm_host = gate_host(repo) or ""
-    recent_failures = recent_postsubmit_failures(queue_paths(repo))
+    recent_failures = live_red_tests(
+        git, selected_commit, recent_postsubmit_failures(queue_paths(repo))
+    )
     policy, config, touched, gate_cmds, matched_rules = select_landing_gates(
         git,
         repo,

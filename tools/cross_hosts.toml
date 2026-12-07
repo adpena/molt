@@ -150,12 +150,17 @@ wsl_distribution = "molt-gate"
 wsl_vhdx = 'C:\Molt\wsl\molt-gate\ext4.vhdx'
 wsl_disk_gb = 200
 wsl_memory_gb = 24
-# Two concurrent trunk workers (each run has its own worktree). A run waits
-# for a free slot, polling every 5 s; the first free slot wins, so a landing
-# does not rank ahead of postsubmit or a lane's exec (2026-11-30: five
-# landings waited 2+ hours here). The slot count stays 2 until a farm run's
-# peak memory is measured against the 24 GB WSL limit; none is recorded yet.
-max_workers = 2
+# Three concurrent trunk workers (each run has its own worktree and its own
+# Cargo target). A run waits for a free slot, polling every 5 s; the first
+# free slot wins (2026-11-30: five landings waited 2+ hours here). Measured
+# 2026-12-07 with a full landing try run and another gate active: 3 of 23 GB
+# used, 19 GB available, largest process 0.86 GB RSS, load 3.8 on 24 cores;
+# four runs were queued. Memory across runs is shared: every run's gates take
+# their grants (8 GiB per Cargo build tree) from one host-work ledger,
+# /home/adpena/Molt/tmp/host-work, against the guest's 24 GB. Disk: slot
+# targets held 52 and 16 GB with 40 of 196 GB free; the per-run headroom check
+# refuses a run before a third target can fill the disk.
+max_workers = 3
 # The default gate host for precheck, postsubmit and the consumer gate
 # (owner, 2026-12-07: gates run on Linux). On 2026-12-07 Mac landings took
 # 51-91 minutes, and the macOS first-launch assessment (HF-1059) stalled new

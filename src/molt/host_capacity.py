@@ -849,15 +849,19 @@ def _holder(lock: Path) -> str:
         return "an unrecorded holder"
 
 
-def _take_ticket(queue: Path, rank: int) -> tuple[Path, BinaryIO]:
+def _take_ticket(
+    queue: Path, rank: int, *, arrival_ns: int | None = None
+) -> tuple[Path, BinaryIO]:
     """Join the slot's queue: a ticket file this process holds locked.
 
-    The name orders tickets by class rank, then arrival. The ticket appears under its final
+    The name orders tickets by class rank, then arrival: now, or the
+    caller's recorded ``arrival_ns``. The ticket appears under its final
     name only once locked (POSIX rename), so no waiter reads a newborn ticket
     as abandoned.
     """
     queue.mkdir(parents=True, exist_ok=True)
-    name = f"{rank}-{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(4)}"
+    arrival = time.time_ns() if arrival_ns is None else arrival_ns
+    name = f"{rank}-{arrival:020d}-{os.getpid()}-{secrets.token_hex(4)}"
     ticket = queue / f"{name}.ticket"
     if os.name == "nt":
         handle = open(ticket, "a+b")  # noqa: SIM115 - held while queued

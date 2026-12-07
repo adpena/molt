@@ -1572,23 +1572,77 @@ def uncovered_red_failures(
     )
 
 
+def _test_node_defined(source: str, node: str) -> bool:
+    """Whether ``node`` (``Class::test[param]`` after the file) can still be
+    collected from ``source``. Only a definite absence is False: a file that
+    does not parse, a name bound by assignment, or a class whose method may
+    be inherited stays a failure for collection to decide."""
+    import ast
+
+    try:
+        body = ast.parse(source).body
+    except SyntaxError:
+        return True
+    inherits = False
+    for part in (piece.partition("[")[0] for piece in node.split("::")):
+        match = None
+        for statement in body:
+            if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                targets = (
+                    statement.targets
+                    if isinstance(statement, ast.Assign)
+                    else [statement.target]
+                )
+                if any(isinstance(t, ast.Name) and t.id == part for t in targets):
+                    return True
+            elif (
+                isinstance(
+                    statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                )
+                and statement.name == part
+            ):
+                match = statement
+        if match is None:
+            # A class with bases may inherit the method.
+            return inherits
+        inherits = isinstance(match, ast.ClassDef) and bool(match.bases)
+        body = match.body if isinstance(match, ast.ClassDef) else []
+    return True
+
+
+def live_red_tests(git: Git, head: str, names: Sequence[str]) -> tuple[str, ...]:
+    """The recorded failing tests ``head`` still contains. A test whose file
+    ``head`` deletes, or whose definition it removed, is resolved by removal:
+    it is printed and retired, never selected (pytest would exit 5 on it)."""
+    kept: list[str] = []
+    for name in names:
+        path, _, node = name.partition("::")
+        shown = git._run(["show", f"{head}:{path}"], check=False)
+        if shown.returncode == 0 and (
+            not node or _test_node_defined(shown.stdout, node)
+        ):
+            kept.append(name)
+        else:
+            print(
+                f"    red failure {name} resolved by removal at {head[:12]}", flush=True
+            )
+    return tuple(kept)
+
+
 def red_failures_left(
     git: Git, head: str, red: Sequence[MainFailure], gates: Sequence[SelectedGate]
 ) -> tuple[MainFailure, ...]:
     """The red main's failures ``gates`` leave unrun on ``head``.
 
-    A test whose file ``head`` deletes is fixed by the deletion; every other
-    uncovered failure blocks the push (stop the line).
+    A test that ``head`` removed is fixed by the removal (``live_red_tests``);
+    every other uncovered failure blocks the push (stop the line).
     """
+    uncovered = uncovered_red_failures(red, gates)
+    live = set(live_red_tests(git, head, [f.name for f in uncovered if f.gate is None]))
     return tuple(
         failure
-        for failure in uncovered_red_failures(red, gates)
-        if failure.gate is not None
-        or git._run(
-            ["cat-file", "-e", f"{head}:{failure.name.partition('::')[0]}"],
-            check=False,
-        ).returncode
-        == 0
+        for failure in uncovered
+        if failure.gate is not None or failure.name in live
     )
 
 

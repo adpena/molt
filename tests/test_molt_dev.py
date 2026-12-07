@@ -637,6 +637,42 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         ]
 
 
+def test_a_red_test_the_candidate_removed_is_retired_not_selected(
+    drv: ModuleType, origin_and_clone: tuple[Path, Path]
+) -> None:
+    """A recorded red test whose file or definition the candidate removed is
+    resolved by removal (pytest would exit 5 on it, 2026-12-07); one that may
+    still collect stays a failure."""
+    from tools.molt_dev_policy import live_red_tests
+
+    _, work = origin_and_clone
+    _commit_file(work, "tests/test_gone.py", "def test_gone():\n    pass\n", "a")
+    head = _commit_file(
+        work,
+        "tests/test_kept.py",
+        "class TestLeaf(Base):\n    pass\n\n"
+        "class TestBody:\n    def test_here(self):\n        pass\n\n"
+        "def test_param(x):\n    pass\n",
+        "b",
+    )
+    _git(work, "rm", "-q", "tests/test_gone.py")
+    _git(work, "commit", "-q", "--no-verify", "-m", "c")
+    _commit_file(work, "tests/test_broken.py", "def (:\n", "d")
+    head = _git(work, "rev-parse", "HEAD").stdout.strip()
+    kept = [
+        "tests/test_kept.py::test_param[1]",
+        "tests/test_kept.py::TestBody::test_here",
+        "tests/test_kept.py::TestLeaf::test_inherited",
+        "tests/test_broken.py::test_any",
+    ]
+    removed = [
+        "tests/test_gone.py::test_gone",
+        "tests/test_kept.py::test_removed",
+        "tests/test_kept.py::TestBody::test_removed",
+    ]
+    assert live_red_tests(drv.Git(work), head, [*removed, *kept]) == tuple(kept)
+
+
 def test_postsubmit_measures_diff_relative_gates_from_the_main_it_last_observed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
