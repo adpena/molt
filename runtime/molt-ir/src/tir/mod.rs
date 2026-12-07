@@ -5,6 +5,7 @@ pub mod cfg_liveness;
 pub mod clone_support;
 pub mod dominators;
 pub mod function;
+pub mod lowering_model;
 pub mod numeric_facts;
 pub mod op_kinds_generated;
 pub mod op_semantics;
