@@ -381,7 +381,7 @@ def test_used_budget_refuses_before_disk_mutation(over_gib: int) -> None:
                 }
             )
 
-        def shell_command(self, script, **_kwargs):
+        def shell_command(self, script: str, **_kwargs: object) -> str:
             if "lsblk -bdno SIZE" in script:
                 return str(1024**4)
             assert script.startswith("df -Pk / |")
@@ -391,6 +391,47 @@ def test_used_budget_refuses_before_disk_mutation(over_gib: int) -> None:
         ValueError, match=f"used bytes.*exceeds {host.wsl_disk_gb} GiB disk budget"
     ):
         trunk_loop.admit_wsl_profile(host, Transport(), provision_disk=True)
+
+
+def test_wsl_admission_runs_once_per_guest_state_and_headroom_every_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A matching key skips the profile and guest checks; a new instance, a
+    resize, a package change or an inventory edit re-admits; headroom is
+    checked on every run."""
+    host = host_named("molt-gate")
+    admitted = []
+    monkeypatch.setattr(
+        trunk_loop, "admit_wsl_profile", lambda h, t: admitted.append("profile")
+    )
+    monkeypatch.setattr(
+        trunk_loop, "admit_wsl_guest", lambda h, t: admitted.append("guest")
+    )
+    facts = {"instance": "boot/1", "size": str(1024**4), "stamps": "dpkg 1"}
+    used = [0]
+    stored: list[str] = []
+
+    class Transport:
+        def shell_command(self, script: str, **_kwargs: object) -> str:
+            if "boot_id" in script:
+                return "\n".join([*facts.values(), str(used[0]), *stored])
+            stored[:] = [script.split("printf '%s\\n' ")[1].split()[0]]
+            return ""
+
+    def runs(h: cross_run.Host = host) -> int:
+        trunk_loop.admit_wsl_host(h, Transport())
+        return admitted.count("guest")
+
+    assert runs() == 1
+    assert runs() == 1
+    for key, value in (("instance", "boot/2"), ("size", "1"), ("stamps", "dpkg 2")):
+        facts[key] = value
+        before = admitted.count("guest")
+        assert runs() == before + 1
+    assert runs(replace(host, wsl_memory_gb=8)) == 5
+    used[0] = host.wsl_disk_gb * 1024**2
+    with pytest.raises(ValueError, match="exceeds"):
+        runs()
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -472,7 +513,7 @@ def test_wsl_shrink_trim_compact_then_readmit_and_second_admission_does_nothing(
 
 def test_low_physical_space_refuses_before_install():
     class Transport:
-        def shell_command(self, script, **_kwargs):
+        def shell_command(self, script: str, **_kwargs: object) -> str:
             assert script.startswith("$d=Get-PSDrive")
             return json.dumps({"free": 19 * 1024**3})
 
@@ -911,7 +952,7 @@ def test_provision_refuses_tracked_edits_before_checkout(tmp_path):
 
 def test_provision_refuses_a_commit_origin_does_not_have(monkeypatch):
     class Transport:
-        def shell_command(self, script, **_kwargs):
+        def shell_command(self, script: str, **_kwargs: object) -> str:
             if script.startswith(("df -Pk", "p=")):
                 return str(30 * 1024**2)
             raise AssertionError("provision reached the host: " + script[:80])

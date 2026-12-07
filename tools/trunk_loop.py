@@ -387,16 +387,9 @@ def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
             + "; ".join(changes)
             + f" (observed disk bytes={profile['disk_bytes']}, budget GiB={host.wsl_disk_gb})"
         )
-    # df's used blocks include the host-owned Cargo/uv caches on this root
-    # filesystem. Reserve a whole proof build before shrinking or installing.
     used = int(transport.shell_command("df -Pk / | tail -1 | awk '{print $3}'")) * 1024
     budget = host.wsl_disk_gb * 1024**3
-    profile["used_bytes"] = used
-    if used + host.proof_build_gb * 1024**3 > budget:
-        raise ValueError(
-            f"{host.name}: {used} used bytes plus {host.proof_build_gb} GiB proof headroom "
-            f"exceeds {host.wsl_disk_gb} GiB disk budget"
-        )
+    profile["used_bytes"] = require_wsl_headroom(host, used)
     if profile["disk_bytes"] != budget or profile["pending"]:
         if not provision_disk:
             raise ValueError(
@@ -548,6 +541,64 @@ fi
 printf '{"systemd":true,"root_uuid":"%s"}\n' "$uuid"
 """
         )
+    )
+
+
+def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
+    """df's used blocks include the host-owned Cargo/uv caches on this root
+    filesystem. Reserve a whole proof build before shrinking, installing or
+    running."""
+    if used + host.proof_build_gb * 1024**3 > host.wsl_disk_gb * 1024**3:
+        raise ValueError(
+            f"{host.name}: {used} used bytes plus {host.proof_build_gb} GiB proof headroom "
+            f"exceeds {host.wsl_disk_gb} GiB disk budget"
+        )
+    return used
+
+
+# The guest facts a WSL admission depends on, read in one round trip: the
+# distro instance (kernel boot id and PID 1's start; a .wslconfig change, a
+# VHDX resize and a restart for /etc/wsl.conf all start a new one), the root
+# block device's size, and the change times of /etc/wsl.conf and dpkg's
+# status (any package install or removal). The last line is the stored key.
+WSL_ADMISSION_FILE = "wsl-admission.key"
+
+
+def _wsl_admission_facts_script(host: cross_run.Host) -> str:
+    stored = shlex.quote(str(PurePosixPath(host.remote_dir) / WSL_ADMISSION_FILE))
+    return f"""set -eu
+printf '%s/%s\n' "$(cat /proc/sys/kernel/random/boot_id)" "$(sed -n 's/.*) //p' /proc/1/stat | cut -d' ' -f20)"
+lsblk -bdno SIZE "$(findmnt -nro SOURCE /)"
+echo $(stat -c '%n %Y' /etc/wsl.conf /var/lib/dpkg/status 2>/dev/null || true)
+df -Pk / | tail -1 | awk '{{print $3}}'
+cat {stored} 2>/dev/null || true
+"""
+
+
+def admit_wsl_host(host: cross_run.Host, transport: cross_run.SSHTransport) -> None:
+    """Admit the profile and guest once per instance and guest state; check
+    disk headroom on every run.
+
+    A run whose facts match the stored key skips the Windows profile read and
+    the systemd/udev check (20.7 s of a measured 56 s start, 2026-12-07). The
+    key also covers this inventory row, so an inventory edit re-admits.
+    """
+    instance, size, stamps, used, *stored = transport.shell_command(
+        _wsl_admission_facts_script(host)
+    ).splitlines()
+    require_wsl_headroom(host, int(used) * 1024)
+    row = json.dumps(asdict(host), sort_keys=True, default=str)
+    key = hashlib.sha256(
+        "\0".join((instance, size, stamps, row)).encode("utf-8")
+    ).hexdigest()
+    if stored == [key]:
+        return
+    admit_wsl_profile(host, transport)
+    admit_wsl_guest(host, transport)
+    path = shlex.quote(str(PurePosixPath(host.remote_dir) / WSL_ADMISSION_FILE))
+    transport.shell_command(
+        f"set -eu\nmkdir -p {shlex.quote(host.remote_dir)}\n"
+        f"printf '%s\\n' {key} > {path}.partial\nmv -- {path}.partial {path}"
     )
 
 
@@ -1229,8 +1280,7 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
     )
     transport = cross.SSHTransport(host)
     if host.wsl_distribution:
-        admit_wsl_profile(host, transport)
-        admit_wsl_guest(host, transport)
+        admit_wsl_host(host, transport)
     checkout, control = host_paths(host, transport._nonce)
     from molt.dx import artifact_root
 
