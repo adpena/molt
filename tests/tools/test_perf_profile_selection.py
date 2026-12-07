@@ -12,10 +12,12 @@ from molt._wasm_abi_generated import WASM_EXECUTION_MANIFEST_VERSION
 
 import os
 import sys
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pytest
 
+from molt import temporary_artifacts
 from molt.process_environment import NameRule, ProcessEnvironment
 from molt.target_python_policy import SUPPORTED_TARGET_PYTHON_SHORT_VERSIONS
 
@@ -30,7 +32,23 @@ from tools.perf_scoreboard_model import (
     BACKENDS_BY_NAME,
     WASM,
 )
+from tests.process_guard_common import install_module_view
 from tests.release_lane_fixtures import EXPECTED_LANES
+
+
+def _refuse_benchmark_cleanup(
+    patch: pytest.MonkeyPatch,
+    paths: Callable[[], Iterable[Path]],
+    reason: str = "independent deletion refusal",
+) -> None:
+    delete = temporary_artifacts.delete_path
+
+    def remove(path: Path, *, owning_root: Path | None = None) -> tuple[bool, str]:
+        if path in paths():
+            return False, reason
+        return delete(path, owning_root=owning_root)
+
+    patch.setattr(temporary_artifacts, "delete_path", remove)
 
 
 @pytest.fixture
@@ -45,17 +63,18 @@ def source_only_perf_checkout(monkeypatch, tmp_path):
     source.mkdir(parents=True)
     runner_temp = tmp_path / "runner-temp"
     sha = "b" * 40
-    facts = _github_actions_custody_env(source, runner_temp, sha=sha)
     _clear_run_context_env(monkeypatch)
     monkeypatch.delenv("MOLT_BENCH_TMP_ROOT", raising=False)
-    for key, value in facts.items():
+    for key, value in _github_actions_custody_env(source, runner_temp, sha=sha).items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(dx, "git_checkout_head", lambda _root: sha)
     monkeypatch.setattr(measure, "REPO_ROOT", source)
-    monkeypatch.setattr(measure.bench, "REPO_ROOT", source)
-    # Preserve the production default's relationship to its source checkout.
-    # Moving this to artifacts in the fixture would hide constructor writes.
-    monkeypatch.setattr(measure.bench, "BENCH_RESULTS_DIR", source / "bench/results")
+    bench = measure.bench
+    monkeypatch.setattr(bench, "REPO_ROOT", source)
+    monkeypatch.setattr(bench, "BENCH_RESULTS_DIR", source / "bench/results")
+    monkeypatch.setattr(bench, "_prune_backend_daemons", lambda env: None)
+    guard = bench.harness_memory_guard
+    install_module_view(monkeypatch, "harness_memory_guard", guard, bench, scoreboard)
     return source, runner_temp / "molt-custody"
 
 
@@ -880,7 +899,6 @@ def test_wasm_build_uses_admitted_scratch_and_closes_failed_owners(
     monkeypatch.setattr(
         measure.bench.harness_memory_guard, "guarded_completed_process", compiler
     )
-    monkeypatch.setattr(measure.bench, "_prune_backend_daemons", lambda env: None)
     if outcome in {"cancel", "io-error"}:
         with pytest.raises(type(original)) as caught:
             measure.bench.prepare_molt_binary(
@@ -1030,7 +1048,6 @@ def test_actual_build_cleanup_failure_escapes_measurement_and_profile_callers(
 ):
     import subprocess
     from tools import perf_scoreboard_profile as profiling
-    from molt import temporary_artifacts
 
     source, _custody = source_only_perf_checkout
     script = source / "ordinary.py"
@@ -1043,26 +1060,25 @@ def test_actual_build_cleanup_failure_escapes_measurement_and_profile_callers(
         if original_kind == "classified"
         else OSError("independent compiler I/O")
     )
-    outputs = []
+    outputs: list[Path] = []
+    cleanup_paths: set[Path] = set()
 
     def compiler(command, **kwargs):
         outputs.append(Path(command[command.index("--out-dir") + 1]))
+        cleanup_paths.add(outputs[0])
+        if caller == "profile":
+            cleanup_paths.add(Path(command[-1]).parent)
         assert outputs[0].is_dir()
         if original_kind != "cleanup-only":
             raise original
         return subprocess.CompletedProcess(command, 1, "", "ordinary failed build")
 
-    monkeypatch.setattr(measure.bench, "_prune_backend_daemons", lambda env: None)
     monkeypatch.setattr(
         measure.bench.harness_memory_guard, "guarded_completed_process", compiler
     )
     monkeypatch.setattr(profiling, "_profiling_tmp_root", lambda env: tmp_path)
     with monkeypatch.context() as scoped:
-        scoped.setattr(
-            temporary_artifacts,
-            "delete_path",
-            lambda path, *, owning_root=None: (False, "independent deletion refusal"),
-        )
+        _refuse_benchmark_cleanup(scoped, lambda: cleanup_paths)
         with pytest.raises(
             OSError if original_kind == "cleanup-only" else type(original)
         ) as caught:
@@ -1110,8 +1126,6 @@ def test_actual_build_cleanup_failure_escapes_measurement_and_profile_callers(
 def test_codon_handled_build_io_survives_cleanup_failure(
     monkeypatch, source_only_perf_checkout, tmp_path
 ):
-    from molt import temporary_artifacts
-
     original = OSError("independent Codon build I/O")
     runner = scoreboard.CodonRunner(str(tmp_path / "bin/codon"))
     output = []
@@ -1131,11 +1145,7 @@ def test_codon_handled_build_io_survives_cleanup_failure(
         profile="release-fast",
     )
     with monkeypatch.context() as scoped:
-        scoped.setattr(
-            temporary_artifacts,
-            "delete_path",
-            lambda path, *, owning_root=None: (False, "independent deletion refusal"),
-        )
+        _refuse_benchmark_cleanup(scoped, lambda: (path.parent for path in output))
         with pytest.raises(OSError) as caught:
             runner.measure_into(
                 cell,
@@ -1164,7 +1174,6 @@ def test_nested_codon_and_native_cleanup_retain_both_exact_owners(
 ):
     import json
     import subprocess
-    from molt import temporary_artifacts
 
     source, custody = source_only_perf_checkout
     original = OSError("independent nested Codon build I/O")
@@ -1201,7 +1210,6 @@ def test_nested_codon_and_native_cleanup_retain_both_exact_owners(
         outputs["codon"] = Path(command[command.index("-o") + 1]).parent
         raise original
 
-    monkeypatch.setattr(measure.bench, "_prune_backend_daemons", lambda env: None)
     monkeypatch.setattr(
         measure.bench.harness_memory_guard, "guarded_completed_process", compiler
     )
@@ -1213,13 +1221,8 @@ def test_nested_codon_and_native_cleanup_retain_both_exact_owners(
         ),
     )
     with monkeypatch.context() as scoped:
-        scoped.setattr(
-            temporary_artifacts,
-            "delete_path",
-            lambda path, *, owning_root=None: (
-                False,
-                "independent nested deletion refusal",
-            ),
+        _refuse_benchmark_cleanup(
+            scoped, outputs.values, "independent nested deletion refusal"
         )
         with pytest.raises(OSError) as caught:
             measure_admitted_cell(
@@ -1282,13 +1285,17 @@ def test_profiling_build_log_failure_closes_or_retains_untransferred_binary(
     monkeypatch, source_only_perf_checkout, tmp_path, cleanup_failure
 ):
     from tools import perf_scoreboard_profile as profiling
-    from molt import temporary_artifacts
 
     owner = temporary_artifacts.OwnedTemporaryDirectory(dir=tmp_path)
     artifact = Path(owner.name) / "program"
     artifact.write_bytes(b"independent profiling artifact")
     binary = measure.bench.MoltBinary(artifact, owner, 0.1, 1.0)
     original = OSError("independent profiling build log failure")
+    cleanup_paths = {artifact.parent}
+
+    def provide(looped: str, **_kwargs: object) -> measure.bench.MoltBinary:
+        cleanup_paths.add(Path(looped).parent)
+        return binary
 
     class FailingLog(list):
         def append(self, line):
@@ -1296,16 +1303,11 @@ def test_profiling_build_log_failure_closes_or_retains_untransferred_binary(
             raise original
 
     monkeypatch.setattr(profiling, "_profiling_tmp_root", lambda env: tmp_path)
-    monkeypatch.setattr(measure.bench, "prepare_molt_binary", lambda *a, **kw: binary)
+    monkeypatch.setattr(measure.bench, "prepare_molt_binary", provide)
     with monkeypatch.context() as scoped:
         if cleanup_failure:
-            scoped.setattr(
-                temporary_artifacts,
-                "delete_path",
-                lambda path, *, owning_root=None: (
-                    False,
-                    "independent profiling deletion refusal",
-                ),
+            _refuse_benchmark_cleanup(
+                scoped, lambda: cleanup_paths, "independent profiling deletion refusal"
             )
         with pytest.raises(OSError) as caught:
             profiling.build_profiling_binary(
@@ -1349,7 +1351,6 @@ def test_hot_controller_owns_successful_binary_through_capture_and_cleanup(
     nested_owner,
 ):
     from tools import perf_scoreboard_profile as profiling
-    from molt import temporary_artifacts
 
     source, custody = source_only_perf_checkout
     owner = temporary_artifacts.OwnedTemporaryDirectory(dir=tmp_path)
@@ -1406,12 +1407,12 @@ def test_hot_controller_owns_successful_binary_through_capture_and_cleanup(
     try:
         with monkeypatch.context() as scoped:
             if cleanup_outcome == "refused":
-                scoped.setattr(
-                    temporary_artifacts,
-                    "delete_path",
-                    lambda path, *, owning_root=None: (
-                        False,
-                        "independent deletion refusal",
+                _refuse_benchmark_cleanup(
+                    scoped,
+                    lambda: (
+                        Path(item.name)
+                        for item in (owner, prior_owner)
+                        if item is not None
                     ),
                 )
             if prior_owner is not None:
@@ -1480,8 +1481,6 @@ def test_wasm_controller_measures_manifest_deployment_and_exact_guest_output(
     import json
     import subprocess
 
-    from tests.process_guard_common import install_module_view
-
     source, _custody = source_only_perf_checkout
     builds = []
     resolutions = []
@@ -1506,7 +1505,6 @@ def test_wasm_controller_measures_manifest_deployment_and_exact_guest_output(
     script.write_text('print("guest output")\n', encoding="utf-8")
     for key in ("NODE_OPTIONS", "NODE_NO_WARNINGS", "PYTHONHOME", "PYTHONPATH"):
         monkeypatch.setenv(key, "independent-ambient-policy")
-    monkeypatch.setattr(measure.bench, "_prune_backend_daemons", lambda env: None)
 
     def compiler(command, **kwargs):
         root = Path(command[command.index("--out-dir") + 1])
@@ -1688,7 +1686,6 @@ def test_sampler_output_owns_exact_directory_through_every_exit(
 ):
     from types import SimpleNamespace
     from tools import perf_scoreboard_profile as profiling
-    from molt import temporary_artifacts
 
     module = scoreboard if sampler_kind == "cycle" else profiling
     allocations = []
@@ -1765,13 +1762,10 @@ def test_sampler_output_owns_exact_directory_through_every_exit(
 
     with monkeypatch.context() as scoped:
         if cleanup_failure:
-            scoped.setattr(
-                temporary_artifacts,
-                "delete_path",
-                lambda path, *, owning_root=None: (
-                    False,
-                    "independent cleanup refusal",
-                ),
+            _refuse_benchmark_cleanup(
+                scoped,
+                lambda: (Path(owner.name) for owner in allocations),
+                "independent cleanup refusal",
             )
         if outcome in {"read-error", "cancel"} or cleanup_failure:
             with pytest.raises(
