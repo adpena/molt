@@ -3191,9 +3191,9 @@ def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
     assert "OpCode::YieldFrom" not in body
     assert "OpCode::AllocTask" not in body
     assert ".filter(|op| op.opcode == OpCode::StateYield)" not in production
-    iter_body = production.split(
-        "fn accepted_iter_uses", maxsplit=1
-    )[1].split("fn terminator_uses", maxsplit=1)[0]
+    iter_body = production.split("fn accepted_iter_uses", maxsplit=1)[1].split(
+        "fn terminator_uses", maxsplit=1
+    )[0]
     assert "opcode_generator_fusion_iter_use_role_table(op.opcode)" in iter_body
     assert "GeneratorFusionIterUseRole::NextUse" in iter_body
     assert "GeneratorFusionIterUseRole::NoneGuard" in iter_body
