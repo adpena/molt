@@ -817,6 +817,16 @@ their slots, then appends cell-only names in lexical order. The layout test
 covers positional-only, keyword-only and variadic captures alongside
 cell-only locals. [CPython code-object layout](https://github.com/python/cpython/blob/v3.15.2/Python/assemble.c#L453-L533)
 
+The module and binding oracles share one parse and symbol table per source.
+Broadening the module check to the compiled-program corpus exposed comment
+words erroneously retained in debug f-string prefixes. The metadata projection
+now gives debug f-strings and template interpolations the target's source
+text behavior without changing the original span. In the pinned 3.12, a hash
+inside a quoted expression can truncate the debug prefix. The later pins
+track quoting and escapes in that projection.
+[CPython 3.12 tokenizer](https://github.com/python/cpython/blob/v3.12.16/Parser/tokenizer.c#L360-L417)
+· [CPython 3.15 tokenizer](https://github.com/python/cpython/blob/v3.15.2/Parser/lexer/lexer.c#L105-L220)
+
 Complete the node-and-context census before writing the emitter. Read the current
 frontend for observable behavior the model may have missed. Preserve required
 effects, record each Molt fact or refusal with its authority, and pair every

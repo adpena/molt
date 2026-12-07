@@ -148,6 +148,11 @@ impl ProgramSyntax {
         })
     }
 
+    /// The same lexical result used by declarations and the canonical source.
+    pub fn symbol_table(&self) -> Result<&symtable::SymbolTable, &symtable::SymtableError> {
+        self.symbols.as_ref()
+    }
+
     pub fn into_canonical(mut self) -> CanonicalProgramSyntax {
         canonical::canonicalize(&mut self.tree);
         CanonicalProgramSyntax(self)

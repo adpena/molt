@@ -16,6 +16,8 @@
 //! - Ruff's `Parameters` become `arguments`: defaults align to the trailing
 //!   positional parameters and `kw_defaults` to the keyword-only ones.
 
+use std::borrow::Cow;
+
 use ruff_python_ast::{self as ast, Expr, Pattern, Stmt, StringFlags, TypeParam};
 use ruff_python_codegen::{Generator, Indentation, Mode};
 use ruff_source_file::LineEnding;
@@ -1093,7 +1095,9 @@ impl<'a> Lower<'a> {
                     if let Some(debug) = &interpolation.debug_text {
                         let start = interpolation.range.start() + TextSize::new(1);
                         out.push(Element::Literal(Piece {
-                            value: debug.as_str().into(),
+                            value: interpolation_source_text(debug.as_str(), self.target)
+                                .as_ref()
+                                .into(),
                             range: TextRange::at(start, TextSize::of(debug.as_str())),
                         }));
                     }
@@ -1152,11 +1156,18 @@ impl<'a> Lower<'a> {
             // The source between `{` and the `=`, conversion, spec or `}`.
             let text = match &interpolation.debug_text {
                 Some(debug) => {
-                    let text = debug.as_str();
-                    let end = debug.leading().len() + debug.expression().len();
-                    let trailing = &text[end..];
-                    let equals = trailing.find('=').unwrap_or(trailing.len());
-                    text[..end + equals].into()
+                    let text = interpolation_source_text(debug.as_str(), self.target);
+                    let mut expression = text.as_ref();
+                    loop {
+                        let trimmed = expression.trim_end();
+                        if expression[trimmed.len()..].contains('\n')
+                            && let Some(continued) = trimmed.strip_suffix('\\')
+                        {
+                            expression = continued;
+                        } else {
+                            break trimmed.strip_suffix('=').unwrap_or(&text).into();
+                        }
+                    }
                 }
                 None => {
                     let start = interpolation.range.start().to_usize() + 1;
@@ -1167,7 +1178,9 @@ impl<'a> Lower<'a> {
                     if interpolation.conversion != ast::ConversionFlag::None {
                         end -= 2;
                     }
-                    strip_comments(&self.source[start..end]).into()
+                    interpolation_source_text(&self.source[start..end], self.target)
+                        .as_ref()
+                        .into()
                 }
             };
             Node::Interpolation {
@@ -1304,47 +1317,93 @@ impl<'a> Lower<'a> {
     }
 }
 
-/// Remove `#` comments from an interpolation's source text, as CPython's
-/// `Interpolation.str` does. Quotes inside string literals do not start one.
-fn strip_comments(text: &str) -> String {
+/// CPython's debug and template interpolation text. This is a projection of
+/// the original delimited source, separate from the parsed expression. The
+/// 3.12 tokenizer cuts at every hash, including one in a quoted expression.
+/// Subsequent targets track quote and escape state in the text projection.
+fn interpolation_source_text(text: &str, target: TargetMinor) -> Cow<'_, str> {
+    let text = if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    };
+    if !text.contains('#') {
+        return text;
+    }
     let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
+    let mut out = None;
+    let mut quote = None;
     let mut index = 0;
     let mut copied = 0;
     while index < bytes.len() {
-        match bytes[index] {
-            quote @ (b'\'' | b'"') => {
-                let triple = bytes[index..].starts_with(&[quote; 3]);
-                let width = if triple { 3 } else { 1 };
-                index += width;
-                while index < bytes.len() {
-                    if bytes[index] == b'\\' {
-                        index += 2;
-                    } else if bytes[index..].starts_with(&[quote; 3][..width]) {
-                        index += width;
-                        break;
-                    } else {
-                        index += 1;
-                    }
+        let byte = bytes[index];
+        if byte == b'#' && quote.is_none() {
+            out.get_or_insert_with(|| String::with_capacity(text.len()))
+                .push_str(&text[copied..index]);
+            index += bytes[index..]
+                .iter()
+                .position(|&next| next == b'\n')
+                .unwrap_or(bytes.len() - index);
+            copied = index;
+        } else if target != TargetMinor::Py312 && byte == b'\\' {
+            index += 2;
+        } else {
+            if target != TargetMinor::Py312 && matches!(byte, b'\'' | b'"') {
+                if quote.is_none() {
+                    quote = Some(byte);
+                } else if quote == Some(byte) {
+                    quote = None;
                 }
             }
-            b'#' => {
-                out.push_str(&text[copied..index]);
-                while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
-                    index += 1;
-                }
-                copied = index;
-            }
-            _ => index += 1,
+            index += 1;
         }
     }
-    out.push_str(&text[copied.min(text.len())..]);
-    out
+    if let Some(mut out) = out {
+        out.push_str(&text[copied..]);
+        Cow::Owned(out)
+    } else {
+        text
+    }
 }
 
 #[cfg(test)]
-mod stringized_annotation_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn debug_interpolation_uses_the_target_metadata_without_shortening_the_span() {
+        let source = "f\"\"\"{(\n'#' # comment with Ω\r\n)=}\"\"\"";
+        for target in TargetMinor::ALL {
+            let parsed = crate::parse_module(source, target).unwrap();
+            let tree = lower_module(parsed.parsed.syntax(), source, parsed.target);
+            let Node::Module { body } = tree.node(Tree::ROOT) else {
+                unreachable!()
+            };
+            let Node::Expr { value } = tree.node(body[0]) else {
+                unreachable!()
+            };
+            let Node::JoinedStr { values } = tree.node(*value) else {
+                unreachable!()
+            };
+            let Node::Constant {
+                value: Constant::Str(prefix),
+            } = tree.node(values[0])
+            else {
+                unreachable!()
+            };
+            let expected = if target == TargetMinor::Py312 {
+                "(\n'\n)="
+            } else {
+                "(\n'#' \n)="
+            };
+            assert_eq!(prefix, expected);
+            let span = tree.position(values[0]).unwrap();
+            assert_eq!(
+                (span.line, span.col, span.end_line, span.end_col),
+                (1, 5, 3, 2)
+            );
+        }
+    }
 
     #[test]
     fn typed_annotation_projection_keeps_normalized_text_and_declines_other_spellings() {

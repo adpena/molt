@@ -125,6 +125,26 @@ def plain(st):
     if isinstance(st, ast.Assign):
         return isinstance(st.value, (ast.Constant, ast.Name)) and all(isinstance(t, ast.Name) for t in st.targets)
     return False
+SCOPE = {
+    0: "unclassified",
+    symtable.LOCAL: "local",
+    symtable.GLOBAL_EXPLICIT: "global explicit",
+    symtable.GLOBAL_IMPLICIT: "global implicit",
+    symtable.FREE: "free",
+    symtable.CELL: "cell",
+}
+BLOCK = {"TypeVar bound": "type variable", "type parameter": "type parameters"}
+
+def dump(table, depth):
+    block = table.get_type()
+    block = getattr(block, "value", block)
+    print(f"B\t{depth}\t{BLOCK.get(block, block)}\t{table.get_name()}")
+    for name in sorted(table.get_identifiers()):
+        symbol = table.lookup(name)
+        print(f"N\t{name}\t{SCOPE[symbol._Symbol__scope]}")
+    for child in table.get_children():
+        dump(child, depth + 1)
+
 for line in sys.stdin:
     path = line.rstrip("\n")
     print(f"#\t{path}")
@@ -159,45 +179,6 @@ for line in sys.stdin:
     for k, name in sorted((key(n), n.name) for n in tree.body if isinstance(n, ast.FunctionDef)
                           and not n.decorator_list and all(plain(s) for s in n.body)):
         print(f"C {k[0]},{k[1]},{k[2]},{k[3]},{k[4]} {name}")
-"""
-
-_BINDINGS = r"""
-import ast, symtable, sys
-
-SCOPE = {
-    0: "unclassified",
-    symtable.LOCAL: "local",
-    symtable.GLOBAL_EXPLICIT: "global explicit",
-    symtable.GLOBAL_IMPLICIT: "global implicit",
-    symtable.FREE: "free",
-    symtable.CELL: "cell",
-}
-BLOCK = {"TypeVar bound": "type variable", "type parameter": "type parameters"}
-
-def dump(table, depth):
-    block = table.get_type()
-    block = getattr(block, "value", block)
-    print(f"B\t{depth}\t{BLOCK.get(block, block)}\t{table.get_name()}")
-    for name in sorted(table.get_identifiers()):
-        symbol = table.lookup(name)
-        print(f"N\t{name}\t{SCOPE[symbol._Symbol__scope]}")
-    for child in table.get_children():
-        dump(child, depth + 1)
-
-for line in sys.stdin:
-    path = line.rstrip("\n")
-    print(f"#\t{path}")
-    try:
-        text = open(path, "rb").read().decode("utf-8")
-        ast.parse(text, filename=path)
-    except (SyntaxError, ValueError, UnicodeDecodeError, RecursionError, MemoryError):
-        print("REFUSED")
-        continue
-    try:
-        table = symtable.symtable(text, path, "exec")
-    except (SyntaxError, ValueError):
-        print("NONE")
-        continue
     dump(table, 0)
 """
 
@@ -234,7 +215,7 @@ def _cpython(target: TargetPythonVersion, script: str, stdin: str) -> str:
     ).stdout
 
 
-def _rust(example: str, minor: int, paths: list[str], *example_args: str) -> str:
+def _rust(example: str, minor: int, paths: list[str]) -> str:
     return run_guarded_test_process(
         [
             "cargo",
@@ -246,7 +227,6 @@ def _rust(example: str, minor: int, paths: list[str], *example_args: str) -> str
             "--example",
             example,
             "--",
-            *example_args,
         ],
         cwd=ROOT,
         check=True,
@@ -276,13 +256,13 @@ def _mismatches(
     target: TargetPythonVersion,
     script: str,
     example: str,
-    *example_args: str,
+    *,
     extra_sources: tuple[str, ...] = (),
 ) -> list[str]:
     corpus = sorted({*_corpus(target), *extra_sources})
     stdin = "".join(f"{path}\n" for path in corpus)
     expected = _by_file(_cpython(target, script, stdin))
-    actual = _by_file(_rust(example, target.feature_version[1], corpus, *example_args))
+    actual = _by_file(_rust(example, target.feature_version[1], corpus))
     mismatched = sorted(path for path in corpus if expected[path] != actual[path])
     print(
         f"{target.short} {example}: {len(corpus)} sources, {len(mismatched)} mismatched",
@@ -347,22 +327,9 @@ debug = f"{'\ud800'=}"
 @pytest.mark.parametrize(
     "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
 )
-def test_rust_module_names_match_cpython_symtable(target: TargetPythonVersion) -> None:
-    assert _mismatches(target, _NAMES, "module_names_dump") == []
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
-)
-def test_rust_lexical_bindings_match_cpython_symtable(
-    target: TargetPythonVersion,
-) -> None:
+def test_rust_symbols_match_cpython_symtable(target: TargetPythonVersion) -> None:
     programs = tuple(str(path) for path in (ROOT / "tests/differential").rglob("*.py"))
     assert programs
     assert (
-        _mismatches(
-            target, _BINDINGS, "module_names_dump", "--bindings", extra_sources=programs
-        )
-        == []
+        _mismatches(target, _NAMES, "module_names_dump", extra_sources=programs) == []
     )

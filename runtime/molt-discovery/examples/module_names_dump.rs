@@ -4,13 +4,13 @@
 //! `REFUSED` (no parse), `NONE` (the symbol table refuses it), or sorted
 //! lines `U <name>` (universe), `I <name>` (initializer bindings),
 //! `S <line>` (isolate spawn line) and `C <key> <name>` (callables).
-//! With `--bindings`, each scope is emitted in preorder with its depth, kind,
-//! name, and the resolved scope of each symbol.
+//! Each scope also contributes its depth, kind, name and symbol scopes.
 
 use std::io::{self, BufRead, Write};
 
-use molt_discovery::symtable::{self, Block, Scope, SymbolTable};
-use molt_discovery::{TargetMinor, lower, module_names, parse_module};
+use molt_discovery::TargetMinor;
+use molt_discovery::closed_world::program::ProgramSyntax;
+use molt_discovery::symtable::{Block, Scope, SymbolTable};
 
 fn write_bindings(
     out: &mut impl Write,
@@ -49,7 +49,6 @@ fn write_bindings(
 }
 
 fn main() -> io::Result<()> {
-    let bindings = std::env::args().nth(1).as_deref() == Some("--bindings");
     let stdin = io::stdin();
     let mut out = io::BufWriter::new(io::stdout().lock());
     for line in stdin.lock().lines() {
@@ -67,39 +66,34 @@ fn main() -> io::Result<()> {
             writeln!(out, "REFUSED")?;
             continue;
         };
-        let Ok(parsed) = parse_module(&source, target) else {
+        let Ok(syntax) = ProgramSyntax::parse(&source, target) else {
             writeln!(out, "REFUSED")?;
             continue;
         };
-        let tree = lower::lower_module(parsed.parsed.syntax(), &source, parsed.target);
-        if bindings {
-            match symtable::build(&tree, target) {
-                Ok(table) => write_bindings(&mut out, &table, SymbolTable::TOP, 0)?,
-                Err(_) => writeln!(out, "NONE")?,
-            }
+        let Ok(table) = syntax.symbol_table() else {
+            writeln!(out, "NONE")?;
             continue;
+        };
+        let names = syntax
+            .declarations()
+            .expect("the source admitted its symbols");
+        for name in &names.universe {
+            writeln!(out, "U {name}")?;
         }
-        match module_names(&tree, target) {
-            None => writeln!(out, "NONE")?,
-            Some(names) => {
-                for name in &names.universe {
-                    writeln!(out, "U {name}")?;
-                }
-                for name in &names.initializer_bindings {
-                    writeln!(out, "I {name}")?;
-                }
-                if let Some(line) = names.isolate_spawn_line {
-                    writeln!(out, "S {line}")?;
-                }
-                for (key, name) in &names.callable_candidates {
-                    writeln!(
-                        out,
-                        "C {},{},{},{},{} {name}",
-                        key.line, key.col, key.end_line, key.end_col, key.kind
-                    )?;
-                }
-            }
+        for name in &names.initializer_bindings {
+            writeln!(out, "I {name}")?;
         }
+        if let Some(line) = names.isolate_spawn_line {
+            writeln!(out, "S {line}")?;
+        }
+        for (key, name) in &names.callable_candidates {
+            writeln!(
+                out,
+                "C {},{},{},{},{} {name}",
+                key.line, key.col, key.end_line, key.end_col, key.kind
+            )?;
+        }
+        write_bindings(&mut out, table, SymbolTable::TOP, 0)?;
     }
     out.flush()
 }
