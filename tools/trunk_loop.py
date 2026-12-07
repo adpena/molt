@@ -2402,32 +2402,44 @@ class WorkerSlot(NamedTuple):
     index: int
 
 
-def _acquire_worker_slot(stage_root: Path, slots: int) -> WorkerSlot:
+def _acquire_worker_slot(
+    stage_root: Path, slots: int, *, arrival_ns: int
+) -> WorkerSlot:
     """One of the host's ``slots`` worker locks; waits for a free one.
 
     Each run has its own staged worktree, so runs are independent; the slot
     count bounds the host's concurrent memory (``max_workers`` in
     tools/cross_hosts.toml). A busy host queues the run, as a remote
-    execution scheduler queues actions, instead of refusing it.
+    execution scheduler queues actions, instead of refusing it. Waiters take
+    slots in the order of ``arrival_ns``, the run's recorded creation time:
+    when the first poller won, a run waited 4,807 s while younger runs took
+    slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
     """
     from molt.file_locks import FileLockTimeout, _try_acquire_file_lock
+    from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
     names = [
         "trunk-worker.lock" if slot == 0 else f"trunk-worker.{slot}.lock"
         for slot in range(max(1, slots))
     ]
-    while True:
-        for index, name in enumerate(names):
-            handle = _try_acquire_file_lock(stage_root / name)
-            if handle is not None:
-                return WorkerSlot(handle, index)
-        if time.monotonic() >= deadline:
-            raise FileLockTimeout(
-                f"all {len(names)} trunk worker slot(s) on this host stayed busy "
-                f"for {WORKER_SLOT_WAIT_S} s"
-            )
-        time.sleep(5)
+    queue = stage_root / "trunk-worker.queue"
+    ticket, held = _take_ticket(queue, 0, arrival_ns=arrival_ns)
+    try:
+        while True:
+            if _first_in_line(queue, ticket):
+                for index, name in enumerate(names):
+                    handle = _try_acquire_file_lock(stage_root / name)
+                    if handle is not None:
+                        return WorkerSlot(handle, index)
+            if time.monotonic() >= deadline:
+                raise FileLockTimeout(
+                    f"all {len(names)} trunk worker slot(s) on this host stayed "
+                    f"busy for {WORKER_SLOT_WAIT_S} s"
+                )
+            time.sleep(5)
+    finally:
+        _drop_ticket(ticket, held)
 
 
 def worker(record_path: Path) -> int:
@@ -2447,7 +2459,13 @@ def worker(record_path: Path) -> int:
             "nonce"
         ]:
             raise ValueError("remote staging ownership changed")
-        slot = _acquire_worker_slot(stage.parent, record_host(record).max_workers)
+        slot = _acquire_worker_slot(
+            stage.parent,
+            record_host(record).max_workers,
+            arrival_ns=int(
+                datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
+            ),
+        )
         lock = slot.lock
         from molt.file_locks import _release_file_lock
 
