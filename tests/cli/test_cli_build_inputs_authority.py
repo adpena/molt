@@ -54,6 +54,49 @@ def test_cli_build_inputs_authority_is_single_home() -> None:
     assert "_VALID_AUDIT_SINKS =" not in cli_source
 
 
+@pytest.mark.parametrize("target_name", ["native", "wasm32-wasip1"])
+def test_entry_syntax_precedes_runtime_admission(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target_name: str,
+) -> None:
+    from molt.cli import build_command, installed_runtime
+    from molt.cli.build_request import BuildRequest
+    from molt.cli.config_resolution import StdlibProfile
+    from molt.compilation_target import Target
+
+    target = admit_target(target_name)
+    admissions: list[Target] = []
+
+    def missing_runtime(
+        project_root: Path,
+        *,
+        target: Target,
+        cargo_profile: str,
+        stdlib_profile: StdlibProfile,
+    ) -> None:
+        admissions.append(target)
+        raise ValueError("test runtime unavailable")
+
+    monkeypatch.setattr(
+        installed_runtime, "admit_installed_runtime_coordinate", missing_runtime
+    )
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "entry.py"
+    source.write_text("def invalid(\n", encoding="utf-8")
+    request = BuildRequest(file_path=str(source), target=target, cache=False)
+
+    assert build_command.build(request) != 0
+    assert f"Syntax error in {source}" in capsys.readouterr().err
+    assert admissions == []
+
+    source.write_text("pass\n", encoding="utf-8")
+    assert build_command.build(request) != 0
+    assert "test runtime unavailable" in capsys.readouterr().err
+    assert admissions == [target]
+
+
 def _select_entry(
     project: Path, *, module: str | None = None, file: str | None = None, env=None
 ):

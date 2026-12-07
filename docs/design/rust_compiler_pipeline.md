@@ -1013,6 +1013,8 @@ path to acquire it.
 An entry refusal is fenced before it can be reported. A dotted module entry
 admits its package ancestors before selecting the child. A codec unavailable
 in Rust is an admission gap. It does not establish a Python syntax error.
+The public driver resolves and parses the entry before admitting a native or
+Wasm runtime coordinate. Each valid request still checks runtime readiness.
 The ordinary driver must supply the exact diagnostic producer, admit valid
 source in an unsupported codec from the held bytes, and use the entry error
 before admitting the emission toolchain. A refused import
