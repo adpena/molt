@@ -30134,7 +30134,9 @@ def test_backend_daemon_log_tail_mark_and_since_are_bounded(tmp_path: Path) -> N
         log_path, 0, max_bytes=9
     )
     assert truncated is not None
-    assert truncated.startswith(f"...(daemon log relay dropped bytes 0-14 of {log_path};")
+    assert truncated.startswith(
+        f"...(daemon log relay dropped bytes 0-14 of {log_path};"
+    )
     assert "four" in truncated
 
 

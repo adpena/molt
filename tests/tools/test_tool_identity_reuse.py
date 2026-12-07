@@ -1404,7 +1404,9 @@ def selected_runtime_fixture(tmp_path, monkeypatch):
     minor = f"{sys.version_info.major}.{sys.version_info.minor}"
     catalog = tmp_path / "catalog/src/molt/target_python_policy.py"
     catalog.parent.mkdir(parents=True)
-    catalog.write_text(f"REQUIRED_TARGET_PYTHON_SHORT_VERSIONS = ({minor!r},)\n")
+    catalog.write_text(
+        f"REQUIRED_TARGET_PYTHON_SHORT_VERSIONS = ({minor!r},)\n", encoding="utf-8"
+    )
     policy = replace(
         next(
             p
@@ -1412,7 +1414,10 @@ def selected_runtime_fixture(tmp_path, monkeypatch):
                 {
                     "toolchain_policy": [
                         {"name": "uv", "executable": "uv"},
-                        {"name": "target-pythons", "python_versions": "required-targets"},
+                        {
+                            "name": "target-pythons",
+                            "python_versions": "required-targets",
+                        },
                     ]
                 },
                 root=catalog.parents[2],

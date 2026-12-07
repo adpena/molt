@@ -1289,9 +1289,7 @@ def _execute_backend_compile(
             backend_stderr = _subprocess_output_text(backend_process.stderr)
             backend_stdout = _subprocess_output_text(backend_process.stdout)
             if not json_output and (
-                verbose
-                or backend_output_requested()
-                or backend_process.returncode != 0
+                verbose or backend_output_requested() or backend_process.returncode != 0
             ):
                 if backend_stderr:
                     print(backend_stderr, end="", file=sys.stderr)

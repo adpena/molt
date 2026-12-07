@@ -1963,7 +1963,9 @@ def deferred_target_python_selection(argv: Sequence[object]) -> str | None:
         flag, equals, inline = token.partition("=")
         if flag not in ("--python-version", "--molt-target-python"):
             continue
-        value = inline if equals else (tokens[index + 1] if index + 1 < len(tokens) else "")
+        value = (
+            inline if equals else (tokens[index + 1] if index + 1 < len(tokens) else "")
+        )
         if value not in REQUIRED_TARGET_PYTHON_SHORT_VERSIONS:
             return f"{flag} {value}"
     return None
