@@ -1,53 +1,30 @@
 from __future__ import annotations
 
-from molt.typed_cache import typed_cache
-
 from collections.abc import Mapping
 from pathlib import Path
 
-from molt import input_report as _input_report
+from molt._python_release_generated import STDLIB_PREPATH_BY_TARGET
 from molt.cli.config_resolution import (
     AUTO_STDLIB_PROFILE,
     DEFAULT_STDLIB_PROFILE,
 )
 from molt.cli import module_resolution as _module_resolution
 from molt.cli.models import ModuleReason, UnresolvedRoot
-from molt.source_root import compiler_source_root
+from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.python_import_topology import PythonImportTopology
+from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION, TargetPythonVersion
 
 
-@typed_cache(maxsize=8)
-def _stdlib_allowlist_cached(source_text: str) -> frozenset[str]:
-    allowlist: set[str] = set()
-    for line in source_text.splitlines():
-        if not line.startswith("|"):
-            continue
-        if line.startswith("| ---"):
-            continue
-        parts = [part.strip() for part in line.strip().strip("|").split("|")]
-        if not parts:
-            continue
-        module_name = parts[0]
-        if not module_name or module_name == "Module":
-            continue
-        for entry in module_name.split("/"):
-            entry = entry.strip()
-            if entry:
-                allowlist.add(entry)
-    return frozenset(allowlist)
-
-
-def _stdlib_allowlist() -> set[str]:
-    spec_path = (
-        compiler_source_root()
-        / "docs/spec/areas/compat/surfaces/stdlib/stdlib_surface_matrix.md"
-    )
-    _input_report.report_data_file(spec_path)
-    if not spec_path.exists():
-        return set()
-    # Only parsing is cached. Root selection and policy bytes stay live,
-    # including same-size edits with restored modification timestamps.
-    return set(_stdlib_allowlist_cached(spec_path.read_text(encoding="utf-8")))
+def _stdlib_allowlist(
+    target: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
+) -> set[str]:
+    """Names owned by the selected SDK before ordinary file lookup."""
+    return {
+        *STDLIB_PREPATH_BY_TARGET[target.short],
+        *RUNTIME_BUILTIN_MODULES,
+        "_intrinsics",
+        "test",
+    }
 
 
 # Object's universally published reduction methods acquire copyreg lazily.

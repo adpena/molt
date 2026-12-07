@@ -1901,12 +1901,13 @@ def _prepare_entry_module_graph(
     ``RuntimeImportMachinery.for_build``; ``include_modules`` are the build's
     explicit roots (resolve_include_modules)."""
     if stdlib_allowlist is None:
-        stdlib_allowlist = _module_stdlib_policy._stdlib_allowlist()
+        stdlib_allowlist = _module_stdlib_policy._stdlib_allowlist(target_python)
     if normal_none_intrinsics is None:
         normal_none_intrinsics = runtime_normal_none_intrinsics(target, stdlib_profile)
     roots = module_roots + [stdlib_root]
     module_resolution_cache = _module_resolution._ModuleResolutionCache(
         target_sys_platform=target_sys_platform,
+        target_python=target_python,
         import_topology=import_topology or _module_resolution.PythonImportTopology(),
         import_scan_diagnostics=scan_diagnostics,
         module_root_aliases=module_root_aliases,

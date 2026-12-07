@@ -346,10 +346,10 @@ def on_demand_initialized_modules(
     any module ``M`` is partly initialized, and its import closure does not
     put it after ``M``."""
     from molt._intrinsic_symbols import RUNTIME_ROOTS
-    from molt.cli.module_registry import _RUNTIME_BUILTIN_MODULES
+    from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 
     reach: set[str] = set()
-    for root in (*sorted(_RUNTIME_BUILTIN_MODULES), *RUNTIME_ROOTS):
+    for root in (*sorted(RUNTIME_BUILTIN_MODULES), *RUNTIME_ROOTS):
         reach.update(dep_closures.get(root, (root,)))
     return frozenset(reach)
 

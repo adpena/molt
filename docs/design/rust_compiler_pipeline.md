@@ -1083,7 +1083,16 @@ without an initializer. Qualify lookup shadowing, namespace portions, case,
 package replacement and withdrawal before replacing ordinary build discovery. [Pinned ty resolver](https://github.com/astral-sh/ruff/blob/a7ba68b4919e56b6af949a42b2da38fe4eec67a9/crates/ty_module_resolver/src/resolve.rs#L157-L197)
 
 The hosted resolver uses the admitted ordered roots and the target's provider
-policy. Protected package roots apply to the complete package, including absent
+policy. The current build derives pre-path source roots from the selected
+minor's pinned CPython frozen modules and Molt's runtime and bootstrap providers.
+Ordinary Python files follow the admitted root order, with the SDK source root
+included by the build. SDK shims for target C modules are searched first when
+the SDK supplies them. An absent shim leaves the other roots eligible. The
+stdlib coverage matrix records compatibility results. The graph must retain
+the negative lookup when an optional SDK provider is absent. Provider
+insertion and withdrawal must invalidate the affected import even when the
+application source is unchanged.
+Protected package roots apply to the complete package, including absent
 children. A native artifact, runtime-supplied module or target exclusion can
 satisfy the existing catalog without opening a source path. For an installed
 source, use the selected compiler manifest's member inventory and canonical

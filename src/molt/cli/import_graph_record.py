@@ -1136,6 +1136,7 @@ def _replay(
     topology = PythonImportTopology.from_record(value["topology"])
     resolver = _ModuleResolutionCache(
         target_sys_platform=context.target_sys_platform,
+        target_python=context.target_python,
         import_topology=topology,
         import_scan_diagnostics=context.scan_diagnostics,
         module_root_aliases=context.entry.module_root_aliases,

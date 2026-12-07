@@ -828,7 +828,11 @@ def test_generated_outputs_derive_every_supported_version(
     assert namespace["STDLIB_PY_MODULE_UNION"] == EXPECTED_PY_MODULES
     assert namespace["STDLIB_PY_PACKAGE_UNION"] == EXPECTED_PY_PACKAGES
     installed = runpy.run_path(str(gen.OUT_RELEASE_PATH))
-    assert installed["STDLIB_PATHFINDER_ROOTS"] == {"asyncio", "email", "xml"}
+    assert installed["STDLIB_PREPATH_BY_TARGET"]["3.12"] == {
+        "abc",
+        "bootstrap",
+        "encodings",
+    }
     releases = installed["CPYTHON_RELEASES"]
     assert releases == {"3.12": (3, 12, 1, "final", 0)}
     with pytest.raises(TypeError):

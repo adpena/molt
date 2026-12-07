@@ -111,7 +111,7 @@ MODULE_FLAG_KNOWN_MASK = (
 # Modules whose registry kind is RuntimeBuiltin: the runtime itself
 # participates in their construction (sys populates argv/stdio during
 # publication).  They still initialize through MODULE_INIT_TABLE.
-_RUNTIME_BUILTIN_MODULES = frozenset({"sys", "builtins"})
+RUNTIME_BUILTIN_MODULES = frozenset({"sys", "builtins"})
 
 
 @dataclass(frozen=True)
@@ -507,7 +507,7 @@ def build_module_registry(
 
 
 def runtime_builtin_kind(name: str) -> ModuleRegistryKind:
-    return "runtime_builtin" if name in _RUNTIME_BUILTIN_MODULES else "source"
+    return "runtime_builtin" if name in RUNTIME_BUILTIN_MODULES else "source"
 
 
 def check_registry_json_payload(payload: Mapping[str, object]) -> list[str]:

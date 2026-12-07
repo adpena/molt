@@ -1041,7 +1041,7 @@ def _discovery_pass(
     resolution_cache = resolver_cache or (
         discovery.resolver_cache
         if discovery is not None
-        else _module_resolution._ModuleResolutionCache()
+        else _module_resolution._ModuleResolutionCache(target_python=target_python)
     )
     state = discovery or _ModuleGraphDiscovery(resolution_cache, target_python)
     if (

@@ -16,7 +16,6 @@ _MODULE_STDLIB_POLICY_NAMES = (
     "_ensure_core_stdlib_modules",
     "_looks_like_stdlib_module_name",
     "_stdlib_allowlist",
-    "_stdlib_allowlist_cached",
 )
 
 _MODULE_STDLIB_POLICY_DEFINITIONS = (
@@ -27,7 +26,6 @@ _MODULE_STDLIB_POLICY_DEFINITIONS = (
     "def _ensure_core_stdlib_modules(",
     "def _looks_like_stdlib_module_name(",
     "def _stdlib_allowlist(",
-    "def _stdlib_allowlist_cached(",
 )
 
 _SHARED_STDLIB_INTRINSIC_POLICY_DEFINITIONS = (

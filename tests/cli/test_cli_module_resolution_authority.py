@@ -138,9 +138,12 @@ def test_file_backed_stdlib_imports_follow_application_search_order(
     stdlib = module_resolution._stdlib_root_path()
     roots = [tmp_path, stdlib]
     coverage = _stdlib_allowlist()
-    application = tmp_path / "fractions.py"
-    application.write_text("origin = 'application'\n", encoding="utf-8")
-    for name in ("sys", "os", "encodings"):
+    for name in ("fractions", "annotationlib"):
+        (tmp_path / f"{name}.py").write_text(
+            "origin = 'application'\n", encoding="utf-8"
+        )
+    protected = ("sys", "os", "encodings", "_io", "time", "math")
+    for name in protected:
         (tmp_path / f"{name}.py").write_text("raise AssertionError\n", encoding="utf-8")
     # An earlier concrete package owns its children. A missing child cannot
     # be recovered by taking the same-named package from a later root.
@@ -152,15 +155,43 @@ def test_file_backed_stdlib_imports_follow_application_search_order(
     def source(name: str) -> Path | None:
         return cache.resolve_module(name, roots, stdlib, coverage)
 
-    assert source("fractions") == application
-    assert _cpython_origin("fractions", roots) == str(application)
+    for name in ("fractions", "annotationlib"):
+        application = tmp_path / f"{name}.py"
+        assert source(name) == application
+        assert _cpython_origin(name, roots) == str(application)
     assert source("molt.stdlib.fractions") == stdlib / "fractions.py"
     assert source("textwrap") == stdlib / "textwrap.py"
+    assert cache.resolve_module("textwrap", [tmp_path], stdlib, coverage) is None
     assert source("email") == local_email / "__init__.py"
     assert cache.package_locations("email", roots, stdlib, coverage) == (local_email,)
     assert source("email.message") is None
-    for name in ("sys", "os", "encodings"):
+    for name in protected:
         assert source(name) == module_resolution._resolve_module_path(name, [stdlib])
+
+
+def test_optional_c_provider_observes_sdk_insertion_and_withdrawal(
+    tmp_path: Path,
+) -> None:
+    sdk = tmp_path / "sdk"
+    sdk.mkdir()
+    application = tmp_path / "_ssl.py"
+    shim = sdk / "_ssl.py"
+    application.touch()
+
+    def select(cache: module_resolution._ModuleResolutionCache) -> Path | None:
+        return cache.resolve_module("_ssl", [tmp_path, sdk], sdk, set())
+
+    before = module_resolution._ModuleResolutionCache()
+    assert select(before) == application
+    shim.touch()
+    with pytest.raises(topology.PythonImportTopologyChangedError):
+        before.import_topology.validate()
+    with_shim = module_resolution._ModuleResolutionCache()
+    assert select(with_shim) == shim
+    shim.unlink()
+    with pytest.raises(topology.PythonImportTopologyChangedError):
+        with_shim.import_topology.validate()
+    assert select(module_resolution._ModuleResolutionCache()) == application
 
 
 def test_negative_resolution_and_earlier_shadow_cannot_cross_topology_generation(

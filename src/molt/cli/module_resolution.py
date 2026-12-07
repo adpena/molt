@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from molt.cli.python_import_resolution import LocalPythonModuleResolver
     from molt.cli.stdlib_source_summaries import InstalledStdlibSourceSummaries
 
-from molt._python_release_generated import STDLIB_PATHFINDER_ROOTS
+from molt._python_release_generated import CPYTHON_C_MODULES
 from molt.cli import module_source as _module_source
 from molt.cli.python_import_topology import ExactEntryKind, PythonImportTopology
 from molt.source_root import compiler_source_root
@@ -630,6 +630,7 @@ class _ImportScanDiagnostics:
 class _ModuleResolutionCache:
     # One source-analysis operation; None denotes genuinely unknown runtime OS.
     target_sys_platform: str | None = None
+    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION
     import_topology: PythonImportTopology = field(default_factory=PythonImportTopology)
     import_scan_diagnostics: _ImportScanDiagnostics | None = None
     import_scan_queries: dict[ImportScanQuery, ImportScanEvidence] = field(
@@ -900,6 +901,7 @@ class _ModuleResolutionCache:
                 roots if isinstance(roots, list) else list(roots),
                 stdlib_root,
                 stdlib_allowlist,
+                self.target_python,
             )
             self.roots_cache[key] = candidate_roots
         return candidate_roots
@@ -1410,6 +1412,7 @@ def _roots_for_module(
     roots: list[Path],
     stdlib_root: Path,
     stdlib_allowlist: AbstractSet[str],
+    target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
 ) -> list[Path]:
     if _is_stdlib_module(module_name, stdlib_allowlist):
         if module_name == "test.tokenizedata" or module_name.startswith(
@@ -1420,9 +1423,11 @@ def _roots_for_module(
             if os.environ.get("MOLT_REGRTEST_CPYTHON_DIR"):
                 return roots
             return [stdlib_root]
-        if module_name.partition(".")[0] in STDLIB_PATHFINDER_ROOTS:
-            return roots if stdlib_root in roots else [*roots, stdlib_root]
         return [stdlib_root]
+    if module_name.partition(".")[0] in CPYTHON_C_MODULES[target_python.short]:
+        # Paths in the SDK can stand in for target C providers. Look for an
+        # admitted SDK member first and keep ordinary lookup after a miss.
+        return [stdlib_root, *(root for root in roots if root != stdlib_root)]
     if _is_runtime_owned_module(module_name, stdlib_root):
         # The selected compiler ships these with its stdlib; a program that
         # does not provide them imports them from it (HF-970: `molt run` of a

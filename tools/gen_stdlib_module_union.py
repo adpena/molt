@@ -272,7 +272,7 @@ def derive_python_release(snapshot: SourceSnapshot) -> tuple[int, int, int, str,
 _TAG_LEVELS = {"alpha": "a", "beta": "b", "candidate": "rc"}
 
 
-def _frozen_roots(snapshot: SourceSnapshot) -> set[str]:
+def _frozen_roots(snapshot: SourceSnapshot, *, include_tests: bool = True) -> set[str]:
     """Top-level names of every module CPython freezes (Python/frozen.c)."""
     table = next(item for item in snapshot.inputs if item.role == "frozen_imports")
     arrays = re.findall(
@@ -287,7 +287,9 @@ def _frozen_roots(snapshot: SourceSnapshot) -> set[str]:
     }:
         raise ValueError(f"{table.path}: unexpected frozen import tables")
     frozen: set[str] = set()
-    for _, body in arrays:
+    for kind, body in arrays:
+        if kind == "test_modules" and not include_tests:
+            continue
         for raw in body.splitlines():
             row = raw.strip()
             if (
@@ -304,16 +306,12 @@ def _frozen_roots(snapshot: SourceSnapshot) -> set[str]:
     return frozen
 
 
-def _pathfinder_roots(snapshot: SourceSnapshot) -> set[str]:
-    """Top-level Python file providers that can be searched in path order."""
+def _prepath_roots(snapshot: SourceSnapshot) -> set[str]:
     # A frozen child may be imported even when an earlier directory supplies
     # the package. Keep that whole family on the existing protected route.
     # The interpreter imports the filesystem codec package before the entry
     # directory is installed in sys.path, including with site disabled.
-    protected = {"encodings"} | _frozen_roots(snapshot)
-    return {
-        name for name in version_data(snapshot).py_modules if "." not in name
-    } - protected
+    return {"encodings"} | _frozen_roots(snapshot, include_tests=False)
 
 
 def c_modules(snapshot: SourceSnapshot) -> frozenset[str]:
@@ -351,13 +349,32 @@ def render_python_releases(snapshots: Mapping[str, SourceSnapshot]) -> str:
             f"        {json.dumps(version)}: "
             f"({major}, {minor}, {micro}, {json.dumps(level)}, {serial}),"
         )
-    # The search-root selector is shared by all target versions. Only publish
-    # a file provider when every pinned interpreter agrees it is path-based.
-    ordinary = set.intersection(
-        *(_pathfinder_roots(source) for source in snapshots.values())
+    protected = {
+        version: _prepath_roots(source) for version, source in snapshots.items()
+    }
+    common = set.intersection(*protected.values())
+    rows.extend(
+        (
+            "    }",
+            ")",
+            "",
+            "_STDLIB_PREPATH_ROOTS = frozenset(",
+            "    " + _format_tuple(tuple(sorted(common)), indent=8),
+            ")",
+            "",
+            "STDLIB_PREPATH_BY_TARGET: Mapping[str, frozenset[str]] = MappingProxyType(",
+            "    {",
+        )
     )
-    rows.extend(("    }", ")", "", "STDLIB_PATHFINDER_ROOTS = frozenset("))
-    rows.extend(("    " + _format_tuple(tuple(sorted(ordinary)), indent=8), ")", ""))
+    for version in sorted(protected, key=_version_key):
+        extra = sorted(protected[version] - common)
+        roots = (
+            f"_STDLIB_PREPATH_ROOTS.union({json.dumps(extra)})"
+            if extra
+            else "_STDLIB_PREPATH_ROOTS"
+        )
+        rows.append(f"        {json.dumps(version)}: {roots},")
+    rows.extend(("    }", ")", ""))
     # SourceOwner.C_GLUE's input (HF-1035): a Molt module standing in for one
     # of these runs as C-level code (no interior polls, no Python frame).
     rows.extend(

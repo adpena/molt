@@ -397,47 +397,27 @@ def test_child_environment_does_not_replace_guest_with_compiler(tmp_path, monkey
 
 
 def test_stdlib_inputs_ignore_guest_and_cwd(tmp_path, monkeypatch):
-    from molt.cli import module_resolution, module_stdlib_policy
+    from molt.cli import module_resolution
 
     guest, source = tmp_path / "guest", tmp_path / "compiler"
-    relative = "docs/spec/areas/compat/surfaces/stdlib/stdlib_surface_matrix.md"
-    for root, name in ((guest, "guest_only"), (source, "compiler_only")):
-        spec = root / relative
-        spec.parent.mkdir(parents=True)
-        spec.write_text(f"| Module |\n| --- |\n| {name} |\n", encoding="utf-8")
+    guest.mkdir()
     monkeypatch.setenv("MOLT_PROJECT_ROOT", str(guest))
     monkeypatch.chdir(guest)
-    module_stdlib_policy._stdlib_allowlist_cached.cache_clear()
-    try:
-        monkeypatch.setenv("MOLT_SOURCE_ROOT", str(source))
-        assert module_resolution._stdlib_root_path() == source / "src/molt/stdlib"
-        assert "compiler_only" in module_stdlib_policy._stdlib_allowlist()
-        assert "guest_only" not in module_stdlib_policy._stdlib_allowlist()
-        missing = tmp_path / "missing"
-        monkeypatch.setenv("MOLT_SOURCE_ROOT", str(missing))
-        assert module_resolution._stdlib_root_path() == missing / "src/molt/stdlib"
-        assert module_stdlib_policy._stdlib_allowlist() == set()
-    finally:
-        module_stdlib_policy._stdlib_allowlist_cached.cache_clear()
+    monkeypatch.setenv("MOLT_SOURCE_ROOT", str(source))
+    assert module_resolution._stdlib_root_path() == source / "src/molt/stdlib"
 
 
-def test_packaged_stdlib_and_policy_follow_live_source_identity(tmp_path, monkeypatch):
-    import os
-    from molt.cli import module_resolution, module_stdlib_policy
+def test_packaged_stdlib_follows_selected_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.cli import module_resolution
 
     bundle = tmp_path / "distribution"
     source = bundle / "source"
-    policy = source / "docs/spec/areas/compat/surfaces/stdlib/stdlib_surface_matrix.md"
-    policy.parent.mkdir(parents=True)
-    policy.write_text("| Module |\n| --- |\n| first |\n", encoding="utf-8")
+    source.mkdir(parents=True)
     monkeypatch.delenv("MOLT_SOURCE_ROOT", raising=False)
     monkeypatch.setattr(source_root, "packaged_distribution_root", lambda: bundle)
     assert module_resolution._stdlib_root_path() == source / "src/molt/stdlib"
-    assert module_stdlib_policy._stdlib_allowlist() == {"first"}
-    before = policy.stat()
-    policy.write_text("| Module |\n| --- |\n| other |\n", encoding="utf-8")
-    os.utime(policy, ns=(before.st_atime_ns, before.st_mtime_ns))
-    assert module_stdlib_policy._stdlib_allowlist() == {"other"}
 
 
 @pytest.mark.parametrize(

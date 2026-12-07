@@ -4836,10 +4836,9 @@ def test_compiler_source_root_is_independent_of_guest_cwd(tmp_path, monkeypatch)
     assert molt_source_root.compiler_source_root() == tmp_path / "explicit-source"
 
 
-def test_stdlib_allowlist_is_cached(
+def test_stdlib_precedence_ignores_coverage_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cli_module_stdlib_policy._stdlib_allowlist_cached.cache_clear()
     spec_path = (
         tmp_path / "docs/spec/areas/compat/surfaces/stdlib/stdlib_surface_matrix.md"
     )
@@ -4848,14 +4847,9 @@ def test_stdlib_allowlist_is_cached(
     monkeypatch.setenv("MOLT_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setenv("MOLT_SOURCE_ROOT", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    first = cli_module_stdlib_policy._stdlib_allowlist()
-    second = cli_module_stdlib_policy._stdlib_allowlist()
-    info = cli_module_stdlib_policy._stdlib_allowlist_cached.cache_info()
-    assert first == {"json", "pathlib"}
-    assert second == first
-    assert info.hits >= 1
-    assert info.currsize >= 1
-    cli_module_stdlib_policy._stdlib_allowlist_cached.cache_clear()
+    protected = cli_module_stdlib_policy._stdlib_allowlist()
+    assert {"sys", "builtins", "os", "encodings"} <= protected
+    assert protected.isdisjoint({"json", "pathlib"})
 
 
 def test_respect_pythonpath_keeps_repo_src_internal(

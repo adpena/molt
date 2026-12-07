@@ -952,7 +952,7 @@ def _prepare_frontend_stage_state(
             RuntimeImportMachinery.for_build(
                 target, prepared_build_config.codegen.wasm_profile
             ),
-            frozenset(_stdlib_allowlist()),
+            frozenset(_stdlib_allowlist(prepared_build_config.target_python)),
             runtime_normal_none_intrinsics(target, stdlib_profile),
             scan_diagnostics=scan_diagnostics,
             syntax_facts=syntax_facts,
