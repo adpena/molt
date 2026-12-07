@@ -131,25 +131,29 @@ impl<'a> CellRequests<'a> {
         };
         for (maker, slot) in self.slots {
             let f = &mut module.functions[maker.body];
+            // A failing maker or initialization transfers at the
+            // initialization's check without publishing its result. Both new
+            // operations run on that check's normal continuation.
+            let (check_block, check) = super::publication_check(f, maker.value)
+                .expect("admitted maker keeps its checked initialization");
+            let creation = f.blocks[&maker.block]
+                .ops
+                .iter()
+                .find(|op| op.results == [maker.value])
+                .expect("admitted maker remains in its block")
+                .clone();
             let base = f.fresh_value();
             f.value_types.insert(base, TirType::I64);
-            let ops = &mut f.blocks.get_mut(&maker.block).unwrap().ops;
-            let at = ops
-                .iter()
-                .position(|op| op.results == [maker.value])
-                .expect("admitted maker remains in its block");
             let mut address = TirOp::new(OpCode::StaticCellBase, vec![], vec![base]);
             address
                 .attrs
                 .insert("s_value".into(), AttrValue::Str(slot.module.clone()));
-            address.inherit_source_from(&ops[at]);
+            address.inherit_source_from(&creation);
             let mut store = TirOp::new(OpCode::StaticCellSet, vec![base, maker.value], vec![]);
             store.set_global_slot(Some(&slot));
-            store.inherit_source_from(&ops[at]);
-            // A failing maker transfers at the check without publishing its
-            // result. Both new operations run on the normal continuation.
-            debug_assert_eq!(ops[at + 1].opcode, OpCode::CheckException);
-            ops.splice(at + 2..at + 2, [address, store]);
+            store.inherit_source_from(&creation);
+            let ops = &mut f.blocks.get_mut(&check_block).unwrap().ops;
+            ops.splice(check + 1..check + 1, [address, store]);
             changed.insert(module.ids[maker.body]);
         }
         for bind in self.binds.into_values().filter(|bind| bind.added > 0) {

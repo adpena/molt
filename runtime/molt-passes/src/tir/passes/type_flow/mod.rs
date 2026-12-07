@@ -144,6 +144,7 @@ pub(in crate::tir) fn run_with_registry(
             cells,
             non_inlinable,
             &[],
+            report_sites,
             &mut outcome,
         );
         return outcome;
@@ -263,6 +264,7 @@ pub(in crate::tir) fn run_with_registry(
         cells,
         non_inlinable,
         &proofs,
+        report_sites,
         &mut outcome,
     );
 
@@ -288,8 +290,10 @@ fn optimize_bodies(
     mut cells: exact_receiver_fields::CellRequests,
     external: &HashSet<String>,
     proofs: &[Vec<SiteDecision>],
+    report_sites: bool,
     outcome: &mut TypeFlowOutcome,
 ) {
+    let mut refused = Vec::new();
     for (body, (func, &id)) in module.functions.iter_mut().zip(&module.ids).enumerate() {
         let decisions = proofs.get(body).map_or(&[][..], Vec::as_slice);
         let (calls_changed, method_targets) = apply(func, decisions, outcome);
@@ -298,8 +302,25 @@ fn optimize_bodies(
         } else {
             &mut cells
         };
-        let (members_changed, methods_specialized) =
-            exact_receiver_fields::run_with_cells(func, members, requests, &method_targets);
+        let (members_changed, methods_specialized) = exact_receiver_fields::run_with_cells(
+            func,
+            members,
+            requests,
+            &method_targets,
+            &mut refused,
+        );
+        // A refused load keeps its runtime lookup; the report names why (HF-940).
+        if report_sites {
+            let table_refusals = members
+                .refused()
+                .iter()
+                .filter(|(refused_body, _)| *refused_body == body)
+                .map(|(_, load)| load);
+            for load in table_refusals.chain(&refused) {
+                outcome.report.push(load.line(&func.name, members));
+            }
+        }
+        refused.clear();
         outcome.sites_specialized += methods_specialized;
         if class_tests::fold_exact_isinstance(func) || calls_changed || members_changed > 0 {
             outcome.changed.insert(id);

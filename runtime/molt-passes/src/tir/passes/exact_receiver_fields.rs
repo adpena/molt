@@ -42,6 +42,112 @@ pub struct ExactMembers {
     /// Per zero-argument `super()` lookup (defining class, name): the entry
     /// each exact receiver's lookup after the defining class selects.
     supers: HashMap<(ClassId, String), MethodCandidates>,
+    /// Why a lookup has no entry for any receiver (HF-940).
+    lookup_refusals: HashMap<LookupKey, Refusal>,
+    /// Why a lookup has no entry for one receiver class (HF-940).
+    receiver_refusals: HashMap<(LookupKey, ClassId), Refusal>,
+    /// Per body, the dropped method creations and the `super()` loads whose
+    /// lookup some receiver refuses.
+    refused: Vec<(usize, RefusedLoad)>,
+}
+
+/// A lookup as a table key: `Lookup` borrows its name from the op.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum LookupKey {
+    Own(String),
+    Super(ClassId, String),
+}
+
+impl LookupKey {
+    fn of(lookup: &Lookup<'_>) -> Self {
+        match *lookup {
+            Lookup::Own(name) => Self::Own(name.to_owned()),
+            Lookup::Super(defining, name) => Self::Super(defining, name.to_owned()),
+        }
+    }
+}
+
+/// Why a method or `super()` load on an exact receiver keeps its runtime
+/// lookup. The type-flow report names each refused load (HF-940).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// No method of this name is published for the receiver's class.
+    NotPublished,
+    /// The body cannot take a direct positional entry.
+    NoDirectEntry,
+    /// The class statement defines the name twice or is stamped twice.
+    Ambiguous,
+    /// No module owns the creation, so no late cell can hold it.
+    NoOwnerModule,
+    /// No `function_init_compiled` consumes the creation's result.
+    Uninitialized,
+    /// The initialization has no exception check of its own.
+    UncheckedInitialization,
+    /// The initialization's check polls async work.
+    AsyncCheck,
+    /// The class stamp can run before the creation is published.
+    StampBeforePublication,
+    /// The method's function cell has another writer.
+    CellRewritten,
+    /// The `super()` sites of this defining class and name select different owners.
+    OwnersDisagree,
+    /// The receiver's class statement is stamped more than once.
+    ReceiverRestamped,
+    /// The loaded pair has another consumer.
+    PairShared,
+    /// The owning module's cell block cannot grow.
+    NoCellStorage,
+}
+
+impl Refusal {
+    pub(super) fn describe(self) -> &'static str {
+        match self {
+            Self::NotPublished => "no method of this name is published for the receiver's class",
+            Self::NoDirectEntry => "the method body cannot take a direct positional entry",
+            Self::Ambiguous => "the class statement defines the name twice or is stamped twice",
+            Self::NoOwnerModule => "no module owns the method's creation",
+            Self::Uninitialized => "no function_init_compiled consumes the method's creation",
+            Self::UncheckedInitialization => {
+                "the method's initialization has no exception check of its own"
+            }
+            Self::AsyncCheck => "the method's initialization check polls async work",
+            Self::StampBeforePublication => {
+                "the class stamp can run before the method object is published"
+            }
+            Self::CellRewritten => "the method's function cell has another writer",
+            Self::OwnersDisagree => {
+                "the super() sites of this class and name select different owners"
+            }
+            Self::ReceiverRestamped => "the receiver's class statement is stamped more than once",
+            Self::PairShared => "the loaded method pair has another consumer",
+            Self::NoCellStorage => "the owning module's cell block cannot grow",
+        }
+    }
+}
+
+/// One refused method or `super()` load, for the type-flow report.
+pub(super) struct RefusedLoad {
+    block: BlockId,
+    index: usize,
+    lookup: String,
+    /// The receiver class the refusal concerns; `None`: every receiver.
+    receiver: Option<ClassId>,
+    reason: Refusal,
+}
+
+impl RefusedLoad {
+    pub(super) fn line(&self, function: &str, table: &ExactMembers) -> String {
+        let receiver = self.receiver.map_or("every receiver".to_owned(), |class| {
+            format!("exact {}", table.definition(class))
+        });
+        format!(
+            "[type-flow-refused] {function}: block {} op {}: {} on {receiver}: {}",
+            self.block.0,
+            self.index,
+            self.lookup,
+            self.reason.describe(),
+        )
+    }
 }
 
 /// The lookup a method load performs: ordinary lookup of a name on the
@@ -78,6 +184,21 @@ impl ExactMembers {
             Lookup::Own(name) => self.methods.get(name),
             Lookup::Super(defining, name) => self.supers.get(&(defining, name.to_owned())),
         }
+    }
+
+    /// Why `lookup` has no entry for an exact `receiver`.
+    fn refusal(&self, lookup: &Lookup<'_>, receiver: ClassId) -> Refusal {
+        let key = LookupKey::of(lookup);
+        self.receiver_refusals
+            .get(&(key.clone(), receiver))
+            .or_else(|| self.lookup_refusals.get(&key))
+            .copied()
+            .unwrap_or(Refusal::NotPublished)
+    }
+
+    /// Per body index, the dropped method creations and refused `super()` loads.
+    pub(super) fn refused(&self) -> &[(usize, RefusedLoad)] {
+        &self.refused
     }
 
     pub(super) fn has_methods(&self) -> bool {
@@ -121,6 +242,45 @@ struct MethodEntry {
     arity: usize,
     cell: Option<GlobalSlotRef>,
     maker: Option<Maker>,
+    /// Why neither a cell nor the maker publishes the object: a `super()`
+    /// load needs one of them (`run_with_cells`).
+    unpublished: Option<Refusal>,
+}
+
+/// The maker's publication point: the exception check that observes the one
+/// `function_init_compiled` consuming the maker's result (def-use), as the
+/// exception-observation authority locates it. Before that check the
+/// creation may have failed or the function may lack its declaration.
+fn publication_check(func: &TirFunction, maker: ValueId) -> Result<(BlockId, usize), Refusal> {
+    use super::exception_observation::{
+        PostOperationObservation, check_label, post_operation_observation,
+    };
+    let mut inits = func.blocks.iter().flat_map(|(&block, body)| {
+        body.ops.iter().enumerate().filter_map(move |(index, op)| {
+            (op.origin == Some(OpKind::FunctionInitCompiled) && op.operands.first() == Some(&maker))
+                .then_some((block, index))
+        })
+    });
+    let (Some((block, index)), None) = (inits.next(), inits.next()) else {
+        return Err(Refusal::Uninitialized);
+    };
+    let predecessors = crate::tir::dominators::build_pred_map(func);
+    let raise = super::check_exception_elim::classify::RaiseFacts::of(func);
+    match post_operation_observation(func, block, index, &predecessors, &raise) {
+        Some(PostOperationObservation::Check(check_block, check)) => {
+            let op = &func.blocks[&check_block].ops[check];
+            if op.is_async_work_poll() {
+                Err(Refusal::AsyncCheck)
+            } else if check_label(op).is_none() {
+                Err(Refusal::UncheckedInitialization)
+            } else {
+                Ok((check_block, check))
+            }
+        }
+        Some(PostOperationObservation::DeferredFinally(..)) | None => {
+            Err(Refusal::UncheckedInitialization)
+        }
+    }
 }
 
 fn declared_entry(op: &TirOp, module: &TirModule, bodies: &[Option<usize>]) -> Option<MethodEntry> {
@@ -146,6 +306,7 @@ fn declared_entry(op: &TirOp, module: &TirModule, bodies: &[Option<usize>]) -> O
         arity,
         cell: None,
         maker: None,
+        unpublished: None,
     })
 }
 
@@ -156,6 +317,8 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
     // (defining, name) -> the (receiver, owner) pairs every site agrees on.
     let mut super_owners: HashMap<(ClassId, String), Option<Vec<(ClassId, ClassId)>>> =
         HashMap::default();
+    let mut super_sites = Vec::new();
+    let mut refused = Vec::new();
     for (body_index, function) in module.functions.iter().enumerate() {
         let mut publications = HashMap::default();
         let mut class_points = HashMap::default();
@@ -204,6 +367,13 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                             )
                         })
                         .collect();
+                    super_sites.push((
+                        body_index,
+                        block,
+                        index,
+                        ClassId::of_definition(&owners.defining),
+                        name.clone(),
+                    ));
                     super_owners
                         .entry((ClassId::of_definition(&owners.defining), name.clone()))
                         .and_modify(|agreed| {
@@ -243,35 +413,63 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
             }
             if let Some(entry) = entry.as_mut()
                 && entry.cell.is_none()
-                && let Some(module) = owner
-                // The maker can fail. Only the continuation of its own
-                // exception check has an object to publish.
-                && let Some(check) = function.blocks[&block].ops.get(index + 1)
-                && super::exception_observation::check_label(check).is_some()
-                && !check.is_async_work_poll()
-                && let Some(&(stamp_block, stamp)) = class_points.get(&class)
-                && dominance
-                    .get_or_insert_with(|| ProgramPointDominance::compute(function))
-                    .definition_available(block, Some(index + 1), stamp_block, stamp)
             {
-                entry.maker = Some(Maker {
-                    module,
-                    body: body_index,
-                    block,
-                    value: op.results[0],
+                // The maker can fail, and its object lacks its declaration
+                // until `function_init_compiled` runs. Only the continuation
+                // of that initialization's own check has an object to publish.
+                let publication = owner.ok_or(Refusal::NoOwnerModule).and_then(|module| {
+                    let (check_block, check) = publication_check(function, op.results[0])?;
+                    let &(stamp_block, stamp) = class_points
+                        .get(&class)
+                        .ok_or(Refusal::StampBeforePublication)?;
+                    dominance
+                        .get_or_insert_with(|| ProgramPointDominance::compute(function))
+                        .definition_available(check_block, Some(check), stamp_block, stamp)
+                        .then_some(module)
+                        .ok_or(Refusal::StampBeforePublication)
                 });
+                match publication {
+                    Ok(module) => {
+                        entry.maker = Some(Maker {
+                            module,
+                            body: body_index,
+                            block,
+                            value: op.results[0],
+                        });
+                    }
+                    Err(reason) => {
+                        // The dropped candidate names its creation op (HF-940).
+                        entry.unpublished = Some(reason);
+                        refused.push((
+                            body_index,
+                            RefusedLoad {
+                                block,
+                                index,
+                                lookup: format!("creation of {name}"),
+                                receiver: Some(class),
+                                reason,
+                            },
+                        ));
+                    }
+                }
             }
-            table
-                .methods
-                .entry(name)
-                .or_default()
-                .0
-                .entry(class)
-                .and_modify(|previous| *previous = None)
-                .or_insert(entry);
+            let key = (LookupKey::Own(name.clone()), class);
+            match table.methods.entry(name).or_default().0.entry(class) {
+                std::collections::hash_map::Entry::Occupied(mut previous) => {
+                    previous.insert(None);
+                    table.receiver_refusals.insert(key, Refusal::Ambiguous);
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    if entry.is_none() {
+                        table.receiver_refusals.insert(key, Refusal::NoDirectEntry);
+                    }
+                    slot.insert(entry);
+                }
+            }
         }
     }
-    table.methods.retain(|_, methods| {
+    let receiver_refusals = &mut table.receiver_refusals;
+    table.methods.retain(|name, methods| {
         methods.0.retain(|class, entry| {
             let Some(entry) = entry else {
                 return false;
@@ -282,33 +480,85 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                 .is_some_and(|slot| cell_stores.get(&(slot.module.clone(), slot.index)) != Some(&1))
             {
                 entry.cell = None;
+                entry.unpublished = Some(Refusal::CellRewritten);
             }
-            stamps.get(class) == Some(&true)
+            let unique = stamps.get(class) == Some(&true);
+            if !unique {
+                receiver_refusals
+                    .insert((LookupKey::Own(name.clone()), *class), Refusal::Ambiguous);
+            }
+            unique
         });
         !methods.0.is_empty()
     });
     // A super lookup enters the owner's own published entry, for receivers
     // whose class statement is stamped once, through its function cell.
     for ((defining, name), pairs) in super_owners {
-        let (Some(pairs), Some(own)) = (pairs, table.methods.get(&name)) else {
+        let key = LookupKey::Super(defining, name.clone());
+        let Some(pairs) = pairs else {
+            table.lookup_refusals.insert(key, Refusal::OwnersDisagree);
             continue;
         };
-        let candidates: HashMap<ClassId, Option<MethodEntry>> = pairs
-            .into_iter()
-            .filter(|(receiver, _)| stamps.get(receiver) == Some(&true))
-            .filter_map(|(receiver, owner)| {
-                let entry = own.entry(owner)?;
-                // Only a function cell lets the load go (`run_with_cells`).
-                (entry.cell.is_some() || entry.maker.is_some())
-                    .then(|| (receiver, Some(entry.clone())))
-            })
-            .collect();
+        let mut candidates: HashMap<ClassId, Option<MethodEntry>> = HashMap::default();
+        for (receiver, owner) in pairs {
+            let selected = if stamps.get(&receiver) != Some(&true) {
+                Err(Refusal::ReceiverRestamped)
+            } else {
+                match table.methods.get(&name).and_then(|own| own.entry(owner)) {
+                    None => Err(table.refusal(&Lookup::Own(&name), owner)),
+                    // Only a function cell lets the load go (`run_with_cells`).
+                    Some(entry) if entry.cell.is_none() && entry.maker.is_none() => {
+                        Err(entry.unpublished.unwrap_or(Refusal::NotPublished))
+                    }
+                    Some(entry) => Ok(entry.clone()),
+                }
+            };
+            match selected {
+                Ok(entry) => {
+                    candidates.insert(receiver, Some(entry));
+                }
+                Err(reason) => {
+                    table
+                        .receiver_refusals
+                        .insert((key.clone(), receiver), reason);
+                }
+            }
+        }
         if !candidates.is_empty() {
             table
                 .supers
                 .insert((defining, name), MethodCandidates(candidates));
         }
     }
+    // Each `super()` load the frontend resolved names every receiver its
+    // lookup refuses, exact at this site or not (HF-940).
+    let mut by_lookup: HashMap<&LookupKey, Vec<(ClassId, Refusal)>> = HashMap::default();
+    for ((key, receiver), reason) in &table.receiver_refusals {
+        if matches!(key, LookupKey::Super(..)) {
+            by_lookup.entry(key).or_default().push((*receiver, *reason));
+        }
+    }
+    for (body, block, index, defining, name) in super_sites {
+        let key = LookupKey::Super(defining, name.clone());
+        let lookup = format!("super().{name}");
+        let refusal = |receiver, reason| RefusedLoad {
+            block,
+            index,
+            lookup: lookup.clone(),
+            receiver,
+            reason,
+        };
+        if let Some(&reason) = table.lookup_refusals.get(&key) {
+            refused.push((body, refusal(None, reason)));
+            continue;
+        }
+        let mut receivers = by_lookup.get(&key).cloned().unwrap_or_default();
+        receivers.sort_unstable_by_key(|(receiver, _)| table.definition(*receiver));
+        for (receiver, reason) in receivers {
+            refused.push((body, refusal(Some(receiver), reason)));
+        }
+    }
+    table.refused = refused;
     table
 }
 
@@ -380,6 +630,7 @@ pub fn run(func: &mut TirFunction, table: &ExactMembers) -> usize {
         table,
         &mut CellRequests::default(),
         &HashMap::default(),
+        &mut Vec::new(),
     )
     .0
 }
@@ -393,12 +644,12 @@ pub(super) fn run_with_cells(
     table: &ExactMembers,
     cells: &mut CellRequests,
     targets: &MethodTargets,
+    refused: &mut Vec<RefusedLoad>,
 ) -> (usize, usize) {
     if !func.blocks.values().flat_map(|b| &b.ops).any(|op| {
         (!table.fields.is_empty() && field_rewrite(op).is_some())
             || (!table.methods.is_empty()
-                && matches!(op.opcode, OpCode::LoadMethod | OpCode::LoadSpecialMethod))
-            || (!table.supers.is_empty() && op.opcode == OpCode::LoadSuperMethod)
+                && opcode_method_lookup_rule_table(op.opcode) != MethodLookupRule::None)
     }) {
         return (0, 0);
     }
@@ -415,23 +666,55 @@ pub(super) fn run_with_cells(
         // `super` path), which a direct call cannot take. Its pair is
         // admitted only when the load becomes the function cell's read.
         let uses = (!table.supers.is_empty()).then(|| super::dce::build_use_counts(func));
-        for op in func.blocks.values_mut().flat_map(|b| &mut b.ops) {
-            if let Some((pair, receiver, lookup)) = method_load(op)
-                && let Some(TirType::Class(class)) = exact.get(&receiver)
-                && let Some(entry) = table.candidates(&lookup).and_then(|m| m.entry(*class))
-                && (matches!(lookup, Lookup::Own(_))
-                    || (uses.as_ref().is_some_and(|uses| {
-                        uses.get(&pair.0) == Some(&1) && uses.get(&pair.1) == Some(&1)
-                    }) && (entry.cell.is_some()
-                        || entry
-                            .maker
-                            .as_ref()
-                            .is_some_and(|maker| cells.request(maker).is_some()))))
-            {
-                pairs.insert(pair, entry);
-                if !op.proven_target() {
-                    op.set_proven_target(true);
-                    rewritten += 1;
+        for (&block, body) in &mut func.blocks {
+            for (index, op) in body.ops.iter_mut().enumerate() {
+                let Some((pair, receiver, lookup)) = method_load(op) else {
+                    continue;
+                };
+                let Some(&TirType::Class(class)) = exact.get(&receiver) else {
+                    continue;
+                };
+                let selected = match table.candidates(&lookup).and_then(|m| m.entry(class)) {
+                    // `exact_members` already names a refused super lookup.
+                    None if matches!(lookup, Lookup::Super(..)) => continue,
+                    None => Err(table.refusal(&lookup, class)),
+                    Some(entry) if matches!(lookup, Lookup::Own(_)) => Ok(entry),
+                    Some(_)
+                        if !uses.as_ref().is_some_and(|uses| {
+                            uses.get(&pair.0) == Some(&1) && uses.get(&pair.1) == Some(&1)
+                        }) =>
+                    {
+                        Err(Refusal::PairShared)
+                    }
+                    Some(entry)
+                        if entry.cell.is_some()
+                            || entry
+                                .maker
+                                .as_ref()
+                                .is_some_and(|maker| cells.request(maker).is_some()) =>
+                    {
+                        Ok(entry)
+                    }
+                    Some(_) => Err(Refusal::NoCellStorage),
+                };
+                match selected {
+                    Ok(entry) => {
+                        pairs.insert(pair, entry);
+                        if !op.proven_target() {
+                            op.set_proven_target(true);
+                            rewritten += 1;
+                        }
+                    }
+                    Err(reason) => refused.push(RefusedLoad {
+                        block,
+                        index,
+                        lookup: match lookup {
+                            Lookup::Own(name) => name.to_owned(),
+                            Lookup::Super(_, name) => format!("super().{name}"),
+                        },
+                        receiver: Some(class),
+                        reason,
+                    }),
                 }
             }
         }
