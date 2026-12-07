@@ -8965,7 +8965,7 @@ def _no_first_launch_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         molt_dev_land_fast,
         "host_first_launch_check",
-        lambda os_name=None: molt_dev_land_fast.FirstLaunchCheck.NONE,
+        lambda host_os=None: molt_dev_land_fast.FirstLaunchCheck.NONE,
     )
 
 
@@ -8997,7 +8997,10 @@ def test_land_fast_refuses_to_start_while_first_launches_stall(
     land_fast.refuse_first_launch_stall(land_fast.FirstLaunchCheck.NONE, interpreter)
     assert probed == [interpreter]
     # The gate host's OS decides: a Linux farm host has no check to probe.
-    assert land_fast.host_first_launch_check("linux") is land_fast.FirstLaunchCheck.NONE
+    assert (
+        land_fast.host_first_launch_check(land_fast.HostOS.LINUX)
+        is land_fast.FirstLaunchCheck.NONE
+    )
 
 
 def _land_fast(drv, lane: Path, *extra: str) -> int:

@@ -28,10 +28,11 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 from collections.abc import Callable
 
 from tools import landing_receipt
+from tools.cross_run import HostOS
 from tools.driver_errors import EXIT_FAIL, EXIT_OK, DriverError
 from tools.molt_dev_common import (
     COMMAND_TIMEOUT_EXIT,
@@ -80,20 +81,23 @@ class FirstLaunchCheck(StrEnum):
     NONE = "none"
 
 
-def host_first_launch_check(os_name: str | None = None) -> FirstLaunchCheck:
-    """The check of the OS that executes the gates: ``os_name`` names an
-    inventory host's OS (tools/cross_hosts.toml); None names this host."""
-    if os_name is None:
+def host_first_launch_check(host_os: HostOS | None = None) -> FirstLaunchCheck:
+    """The check of the OS that executes the gates: ``host_os`` is an
+    inventory host's OS (tools/cross_hosts.toml); None is this host. The
+    match is exhaustive: a new OS must state its check."""
+    if host_os is None:
         from molt.native_target import resolve_native_target_spec
 
-        os_name = resolve_native_target_spec(None).os
-    match os_name:
-        case "macos":
+        host_os = HostOS(resolve_native_target_spec(None).os)
+    match host_os:
+        case HostOS.MACOS:
             return FirstLaunchCheck.SYSPOLICY
-        case "windows":
+        case HostOS.WINDOWS:
             return FirstLaunchCheck.DEFENDER
-        case _:
+        case HostOS.LINUX:
             return FirstLaunchCheck.NONE
+        case _:
+            assert_never(host_os)
 
 
 # A fresh interpreter copy starts in 0.4-0.5 s on a clear Mac; stalled first

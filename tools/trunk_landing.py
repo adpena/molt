@@ -18,7 +18,7 @@ import shlex
 import subprocess
 import sys
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -32,6 +32,9 @@ from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
 from tools.molt_dev_policy import GateConfig, SelectedGate  # noqa: E402
 from tools.proof_plan import CargoTargetAccess  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
+
+if TYPE_CHECKING:
+    from tools.cross_run import HostOS
 
 SCHEMA = "molt.remote-landing.v2"
 HOST_SETTING = "MOLT_LANDING_GATE_HOST"
@@ -158,7 +161,7 @@ def landing_request(
     }
 
 
-def host_os(repo: Path, host: str) -> str:
+def host_os(repo: Path, host: str) -> "HostOS":
     """The farm host's OS (its execution platform) from tools/cross_hosts.toml."""
     from tools import cross_run
 
@@ -172,7 +175,7 @@ def host_os(repo: Path, host: str) -> str:
     )
     if record is None or record.os is None:
         raise DriverError(f"{host}: tools/cross_hosts.toml declares no host os")
-    return str(record.os)
+    return record.os
 
 
 def request_digest(request: dict) -> str:
