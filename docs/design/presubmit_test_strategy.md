@@ -120,10 +120,16 @@ E. **Yield drives policy.** `tools/gate_yield.py` groups receipts by gate family
    - Recorded catches: `build-record-reader` (4), `runtime-regex`; always gates `typed_facts`
      (3), `perf_methodology` (3), `subprocess_guard_coverage` (2), `test_ownership` (1).
 
+   Deleted from `always` (2026-12-07): the checks that repeat a `repair` step (`ruff format
+   --check`, `check_rustfmt --changed`, `encoding_gate --check`), the two that repeat a rule's
+   gate (`check_rust_toolchain` in `rust-toolchain`, `public_contract_gate` in
+   `public-contract`) and `finding_coverage` and `check_subagent_contract`, which CI's
+   repository-policy family still runs. None had a recorded catch.
+
    Blocked: zero-catch `always` gates over 1 s (`generators.py check` 34.2 s, `structural_audit`
-   8.5, `check_environment_registry` 5.1, `check_generator_manifest` 4.5, `check_rust_toolchain`
-   2.4, `check_ratio_direction` 1.7, `check_runtime_symbol_owners` 1.5, `public_contract_gate`
-   1.4, `check_github_actions` 1.0; 216 runs each, 60.3 gate-s per landing, about 33 s wall
+   8.5, `check_environment_registry` 5.1, `check_generator_manifest` 4.5,
+   `check_ratio_direction` 1.7, `check_runtime_symbol_owners` 1.5,
+   `check_github_actions` 1.0; 216 runs each, about 56 gate-s per landing, about 33 s wall
    because the block runs concurrently behind `generators.py check`). `always` has no `modes`
    and `plan_policy_errors` refuses a rule glob that matches `tools/proof_plan.toml`, so the
    move needs a policy-code landing first. `generators.py check` duplicates the repair step's

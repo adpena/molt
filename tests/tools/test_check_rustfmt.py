@@ -3,22 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.process_guard_common import run_guarded_test_process
-from tools import check_rustfmt, proof_plan
-
-PLAN = proof_plan.ProofPlan.load()
-
-
-def _plan_gate_toolchains(gate: str) -> set[str]:
-    """The toolchain closure of every plan rule or landing gate that runs ``gate``."""
-    closures = [
-        set(PLAN.toolchain_closure(rule["toolchains"]))
-        for rule in PLAN.local_rules
-        if gate in rule.get("gates", ())
-    ]
-    if gate in PLAN.always:
-        closures.append(set(PLAN.toolchain_closure(PLAN.always_toolchains)))
-    assert closures, f"no proof-plan gate runs {gate!r}"
-    return set().union(*closures)
+from tools import check_rustfmt
 
 
 def test_generated_rust_is_classified_by_header(tmp_path) -> None:
@@ -154,13 +139,6 @@ def test_write_mode_rewrites_real_format_drift(monkeypatch, tmp_path) -> None:
 
     assert tool._run_rustfmt((Path("src/main.rs"),), check=False, edition="2024") == 0
     assert source.read_text(encoding="utf-8") == 'fn main() {\n    println!("ok");\n}\n'
-
-
-def test_plan_runs_the_rustfmt_gate_without_cargo() -> None:
-    # A static check reads sources; it must never wait for a Cargo build slot.
-    assert not {"cargo", "rustc"} & _plan_gate_toolchains(
-        "python tools/check_rustfmt.py --changed --base {integration_upstream_commit}"
-    )
 
 
 def _git(root: Path, *args: str) -> None:

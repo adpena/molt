@@ -485,15 +485,14 @@ authority_inputs = [
 # checks, so `tools/molt_dev.py integrate` lands nothing CI's repository-policy
 # family would reject. The full generator gate owns reproducible freshness;
 # rules add semantic checks and owning tests without repeating named generators.
+# A check that only repeats a `repair` step, or a rule's own gate, is not
+# listed here; CI's repository-policy family still runs each one.
 # Local gates may use {integration_upstream_commit} as a whole commit or
 # BASE..HEAD argument. The driver binds its validated fetched full SHA, so
 # --remote/--branch select the same immutable base for every consumer.
 always_toolchains = ["python", "git", "generators"]
 always = [
   "python -m ruff check .",
-  "python -m ruff format --check .",
-  "python tools/check_rust_toolchain.py",
-  "python tools/check_rustfmt.py --changed --base {integration_upstream_commit}",
   "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}",
   "python tools/generators.py check",
   "python tools/check_environment_registry.py --check",
@@ -503,19 +502,15 @@ always = [
   "python tools/degrade_to_slow_gate.py",
   "python tools/canonicalization_contract.py --check",
   "python tools/check_subprocess_guard_coverage.py",
-  "python tools/encoding_gate.py --check",
-  "python tools/finding_coverage.py --check",
   "python tools/check_cargo_test_truth.py",
   "python tools/check_github_actions.py",
   "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD",
-  "python tools/public_contract_gate.py --check",
   "python tools/check_stdlib_intrinsic_surface.py --check",
   "python tools/build_graph_audit.py --check",
   "python tools/check_runtime_symbol_owners.py",
   "python tools/check_runtime_serial_bridge_imports.py",
   "python tools/check_perf_gate_wiring.py",
   "python tools/check_ratio_direction.py",
-  "python tools/check_subagent_contract.py",
   "python tools/check_public_source_boundary.py",
   # The methodology lock covers compiler files no rule's globs name, so the
   # lane that edits one runs it (2026-11-21: five landings changed locked
