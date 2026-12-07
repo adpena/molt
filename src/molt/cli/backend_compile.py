@@ -1283,11 +1283,16 @@ def _execute_backend_compile(
                     json_output,
                     command="build",
                 )
-            # Emit each captured stream once. Failed commands expose both
-            # streams even without verbosity; JSON diagnostics stay structured.
+            # Emit each captured stream once. Failed commands and requested
+            # backend diagnostics (as on the daemon path) expose both streams
+            # even without verbosity; JSON diagnostics stay structured.
             backend_stderr = _subprocess_output_text(backend_process.stderr)
             backend_stdout = _subprocess_output_text(backend_process.stdout)
-            if not json_output and (verbose or backend_process.returncode != 0):
+            if not json_output and (
+                verbose
+                or backend_output_requested()
+                or backend_process.returncode != 0
+            ):
                 if backend_stderr:
                     print(backend_stderr, end="", file=sys.stderr)
                 if backend_stdout:

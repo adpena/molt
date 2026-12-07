@@ -52,12 +52,18 @@ def _backend_daemon_log_since(
             data = handle.read(size - start)
     except OSError:
         return None
+    if truncated:
+        # Drop the partial first line, and count its bytes as dropped.
+        first_newline = data.find(b"\n")
+        if first_newline >= 0:
+            data = data[first_newline + 1 :]
+            start += first_newline + 1
     text = data.decode("utf-8", errors="replace")
     if truncated:
-        first_newline = text.find("\n")
-        if first_newline >= 0:
-            text = text[first_newline + 1 :]
-        text = "...(daemon log truncated to recent output)\n" + text
+        text = (
+            f"...(daemon log relay dropped bytes {offset}-{start} of {log_path}; "
+            "read that log for the whole output)\n" + text
+        )
     return text.strip() or None
 
 

@@ -30134,7 +30134,7 @@ def test_backend_daemon_log_tail_mark_and_since_are_bounded(tmp_path: Path) -> N
         log_path, 0, max_bytes=9
     )
     assert truncated is not None
-    assert truncated.startswith("...(daemon log truncated to recent output)")
+    assert truncated.startswith(f"...(daemon log relay dropped bytes 0-14 of {log_path};")
     assert "four" in truncated
 
 
@@ -30150,10 +30150,13 @@ def test_backend_daemon_log_interval_excludes_concurrent_appends(
         return log_path.open(mode)
 
     observed_log = SimpleNamespace(stat=log_path.stat, open=open_after_append)
-    assert (
-        cli_backend_daemon_logs._backend_daemon_log_since(observed_log, 0, max_bytes=11)
-        == "...(daemon log truncated to recent output)\ntwo\nthree"
+    relayed = cli_backend_daemon_logs._backend_daemon_log_since(
+        observed_log, 0, max_bytes=11
     )
+    assert relayed is not None
+    marker, _, text = relayed.partition("\n")
+    assert marker.startswith("...(daemon log relay dropped bytes 0-4 of ")
+    assert text == "two\nthree"
 
 
 def test_backend_daemon_log_tail_bounds_file_bytes(tmp_path: Path) -> None:
