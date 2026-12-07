@@ -15,7 +15,7 @@ fn make_add_func() -> TirFunction {
         molt_backend::ir::FunctionReturnAbi::Value,
     );
     let v2 = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Add,
         vec![ValueId(0), ValueId(1)],
@@ -33,7 +33,7 @@ fn make_const_func() -> TirFunction {
         molt_backend::ir::FunctionReturnAbi::Value,
     );
     let v0 = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let mut attrs = AttrDict::new();
     attrs.insert("value".into(), AttrValue::Int(42));
     entry
@@ -55,7 +55,7 @@ fn make_state_dispatch_func() -> TirFunction {
     let resumed = func.fresh_block();
     let initial_value = func.fresh_value();
     let resumed_value = func.fresh_value();
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(1, resumed, vec![])],
         default: initial,
         default_args: vec![],
@@ -64,17 +64,14 @@ fn make_state_dispatch_func() -> TirFunction {
     {
         let mut attrs = AttrDict::new();
         attrs.insert("value".into(), AttrValue::Int(constant));
-        func.blocks.insert(
-            block_id,
-            TirBlock {
-                id: block_id,
-                args: vec![],
-                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(attrs)],
-                terminator: Terminator::Return {
-                    values: vec![value],
-                },
+        func.insert_block(TirBlock {
+            id: block_id,
+            args: vec![],
+            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(attrs)],
+            terminator: Terminator::Return {
+                values: vec![value],
             },
-        );
+        });
     }
     func
 }
@@ -88,7 +85,7 @@ fn make_dynamic_not_func() -> TirFunction {
     );
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::Bool);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::Not, vec![ValueId(0)], vec![result]));
@@ -109,7 +106,7 @@ fn make_original_kind_func() -> TirFunction {
     func.value_types.insert(result, TirType::DynBox);
     let mut attrs = AttrDict::new();
     attrs.insert("semantic_id".into(), AttrValue::Int(7));
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![], vec![result])
             .with_origin(molt_backend::OpKind::ModuleNew)
@@ -133,7 +130,7 @@ fn make_typed_edge_func() -> TirFunction {
     let target = func.fresh_block();
     func.value_types.insert(truth, TirType::Bool);
     func.value_types.insert(target_arg, TirType::DynBox);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::ConstBool, vec![], vec![truth])
             .with_attrs(AttrDict::from([("value".into(), AttrValue::Bool(true))])),
@@ -142,20 +139,17 @@ fn make_typed_edge_func() -> TirFunction {
         target,
         args: vec![truth],
     };
-    func.blocks.insert(
-        target,
-        TirBlock {
-            id: target,
-            args: vec![TirValue {
-                id: target_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![target_arg],
-            },
+    func.insert_block(TirBlock {
+        id: target,
+        args: vec![TirValue {
+            id: target_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![target_arg],
         },
-    );
+    });
     func
 }
 
@@ -167,7 +161,7 @@ fn test_rejects_async_work_poll_without_runtime_boundary() {
         TirType::None,
         molt_backend::ir::FunctionReturnAbi::Void,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let mut poll = TirOp::new(OpCode::CheckException, vec![], vec![]);
     poll.mark_async_work_poll();
     entry.ops.push(poll);
@@ -242,7 +236,7 @@ fn make_cond_with_inputs(a: i64, b: i64) -> TirFunction {
 
     // Entry: compare args, branch
     {
-        let entry = f.blocks.get_mut(&f.entry_block).unwrap();
+        let entry = f.block_mut(f.entry_block);
         entry.ops.push(TirOp::new(
             OpCode::Lt,
             vec![ValueId(0), ValueId(1)],
@@ -260,36 +254,26 @@ fn make_cond_with_inputs(a: i64, b: i64) -> TirFunction {
     // Then block: return 1
     let mut then_attrs = AttrDict::new();
     then_attrs.insert("value".into(), AttrValue::Int(1));
-    f.blocks.insert(
-        tb,
-        TirBlock {
-            id: tb,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![const_then]).with_attrs(then_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![const_then],
-            },
+    f.insert_block(TirBlock {
+        id: tb,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![const_then]).with_attrs(then_attrs)],
+        terminator: Terminator::Return {
+            values: vec![const_then],
         },
-    );
+    });
 
     // Else block: return 0
     let mut else_attrs = AttrDict::new();
     else_attrs.insert("value".into(), AttrValue::Int(0));
-    f.blocks.insert(
-        eb,
-        TirBlock {
-            id: eb,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![const_else]).with_attrs(else_attrs),
-            ],
-            terminator: Terminator::Return {
-                values: vec![const_else],
-            },
+    f.insert_block(TirBlock {
+        id: eb,
+        args: vec![],
+        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![const_else]).with_attrs(else_attrs)],
+        terminator: Terminator::Return {
+            values: vec![const_else],
         },
-    );
+    });
     bind_arguments(f, &[AttrValue::Int(a), AttrValue::Int(b)])
 }
 
@@ -304,7 +288,7 @@ fn make_arith_chain_func() -> TirFunction {
     let sum = func.fresh_value();
     let diff = func.fresh_value();
     let prod = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Add,
         vec![ValueId(0), ValueId(1)],
@@ -331,7 +315,7 @@ fn make_pow_func() -> TirFunction {
     );
     let out = func.fresh_value();
     func.value_types.insert(out, TirType::I64);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Pow,
         vec![ValueId(0), ValueId(1)],
@@ -348,7 +332,7 @@ fn make_malformed_pow_func() -> TirFunction {
         TirType::I64,
         molt_backend::ir::FunctionReturnAbi::Value,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Pow,
         vec![ValueId(0), ValueId(1)],
@@ -369,7 +353,7 @@ fn make_float_floordiv_func() -> TirFunction {
     );
     let out = func.fresh_value();
     func.value_types.insert(out, TirType::F64);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::FloorDiv,
         vec![ValueId(0), ValueId(1)],
@@ -386,7 +370,7 @@ fn make_unreachable_func() -> TirFunction {
         TirType::I64,
         molt_backend::ir::FunctionReturnAbi::Value,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::Unreachable;
     func
 }
@@ -404,7 +388,7 @@ fn method_receiver_prefix_refuses_unproven_parameters() {
         TirType::None,
         molt_backend::ir::FunctionReturnAbi::Void,
     );
-    let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+    let entry = function.block_mut(function.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::CallargsPushMethodReceiver,
         vec![entry.args[0].id, entry.args[1].id],
@@ -631,7 +615,7 @@ pub(crate) fn bind_arguments(mut func: TirFunction, values: &[AttrValue]) -> Tir
         .iter()
         .all(|value| matches!(value, AttrValue::Int(_)))
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         let constants = entry
             .args
             .drain(..)
@@ -665,15 +649,12 @@ pub(crate) fn bind_arguments(mut func: TirFunction, values: &[AttrValue]) -> Tir
                 .with_attrs(AttrDict::from([("value".into(), value.clone())])),
         );
     }
-    func.blocks.insert(
-        entry_id,
-        TirBlock {
-            id: entry_id,
-            args: vec![],
-            ops,
-            terminator: Terminator::Branch { target, args },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: entry_id,
+        args: vec![],
+        ops,
+        terminator: Terminator::Branch { target, args },
+    });
     func.entry_block = entry_id;
     func.param_types.clear();
     func.param_names.clear();
@@ -688,7 +669,7 @@ fn annotation_only_float_parameter_is_refused_but_producer_parameter_is_admitted
         TirType::F64,
         molt_backend::ir::FunctionReturnAbi::Value,
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Return {
+    func.block_mut(func.entry_block).terminator = Terminator::Return {
         values: vec![ValueId(0)],
     };
     let ctx = create_mlir_context();
@@ -706,30 +687,27 @@ fn annotation_only_float_parameter_is_refused_but_producer_parameter_is_admitted
 #[test]
 fn unproven_block_parameter_is_refused_before_emission() {
     let mut func = make_original_kind_func();
-    let incoming = match &func.blocks[&func.entry_block].terminator {
+    let incoming = match &func.block(func.entry_block).terminator {
         Terminator::Return { values } => values[0],
         _ => panic!("fixture must return its opaque producer"),
     };
     let target = func.fresh_block();
     let argument = func.fresh_value();
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target,
         args: vec![incoming],
     };
-    func.blocks.insert(
-        target,
-        TirBlock {
-            id: target,
-            args: vec![TirValue {
-                id: argument,
-                ty: TirType::F64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![argument],
-            },
+    func.insert_block(TirBlock {
+        id: target,
+        args: vec![TirValue {
+            id: argument,
+            ty: TirType::F64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![argument],
         },
-    );
+    });
     let ctx = create_mlir_context();
     let err = tir_to_mlir(&func, &ctx).unwrap_err();
     assert!(
@@ -747,8 +725,7 @@ fn implicit_boxed_return_requires_a_runtime_provider() {
         TirType::None,
         molt_backend::ir::FunctionReturnAbi::Value,
     );
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator =
-        Terminator::Return { values: vec![] };
+    func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
     let ctx = create_mlir_context();
     let err = tir_to_mlir(&func, &ctx).unwrap_err();
     assert!(
@@ -773,7 +750,7 @@ fn unused_annotation_only_scalar_operations_cannot_bypass_boundary_admission() {
         func.value_types.insert(source, TirType::F64);
         let unused = func.fresh_value();
         let returned = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(TirOp::new(
             opcode,
             if matches!(opcode, OpCode::Add | OpCode::Eq) {

@@ -45,7 +45,7 @@ pub(super) fn build_func_op<'c>(
     let func_type = FunctionType::new(ctx, &param_mlir_types, &return_mlir_types);
 
     // Sort block IDs for deterministic emission. Entry block must be first.
-    let mut block_ids: Vec<BlockId> = tir_func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<BlockId> = tir_func.block_ids().collect();
     block_ids.sort_by_key(|b| b.0);
     // Ensure entry block is first.
     if let Some(pos) = block_ids.iter().position(|b| *b == tir_func.entry_block) {
@@ -58,7 +58,7 @@ pub(super) fn build_func_op<'c>(
     let mut block_index: HashMap<BlockId, usize> = HashMap::new();
 
     for (idx, &bid) in block_ids.iter().enumerate() {
-        let tir_block = &tir_func.blocks[&bid];
+        let tir_block = tir_func.block(bid);
         block_index.insert(bid, idx);
 
         // Entry block gets params from function signature, other blocks get
@@ -86,7 +86,7 @@ pub(super) fn build_func_op<'c>(
     // per block silently discarded those definitions.
     let mut value_map = ValueMap::new(tir_func, carriers);
     for (block_idx, &bid) in block_ids.iter().enumerate() {
-        let tir_block = &tir_func.blocks[&bid];
+        let tir_block = tir_func.block(bid);
         let block = &mlir_blocks[block_idx];
         for (index, arg) in tir_block.args.iter().enumerate() {
             value_map.insert(arg.id, block.argument(index).unwrap().into());
@@ -96,7 +96,7 @@ pub(super) fn build_func_op<'c>(
     // Phase 3: emit operations and terminators. Block references already exist,
     // while the shared map accumulates definitions in deterministic block order.
     for (blk_idx, &bid) in block_ids.iter().enumerate() {
-        let tir_block = &tir_func.blocks[&bid];
+        let tir_block = tir_func.block(bid);
         let block = &mlir_blocks[blk_idx];
 
         // Emit each op.

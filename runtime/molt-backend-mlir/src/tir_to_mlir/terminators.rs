@@ -268,8 +268,7 @@ fn resolve_edge_args<'c, 'a>(
     location: Location<'c>,
 ) -> Result<Vec<Value<'c, 'a>>, String> {
     let target_block = tir_func
-        .blocks
-        .get(&target)
+        .get_block(target)
         .ok_or_else(|| format!("edge target ^bb{} not found", target.0))?;
     if args.len() != target_block.args.len() {
         return Err(format!(

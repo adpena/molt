@@ -42,8 +42,7 @@ pub fn build_mlir_module<'c>(
     let module = MlirModule::new(location);
 
     if tir_func
-        .blocks
-        .values()
+        .blocks()
         .any(|block| matches!(block.terminator, Terminator::StateDispatch { .. }))
     {
         module
@@ -88,8 +87,7 @@ pub fn build_mlir_module<'c>(
 fn preflight_tir_function(tir_func: &TirFunction) -> Result<ProducerCarrierPlan, String> {
     let target = molt_backend::tir::TargetInfo::mlir_release_fast();
     let entry = tir_func
-        .blocks
-        .get(&tir_func.entry_block)
+        .get_block(tir_func.entry_block)
         .ok_or_else(|| format!("{} has no entry block", tir_func.name))?;
     if entry.args.len() != tir_func.param_types.len() {
         return Err(format!(
@@ -99,7 +97,7 @@ fn preflight_tir_function(tir_func: &TirFunction) -> Result<ProducerCarrierPlan,
             tir_func.param_types.len()
         ));
     }
-    let mut block_ids: Vec<_> = tir_func.blocks.keys().copied().collect();
+    let mut block_ids: Vec<_> = tir_func.block_ids().collect();
     block_ids.sort_by_key(|block| block.0);
     if let Some(entry) = block_ids
         .iter()
@@ -109,11 +107,11 @@ fn preflight_tir_function(tir_func: &TirFunction) -> Result<ProducerCarrierPlan,
     }
 
     let mut available = HashSet::new();
-    for block in tir_func.blocks.values() {
+    for block in tir_func.blocks() {
         available.extend(block.args.iter().map(|arg| arg.id));
     }
     for block_id in block_ids {
-        let block = &tir_func.blocks[&block_id];
+        let block = tir_func.block(block_id);
         for (op_index, op) in block.ops.iter().enumerate() {
             for operand in &op.operands {
                 if !available.contains(operand) {
@@ -182,7 +180,7 @@ fn preflight_tir_function(tir_func: &TirFunction) -> Result<ProducerCarrierPlan,
             ))
         }
     };
-    let mut blocks: Vec<_> = tir_func.blocks.values().collect();
+    let mut blocks: Vec<_> = tir_func.blocks().collect();
     blocks.sort_by_key(|block| (block.id != tir_func.entry_block, block.id.0));
     for block in blocks {
         for arg in &block.args {

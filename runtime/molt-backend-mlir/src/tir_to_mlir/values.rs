@@ -18,8 +18,7 @@ pub(super) struct ValueMap<'c, 'a> {
 impl<'c, 'a> ValueMap<'c, 'a> {
     pub(super) fn new(func: &TirFunction, carriers: &ProducerCarrierPlan) -> Self {
         let types = func
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| {
                 block.args.iter().map(|arg| (arg.id, &arg.ty)).chain(
                     block

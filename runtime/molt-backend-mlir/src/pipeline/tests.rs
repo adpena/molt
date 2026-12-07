@@ -14,7 +14,7 @@ fn make_identity_func() -> TirFunction {
         TirType::I64,
         molt_backend::ir::FunctionReturnAbi::Value,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::Return {
         values: vec![ValueId(0)],
     };
@@ -29,7 +29,7 @@ fn make_sub_func() -> TirFunction {
         molt_backend::ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Sub,
         vec![ValueId(0), ValueId(1)],
