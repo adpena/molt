@@ -201,6 +201,36 @@ def _isolated_build_control(
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _storage_roots_inside_basetemp(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """In-process storage collection fails a test that reaches a real root.
+
+    Every disk_guard collection resolves its roots through `resolve_root` and
+    `reclaim_roots`. A root outside pytest's base directory is a host artifact
+    volume; the test fails before any collector reads or writes it.
+    """
+    from molt.path_custody import host_path_is_within
+    from tools import disk_guard
+
+    base = tmp_path_factory.getbasetemp()
+    resolve, reclaim = disk_guard.resolve_root, disk_guard.reclaim_roots
+
+    def inside(paths: tuple[Path, ...]) -> tuple[Path, ...]:
+        for path in paths:
+            if not host_path_is_within(path, base):
+                pytest.fail(f"test resolved storage root {path} outside {base}")
+        return paths
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            disk_guard, "resolve_root", lambda *a, **k: inside((resolve(*a, **k),))[0]
+        )
+        patch.setattr(disk_guard, "reclaim_roots", lambda root: inside(reclaim(root)))
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _host_syntax_facts_producer() -> Iterator[None]:
     """The process's default syntax facts producer is a host tool, not a subject.
 
