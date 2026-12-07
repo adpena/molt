@@ -802,6 +802,9 @@ _LOCAL_RULE_FIELDS = frozenset(
         "precheck",
         # The consumer gate runs the rule's gates before each commit (HF-937).
         "commit",
+        # The landing modes whose selection includes the rule (default: both).
+        # A postsubmit-only rule is a named deferred obligation (HF-1047).
+        "modes",
     }
 )
 
@@ -1299,7 +1302,38 @@ def local_rule_field_error(rule: Mapping[str, Any]) -> str | None:
     for flag in ("precheck", "commit"):
         if type(rule.get(flag, False)) is not bool:
             return f"{rule.get('name', 'local rule')}: {flag} must be a boolean"
+    try:
+        modes = local_rule_modes(rule)
+    except ValueError as exc:
+        return f"{rule.get('name', 'local rule')}: {exc}"
+    if "presubmit" not in modes and (rule.get("precheck") or rule.get("commit")):
+        return (
+            f"{rule.get('name', 'local rule')}: a postsubmit-only rule cannot "
+            "run in the precheck or before a commit"
+        )
     return None
+
+
+def local_rule_modes(rule: Mapping[str, Any]) -> tuple[LandingModeName, ...]:
+    """The landing modes whose gate selection includes ``rule``.
+
+    Absent means every mode. A declared list is nonempty, unique and drawn
+    from ``LANDING_MODES``; it is returned in ``LANDING_MODES`` order.
+    """
+    declared = rule.get("modes")
+    if declared is None:
+        return LANDING_MODES
+    if (
+        not isinstance(declared, list)
+        or not declared
+        or len(set(declared)) != len(declared)
+        or not set(declared) <= set(LANDING_MODES)
+    ):
+        raise ValueError(
+            "modes must be a nonempty list of unique values from "
+            + ", ".join(LANDING_MODES)
+        )
+    return tuple(mode for mode in LANDING_MODES if mode in declared)
 
 
 @dataclass(frozen=True)

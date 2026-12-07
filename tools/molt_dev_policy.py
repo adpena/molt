@@ -115,6 +115,9 @@ class GateRule:
     # The consumer gate runs this rule's gates before each commit (HF-937):
     # the lib tests a Rust change reaches, so no path to main skips them.
     commit: bool = False
+    # The landing modes that select this rule; a postsubmit-only rule is a
+    # named obligation presubmit defers (HF-1047).
+    modes: tuple[LandingModeName, ...] = ("presubmit", "postsubmit")
 
 
 # The toolchains of a gate that only reads the candidate's files: linters,
@@ -355,6 +358,7 @@ class GateConfig:
             local_pytest_selections,
             local_pytest_target_errors,
             local_rule_field_error,
+            local_rule_modes,
         )
 
         root = root or Path(__file__).resolve().parents[1]
@@ -416,6 +420,7 @@ class GateConfig:
                     plan_entities=claims,
                     precheck=entry.get("precheck", False),
                     commit=entry.get("commit", False),
+                    modes=local_rule_modes(entry),
                 )
             )
         always = data.get("always", [])
@@ -896,7 +901,11 @@ class GateConfig:
             )
             return by_path or by_plan
 
-        rules = [rule for rule in self.rules if matches(rule)]
+        rules = [
+            rule
+            for rule in self.rules
+            if mode.gate_binding in rule.modes and matches(rule)
+        ]
         # What matched rules already run of each file: () is the whole file.
         rule_scopes: dict[str, set[tuple[str, ...]]] = {}
         for rule in rules:

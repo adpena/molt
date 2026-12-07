@@ -1340,3 +1340,17 @@ def test_rule_curated_direct_readers_run_in_the_lane_try_run():
         if argument.startswith("tests/")
     }
     assert "tests/test_molt_dev.py" not in batch_only
+
+
+def test_a_postsubmit_only_rule_cannot_run_before_a_commit() -> None:
+    from tools.proof_plan import local_rule_field_error, local_rule_modes
+
+    assert local_rule_modes({"name": "r"}) == ("presubmit", "postsubmit")
+    assert local_rule_modes({"name": "r", "modes": ["postsubmit"]}) == ("postsubmit",)
+    for bad in ([], ["postsubmit", "postsubmit"], ["nightly"], "postsubmit"):
+        assert "modes must be" in str(
+            local_rule_field_error({"name": "r", "modes": bad})
+        )
+    assert "postsubmit-only" in str(
+        local_rule_field_error({"name": "r", "modes": ["postsubmit"], "commit": True})
+    )

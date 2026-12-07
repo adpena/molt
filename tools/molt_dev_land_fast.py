@@ -141,6 +141,10 @@ def _receipt_for(
             ):
                 continue
             unverified.extend(summary.get("unverified", ()))
+            unverified.extend(
+                f"deferred to postsubmit: {item}"
+                for item in summary.get("deferred", ())
+            )
             narrowed.extend(
                 "[" + "+".join(cell["sources"]) + "] " + ", ".join(cell["narrowed"])
                 for cell in summary.get("cells", ())
