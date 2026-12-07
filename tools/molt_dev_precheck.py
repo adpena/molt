@@ -368,8 +368,12 @@ def precheck_landing(
         Callable[[list[SelectedGate]], tuple[list[SelectedGate], list[dict]]] | None
     ) = None,
     proven: Callable[[SelectedGate], bool] | None = None,
+    upstream_advanced: Callable[[], bool] = lambda: False,
 ) -> PrecheckResult:
     """Run ``head``'s static gates, then its try run within ``budget``.
+
+    When ``upstream_advanced`` turns true, the running gates stop and
+    ``GateCancellation(UPSTREAM_ADVANCED)`` propagates (``land --fast``).
 
     ``static_only`` stops after the static gates. ``land --fast`` passes
     ``FAST_LANDING_BUDGET`` and pushes only a complete result. ``carry_prior``
@@ -481,7 +485,13 @@ def precheck_landing(
         )
 
     gate_seconds: list[tuple[float, str]] = []
-    checked = runtime("precheck", cargo_outputs={}, capacity_requirements={})
+    checked = runtime(
+        "precheck",
+        cargo_outputs={},
+        capacity_requirements={},
+        cancelled=upstream_advanced,
+        cancel_reason=CancelReason.UPSTREAM_ADVANCED,
+    )
     if static:
         run_selected_gates(
             static, checked, gate_seconds, host_limit=lambda: concurrent_gate_limit()
@@ -565,7 +575,7 @@ def precheck_landing(
             "try-run",
             cargo_outputs=cargo_outputs,
             capacity_requirements=capacity,
-            cancelled=clock.expired,
+            cancelled=lambda: clock.expired() or upstream_advanced(),
             cancel_reason=CancelReason.PRECHECK_BUDGET,
         ),
         try_run=clock,
@@ -589,6 +599,10 @@ def precheck_landing(
             ),
         )
     except GateCancellation as cancellation:
+        if upstream_advanced():
+            raise GateCancellation(
+                CancelReason.UPSTREAM_ADVANCED, cancellation.unresolved
+            ) from cancellation
         if cancellation.reason is not CancelReason.PRECHECK_BUDGET:
             raise
         refused = tuple(gate for gate in trial if gate not in tried_runtime.passed)

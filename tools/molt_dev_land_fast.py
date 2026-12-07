@@ -17,7 +17,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import sys
+import tempfile
+import threading
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -28,7 +33,15 @@ from collections.abc import Callable
 
 from tools import landing_receipt
 from tools.driver_errors import EXIT_FAIL, EXIT_OK, DriverError
-from tools.molt_dev_common import _fail, _ok, _say, _step, _warn
+from tools.molt_dev_common import (
+    COMMAND_TIMEOUT_EXIT,
+    _fail,
+    _ok,
+    _run_fast_captured_command,
+    _say,
+    _step,
+    _warn,
+)
 
 if TYPE_CHECKING:
     from tools.molt_dev import Git
@@ -52,6 +65,71 @@ def _driver() -> ModuleType:
 class Publication(StrEnum):
     LANDED = "landed"
     MAIN_MOVED = "main moved"
+
+
+class FirstLaunchCheck(StrEnum):
+    """What this host's OS does to an executable file at its first launch.
+
+    A landing's gates launch many newly written executables. Where the OS
+    assesses each one first, a stalled assessment fails healthy gates an hour
+    in (HF-780, HF-1059). A host whose OS has no such check states NONE.
+    """
+
+    SYSPOLICY = "macOS syspolicyd assessment"
+    DEFENDER = "Windows Defender scan"
+    NONE = "none"
+
+
+def host_first_launch_check() -> FirstLaunchCheck:
+    match sys.platform:
+        case "darwin":
+            return FirstLaunchCheck.SYSPOLICY
+        case "win32":
+            return FirstLaunchCheck.DEFENDER
+        case _:
+            return FirstLaunchCheck.NONE
+
+
+# A fresh interpreter copy starts in 0.4-0.5 s on a clear Mac; stalled first
+# launches took 82-206 s on 2026-12-06.
+FIRST_LAUNCH_LIMIT_SECONDS = 10.0
+
+
+def _launch_fresh_copy(interpreter: Path) -> tuple[int, float, str]:
+    """Copy ``interpreter`` to a new path, launch the copy once and delete it.
+    ``-V`` exits before the interpreter looks for its standard library, which
+    is not beside the copy."""
+    with tempfile.TemporaryDirectory(prefix="molt-first-launch-") as scratch:
+        fresh = Path(scratch) / interpreter.name
+        shutil.copy(interpreter, fresh)
+        started = time.monotonic()
+        launched = _run_fast_captured_command(
+            [str(fresh), "-I", "-S", "-V"], timeout=FIRST_LAUNCH_LIMIT_SECONDS
+        )
+        seconds = time.monotonic() - started
+    return launched.returncode, seconds, launched.stderr.strip()
+
+
+def refuse_first_launch_stall(check: FirstLaunchCheck, interpreter: Path) -> None:
+    """One probe before the first gate: refuse to start while this host
+    stalls the first launch of a new executable."""
+    if check is FirstLaunchCheck.NONE:
+        _say("    first-launch probe: this host has no first-launch check")
+        return
+    returncode, seconds, stderr = _launch_fresh_copy(interpreter)
+    if returncode == COMMAND_TIMEOUT_EXIT or seconds > FIRST_LAUNCH_LIMIT_SECONDS:
+        raise DriverError(
+            f"a fresh copy of {interpreter} did not start within "
+            f"{FIRST_LAUNCH_LIMIT_SECONDS:.0f} s ({seconds:.1f} s measured): the "
+            f"{check.value} of new executables is stalled (HF-1059), so gates that "
+            "launch fresh executables would time out. Nothing ran; land again "
+            "when the probe is clear."
+        )
+    if returncode != 0:
+        raise DriverError(
+            f"the first-launch probe of {interpreter} exited {returncode}: {stderr}"
+        )
+    _ok(f"first-launch probe: {seconds:.2f} s ({check.value})")
 
 
 def _merge_main(git, repo: Path, base: str) -> str:
@@ -417,6 +495,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.molt_dev_precheck import precheck_landing, repair_landing
     from tools.molt_dev_change_ids import resolve_change_references
+    from tools.molt_dev_gates import CancelReason, GateCancellation
 
     repo = Path(args.repo).resolve()
     git = drv.Git(repo)
@@ -447,6 +526,10 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     if health is not None:
         _warn(health)
     session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
+    if not args.dry_run:
+        refuse_first_launch_stall(
+            host_first_launch_check(), Path(sys.executable).resolve()
+        )
     # The last complete receipt of this run: a later attempt reruns only the
     # try-run gates main's move since its base can affect.
     prior: dict | None = None
@@ -504,15 +587,38 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 runnable, prior_records = carry_prior(runnable)
                 return runnable, consumer_records + prior_records
 
-            precheck = precheck_landing(
-                git,
-                repo,
-                head=head,
-                upstream=base,
-                session_id=session_id,
-                budget=FAST_LANDING_BUDGET,
-                carry_prior=carry_proven,
+            # Stop at once when main moves: the push would refuse this run.
+            watch = (
+                nullcontext(threading.Event())
+                if args.no_push
+                else drv._watch_landing_base(
+                    lambda: git.remote_head(args.remote, args.branch, timeout=5.0),
+                    base,
+                )
             )
+            try:
+                with watch as advanced:
+                    precheck = precheck_landing(
+                        git,
+                        repo,
+                        head=head,
+                        upstream=base,
+                        session_id=session_id,
+                        budget=FAST_LANDING_BUDGET,
+                        carry_prior=carry_proven,
+                        upstream_advanced=advanced.is_set,
+                    )
+            except GateCancellation as exc:
+                if exc.reason is not CancelReason.UPSTREAM_ADVANCED or exc.unresolved:
+                    raise
+                moved = git.remote_head(args.remote, args.branch) or "unknown"
+                _warn(
+                    f"{args.remote}/{args.branch} moved {git.short(base)} -> "
+                    f"{moved[:12]} during the gates; they stopped, and the next "
+                    "attempt tests the new merge"
+                )
+                head = git.head_sha()
+                continue
             if not precheck.complete:
                 _fail(
                     f"land --fast pushes only a complete run; {git.short(head)} is not landed"

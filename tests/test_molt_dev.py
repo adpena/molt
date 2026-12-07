@@ -9052,6 +9052,48 @@ def _postsubmit_starts(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     return started
 
 
+@pytest.fixture(autouse=True)
+def _no_first_launch_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fast landing probes the host's first-launch check once; a test of
+    the landing itself does not depend on this host's assessment queue."""
+    from tools import molt_dev_land_fast
+
+    monkeypatch.setattr(
+        molt_dev_land_fast,
+        "host_first_launch_check",
+        lambda: molt_dev_land_fast.FirstLaunchCheck.NONE,
+    )
+
+
+def test_land_fast_refuses_to_start_while_first_launches_stall(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One probe, before any gate: a stalled first launch refuses the landing
+    with the cause and the measured time; a host without the check probes
+    nothing."""
+    from tools import molt_dev_land_fast as land_fast
+
+    probed: list[Path] = []
+
+    def stalled(interpreter: Path) -> tuple[int, float, str]:
+        probed.append(interpreter)
+        return 0, 82.4, ""
+
+    monkeypatch.setattr(land_fast, "_launch_fresh_copy", stalled)
+    interpreter = tmp_path / "python3.12"
+    with pytest.raises(DriverError) as refused:
+        land_fast.refuse_first_launch_stall(
+            land_fast.FirstLaunchCheck.SYSPOLICY, interpreter
+        )
+    message = str(refused.value)
+    assert "82.4 s measured" in message
+    assert "macOS syspolicyd assessment" in message
+    assert "HF-1059" in message
+    assert probed == [interpreter]
+    land_fast.refuse_first_launch_stall(land_fast.FirstLaunchCheck.NONE, interpreter)
+    assert probed == [interpreter]
+
+
 def _land_fast(drv, lane: Path, *extra: str) -> int:
     args = drv.build_parser().parse_args(
         ["land", "--repo", str(lane), "--candidate-controller", "--fast", *extra]
@@ -9453,6 +9495,51 @@ def test_land_fast_retests_when_main_moves_before_publication(
     assert counter.read_text(encoding="utf-8").split().count("try") == 2
     landed = _remote_main(work)
     moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
+    assert _git(lane, "merge-base", "--is-ancestor", moved, landed).returncode == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting for the gate")
+def test_land_fast_stops_its_gates_when_main_moves_and_tests_the_new_merge(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Main's move stops the running try run at once, not at the push; the
+    next attempt merges the new main and lands it."""
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    mover = work.parent / "mover"
+    _git(work.parent, "clone", "-q", str(origin), str(mover))
+    _git(mover, "config", "user.email", "mover@example.test")
+    _git(mover, "config", "user.name", "Mover")
+    marker = tmp_path / "moved-once"
+    # The first run publishes to main, then would run for 60 s.
+    move = (
+        f"if [ ! -e {shlex.quote(str(marker))} ]; then touch {shlex.quote(str(marker))}"
+        f" && git -C {shlex.quote(str(mover))} pull -q --no-rebase origin main"
+        f" && git -C {shlex.quote(str(mover))} commit -q --allow-empty --no-verify -m moved"
+        f" && git -C {shlex.quote(str(mover))} push -q origin HEAD:main && sleep 60; fi"
+        f" && echo try >> {shlex.quote(str(counter))}"
+    )
+    _publish_policy(work, _try_run_policy(counter, try_gate=move))
+    lane = work.parent / "lane-fast-stopped"
+    _lane(work, "fast-stopped", {"a.py": "a = 1\n"})
+    watched = drv._watch_landing_base
+    monkeypatch.setattr(
+        drv,
+        "_watch_landing_base",
+        lambda probe, expected: watched(probe, expected, interval=0.05),
+    )
+
+    started = time.monotonic()
+    assert _land_fast(drv, lane, "--subject", "Land after a stop") == EXIT_OK
+
+    assert time.monotonic() - started < 60
+    # Only the second attempt's try run finished.
+    assert counter.read_text(encoding="utf-8").split().count("try") == 1
+    moved = _git(mover, "rev-parse", "HEAD").stdout.strip()
+    landed = _remote_main(work)
     assert _git(lane, "merge-base", "--is-ancestor", moved, landed).returncode == 0
 
 

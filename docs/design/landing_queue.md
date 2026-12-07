@@ -766,6 +766,13 @@ Steps:
    blocked by a fast landing's tests. When the queue publishes during the
    tests, step 12 re-merges and re-tests (optimistic, as bors retries a
    batch whose base moved).
+   Before the first attempt, one **first-launch probe** copies the running
+   interpreter to a new path and times one `-I -S -V` launch. Over 10 s
+   (`FIRST_LAUNCH_LIMIT_SECONDS`; clear hosts measure 0.25-0.5 s) refuses
+   the landing with the measured time and the cause (HF-1059): on
+   2026-12-06 stalled first launches (82-206 s) failed gates after 4,504 s.
+   `FirstLaunchCheck` states the host's check: macOS syspolicyd, Windows
+   Defender, or none (no probe). There is no retry.
 3. **Base.** `git fetch origin main`; `B` = full SHA of `origin/main`.
 4. **Merge.** When `B` is not an ancestor of `HEAD`: `git merge --no-ff
    --no-edit B`. The shared resolver checks generated outputs and the
@@ -803,6 +810,14 @@ Steps:
    `PRECHECK_BUDGET`; the default `budget=None` keeps meaning the policy's
    900 s). Any refusal (budget or disk capacity) or failure stops the landing;
    no receipt is written. Gate guards keep their per-command timeouts.
+   While the gates run, the queue's upstream watch (`_watch_landing_base`,
+   one `ls-remote` per 30 s) compares `origin/main` with `B`. A move stops
+   the running gates through their guards (`GateCancellation`,
+   `UPSTREAM_ADVANCED`) and the next attempt starts at step 3, so a run that
+   the lease would refuse ends at once, not at the push (2026-12-06: a
+   50-minute run learned of 12 new main commits only at the push). The
+   attempt carries nothing it did not complete; an unresolved guard closure
+   stops the landing.
 8. **Check** `HEAD == H` and a clean status (the gate runtime already checks
    the source at every gate boundary).
 9. **Receipt** (4.3) for `(T, B)` listing `H`. `--no-push` stops here and
