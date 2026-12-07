@@ -872,7 +872,9 @@ def _render_module_slot_promotion_roles(opcodes: list[dict], data: dict) -> str:
     for row in opcodes:
         name = row["name"]
         role = concurrency_by_opcode.get(name, "None")
-        lines.append(f"        OpCode::{name} => ModuleConcurrencyMarkerSourceRole::{role},\n")
+        lines.append(
+            f"        OpCode::{name} => ModuleConcurrencyMarkerSourceRole::{role},\n"
+        )
     lines.extend(
         [
             "    }\n",

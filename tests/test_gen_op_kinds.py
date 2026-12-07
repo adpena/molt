@@ -1168,7 +1168,9 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
     assert "load_var" not in data["ssa_original_kind_preserving_kinds"]
 
     name_table = _enum_match_decisions(rendered, "opcode_has_ssa_name_table", "OpCode")
-    admitted_names = {opcode for opcode, admitted in name_table.items() if admitted == "true"}
+    admitted_names = {
+        opcode for opcode, admitted in name_table.items() if admitted == "true"
+    }
     assert admitted_names == expected_names
 
     preserved = _enum_match_decisions(rendered, "preserves_original_kind_for_ssa")
@@ -3430,9 +3432,18 @@ def test_module_slot_promotion_roles_delegate_to_generated_tables() -> None:
     concurrency_table = rendered.split(
         "fn opcode_module_concurrency_marker_source_role_table"
     )[1].split("pub enum ModuleSlotAccessRole")[0]
-    assert "OpCode::ModuleSlot => ModuleConcurrencyMarkerSourceRole::ModuleName" in concurrency_table
-    assert "OpCode::Call => ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee" in concurrency_table
-    assert "OpCode::ModuleCacheGet => ModuleConcurrencyMarkerSourceRole::None" in concurrency_table
+    assert (
+        "OpCode::ModuleSlot => ModuleConcurrencyMarkerSourceRole::ModuleName"
+        in concurrency_table
+    )
+    assert (
+        "OpCode::Call => ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee"
+        in concurrency_table
+    )
+    assert (
+        "OpCode::ModuleCacheGet => ModuleConcurrencyMarkerSourceRole::None"
+        in concurrency_table
+    )
 
     access_table = rendered.split("fn opcode_module_slot_access_role_table")[1].split(
         "fn opcode_sets_exception_handling_table"
