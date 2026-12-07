@@ -48,6 +48,8 @@ from molt.frontend.lowering.op_kinds_generated import (
 )
 from tests.class_model_support import class_model
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 # A closed program with no PEP 667 frame-locals writer, as a whole-program
 # build proves for these sources (HF-901). Without a premise the frontend must

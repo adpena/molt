@@ -26,6 +26,8 @@ from molt.cli.models import _ModuleGraphScanAuthority, _ModuleSourceScanAuthorit
 from molt.cli.module_resolution import _ModuleResolutionCache
 from molt.target_python import TargetPythonVersion
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.fixture(autouse=True)
 def isolated_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

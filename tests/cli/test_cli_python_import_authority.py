@@ -59,6 +59,8 @@ from molt.frontend.lowering import import_lowering, module_lifecycle
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
 from tests.namespace_summary_test_support import analyze_source_bindings
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 _SEMANTIC_DEFINITIONS = (
     "class StaticMetadataValue:",

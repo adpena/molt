@@ -9,6 +9,8 @@ import _intrinsics
 
 from molt.cli import module_graph_discovery, module_resolution, module_stdlib_policy
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.mark.parametrize("package", ["molt_json", "molt_msgpack", "molt_buffer"])
 def test_active_runtime_package_never_hides_missing_intrinsics(monkeypatch, package):

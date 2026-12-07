@@ -18,6 +18,8 @@ from tests.tools.perf_scoreboard_fixtures import (
     synthetic_workload,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HARNESS_PATH = REPO_ROOT / "bench" / "harness.py"

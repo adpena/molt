@@ -27,7 +27,7 @@ from tests.process_guard_common import install_module_view
 from tests.module_isolation import forget_module
 
 
-pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
+pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
 def _graph_cache_view(raw: str | bytes) -> dict:

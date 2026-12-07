@@ -257,6 +257,8 @@ from molt.cli.frontend_execution import (
 from molt.cli import process_execution as cli_process_execution
 from molt.cli.process_execution import _TimedResult
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 cli_deps = importlib.import_module("molt.cli.deps")
 cli_frontend_worker = importlib.import_module("molt.cli.frontend_worker")
 cli_module_graph = importlib.import_module("molt.cli.module_graph")

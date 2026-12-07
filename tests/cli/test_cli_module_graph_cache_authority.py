@@ -10,6 +10,8 @@ import molt.cli as cli
 from molt.cli import module_graph
 from molt.cli import module_graph_cache
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 _MODULE_GRAPH_CACHE_NAMES = (
     "_IMPORT_SCAN_CACHE_SCHEMA_VERSION",
     "_import_scan_cache_key",

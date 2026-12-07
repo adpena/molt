@@ -41,6 +41,8 @@ from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
 from molt.compiler_analysis.native_support_slice import ModuleBodySelection
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.fixture
 def frontend_parallel_capacity(

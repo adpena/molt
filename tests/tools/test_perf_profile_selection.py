@@ -35,6 +35,8 @@ from tools.perf_scoreboard_model import (
 from tests.process_guard_common import install_module_view
 from tests.release_lane_fixtures import EXPECTED_LANES
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _refuse_benchmark_cleanup(
     patch: pytest.MonkeyPatch,

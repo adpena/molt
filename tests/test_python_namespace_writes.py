@@ -23,6 +23,8 @@ from tests.namespace_summary_test_support import (
     seeded_admission,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _summary(source: str, package: str | None = "pkg.sub") -> PythonNamespaceSummary:
     return rust_namespace_summary(source, package=package)

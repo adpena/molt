@@ -17,7 +17,7 @@ from molt.cli.python_import_resolution import LocalPythonModuleResolver
 from tests.process_guard_common import current_thread_only
 
 
-pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
+pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
 def _write(path: Path, text: str) -> Path:

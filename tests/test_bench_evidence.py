@@ -19,6 +19,8 @@ from tools.bench_evidence import (
     wasm_molt_time,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def test_valid_positive_number_rejects_invalid_values() -> None:
     for value in (None, True, False, "1.0", 0, -1, float("nan"), float("inf")):

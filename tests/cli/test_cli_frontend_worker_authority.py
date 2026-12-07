@@ -27,6 +27,8 @@ from molt.frontend.exception_kinds_generated import BUILTIN_EXCEPTION_CODES
 from molt.target_python import TargetPythonVersion
 from tests.process_guard_common import run_guarded_test_process
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 frontend_worker = importlib.import_module("molt.cli.frontend_worker")
 
 

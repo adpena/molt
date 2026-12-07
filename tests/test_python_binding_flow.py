@@ -59,6 +59,8 @@ from tests.namespace_summary_test_support import (
     rust_own_namespace_writes,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 # A whole program with no PEP 667 frame-locals writer (HF-901): its callbacks
 # cannot rebind a running function's locals on any target.

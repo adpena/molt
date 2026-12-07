@@ -24,6 +24,8 @@ from tools.bench_evidence import BenchmarkWorkloadRecord
 from tools.bench_suites import BENCHMARKS
 from tools.perf_primitives import per_op_axes
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REFERENCE_IDENTITY = {
     "tier": "hourly",

@@ -20,6 +20,8 @@ from tests.tools.perf_scoreboard_fixtures import (
 from tests.wasm_execution_manifest import write_wasm_execution_manifest
 from tools import output_startup_size_audit
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def test_first_load_probe_pairs_one_fresh_inode_with_its_warm_runs(
     tmp_path, monkeypatch

@@ -25,6 +25,8 @@ from molt.cli import module_graph_cache
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 from molt.compiler_analysis.python_source_keys import python_node_source_key
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 _MODULE_GRAPH_DISCOVERY_NAMES = (
     "PLATFORM_EXCLUDED_SUBMODULES",
     "_discover_module_graph",

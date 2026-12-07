@@ -43,6 +43,8 @@ from molt.compiler_analysis.python_source_keys import (
     PythonSourceLocations,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def test_replayed_redirects_require_every_coalesced_writer_site() -> None:
     source: PythonSourceKey = (4, 15, 4, 25, "Subscript")

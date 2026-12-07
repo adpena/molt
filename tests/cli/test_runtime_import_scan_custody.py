@@ -60,7 +60,7 @@ from tests.namespace_summary_test_support import analyze_source_bindings
 WHOLE_PROGRAM = PythonNamespacePremise((), 0, 0, ())
 
 
-pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
+pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
 def _custody(

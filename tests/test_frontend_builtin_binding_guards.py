@@ -28,6 +28,8 @@ from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
 from tests.namespace_summary_test_support import analyze_source_bindings
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 GUARD = "molt_guard_builtin_bindings"
 MATRIX_SUPPORT = (
     Path(__file__).parent / "differential" / "basic" / "builtin_binding_guard_support"

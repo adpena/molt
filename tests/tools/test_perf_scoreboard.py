@@ -2281,6 +2281,8 @@ def test_print_provenance_emits_all_new_fields(capsys, monkeypatch) -> None:
 
 from tools import perf_inner_repeat as ir  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 _LOOPABLE_BENCH = (
     "def main() -> None:\n"

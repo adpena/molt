@@ -31,6 +31,8 @@ import pytest
 
 from tests.process_guard_common import run_guarded_test_process
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 CF = importlib.import_module("molt.cli.cache_fingerprints")
 MC = importlib.import_module("molt.cli.module_cache")
 MS = importlib.import_module("molt.cli.module_source")

@@ -18,6 +18,8 @@ import tools.bench_suites as bench_suites
 from tools import bench, bench_individual, bench_wasm, benchmark_applications
 from tools import profile as profile_tool
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 

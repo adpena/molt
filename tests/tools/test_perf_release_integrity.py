@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from tools.perf_authority import release_cell_problems, CANONICAL_PERF_BENCHMARKS  # noqa: E402
 from molt.process_environment import NameRule, ProcessEnvironment  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def winning_cell():
     from tools import perf_schema

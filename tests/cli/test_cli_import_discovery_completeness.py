@@ -34,7 +34,7 @@ from molt.target_python import TargetPythonVersion
 from tests.namespace_summary_test_support import analyze_source_bindings
 
 
-pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
+pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
 @pytest.mark.parametrize("eager", [False, True])

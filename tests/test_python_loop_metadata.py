@@ -23,6 +23,8 @@ from molt.compiler_analysis.python_imports import (
 from molt.compiler_analysis.python_effects_generated import INVOKES_ITERATION_CALLBACK
 from molt.compiler_analysis.static_truth import static_expression_result
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _modules(source: str, version: tuple[int, int]) -> tuple[str, ...]:
     tree = ast.parse(source)

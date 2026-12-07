@@ -25,6 +25,8 @@ from molt.cli.rust_cpu_policy import RustCpuPolicy
 from tests.release_lane_fixtures import stage_stdlib_source_summaries_fixture
 from tests.process_guard_common import ModuleView
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 # The bootstrap's own declaration selects the source modules a test bundle
 # ships. Isolated execution, not this projection, proves the closure complete.
 BOOTSTRAP_SOURCE_MODULES: tuple[str, ...] = runpy.run_path(

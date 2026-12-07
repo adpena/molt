@@ -55,7 +55,7 @@ from molt.compiler_analysis.python_namespace_graph import (
 )
 
 
-pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
+pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
 def test_resolver_caches_bytes_for_decode_errors_and_recovers_missing_sources(

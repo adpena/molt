@@ -34,6 +34,8 @@ from tests.namespace_summary_test_support import rust_own_namespace_writes
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend import SimpleTIRGenerator
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 TARGETS = [(3, 12), (3, 13), (3, 14)]
 _ALIASES = {"binding_alias", "copy", "copy_var", "identity_alias"}
 

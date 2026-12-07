@@ -36,6 +36,8 @@ from tests.runtime_build_identity_helper import (
     native_runtime_staticlib_identity,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _plan(tmp_path: Path) -> NativeLinkPlan:
     output = tmp_path / "program.exe"

@@ -6,6 +6,8 @@ import pytest
 
 from tools import check_core_lane_lowering as gate
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _providers(root, names):
     paths = {}

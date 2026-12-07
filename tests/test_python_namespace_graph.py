@@ -37,6 +37,8 @@ from molt.compiler_analysis.python_imports import ImportScanMode
 from molt.compiler_analysis.python_namespace_writes import PythonNamespaceWrite
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 # A global import redirect makes every canonical provider noncanonical (M7).
 ALL_CANONICAL = tuple(sorted(CANONICAL_IMPORT_IDENTITIES))
 

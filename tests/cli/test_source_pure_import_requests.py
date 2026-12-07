@@ -37,6 +37,8 @@ from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from tests.namespace_summary_test_support import analyze_source_bindings
 from tests.namespace_summary_test_support import with_own_namespace_writes
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 # The scanned module is the whole closed program, so no code holds a PEP 667
 # frame-locals writer (HF-901) and callbacks leave its locals in SSA.
 WHOLE_PROGRAM = PythonNamespacePremise((), 0, 0, ())

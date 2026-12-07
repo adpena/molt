@@ -28,6 +28,8 @@ from molt.frontend import (
 )
 from molt.frontend.class_model import namespace_closed
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 _REGISTERED_CLASSES = """\
 REGISTRY = []
 class A:

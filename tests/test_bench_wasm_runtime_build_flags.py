@@ -20,6 +20,8 @@ from tests.runtime_profile_fixtures import (
     profile_epoch_payload,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.mark.parametrize("outcome", ["timeout", "lock", "compile", "manifest", "pass"])
 def test_wasm_benchmark_preserves_one_admitted_build_attempt(

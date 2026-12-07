@@ -53,6 +53,8 @@ from molt.frontend._types import (
 from tests.class_model_support import class_model, plain_method
 from tests.namespace_summary_test_support import analyze_source_bindings
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 # The module is the whole closed program, so no code holds a PEP 667
 # frame-locals writer (HF-901) and callbacks leave its locals in SSA.
 WHOLE_PROGRAM = PythonNamespacePremise((), 0, 0, ())

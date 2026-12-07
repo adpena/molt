@@ -9,6 +9,8 @@ from molt.frontend import ClassId, DeclaredClass, ReceiverKind, SimpleTIRGenerat
 from molt.frontend.visitors.class_method_compilation import ClassMethodCompilationMixin
 from tools.check_ir_structure import verify_frontend_tir
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 SUBJECT = ClassId("__main__", "Subject")
 
 

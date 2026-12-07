@@ -57,7 +57,7 @@ from tests.namespace_summary_test_support import analyze_source_bindings
 
 
 # Synthetic fingerprints and cache-hit oracles need exclusive test cache state.
-pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
+pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
 def _source(path: Path, source: str) -> Path:

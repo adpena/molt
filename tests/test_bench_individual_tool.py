@@ -15,6 +15,8 @@ from molt.process_model import ProcessSample
 from molt.python_interpreter import BENCHMARK_PYTHON_ARGUMENTS
 from tests.tools.perf_scoreboard_fixtures import benchmark_oracle_interpreter
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE_COMMAND = (str(Path(sys.executable).resolve()), *BENCHMARK_PYTHON_ARGUMENTS)

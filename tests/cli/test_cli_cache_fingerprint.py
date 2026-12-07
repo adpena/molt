@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 CACHE_FINGERPRINTS = importlib.import_module("molt.cli.cache_fingerprints")
 CACHE_KEYS = importlib.import_module("molt.cli.cache_keys")
 COMPILER_METADATA = importlib.import_module("molt.cli.compiler_metadata")

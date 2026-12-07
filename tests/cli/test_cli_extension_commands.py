@@ -77,6 +77,8 @@ from molt.cli import external_native as cli_external_native
 from molt.cli import package_distribution as cli_package_distribution
 from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 ROOT = Path(__file__).resolve().parents[2]
 
 

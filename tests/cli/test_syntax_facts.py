@@ -28,6 +28,8 @@ from molt.cli.syntax_facts import (
 )
 from molt.target_python import TargetPythonVersion
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 if TYPE_CHECKING:
     from molt.cli.owner_scans import ResidentTransfer
     from molt.compiler_analysis.python_source_keys import PythonSourceKey

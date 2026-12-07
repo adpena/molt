@@ -25,6 +25,8 @@ from molt.compiler_analysis.python_value_identity import (
 from tests.namespace_summary_test_support import analyze_source_bindings
 from tools import gen_python_identity_catalog as gen
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.mark.parametrize(
     ("name", "invalidates_imports"),

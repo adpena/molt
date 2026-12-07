@@ -20,6 +20,8 @@ from tests.source_record_test_support import (
     source_records,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.fixture
 def intrinsic_source_cache(monkeypatch, isolated_molt_cache):

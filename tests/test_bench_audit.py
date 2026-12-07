@@ -23,6 +23,8 @@ from tests.tools.perf_scoreboard_fixtures import (  # noqa: E402
     sealed_workload,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def test_audit_uses_one_isolated_baseline_and_observed_child_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

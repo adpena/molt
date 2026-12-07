@@ -28,6 +28,8 @@ from tests.tools.perf_scoreboard_fixtures import (
 )
 from tools import bench as bench_tool
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 

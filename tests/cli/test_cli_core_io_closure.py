@@ -18,6 +18,8 @@ from molt.target_python import (
     _parse_target_python_version,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 ROOT = Path(__file__).resolve().parents[2]
 
 

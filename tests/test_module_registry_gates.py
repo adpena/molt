@@ -54,6 +54,8 @@ from molt.cli.module_registry import (  # noqa: E402
     check_registry_json_payload,
 )
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 MODULE_TABLE_RS = (
     ROOT / "runtime" / "molt-runtime" / "src" / "builtins" / "module_table.rs"
 )

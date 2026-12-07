@@ -21,6 +21,8 @@ from molt.frontend import SimpleTIRGenerator
 from molt.frontend._types import MoltOp, MoltValue
 from molt.frontend.lowering.op_kinds_generated import FrontendOpKind
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 # A frame-home store raises nothing: its boxed view of a raw integer is a
 # fixed allocation, whose failure ends the process (verified-subset contract,

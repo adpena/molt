@@ -17,6 +17,8 @@ from tests.reconstructed_function_test_support import (
 
 from tools import check_stdlib_intrinsics
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 

@@ -24,6 +24,8 @@ from molt.frontend import (
 )
 from molt.frontend.lowering.serialization_context import SerializationContext
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 POINT = ClassId("exact_class_authority", "Point")
 RECORD = ClassId("exact_class_authority", "Record")
 ELSEWHERE_POINT = ClassId("elsewhere", "Point")

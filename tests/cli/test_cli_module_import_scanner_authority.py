@@ -17,6 +17,8 @@ from molt.compiler_analysis import python_binding_flow, python_source_keys
 from molt.compiler_analysis.python_imports import UnresolvedStaticImportError
 from molt.target_python import TargetPythonVersion
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 _MODULE_IMPORT_SCANNER_NAMES = (
     "_IMPORT_SCAN_MODES",
     "_RUNTIME_IMPORT_PROTOCOL_IMPLEMENTATION_MODULES",

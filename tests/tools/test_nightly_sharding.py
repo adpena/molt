@@ -15,6 +15,8 @@ from tests.process_guard_common import HUNG_CHILD_SOURCE, run_guarded_test_proce
 
 from tools import nightly_shard_profile, nightly_sharding
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 SOURCE_COMMIT = "a" * 40
 CPYTHON_COMMIT = "b" * 40

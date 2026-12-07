@@ -30,6 +30,8 @@ from molt.scientific_stack_versions import (
 )
 from tests.cli.test_cli_extension_commands import _wasm_exporting_i64_unary_symbol
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 

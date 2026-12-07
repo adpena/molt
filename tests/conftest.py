@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
-import contextlib
 import functools
 import os
 import sys
@@ -281,62 +280,103 @@ def _records_inside_basetemp(
         yield
 
 
+# The fixture a test requests to use the host's syntax facts producer.
+HOST_SYNTAX_FACTS = "host_syntax_facts"
+
+
+class _SyntaxFactsGate:
+    """``syntax_facts._default_producer`` inside the session.
+
+    It serves the producer only to a test that requested ``host_syntax_facts``
+    and refuses every other caller, whatever ran before on the worker.
+    """
+
+    def __init__(self, admit: Callable[[], "syntax_facts.SyntaxFactsProducer"]):
+        from molt import build_state_layout
+        from molt.cli import product_store
+
+        self.admit = admit
+        self.producer: "syntax_facts.SyntaxFactsProducer | None" = None
+        # The session's environment and the host's placement, before any test
+        # changes them. The session's environment keeps the build's scratch
+        # inside this process's guard lease (molt.temporary_artifacts custody).
+        self.environment = dict(os.environ)
+        self.placement = (
+            (product_store, "product_store_dir", product_store.product_store_dir),
+            (
+                build_state_layout,
+                "control_state_dir",
+                build_state_layout.control_state_dir,
+            ),
+        )
+
+    def __call__(self) -> "syntax_facts.SyntaxFactsProducer":
+        test = _RUNNING_TEST[0] if _RUNNING_TEST else None
+        if test is None or HOST_SYNTAX_FACTS not in test.fixturenames:
+            pytest.fail(
+                f"{test.nodeid if test else 'a session hook'} reached the syntax "
+                f"facts producer without requesting the `{HOST_SYNTAX_FACTS}` "
+                "fixture; declare `pytestmark = pytest.mark.usefixtures("
+                f'"{HOST_SYNTAX_FACTS}")` in its file',
+                pytrace=False,
+            )
+        assert self.producer is not None
+        return self.producer
+
+
 @pytest.fixture(scope="session", autouse=True)
-def _host_syntax_facts_producer() -> Iterator[None]:
+def _host_syntax_facts_gate() -> Iterator[_SyntaxFactsGate]:
+    """Install the gate; admission belongs to ``host_syntax_facts`` alone."""
+    from molt.cli import syntax_facts
+
+    gate = _SyntaxFactsGate(syntax_facts._default_producer)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(syntax_facts, "_default_producer", gate)
+        yield gate
+
+
+@pytest.fixture(scope="session")
+def host_syntax_facts(
+    _host_syntax_facts_gate: _SyntaxFactsGate,
+) -> "syntax_facts.SyntaxFactsProducer":
     """The process's default syntax facts producer is a host tool, not a subject.
 
-    ``syntax_facts._default_producer`` admits the real backend compiler once per
-    process, lazily, in whichever test first runs discovery. Admitted inside
-    that test, it took the test's re-rooted build control and product store
-    (``_isolated_build_control``, ``_isolated_product_stores``) and its
-    environment. Every xdist worker then held a lock of its own over the one
-    shared Cargo output, and a worker's no-op ``cargo build`` re-linked the
-    binary while another worker read it: twelve concurrent builds in the
-    slot-03 landing (2026-11-30) failed with "Cargo output changed during
-    identity read". Admission here runs with the host's environment
-    (`_HOST_ENVIRONMENT`) and the host's placement, as a child build does:
-    the host's build lock admits one builder per Cargo output, the host's
-    product store serves the stored generation to every later worker and
-    run, and no test's settings decide the producer every later test uses.
+    It builds the backend compiler when Rust changed, so only a test that
+    runs discovery requests it, and a session that collects no such test
+    never builds. Session scope admits it before any function fixture of the
+    first requesting test, so no test's fakes decide it, and its reads are
+    inputs of the requesting tests only (tests/observed_inputs.py).
+
+    Admitted inside a test, it took the test's re-rooted build control and
+    product store (``_isolated_build_control``, ``_isolated_product_stores``)
+    and its environment. Every xdist worker then held a lock of its own over
+    the one shared Cargo output, and a worker's no-op ``cargo build``
+    re-linked the binary while another worker read it: twelve concurrent
+    builds in the slot-03 landing (2026-11-30) failed with "Cargo output
+    changed during identity read". Admission here runs with the session's
+    environment and the host's placement, both taken at session start: the
+    host's build lock admits one builder per Cargo output, the host's product
+    store serves the stored generation to every later worker and run, and no
+    test's settings decide the producer every later test uses.
     """
-    from molt import build_state_layout
-    from molt.cli import product_store, syntax_facts
     from molt.cli.runtime_paths import _build_state_root_cached
 
-    admit = syntax_facts._default_producer
-    session_environment = dict(_HOST_ENVIRONMENT or os.environ)
-    host_placement = (
-        (product_store, "product_store_dir", product_store.product_store_dir),
-        (
-            build_state_layout,
-            "control_state_dir",
-            build_state_layout.control_state_dir,
-        ),
-    )
-    admitted = _HOST_SYNTAX_FACTS
-
-    def host_admitted() -> syntax_facts.SyntaxFactsProducer:
-        if admitted:
-            return admitted[0]
-        with pytest.MonkeyPatch.context() as patch:
-            for module, name, value in host_placement:
-                patch.setattr(module, name, value)
-            for key in os.environ.keys() - session_environment.keys():
-                patch.delenv(key)
-            for key, value in session_environment.items():
-                patch.setenv(key, value)
-            # The cache holds roots the test's placement resolved; it must
-            # hold none of the host's after admission either.
-            _build_state_root_cached.cache_clear()
-            try:
-                admitted.append(admit())
-            finally:
-                _build_state_root_cached.cache_clear()
-        return admitted[0]
-
+    gate = _host_syntax_facts_gate
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(syntax_facts, "_default_producer", host_admitted)
-        yield
+        for module, name, value in gate.placement:
+            patch.setattr(module, name, value)
+        for key in os.environ.keys() - gate.environment.keys():
+            patch.delenv(key)
+        for key, value in gate.environment.items():
+            patch.setenv(key, value)
+        # The cache holds roots the test's placement resolved; it must
+        # hold none of the host's after admission either.
+        _build_state_root_cached.cache_clear()
+        try:
+            gate.producer = gate.admit()
+        finally:
+            _build_state_root_cached.cache_clear()
+    return gate.producer
 
 
 @pytest.fixture(autouse=True)
@@ -393,21 +433,8 @@ def no_ambient_guard_caps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # The session's environment once its run context is in place (pytest_configure).
 _SESSION_ENVIRONMENT: dict[str, str] = {}
-_HOST_SYNTAX_FACTS: list["syntax_facts.SyntaxFactsProducer"] = []
-
-
-def _admit_host_syntax_facts() -> None:
-    """Admit the default producer before any test or fixture runs.
-
-    A test that fakes the guarded process runner or the deleter must not
-    decide admission's toolchain probes, and a fixture's reads count as inputs
-    of every test that uses it. A host with no producer yet reports that in
-    the first test that needs one.
-    """
-    from molt.cli import syntax_facts
-
-    with contextlib.suppress(syntax_facts.SyntaxFactsError):
-        _HOST_SYNTAX_FACTS.append(syntax_facts._default_producer())
+# The test whose protocol is running on this worker (pytest_runtest_protocol).
+_RUNNING_TEST: list[pytest.Item] = []
 
 
 def _run_context_env_keys() -> tuple[str, ...]:
@@ -1230,7 +1257,11 @@ def _cargo_target_in_checkout() -> bool:
 def pytest_runtest_protocol(item, nextitem):  # type: ignore[no-untyped-def]
     """Name the test that was running when build state entered the checkout."""
     before = checkout_target_entries()
-    yield
+    _RUNNING_TEST[:] = [item]
+    try:
+        yield
+    finally:
+        _RUNNING_TEST.clear()
     leaks = checkout_target_leaks(
         before,
         checkout_target_entries(),
@@ -1299,8 +1330,6 @@ def pytest_sessionstart(session) -> None:  # type: ignore[no-untyped-def]
             scope = daemon_suite_scope(project_root=ROOT, environ=os.environ)
             scope.__enter__()
             setattr(session.config, _PYTEST_DAEMON_SCOPE_ATTR, scope)
-        else:
-            _admit_host_syntax_facts()
         return
     from tools import harness_memory_guard
     from molt.pytest_memory_guard_bootstrap import outer_guard_summary_dir
@@ -1314,7 +1343,6 @@ def pytest_sessionstart(session) -> None:  # type: ignore[no-untyped-def]
     )
     setattr(session.config, _PYTEST_SENTINEL_ATTR, sentinel)
     sentinel.__enter__()
-    _admit_host_syntax_facts()
 
 
 @pytest.hookimpl(trylast=True)

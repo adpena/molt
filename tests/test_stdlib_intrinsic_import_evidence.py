@@ -21,7 +21,7 @@ from molt.target_python import _DEFAULT_TARGET_PYTHON_VERSION
 from tests.source_record_test_support import replace_source_record, source_records
 
 
-pytestmark = pytest.mark.usefixtures("isolated_molt_cache")
+pytestmark = pytest.mark.usefixtures("isolated_molt_cache", "host_syntax_facts")
 
 
 def test_intrinsic_facts_reuse_the_full_scan_namespace_authority(tmp_path):
