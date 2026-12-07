@@ -1835,7 +1835,7 @@ unsafe fn unpack_star_into(
             }
             return false;
         }
-        for index in 0..before {
+        for (index, slot) in out[..before].iter_mut().enumerate() {
             let mut value_bits = MoltObject::none().bits();
             let done_bits = crate::molt_iter_next_unboxed_attached_body(
                 py,
@@ -1850,7 +1850,7 @@ unsafe fn unpack_star_into(
                 dec_ref_bits(py, iter_bits);
                 return unpack_star_too_few(py, minimum, index);
             }
-            out[index] = value_bits;
+            *slot = value_bits;
         }
         let rest = list_from_iter_bits(py, iter_bits);
         dec_ref_bits(py, iter_bits);
