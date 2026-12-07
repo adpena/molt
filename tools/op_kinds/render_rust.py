@@ -232,17 +232,10 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append(
         "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]\n"
     )
-    out.append("#[repr(i64)]\npub enum ExceptionEdgeKind {\n")
+    out.append("pub enum ExceptionEdgeKind {\n")
     for row in edges:
-        out.append(
-            f'    #[serde(rename = "{row["wire"]}")]\n    {row["name"]} = {row["tag"]},\n'
-        )
-    out.append(
-        "}\nimpl ExceptionEdgeKind {\n    pub fn from_tag(tag: i64) -> Option<Self> {\n        match tag {\n"
-    )
-    for row in edges:
-        out.append(f"            {row['tag']} => Some(Self::{row['name']}),\n")
-    out.append("            _ => None,\n        }\n    }\n}\n")
+        out.append(f'    #[serde(rename = "{row["wire"]}")]\n    {row["name"]},\n')
+    out.append("}\n")
 
     skip = {row["kind"] for row in data["frontend_check_exception_skip"]}
     out.append(

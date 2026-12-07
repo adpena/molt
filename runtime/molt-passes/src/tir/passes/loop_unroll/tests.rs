@@ -551,15 +551,13 @@ fn unrolls_with_check_exception_observation_in_body() {
     // coarse flag, exactly as the production frontend does.
     func.blocks.get_mut(&body).unwrap().ops.insert(
         0,
-        TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs({
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(99));
-            m.insert(
-                "exception_edge".into(),
-                AttrValue::Int(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64),
-            );
-            m
-        }),
+        TirOp::new(OpCode::CheckException, vec![], vec![])
+            .with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("value".into(), AttrValue::Int(99));
+                m
+            })
+            .with_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin),
     );
     func.has_exception_handling = true;
     func.label_id_map.insert(exit.0, 99);
@@ -587,17 +585,11 @@ fn unroll_rejects_external_label_and_loop_metadata_obligations_before_mutation()
         if label_reference {
             func.label_id_map.insert(header.0, 99);
             func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
-                TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(AttrDict::from_iter(
-                    [
-                        ("value".into(), AttrValue::Int(99)),
-                        (
-                            "exception_edge".into(),
-                            AttrValue::Int(
-                                crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
-                            ),
-                        ),
-                    ],
-                )),
+                TirOp::new(OpCode::CheckException, vec![], vec![])
+                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(99))]))
+                    .with_exception_edge_kind(
+                        crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
+                    ),
             );
             func.has_exception_handling = true;
         } else {

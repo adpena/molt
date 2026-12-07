@@ -170,7 +170,7 @@ fn call_observation(ops: &[TirOp], call: usize) -> Option<&TirOp> {
 /// poll point.
 fn binding_observation(check: &TirOp) -> TirOp {
     let mut copy = check.clone();
-    copy.attrs.remove("async_work_poll");
+    copy.clear_async_work_poll();
     copy
 }
 

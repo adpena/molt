@@ -50,6 +50,15 @@ pub(super) fn mlir_attributes<'c>(
             StringAttribute::new(ctx, name).into(),
         ));
     }
+    let exception_frame = op.exception_frame_metadata();
+    if exception_frame != Default::default() {
+        let metadata =
+            serde_json::to_string(&exception_frame).expect("serialize exception/frame metadata");
+        attributes.push((
+            Identifier::new(ctx, "exception_frame"),
+            StringAttribute::new(ctx, &metadata).into(),
+        ));
+    }
     if op.has_definition_facts() {
         let facts =
             serde_json::to_string(op.definition_facts()).expect("serialize definition facts");

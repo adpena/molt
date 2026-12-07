@@ -607,8 +607,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                 ..OpIR::new(molt_ir::OpKind::StateTransition)
             }
             .with_cold(|cold| {
-                cold.await_slot = attr_int(&op.attrs, molt_ir::ir_schema::AWAIT_SLOT_ATTR)
-                    .map(|offset| u32::try_from(offset).expect("validated await slot"));
+                cold.await_slot = op.exception_frame_metadata().await_slot;
             }),
         ),
         OpCode::StateYield => Some(OpIR {
@@ -735,8 +734,8 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                 value: attr_int(&op.attrs, "value"),
                 ..OpIR::new(molt_ir::OpKind::TryStart)
             };
-            if let Some(lazy) = attr_bool(&op.attrs, molt_ir::ir_schema::LAZY_HANDLER_LEVEL_ATTR) {
-                start.cold_mut().lazy_handler_level = Some(lazy);
+            if op.exception_frame_metadata().lazy_handler_level {
+                start.cold_mut().lazy_handler_level = Some(true);
             }
             Some(start)
         }

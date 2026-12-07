@@ -135,10 +135,12 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
             [result] => *result,
             _ => panic!("{}: wait must define its polled result", func.name),
         };
-        let offset = match op.attrs.get(molt_ir::ir_schema::AWAIT_SLOT_ATTR) {
-            Some(AttrValue::Int(offset)) if *offset >= 0 && offset % 8 == 0 => *offset,
-            _ => panic!("{}: wait must carry its frame slot", func.name),
-        };
+        let offset = op
+            .exception_frame_metadata()
+            .await_slot
+            .filter(|offset| offset % 8 == 0)
+            .map(i64::from)
+            .unwrap_or_else(|| panic!("{}: wait must carry its frame slot", func.name));
         let frame = func.blocks[&func.entry_block].args[0].id;
         let mut persist = make_op(OpCode::ClosureStore, vec![frame, future]);
         persist.attrs.insert("value".into(), AttrValue::Int(offset));

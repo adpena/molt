@@ -67,10 +67,7 @@ fn label_of(op: &TirOp) -> Option<i64> {
 
 fn is_unwind_check(op: &TirOp) -> bool {
     op.opcode == OpCode::CheckException
-        && matches!(
-            op.attrs.get("exception_edge"),
-            Some(AttrValue::Int(kind)) if *kind == ExceptionEdgeKind::Unwind as i64
-        )
+        && op.exception_edge_kind() == Some(ExceptionEdgeKind::Unwind)
 }
 
 fn is_copy_of(op: &TirOp, kind: OpKind) -> bool {
@@ -314,10 +311,7 @@ fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize
     block.ops[site.raise] = chain;
     // The check now observes the chain call: an error it raises originates
     // here, so the edge is an origin edge that records this frame.
-    block.ops[site.raise + 1].attrs.insert(
-        "exception_edge".into(),
-        AttrValue::Int(ExceptionEdgeKind::Origin as i64),
-    );
+    block.ops[site.raise + 1].set_exception_edge_kind(ExceptionEdgeKind::Origin);
     if pushes {
         // The handler's prologue opens the try's level; this raise enters
         // after it, so it opens the level itself, inside the region.
@@ -363,10 +357,7 @@ mod tests {
             prepare.runtime = Some(RuntimeFn::ExceptionPrepareRaise);
             let mut check = TirOp::new(OpCode::CheckException, vec![argument], vec![]);
             check.attrs.insert("value".into(), AttrValue::Int(label));
-            check.attrs.insert(
-                "exception_edge".into(),
-                AttrValue::Int(ExceptionEdgeKind::Unwind as i64),
-            );
+            check.set_exception_edge_kind(ExceptionEdgeKind::Unwind);
             [
                 prepare,
                 TirOp::new(OpCode::Raise, vec![result], vec![]),

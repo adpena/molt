@@ -189,12 +189,11 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
             9,
         ),
         set_state(
-            op(OpCode::StateTransition, vec![future, pending], vec![result]).with_attrs(
-                AttrDict::from_iter([(
-                    molt_ir::ir_schema::AWAIT_SLOT_ATTR.into(),
-                    molt_ir::tir::ops::AttrValue::Int(24),
-                )]),
-            ),
+            op(OpCode::StateTransition, vec![future, pending], vec![result])
+                .with_exception_frame_metadata(molt_ir::tir::ops::ExceptionFrameMetadata {
+                    await_slot: Some(24),
+                    ..Default::default()
+                }),
             10,
         ),
     ];

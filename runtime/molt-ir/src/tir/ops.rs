@@ -1,5 +1,5 @@
 use super::names::TirNameId;
-use super::op_kinds_generated::ProofKind;
+use super::op_kinds_generated::{ExceptionEdgeKind, ProofKind};
 use crate::deterministic_hash::HashMap;
 
 use super::types::TirType;
@@ -594,6 +594,25 @@ pub struct OpDefinitionFacts {
     pub runtime_candidate: Option<crate::runtime_fn_generated::RuntimeFn>,
 }
 
+/// Handler, pending-work and frame-slot facts left by source lowering and
+/// refined by exception and frame placement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExceptionFrameMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ExceptionEdgeKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge: Option<ExceptionEdgeKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub await_slot: Option<u32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lazy_handler_level: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub async_work_poll: bool,
+}
+
 /// A single operation in the TIR.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TirOp {
@@ -613,6 +632,8 @@ pub struct TirOp {
     /// Kept separately while the opcode payload representation is migrated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) exception_frame: Option<Box<ExceptionFrameMetadata>>,
     /// Interned Python spelling on a named operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<TirNameId>,
@@ -692,6 +713,12 @@ pub(crate) fn validate_op_attr_keys<'a>(
                     "legacy definition fact attribute is forbidden; use typed definition facts",
                 );
             }
+            "exception_source" | "exception_edge" | "frame_location" | "await_slot"
+            | "lazy_handler_level" | "async_work_poll" => {
+                return Err(
+                    "legacy exception/frame attribute is forbidden; use typed exception/frame metadata",
+                );
+            }
             "name" | "method" => {
                 return Err("legacy name or method attribute is forbidden; use the typed op name");
             }
@@ -709,12 +736,6 @@ fn deserialize_op_attrs<'de, D: serde::Deserializer<'de>>(
     Ok(attrs)
 }
 
-/// Canonical TIR marker for an exception observation that must also service
-/// pending calls and the eval breaker at a Python asynchronous-work boundary.
-pub const ASYNC_WORK_POLL_ATTR: &str = "async_work_poll";
-/// LocationId that an Origin check's cold edge stores before capture
-/// (call_anatomy.md, "Location publication cost", M1).
-pub const FRAME_LOCATION_ATTR: &str = "frame_location";
 const CHECKED_CALL_RESULT_ATTR: &str = "checked_call_result";
 pub(super) const CHECKED_INVOCATION_ATTR: &str = "checked_invocation";
 /// The linker symbol of a `NativeSymbolAddr` or `CallNative`: a source
@@ -936,6 +957,7 @@ impl TirOp {
             runtime: None,
             callee: None,
             definition_facts: None,
+            exception_frame: None,
             name: None,
             dialect: Dialect::Molt,
             opcode,
@@ -1021,25 +1043,50 @@ impl TirOp {
         self
     }
 
-    pub fn exception_source_kind(&self) -> Option<super::op_kinds_generated::ExceptionEdgeKind> {
-        match self.attrs.get("exception_source") {
-            Some(AttrValue::Int(tag)) => {
-                super::op_kinds_generated::ExceptionEdgeKind::from_tag(*tag)
-            }
-            _ => None,
+    pub fn exception_frame_metadata(&self) -> ExceptionFrameMetadata {
+        self.exception_frame.as_deref().copied().unwrap_or_default()
+    }
+
+    pub fn set_exception_frame_metadata(&mut self, metadata: ExceptionFrameMetadata) {
+        if metadata == ExceptionFrameMetadata::default() {
+            self.exception_frame = None;
+        } else {
+            *self
+                .exception_frame
+                .get_or_insert_with(Box::default)
+                .as_mut() = metadata;
         }
     }
-    pub fn exception_edge_kind(&self) -> Option<super::op_kinds_generated::ExceptionEdgeKind> {
-        match self.attrs.get("exception_edge") {
-            Some(AttrValue::Int(tag)) => {
-                super::op_kinds_generated::ExceptionEdgeKind::from_tag(*tag)
-            }
-            _ => None,
-        }
+
+    #[must_use]
+    pub fn with_exception_frame_metadata(mut self, metadata: ExceptionFrameMetadata) -> Self {
+        self.set_exception_frame_metadata(metadata);
+        self
     }
-    pub fn set_exception_edge_kind(&mut self, kind: super::op_kinds_generated::ExceptionEdgeKind) {
-        self.attrs
-            .insert("exception_edge".into(), AttrValue::Int(kind as i64));
+
+    pub fn exception_source_kind(&self) -> Option<ExceptionEdgeKind> {
+        self.exception_frame.as_ref()?.source
+    }
+
+    pub fn set_exception_source_kind(&mut self, kind: Option<ExceptionEdgeKind>) {
+        self.set_exception_frame_metadata(ExceptionFrameMetadata {
+            source: kind,
+            ..self.exception_frame_metadata()
+        });
+    }
+
+    pub fn exception_edge_kind(&self) -> Option<ExceptionEdgeKind> {
+        self.exception_frame.as_ref()?.edge
+    }
+
+    pub fn set_exception_edge_kind(&mut self, kind: ExceptionEdgeKind) {
+        self.exception_frame.get_or_insert_with(Box::default).edge = Some(kind);
+    }
+
+    #[must_use]
+    pub fn with_exception_edge_kind(mut self, kind: ExceptionEdgeKind) -> Self {
+        self.set_exception_edge_kind(kind);
+        self
     }
 
     /// Bind the physical result after the handler arguments. As an SSA operand
@@ -1081,15 +1128,13 @@ impl TirOp {
 
     /// The site LocationId an Origin check materializes on its cold edges.
     pub fn frame_location(&self) -> Option<i64> {
-        match self.attrs.get(FRAME_LOCATION_ATTR) {
-            Some(AttrValue::Int(location)) => Some(*location),
-            _ => None,
-        }
+        self.exception_frame.as_ref()?.location
     }
 
     pub fn set_frame_location(&mut self, location: i64) {
-        self.attrs
-            .insert(FRAME_LOCATION_ATTR.into(), AttrValue::Int(location));
+        self.exception_frame
+            .get_or_insert_with(Box::default)
+            .location = Some(location);
     }
 
     pub fn function_reference_role(&self) -> crate::FunctionReferenceRole {
@@ -1390,10 +1435,9 @@ impl TirOp {
     /// so exception replacement and context chaining remain on the authored path.
     #[inline]
     pub fn is_async_work_poll(&self) -> bool {
-        matches!(
-            self.attrs.get(ASYNC_WORK_POLL_ATTR),
-            Some(AttrValue::Bool(true))
-        )
+        self.exception_frame
+            .as_ref()
+            .is_some_and(|metadata| metadata.async_work_poll)
     }
 
     /// The container this op builds fresh from its operands, when it does:
@@ -1553,8 +1597,9 @@ impl TirOp {
         if self.is_async_work_poll() {
             return false;
         }
-        self.attrs
-            .insert(ASYNC_WORK_POLL_ATTR.into(), AttrValue::Bool(true));
+        self.exception_frame
+            .get_or_insert_with(Box::default)
+            .async_work_poll = true;
         if self.opcode == OpCode::CheckException && self.exception_edge_kind().is_none() {
             self.set_exception_edge_kind(super::op_kinds_generated::ExceptionEdgeKind::Origin);
         }
@@ -1565,9 +1610,14 @@ impl TirOp {
     /// exception observation, its SSA payload, and its exceptional successor.
     /// Redundant synchronous checks belong to exception-check elimination.
     pub fn clear_async_work_poll(&mut self) -> bool {
-        let changed = self.is_async_work_poll();
-        self.attrs.remove(ASYNC_WORK_POLL_ATTR);
-        changed
+        if !self.is_async_work_poll() {
+            return false;
+        }
+        self.set_exception_frame_metadata(ExceptionFrameMetadata {
+            async_work_poll: false,
+            ..self.exception_frame_metadata()
+        });
+        true
     }
 
     /// True only for a structural SSA value copy.
@@ -1585,6 +1635,7 @@ impl TirOp {
             && self.origin.is_none()
             && self.name.is_none()
             && !self.has_definition_facts()
+            && self.exception_frame.is_none()
             && self.attrs.is_empty()
     }
 
@@ -1734,15 +1785,8 @@ mod tests {
     #[test]
     fn retiring_poll_role_preserves_exception_payload_and_source() {
         let original = TirOp::new(OpCode::CheckException, vec![ValueId(7), ValueId(8)], vec![])
-            .with_attrs(AttrDict::from_iter([
-                ("value".into(), AttrValue::Int(90)),
-                (
-                    "exception_edge".into(),
-                    AttrValue::Int(
-                        super::super::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
-                    ),
-                ),
-            ]))
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(90))]))
+            .with_exception_edge_kind(ExceptionEdgeKind::Origin)
             .with_span((10, 20));
         let mut observation = original.clone();
         assert!(observation.mark_async_work_poll());

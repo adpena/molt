@@ -43,7 +43,10 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
     {
         return None;
     }
-    if op.name_id().is_some() || op.has_definition_facts() {
+    if op.name_id().is_some()
+        || op.has_definition_facts()
+        || op.exception_frame_metadata() != Default::default()
+    {
         return None;
     }
     for (key, value) in &op.attrs {
@@ -342,7 +345,6 @@ mod final_projection_tests {
                 "_simple_out",
                 AttrValue::Str("alias".into()),
             ),
-            (None, "async_work_poll", AttrValue::Bool(true)),
             (None, "bound_local", AttrValue::Bool(true)),
             (None, "runtime_symbol", AttrValue::Str("must_run".into())),
             (None, "passes_execution_context", AttrValue::Bool(true)),
@@ -354,6 +356,15 @@ mod final_projection_tests {
             assert_eq!(run(&mut function).total_changes(), 0, "{key}");
             assert_eq!(serde_json::to_vec(&function).unwrap(), before, "{key}");
         }
+        let mut function = function_with_copy(None, AttrDict::default());
+        function.blocks.get_mut(&function.entry_block).unwrap().ops[0]
+            .set_exception_frame_metadata(molt_ir::tir::ops::ExceptionFrameMetadata {
+                async_work_poll: true,
+                ..Default::default()
+            });
+        let before = serde_json::to_vec(&function).unwrap();
+        assert_eq!(run(&mut function).total_changes(), 0);
+        assert_eq!(serde_json::to_vec(&function).unwrap(), before);
         let mut function = function_with_copy(None, AttrDict::default());
         function.blocks.get_mut(&function.entry_block).unwrap().ops[0]
             .set_argument_custody(&[crate::ir::ParameterCustody::Transferred]);

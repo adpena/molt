@@ -7131,12 +7131,10 @@ mlir = "unsupported"
 [[exception_edge_kind]]
 name = "Origin"
 wire = "origin"
-tag = 0
 
 [[exception_edge_kind]]
 name = "Unwind"
 wire = "unwind"
-tag = 1
 
 # Proof witnesses (HF-1029): the runtime check the checked build profile
 # (MOLT_PROOF_WITNESSES=1) inserts for a proof, built from molt_codegen_abi

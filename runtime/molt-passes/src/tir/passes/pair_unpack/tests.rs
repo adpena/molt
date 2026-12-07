@@ -92,9 +92,7 @@ fn fixture(shape: Shape) -> Fixture {
     }
     // The loop structure's redundant observations, as the frontend emits them.
     let mut unwind = check(LABEL);
-    unwind
-        .attrs
-        .insert("exception_edge".into(), AttrValue::Int(1));
+    unwind.set_exception_edge_kind(molt_ir::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     let mut body_ops = vec![
         location(if shape.other_location { 7 } else { LOCATION }),
         check(LABEL),

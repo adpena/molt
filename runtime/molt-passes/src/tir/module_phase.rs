@@ -776,10 +776,7 @@ mod tests {
         call.set_proven_target(true);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
         check.attrs.insert("value".into(), AttrValue::Int(900));
-        check.attrs.insert(
-            "exception_edge".into(),
-            AttrValue::Int(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64),
-        );
+        check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let body = kernel.blocks.get_mut(&entry).unwrap();
         body.ops = vec![
             TirOp::new(OpCode::ConstNone, vec![], vec![word]),

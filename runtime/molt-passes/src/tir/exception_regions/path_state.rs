@@ -56,7 +56,7 @@ impl<'a> ExceptionPathInputs<'a> {
 
 /// The lazy regions (the frontend's zero-cost try: the protected body pays
 /// no level) and the pushes that open their levels. The frontend declares a
-/// lazy region on its `try_start` (`LAZY_HANDLER_LEVEL_ATTR`); nothing infers
+/// lazy region on its `try_start` with typed metadata; nothing infers
 /// it from the handler's shape, which the coroutine frame split prefixes
 /// with slot releases. The region's level opens at the push right after its
 /// `try_end L` (the handler's entry) or right before it (a local raise about
@@ -67,11 +67,7 @@ fn lazy_regions(func: &TirFunction) -> (BTreeSet<i64>, BTreeSet<ExceptionOpPosit
         .values()
         .flat_map(|block| &block.ops)
         .filter(|op| {
-            op.opcode == OpCode::TryStart
-                && matches!(
-                    op.attrs.get(molt_ir::ir_schema::LAZY_HANDLER_LEVEL_ATTR),
-                    Some(AttrValue::Bool(true))
-                )
+            op.opcode == OpCode::TryStart && op.exception_frame_metadata().lazy_handler_level
         })
         .filter_map(label_value)
         .collect();

@@ -266,8 +266,7 @@ fn check_between(ops: &[TirOp], location: Option<i64>) -> Result<(), Refusal> {
                     return Err(Refusal::LocationDiffers);
                 }
             }
-            OpCode::CheckException
-                if op.operands.is_empty() && !op.attrs.contains_key("async_work_poll") => {}
+            OpCode::CheckException if op.operands.is_empty() && !op.is_async_work_poll() => {}
             opcode => return Err(Refusal::ObservableOpBetween(opcode)),
         }
     }
@@ -291,19 +290,21 @@ fn frame_location(op: &TirOp) -> Option<i64> {
 
 /// The handler identity of an operand-free `CheckException`: its label, its
 /// edge kind and the location it materializes.
-fn observation_label(op: Option<&TirOp>) -> Option<(i64, Option<i64>, Option<i64>)> {
+fn observation_label(
+    op: Option<&TirOp>,
+) -> Option<(
+    i64,
+    Option<molt_ir::tir::op_kinds_generated::ExceptionEdgeKind>,
+    Option<i64>,
+)> {
     let op = op?;
-    if op.opcode != OpCode::CheckException
-        || !op.operands.is_empty()
-        || op.attrs.contains_key("async_work_poll")
-    {
+    if op.opcode != OpCode::CheckException || !op.operands.is_empty() || op.is_async_work_poll() {
         return None;
     }
-    let edge = |key: &str| match op.attrs.get(key) {
-        Some(AttrValue::Int(value)) => Some(*value),
-        _ => None,
+    let AttrValue::Int(label) = op.attrs.get("value")? else {
+        return None;
     };
-    Some((edge("value")?, edge("exception_edge"), op.frame_location()))
+    Some((*label, op.exception_edge_kind(), op.frame_location()))
 }
 
 /// How many times each value is read: op operands and terminator values.

@@ -4,8 +4,8 @@
 //! most operations. This terminal pass, which runs after drop insertion, does
 //! three things (call_anatomy.md, "Location publication cost"):
 //!
-//! 1. A forward reaching-publication analysis gives each Origin check that
-//!    one publication reaches on every path a `frame_location` attr. Backends
+//! 1. A forward analysis records a typed frame location on each Origin check
+//!    reached by the same publication on every path. Backends
 //!    store that constant on the check's cold edges (M1), so the check no
 //!    longer reads the word.
 //! 2. A forward slot-content analysis proves which frame-home stores and
@@ -15,7 +15,7 @@
 //!    remaining reader, so every reader sees what the conservative stream
 //!    showed it.
 //!
-//! The pass only adds attrs and deletes `frame_set_location`, so it is
+//! The pass attaches frame locations and deletes `frame_set_location`, so it is
 //! idempotent. A target without `cold_origin_frame_location` never runs it.
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};

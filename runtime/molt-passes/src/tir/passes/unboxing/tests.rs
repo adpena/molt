@@ -86,15 +86,10 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
                     .with_opcode(OpCode::CheckException)
                     .with_operands(vec![])
                     .with_results(vec![])
-                    .with_attrs(AttrDict::from_iter([
-                        ("value".into(), AttrValue::Int(17)),
-                        (
-                            "exception_edge".into(),
-                            AttrValue::Int(
-                                crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
-                            ),
-                        ),
-                    ])),
+                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))]))
+                    .with_exception_edge_kind(
+                        crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
+                    ),
                 unbox_op(boxed, unboxed),
             ],
             terminator: Terminator::Return {

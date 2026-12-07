@@ -88,10 +88,9 @@ fn runtime_call(
     // The call never raises: it keeps the selected exception and abandons
     // its own failures. It is no exception event of its own.
     op.mark_proof(ProofKind::Nothrow);
-    op.attrs.insert(
-        "exception_source".into(),
-        AttrValue::Int(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind as i64),
-    );
+    op.set_exception_source_kind(Some(
+        crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind,
+    ));
     op.attrs.insert(
         "s_value".into(),
         AttrValue::Str(runtime.symbol().to_string()),

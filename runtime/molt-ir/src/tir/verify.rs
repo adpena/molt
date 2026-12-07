@@ -499,9 +499,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     "exceptional check requires a typed Origin or Unwind source",
                 ));
             }
-            if op.attrs.contains_key("exception_source")
-                && (op.exception_source_kind().is_none() || op.opcode == OpCode::CheckException)
-            {
+            if op.exception_source_kind().is_some() && op.opcode == OpCode::CheckException {
                 errors.push(VerifyError::op(
                     *bid,
                     op_idx,
@@ -2465,12 +2463,12 @@ mod tests {
     #[test]
     fn async_work_marker_rejects_unrelated_tir_opcodes() {
         let mut func = valid_add_function();
-        func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
-            .attrs
-            .insert(
-                super::super::ops::ASYNC_WORK_POLL_ATTR.into(),
-                AttrValue::Bool(true),
-            );
+        func.blocks.get_mut(&func.entry_block).unwrap().ops[0].set_exception_frame_metadata(
+            super::super::ops::ExceptionFrameMetadata {
+                async_work_poll: true,
+                ..Default::default()
+            },
+        );
         let errors = verify_function(&func).expect_err("Add cannot service async work");
         assert!(errors.iter().any(|error| {
             error
@@ -2809,17 +2807,17 @@ mod tests {
                 crate::FunctionReturnAbi::Void,
             );
             let mut attrs = AttrDict::default();
-            attrs.insert(
-                "exception_edge".into(),
-                AttrValue::Int(super::super::op_kinds_generated::ExceptionEdgeKind::Origin as i64),
-            );
             if let Some(value) = value {
                 attrs.insert("value".into(), value);
             }
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry
-                .ops
-                .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs));
+            entry.ops.push(
+                TirOp::new(OpCode::CheckException, vec![], vec![])
+                    .with_attrs(attrs)
+                    .with_exception_edge_kind(
+                        super::super::op_kinds_generated::ExceptionEdgeKind::Origin,
+                    ),
+            );
             entry.terminator = Terminator::Return { values: vec![] };
             let errors = verify_function(&func).expect_err("observation must name its target");
             assert_eq!(errors.len(), 1, "{errors:?}");
@@ -2845,18 +2843,19 @@ mod tests {
                     func.label_id_map.extend(labels);
                     let mut attrs = AttrDict::default();
                     attrs.insert("value".into(), AttrValue::Int(77));
-                    if opcode == OpCode::CheckException {
-                        attrs.insert(
-                            "exception_edge".into(),
-                            AttrValue::Int(
-                                super::super::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
-                            ),
-                        );
-                    }
                     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-                    entry
-                        .ops
-                        .push(TirOp::new(opcode, vec![], vec![]).with_attrs(attrs));
+                    entry.ops.push(
+                        TirOp::new(opcode, vec![], vec![])
+                            .with_attrs(attrs)
+                            .with_exception_frame_metadata(
+                                super::super::ops::ExceptionFrameMetadata {
+                                    edge: (opcode == OpCode::CheckException).then_some(
+                                        super::super::op_kinds_generated::ExceptionEdgeKind::Origin,
+                                    ),
+                                    ..Default::default()
+                                },
+                            ),
+                    );
                     entry.terminator = Terminator::Return { values: vec![] };
                     let errors =
                         verify_function(&func).expect_err("invalid handler must be diagnosed");
@@ -2905,19 +2904,15 @@ mod tests {
             );
             let mut attrs = AttrDict::default();
             attrs.insert("value".into(), AttrValue::Int(77));
-            if opcode == OpCode::CheckException {
-                attrs.insert(
-                    "exception_edge".into(),
-                    AttrValue::Int(
-                        super::super::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
-                    ),
-                );
-            }
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .push(TirOp::new(opcode, vec![], vec![]).with_attrs(attrs));
+            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                TirOp::new(opcode, vec![], vec![])
+                    .with_attrs(attrs)
+                    .with_exception_frame_metadata(super::super::ops::ExceptionFrameMetadata {
+                        edge: (opcode == OpCode::CheckException)
+                            .then_some(super::super::op_kinds_generated::ExceptionEdgeKind::Origin),
+                        ..Default::default()
+                    }),
+            );
             func.blocks.get_mut(&func.entry_block).unwrap().terminator =
                 Terminator::Return { values: vec![] };
 

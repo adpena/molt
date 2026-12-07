@@ -7,16 +7,20 @@ use serde::{Deserialize, Serialize};
 use super::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use super::function::TirFunction;
 use super::names::{TirNameId, TirNameInterner};
-use super::ops::{AttrDict, AttrValue, Dialect, OpCode, OpDefinitionFacts, OpPayload, TirOp};
+use super::ops::{
+    AttrDict, AttrValue, Dialect, ExceptionFrameMetadata, OpCode, OpDefinitionFacts, OpPayload,
+    TirOp,
+};
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 
+/// v10: exception and frame facts use a typed record.
 /// v9: names are separate typed handles.
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v9\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v10\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -69,6 +73,8 @@ struct TirOpArtifact {
     callee: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition_facts: Option<Box<OpDefinitionFacts>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exception_frame: Option<Box<ExceptionFrameMetadata>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<TirNameId>,
     operands: Vec<ValueId>,
@@ -128,6 +134,8 @@ struct TirOpArtifactRef<'a> {
     callee: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     definition_facts: Option<&'a OpDefinitionFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exception_frame: Option<&'a ExceptionFrameMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<&'a TirNameId>,
     operands: &'a [ValueId],
@@ -206,6 +214,7 @@ fn artifact_op_ref<'a>(
         runtime: op.runtime,
         callee: op.callee.map(|id| relocations.slot(id)),
         definition_facts: op.definition_facts.as_deref(),
+        exception_frame: op.exception_frame.as_deref(),
         name: op.name_id(),
         operands: &op.operands,
         results: &op.results,
@@ -290,6 +299,7 @@ impl TirOpArtifact {
                 None => None,
             },
             definition_facts: op.definition_facts,
+            exception_frame: op.exception_frame,
             name: op.name.as_ref().map(|name| names.intern(name.as_str())),
             operands: op.operands,
             results: op.results,
@@ -600,8 +610,8 @@ mod tests {
                     .is_err()
             );
         }
-        let mut old_version = encoded.clone();
-        old_version[..TIR_FUNCTION_CACHE_MAGIC.len()].copy_from_slice(b"MOLT:TIRFUNC:v4\0");
+        let mut old_version = b"MOLT:TIRFUNC:v4\0".to_vec();
+        old_version.extend_from_slice(&encoded[TIR_FUNCTION_CACHE_MAGIC.len()..]);
         assert!(deserialize(&old_version).is_none());
         let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
         op.origin = None;
@@ -615,6 +625,12 @@ mod tests {
             ("runtime_candidate", "typed definition facts"),
             ("name", "typed op name"),
             ("method", "typed op name"),
+            ("exception_source", "typed exception/frame metadata"),
+            ("exception_edge", "typed exception/frame metadata"),
+            ("frame_location", "typed exception/frame metadata"),
+            ("await_slot", "typed exception/frame metadata"),
+            ("lazy_handler_level", "typed exception/frame metadata"),
+            ("async_work_poll", "typed exception/frame metadata"),
         ] {
             let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
             op.attrs.insert(key.into(), AttrValue::Str("len".into()));

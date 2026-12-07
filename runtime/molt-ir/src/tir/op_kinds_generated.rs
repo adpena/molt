@@ -3132,21 +3132,11 @@ impl OpKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[repr(i64)]
 pub enum ExceptionEdgeKind {
     #[serde(rename = "origin")]
-    Origin = 0,
+    Origin,
     #[serde(rename = "unwind")]
-    Unwind = 1,
-}
-impl ExceptionEdgeKind {
-    pub fn from_tag(tag: i64) -> Option<Self> {
-        match tag {
-            0 => Some(Self::Origin),
-            1 => Some(Self::Unwind),
-            _ => None,
-        }
-    }
+    Unwind,
 }
 /// Structural/forwarding producers, shared with the frontend's auto-check authority.
 pub fn kind_defers_source_exception_check(kind: OpKind) -> bool {

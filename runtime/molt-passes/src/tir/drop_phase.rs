@@ -2174,19 +2174,11 @@ mod tests {
             function.blocks.get_mut(&entry).unwrap().ops = vec![
                 TirOp::new(OpCode::Raise, vec![exception], vec![]),
                 // Raise captures its own Origin; its transport check forwards.
-                TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(
-                    [
-                        ("value".into(), AttrValue::Int(9)),
-                        (
-                            "exception_edge".into(),
-                            AttrValue::Int(
-                                crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind as i64,
-                            ),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
+                TirOp::new(OpCode::CheckException, vec![], vec![])
+                    .with_attrs([("value".into(), AttrValue::Int(9))].into_iter().collect())
+                    .with_exception_edge_kind(
+                        crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind,
+                    ),
             ];
             function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
                 target: forwarding,
@@ -2460,13 +2452,11 @@ mod tests {
                     OpCode::CheckException,
                     args,
                     vec![],
-                    [
-                        ("value".into(), AttrValue::Int(label)),
-                        ("exception_edge".into(), AttrValue::Int(edge as i64)),
-                    ]
-                    .into_iter()
-                    .collect(),
+                    [("value".into(), AttrValue::Int(label))]
+                        .into_iter()
+                        .collect(),
                 )
+                .with_exception_edge_kind(edge)
             };
             let raised = function.blocks[&raise_block].args[0].id;
             let exit_args = if wide_entry {

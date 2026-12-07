@@ -1758,11 +1758,7 @@ pub(super) fn recursion_refusal(
         vec![],
         span,
     );
-    if let Some(source) = op.attrs.get("exception_source") {
-        raise
-            .attrs
-            .insert("exception_source".into(), source.clone());
-    }
+    raise.set_exception_source_kind(op.exception_source_kind());
     let mut failure = vec![raise];
     if let Some(mut check) = check.cloned() {
         if check
@@ -1885,15 +1881,15 @@ pub(crate) fn charge_static_calls(
 /// exception-region verifier rejected the join (HF-891: a `<` on two boxed
 /// words in a generator's nested range loop).
 fn state_fast_arm_raise_proofs(func: &TirFunction, fast_ops: &mut [TirOp], original: &TirOp) {
-    let source = original.attrs.get("exception_source").cloned();
+    let source = original.exception_source_kind();
     for fast in fast_ops.iter_mut() {
         if fast.has_proof(ProofKind::Nothrow) {
             continue;
         }
         if crate::tir::op_semantics::op_instance_effects_for_op(fast, &func.value_types).nothrow {
             fast.mark_proof(ProofKind::Nothrow);
-        } else if let Some(source) = &source {
-            fast.attrs.insert("exception_source".into(), source.clone());
+        } else {
+            fast.set_exception_source_kind(source);
         }
     }
 }

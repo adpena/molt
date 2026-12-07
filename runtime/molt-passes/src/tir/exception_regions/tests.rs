@@ -2851,10 +2851,10 @@ fn prefixed_lazy_handler_function(declared: bool) -> TirFunction {
     func.label_id_map.insert(handler.0, 21);
     let mut start = try_start(21);
     if declared {
-        start.attrs.insert(
-            molt_ir::ir_schema::LAZY_HANDLER_LEVEL_ATTR.into(),
-            AttrValue::Bool(true),
-        );
+        start.set_exception_frame_metadata(molt_ir::tir::ops::ExceptionFrameMetadata {
+            lazy_handler_level: true,
+            ..Default::default()
+        });
     }
     func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![start, check_exception(21)];
     func.blocks.get_mut(&func.entry_block).unwrap().terminator =

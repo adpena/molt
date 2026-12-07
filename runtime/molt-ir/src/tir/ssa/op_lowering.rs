@@ -9,7 +9,7 @@ use super::super::op_kinds_generated::{
     kind_to_opcode_table, opcode_has_ssa_name_table, simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
-    ASYNC_WORK_POLL_ATTR, AttrDict, AttrValue, OpCode, OpPayload, StarShape, TirOp,
+    AttrDict, AttrValue, ExceptionFrameMetadata, OpCode, OpPayload, StarShape, TirOp,
 };
 use super::super::simple_def_use::{SimpleIrResultField, visit_simple_ir_results};
 use super::super::types::TirType;
@@ -248,20 +248,8 @@ impl<'a> SsaContext<'a> {
         if op.bound_local == Some(true) {
             attrs.insert("bound_local".into(), AttrValue::Bool(true));
         }
-        if let Some(offset) = op.cold().await_slot {
-            attrs.insert(
-                crate::ir_schema::AWAIT_SLOT_ATTR.into(),
-                AttrValue::Int(i64::from(offset)),
-            );
-        }
         if op.frame_slot_release == Some(true) {
             attrs.insert("frame_slot_release".into(), AttrValue::Bool(true));
-        }
-        if op.cold().lazy_handler_level == Some(true) {
-            attrs.insert(
-                crate::ir_schema::LAZY_HANDLER_LEVEL_ATTR.into(),
-                AttrValue::Bool(true),
-            );
         }
         if let Some(ref out) = op.out {
             attrs.insert("_simple_out".into(), AttrValue::Str(out.clone()));
@@ -305,27 +293,12 @@ impl<'a> SsaContext<'a> {
         if let Some(ref th) = op.type_hint {
             attrs.insert("_type_hint".into(), AttrValue::Str(th.clone()));
         }
-        if let Some(source) = op.cold().exception_source {
-            attrs.insert("exception_source".into(), AttrValue::Int(source as i64));
-        }
-        if let Some(edge) = op.exception_edge {
-            attrs.insert("exception_edge".into(), AttrValue::Int(edge as i64));
-        }
-        if let Some(location) = op.cold().frame_location {
-            attrs.insert(
-                super::super::ops::FRAME_LOCATION_ATTR.into(),
-                AttrValue::Int(location),
-            );
-        }
         if op.async_work_poll {
             assert!(
                 op.kind.may_carry_async_work_poll_marker(),
                 "SimpleIR op {:?} cannot carry the async-work poll marker",
                 op.kind
             );
-        }
-        if op.async_work_poll || op.kind.is_async_work_poll() {
-            attrs.insert(ASYNC_WORK_POLL_ATTR.into(), AttrValue::Bool(true));
         }
 
         let name = if opcode_has_ssa_name_table(opcode) {
@@ -366,6 +339,14 @@ impl<'a> SsaContext<'a> {
             .with_attrs(attrs);
         tir_op.set_name(name);
         let cold = op.cold();
+        tir_op.set_exception_frame_metadata(ExceptionFrameMetadata {
+            source: cold.exception_source,
+            edge: op.exception_edge,
+            location: cold.frame_location,
+            await_slot: cold.await_slot,
+            lazy_handler_level: cold.lazy_handler_level == Some(true),
+            async_work_poll: op.async_work_poll || op.kind.is_async_work_poll(),
+        });
         tir_op.set_definition_facts(OpDefinitionFacts {
             exact_method: cold.exact_method.clone(),
             super_owners: cold.super_owners.clone(),

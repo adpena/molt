@@ -1386,18 +1386,11 @@ mod tests {
                 args: vec![],
                 // The latch observation is the loop's poll site: Origin.
                 ops: vec![
-                    TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(
-                        AttrDict::from_iter([
-                            ("value".into(), AttrValue::Int(90)),
-                            (
-                                "exception_edge".into(),
-                                AttrValue::Int(
-                                    crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin
-                                        as i64,
-                                ),
-                            ),
-                        ]),
-                    ),
+                    TirOp::new(OpCode::CheckException, vec![], vec![])
+                        .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(90))]))
+                        .with_exception_edge_kind(
+                            crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
+                        ),
                 ],
                 terminator: Terminator::Branch {
                     target: header,

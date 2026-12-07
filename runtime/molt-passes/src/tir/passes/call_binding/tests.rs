@@ -220,9 +220,7 @@ fn collecting_module(names: &[&str], positional: usize, observed: bool) -> TirMo
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
         check.attrs.insert("value".into(), AttrValue::Int(7));
         // A call's check is also its async poll (the frontend's shape).
-        check
-            .attrs
-            .insert("async_work_poll".into(), AttrValue::Bool(true));
+        check.mark_async_work_poll();
         let entry = body.entry_block;
         body.blocks.get_mut(&entry).unwrap().ops.push(check);
     }
@@ -281,10 +279,10 @@ fn surplus_arguments_and_unmatched_keywords_are_collected_before_the_call() {
     );
     assert_eq!(ops[4].attrs.get("value"), Some(&AttrValue::Int(7)));
     assert!(
-        !ops[4].attrs.contains_key("async_work_poll"),
+        !ops[4].is_async_work_poll(),
         "the collected arguments' check adds no poll point"
     );
-    assert!(ops[6].attrs.contains_key("async_work_poll"));
+    assert!(ops[6].is_async_work_poll());
     let call = &ops[5];
     assert_eq!(call.origin, Some(OpKind::CallGuarded));
     assert!(call.proven_target());
@@ -471,9 +469,7 @@ fn observed_captured_call(observation_in_next_block: bool) -> Vec<(bool, TirFunc
     call.set_argument_custody(&[Transferred, Transferred]);
     let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
     check.attrs.insert("value".into(), AttrValue::Int(7));
-    check
-        .attrs
-        .insert("async_work_poll".into(), AttrValue::Bool(true));
+    check.mark_async_work_poll();
     let entry = body.entry_block;
     let ret = Terminator::Return {
         values: vec![result],

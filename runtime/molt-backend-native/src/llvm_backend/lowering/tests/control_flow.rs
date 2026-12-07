@@ -901,9 +901,6 @@ fn check_exception_edge_feeds_handler_phi() {
 
         let mut handler_attrs = AttrDict::default();
         handler_attrs.insert("value".into(), AttrValue::Int(100));
-        if poll {
-            handler_attrs.insert("async_work_poll".into(), AttrValue::Bool(true));
-        }
 
         let module_id = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
@@ -916,6 +913,9 @@ fn check_exception_edge_feeds_handler_phi() {
         let mut check =
             TirOp::new(OpCode::CheckException, vec![live_value], vec![]).with_attrs(handler_attrs);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
+        if poll {
+            check.mark_async_work_poll();
+        }
         entry.ops.push(check);
         entry.terminator = Terminator::Branch {
             target: exit_id,
