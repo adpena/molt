@@ -1876,7 +1876,7 @@ def _prepare_entry_module_graph(
     module_roots: list[Path],
     stdlib_root: Path,
     project_root: Path | None,
-    entry_tree: ast.AST,
+    entry_tree: ast.Module,
     entry_snapshot: _module_source.PythonSourceSnapshot | None = None,
     import_topology: _module_resolution.PythonImportTopology | None = None,
     module_root_aliases: _module_resolution._ModuleRootAliases | None = None,
@@ -1923,10 +1923,8 @@ def _prepare_entry_module_graph(
     discovery = _graph_discovery._ModuleGraphDiscovery(
         module_resolution_cache, target_python
     )
-    entry_is_package = source_path.name == "__init__.py"
     if entry_snapshot is None:
-        # Bare caller trees carry no byte provenance. Validate once, and never
-        # publish them as strict scan records.
+        # Bind a caller's bare tree to the syntax of the captured bytes.
         entry_snapshot = _module_source.PythonSourceSnapshot.capture(source_path)
         captured_tree = _parse_source_for_target(
             entry_snapshot.text, filename=str(source_path), target_python=target_python
@@ -1935,21 +1933,9 @@ def _prepare_entry_module_graph(
             entry_tree
         ):
             raise ValueError("entry tree does not match captured source")
-    loaded_entry = _graph_discovery._load_module_import_scan(
-        source_path,
-        module_name=entry_module,
-        is_package=entry_is_package,
-        import_scan_mode="full",
-        purpose=_source_import_scan.SourceImportPurpose.EXECUTION,
-        resolution_cache=module_resolution_cache,
-        project_root=None,
-        tree=entry_tree,
-        source_snapshot=entry_snapshot,
-        roots=roots,
-        stdlib_root=stdlib_root,
-        stdlib_allowlist=stdlib_allowlist,
-        target_python=target_python,
-    )
+    if entry_snapshot.path != source_path:
+        raise ValueError("entry snapshot does not match supplied source")
+    module_resolution_cache.hold_entry_source(entry_module, entry_snapshot, entry_tree)
     discovered = _graph_discovery._discover_module_graph(
         source_path,
         roots,
@@ -1960,16 +1946,6 @@ def _prepare_entry_module_graph(
         stub_parents=STUB_PARENT_MODULES,
         discovery=discovery,
         resolver_cache=module_resolution_cache,
-        precomputed_scan=_graph_discovery._bind_precomputed_module_import_scan(
-            source_path,
-            module_name=entry_module,
-            import_scan_mode="full",
-            purpose=_source_import_scan.SourceImportPurpose.EXECUTION,
-            scan=loaded_entry.scan,
-            snapshot=entry_snapshot,
-            target_sys_platform=module_resolution_cache.target_sys_platform,
-            target_python=target_python,
-        ),
         import_admission_policy=import_admission_policy,
         target_python=target_python,
     )

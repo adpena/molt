@@ -1611,17 +1611,25 @@ def _discovery_pass(
     for path in reversed(tuple(entry_paths)):
         resolved_path = resolution_cache.resolved_path(path)
         precomputed = precomputed_scans_by_path.get(resolved_path)
-        names = (
-            (precomputed.authority.module_name,)
-            if precomputed is not None
-            else tuple(
+        entry = resolution_cache.entry_source
+        if precomputed is not None:
+            names = (precomputed.authority.module_name,)
+        elif runtime_import_custody is not None:
+            names = tuple(
                 name
                 for name, owner_path in runtime_import_custody.owners
                 if owner_path == resolved_path
             )
-            if runtime_import_custody is not None
-            else ()
-        )
+        elif (
+            full_scan_roots
+            and entry is not None
+            and resolution_cache.resolved_path(entry[1].path) == resolved_path
+        ):
+            name, snapshot = entry
+            source_generations.setdefault(name, (snapshot.sha256, snapshot))
+            names = (name,)
+        else:
+            names = ()
         for name in names or (None,):
             queue_entry(
                 path, name, context, full=full_scan_roots, precomputed=precomputed
