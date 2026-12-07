@@ -180,16 +180,14 @@ supports shrinking, so no used-bytes-only substitute is needed.
 
 `tools/trunk_landing.gate_host` routes precheck, postsubmit and the consumer gate's importer
 run to the inventory's `default_gate` host when one is declared and answers an SSH probe;
-`MOLT_LANDING_GATE_HOST` names a host or `local`. No host is the default today: on
-2026-11-30 local landings took 68-254 s while five landings waited 2+ hours behind
-molt-gate's two worker slots, each farm run also paying about 30 minutes of
-provisioning. The farm serves heavy or Linux-only cohorts by name until warm
-persistent workers remove that provisioning cost. The consumer gate sends its importer session to the farm when the checkout's
+`MOLT_LANDING_GATE_HOST` names a host or `local`. Since 2026-12-07 molt-gate is the
+default (owner: gates run on Linux): Mac landings took 51-91 minutes, and the macOS
+first-launch assessment (HF-1059) refused three of them. Gates bound only to another
+OS's portability cells run on the Mac after the farm run, as do gates whose toolchains
+the farm refused; static gates always run on the Mac and launch no new executable. The consumer gate sends its importer session to the farm when the checkout's
 HEAD is exactly the gated tree, then reruns only the failures here (alone, then on base) to
 separate flakes and main's own defects. With the farm, the Mac landing runner executes
-its selected gate cohorts on the admitted Linux host. The default remains Mac
-execution until the owner has qualified ten green farm landings; no automatic
-promotion or second landing counter is introduced. Queue records, locking,
+its selected gate cohorts on the admitted Linux host. Queue records, locking,
 candidate construction, merge, push and lane retirement stay with the Mac.
 
 A lane offloads one heavy command (a differential family, a crate test cell) with

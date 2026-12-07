@@ -150,11 +150,19 @@ wsl_distribution = "molt-gate"
 wsl_vhdx = 'C:\Molt\wsl\molt-gate\ext4.vhdx'
 wsl_disk_gb = 200
 wsl_memory_gb = 24
-# Two concurrent trunk workers fit its memory (each run has its own worktree).
+# Two concurrent trunk workers (each run has its own worktree). A run waits
+# for a free slot, polling every 5 s; the first free slot wins, so a landing
+# does not rank ahead of postsubmit or a lane's exec (2026-11-30: five
+# landings waited 2+ hours here). The slot count stays 2 until a farm run's
+# peak memory is measured against the 24 GB WSL limit; none is recorded yet.
 max_workers = 2
-# Not a default gate host: presubmit runs on the Mac (local landings take 1-5
-# minutes; this host's 2-slot queue held five landings 2+ hours on 2026-11-30).
-# MOLT_LANDING_GATE_HOST=molt-gate sends a heavy or Linux-only cohort here.
+# The default gate host for precheck, postsubmit and the consumer gate
+# (owner, 2026-12-07: gates run on Linux). On 2026-12-07 Mac landings took
+# 51-91 minutes, and the macOS first-launch assessment (HF-1059) stalled new
+# executables 25-60 s and refused three landings; Linux has no such check.
+# A farm exec of one pytest file took 2:39 (gate 5.2 s). An unreachable host
+# (no SSH answer in 5 s) runs the gates on the Mac, printed.
+default_gate = true
 wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"
 # Owner approval 2026-11-04: provision may apt-install the declared guest packages.
