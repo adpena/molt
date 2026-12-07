@@ -16499,12 +16499,15 @@ def test_queue_request_closes_exactly_once_across_an_interrupted_close(
     assert queue.pending(paths) == []
 
 
-@pytest.mark.parametrize("state", ["clean", "dirty", "other-branch"])
+@pytest.mark.parametrize(
+    "state", ["clean", "detached", "dirty", "ahead", "other-branch"]
+)
 def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
-    """After a landing, a clean main checkout on main fast-forwards to the
-    published tip; a dirty or switched checkout is reported and left alone."""
+    """After main advances, a clean primary checkout on main or on a detached
+    HEAD fast-forwards to it; a dirty, ahead or switched checkout is reported
+    and left alone (destroying its work is the defect)."""
     from tools import molt_dev as drv
-    from tools.molt_dev_land_fast import _sync_main_worktree
+    from tools.molt_dev_queue import follow_main
 
     main = tmp_path / "main"
     _init_repo(main)
@@ -16518,11 +16521,15 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
         (main / "a.txt").write_text("local edit\n", encoding="utf-8")
     elif state == "other-branch":
         _git(main, "switch", "-q", "-c", "elsewhere")
+    elif state == "detached":
+        _git(main, "switch", "-q", "--detach")
+    elif state == "ahead":
+        base = _commit_file(main, "b.txt", "local\n", "local commit")
 
-    _sync_main_worktree(drv.Git(lane), remote="origin", branch="main")
+    follow_main(drv.Git(lane), remote="origin", branch="main")
 
     head = _git(main, "rev-parse", "HEAD").stdout.strip()
-    assert head == (published if state == "clean" else base)
+    assert head == (published if state in {"clean", "detached"} else base)
     if state == "dirty":
         assert (main / "a.txt").read_text(encoding="utf-8") == "local edit\n"
 
