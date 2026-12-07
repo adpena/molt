@@ -128,15 +128,20 @@ only the targets a BUILD-file edit changes for the same reason.
 
 ### Postsubmit mechanics
 
-After pending requests drain, the runner retains its queue lock and fetches main.
-The clean registered sandbox switches to that exact head. Selection compares it
+Postsubmit runs apart from the landings (`queue postsubmit`): under its own
+lock (`postsubmit.lock`), in its own registered sandbox, the landing sandbox's
+sibling (`custody_layout.postsubmit_sandbox_path`). Its Cargo target is keyed by
+that checkout on the artifact root the storage authority selects, so a landing
+never shares its build, never waits for it and never cancels it. The landing
+runner starts it after each publication and when the queue drains. It fetches
+main, and its clean sandbox switches to that exact head. Selection compares it
 with `refs/molt/last-green`; when that ref is absent it selects all tracked source
 inputs rather than inventing a passing baseline. Rule tokens that require a Git
 base bind to the selected head for this initial full-source run.
 
-A queued landing starts the runner, and since HF-937 a fast landing does too,
-after its push is confirmed (`molt_dev_land_fast._start_postsubmit`): main took
-hundreds of fast landings while postsubmit last ran on 2026-11-16.
+A queued landing starts the postsubmit runner, and since HF-937 a fast landing
+does too, after its push is confirmed (`molt_dev_queue._start_postsubmit`): main
+took hundreds of fast landings while postsubmit last ran on 2026-11-16.
 
 Each postsubmit start also requests the instruction signal for main's head
 (`_request_instruction_signal`, HF-222 F1): a detached, single-flight worker
@@ -169,7 +174,10 @@ also stops postsubmit as inconclusive without replaying independent gates.
 Cancelled work can still
 repeat; independent-collection scheduling remains a separate optimization.
 Postsubmit shares the development class in batches of consecutive heavy gates
-with the same declared memory demand. It releases the grant at each batch
+with the same declared memory demand. That class and a landing's integration
+class never wait for each other, so postsubmit's grants come from half the
+host's CPUs and memory (`_postsubmit_budget`): the other half stays free for one
+landing beside it. It releases the grant at each batch
 boundary so a waiting build can acquire capacity that later gates do not need.
 Subsequent batches use the same numbered receipt namespaces as retries and
 retain the original gate ordinals. Pytest
@@ -180,20 +188,14 @@ commands, gate-output directory and any infrastructure error. A failed receipt
 orders later work; a new invocation can requalify the head after a repair. `queue status`
 includes these receipts; there is no additional registry.
 
-A pending request sets a sticky cancellation predicate. Active gates pass it to
-their existing guards, and unscheduled work stops. A cancelled outcome is admitted
-only after the guard reports descendant closure; unresolved custody remains an
-error. The runner then services the request, and postsubmit selects the newest
-head. Cancellation loses no obligation: `prior_main` measures only from decisive
-(GREEN or RED) receipts, so the range a cancelled or inconclusive run left
-carries to the next head, and a CANCELLED receipt records it as
-`owed: {since, through}`. Under continuous landing the owed range could wait
-forever, so after `CANCELLABLE_POSTSUBMIT_RUNS` (2) consecutive CANCELLED
-receipts since the newest decisive one, the next run is not cancellable and a
-landing waits for it. The count comes from the receipts; there is no other
-state. So at most every third run blocks one landing, for one run (complete
-runs took 737-3,274 s, median about 1,700 s, on 2026-12-06; letting landings
-run beside postsubmit would need a second sandbox and its Cargo target).
+Until 2026-12-07 a pending landing request cancelled postsubmit: all 54
+cancelled receipts named it, and the owed range waited for a run no landing
+interrupted. Now each run finishes. Only a controller mismatch or rewritten
+history cancels one. `prior_main` measures only from decisive (GREEN or RED)
+receipts, so the range a cancelled or inconclusive run left carries to the next
+head, and a CANCELLED receipt records it as `owed: {since, through}`. After
+each run the runner fetches main; while main moved (a landing, or a culprit's
+revert), it repins and qualifies the newest head.
 A passing run re-fetches main and checks that its tested revision is on
 the fetched history. One Git ref transaction verifies the observed remote-tracking
 tip and advances `refs/molt/last-green` to the tested revision. An absent baseline
@@ -207,15 +209,28 @@ a failing test (even when its gate's command passed), or main's own gate policy
 is invalid. Any other driver, guard or storage stop, with no evidence of a
 candidate failure, is INCONCLUSIVE, with its error in the receipt; so is a
 failed last-green compare-and-swap. CANCELLED
-requires a closed cancellation. Only RED lists suspects and restoration
+means the run's head was not main's to qualify. Only RED lists suspects and restoration
 commands, and only RED orders later presubmits. An inconclusive run exits
-unsuccessfully and waits for an explicit `queue run`. LUCI Buildbucket makes
+unsuccessfully and waits for an explicit `queue postsubmit`. LUCI Buildbucket makes
 the same split: FAILURE for the input, INFRA_FAILURE for the infrastructure
 (https://chromium.googlesource.com/infra/luci/luci-go/+/ad07866c5533/buildbucket/proto/common.proto).
 
+A RED receipt (`molt.postsubmit-result.v2`) names each failure as one typed
+`molt_dev_policy.MainFailure`: a TEST is a failing pytest node; a GATE is a
+gate that failed without naming a failing test (a Cargo test or Clippy cell, a
+scanner, or a pytest gate that crashed before any report), recorded with the
+bound command and toolchains postsubmit ran. A receipt of an older schema
+is no result: readers skip it, so the range since the last decisive v2
+result stays owed and `refs/molt/last-green` alone bounds the first v2 run.
+Before 2026-12-07 a failed non-pytest
+gate left `failing_tests: []`: 3 of 11 RED runs (two Cargo cells) stopped no
+landing and gave the culprit search nothing to probe.
+
 Health reporting keeps the most recent decisive verdict. Cancelled and
 inconclusive attempts stay visible in the receipt list while an earlier red
-continues to select its failing tests for a repair landing.
+continues to select its failures for a repair landing: its failing tests as
+one try-run pytest gate, and each failed gate as itself. `land --fast` pushes
+on a red main only when its precheck ran and passed every failure.
 
 Red receipts list every commit since the previous green as suspect. Restoration
 commands walk first parents newest first, using `git revert --no-edit -m 1` for
@@ -878,10 +893,12 @@ rust-test-changed` (`precheck = true`, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
 {integration_upstream_commit} --mode {landing_mode}`). It runs in `land --fast`,
 the canonical precheck and the queue batch (`presubmit`) and in postsubmit
-(`postsubmit`). Presubmit tests the members a changed path lies in and their
-reverse dependencies, and defers members reached only through root Cargo or
-toolchain inputs to postsubmit, which runs every reached crate; changed-clippy
-still compiles every crate and its tests in presubmit. A whole-workspace run
+(`postsubmit`). Presubmit tests only the members a changed path lies in, and
+defers their reverse dependencies and members reached only through root Cargo
+or toolchain inputs to postsubmit, which runs every reached crate;
+changed-clippy still compiles every crate and its tests in presubmit. The
+defect this lets through to postsubmit: a change to crate A that compiles but
+breaks a test of a dependent crate B (owner-approved, gate yield, 2026-12-07). A whole-workspace run
 (30-47 min under load) lost three fast landings in a row to a moving main
 (HF-986, 2026-11-29).
 
@@ -1112,8 +1129,10 @@ and `lane start` provisions it for every later lane.
 > --no-fail-fast`, in each cell the proof plan declares for it: `python -B
 > tools/check_changed_crate_tests.py --base origin/main --mode presubmit`
 > computes and runs them, and the handoff precheck runs it too. A focused
-> test filter is not this proof. Members reached only through root Cargo or
-> toolchain inputs are deferred to postsubmit; say so in the report.
+> test filter is not this proof. Presubmit runs the touched crates only;
+> dependents and members reached only through root Cargo or toolchain inputs
+> are deferred to postsubmit, which runs every reached crate; say so in the
+> report.
 
 `check_subagent_contract.py` requires it with key phrase
 `--lib --no-fail-fast`; `MECHANIZES` anchors it to M05.

@@ -368,8 +368,8 @@ def run_from_pinned_controller(args: argparse.Namespace, argv: list[str]) -> int
 
 
 def runs_from_pinned_controller(args: argparse.Namespace) -> bool:
-    """A landing, a queued landing, the queue runner, a withdrawal, and a
-    lane's start and retirement run main's driver.
+    """A landing, a queued landing, the queue and postsubmit runners, a
+    withdrawal, and a lane's start and retirement run main's driver.
 
     ``land`` and ``queue withdraw`` write queue state and start the runner, so
     a candidate's stale driver would decide both. ``lane start`` provisions a
@@ -382,7 +382,8 @@ def runs_from_pinned_controller(args: argparse.Namespace) -> bool:
         args, "dry_run", False
     )
     pinned = pinned or (
-        args.command == "queue" and args.queue_command in {"run", "withdraw"}
+        args.command == "queue"
+        and args.queue_command in {"run", "postsubmit", "withdraw"}
     )
     pinned = pinned or (
         args.command == "lane" and args.lane_command in {"start", "retire"}

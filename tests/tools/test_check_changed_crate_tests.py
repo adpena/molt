@@ -61,19 +61,22 @@ def test_a_native_backend_source_reaches_its_reverse_dependencies() -> None:
     assert not change.whole_workspace
 
 
-def test_presubmit_defers_members_reached_only_through_root_inputs() -> None:
-    """A whole-workspace reach (root Cargo or toolchain inputs) tests in
-    presubmit only the members a path lies in and their reverse dependencies;
-    postsubmit tests every member (HF-986: a whole-workspace run lost three
-    fast landings in a row to a moving main)."""
+def test_presubmit_tests_only_the_crates_a_path_lies_in() -> None:
+    """Presubmit tests only the members a changed path lies in; reverse
+    dependencies and members reached through root Cargo or toolchain inputs
+    run at postsubmit (HF-986: a whole-workspace run lost three fast
+    landings in a row to a moving main; gate yield, 2026-12-07)."""
     workspace = Workspace.load(ROOT)
     member = "runtime/molt-backend-native/src/simple_backend/tests/trampolines.rs"
     whole = reach(workspace, ["Cargo.lock", member])
     assert whole.whole_workspace
     narrowed = gate.presubmit_reach(workspace, ["Cargo.lock", member], whole)
     assert not narrowed.whole_workspace
-    assert narrowed.packages == workspace.reverse_closure({"molt-backend-native"})
-    assert narrowed.packages < whole.packages
+    assert narrowed.packages == {"molt-backend-native"}
+    dependents = reach(workspace, [member])
+    assert {"molt-backend", "molt-jit"} <= dependents.packages
+    direct = gate.presubmit_reach(workspace, [member], dependents)
+    assert direct.packages == {"molt-backend-native"}
     lock_only = gate.presubmit_reach(
         workspace, ["Cargo.lock"], reach(workspace, ["Cargo.lock"])
     )

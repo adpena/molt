@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -20,6 +20,7 @@ from tests.process_guard_common import run_guarded_test_process
 from tests.tools.perf_scoreboard_fixtures import benchmark_oracle_metadata
 
 from tools import perf_instructions as pi
+from tools.bench_evidence import BenchmarkWorkloadRecord
 from tools.bench_suites import BENCHMARKS
 from tools.perf_primitives import per_op_axes
 
@@ -1105,46 +1106,31 @@ def test_compile_axes_arm_only_after_two_records() -> None:
     ]
 
 
-def test_compile_cells_count_runs_after_the_first(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_compile_cells_count_runs_after_the_first() -> None:
     """dx_build_timer's receipt: run 1 is kept as `first` (it may rebuild the
     host's shared caches); runs 2..N are the samples (CPU seconds)."""
-
-    class Done:
-        returncode = 0
-        stderr = ""
-
-    def fake_timer(command: Sequence[str], **kwargs: object) -> Done:
-        receipt = Path(command[command.index("--json-out") + 1])
-        phases = [
-            {
-                "phase": phase,
-                "run": run,
-                "returncode": 0,
-                "elapsed_sec": 10.0 * run,
-                "child_cpu_seconds": (300.0 if run == 1 else 20.0 + run),
+    receipt = {
+        "results": {
+            "molt-build-native": {
+                "phases": [
+                    {
+                        "phase": phase,
+                        "run": run,
+                        "returncode": 0,
+                        "elapsed_sec": 10.0 * run,
+                        "child_cpu_seconds": (300.0 if run == 1 else 20.0 + run),
+                    }
+                    for run in range(1, pi.COMPILE_RUNS + 1)
+                    for phase in ("cold", "warm", "edit")
+                ]
             }
-            for run in range(1, pi.COMPILE_RUNS + 1)
-            for phase in ("cold", "warm", "edit")
-        ]
-        receipt.write_text(
-            json.dumps({"results": {"molt-build-native": {"phases": phases}}}),
-            encoding="utf-8",
-        )
-        env = kwargs["env"]
-        assert isinstance(env, dict)
-        daemon = "MOLT_BACKEND_DAEMON" not in env
-        assert daemon or env["MOLT_BACKEND_DAEMON"] == "0"
-        assert receipt.name == (
-            "compile-daemon.json" if daemon else "compile-in_process.json"
-        )
-        return Done()
-
-    monkeypatch.setattr(
-        pi.harness_memory_guard, "guarded_completed_process", fake_timer
-    )
-    axes = {a["axis"]: a for a in pi.measure_compile(tmp_path / "compile")}
+        }
+    }
+    identity = cast(BenchmarkWorkloadRecord, _workload())
+    receipts = {path: receipt for path in pi.CompilePath}
+    axes = {
+        a["axis"]: a for a in pi.compile_axes("compile_etl_orders", identity, receipts)
+    }
     cold = axes["compile_etl_orders/cranelift/cold"]
     assert cold["first"] == {"cpu_s": 300.0, "wall_s": 10.0}
     assert cold["samples"] == [22.0, 23.0, 24.0, 25.0, 26.0]

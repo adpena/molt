@@ -708,6 +708,21 @@ def instruction_sandbox_path(common_dir: str | Path, *, landing_sandbox: Path) -
     return landing_sandbox.parent / instruction_sandbox_name(common_dir)
 
 
+def postsubmit_sandbox_name(common_dir: str | Path) -> str:
+    """Postsubmit's own worktree name for one repository.
+
+    A landing never shares postsubmit's checkout, so it never shares its
+    path-keyed Cargo target either (`dx.project_cargo_target_dir`).
+    """
+    common = Path(common_dir).expanduser().resolve()
+    return f"postsubmit-sandbox-{repository_storage_key(common)}"
+
+
+def postsubmit_sandbox_path(common_dir: str | Path, *, landing_sandbox: Path) -> Path:
+    """The postsubmit sandbox: the landing sandbox's sibling (one container)."""
+    return landing_sandbox.parent / postsubmit_sandbox_name(common_dir)
+
+
 def landing_sandbox_path(
     common_dir: str | Path,
     *,

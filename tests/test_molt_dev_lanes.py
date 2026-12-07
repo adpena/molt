@@ -174,10 +174,15 @@ def family(
     from tools import molt_dev_queue as queue
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", lambda *_args: ())
+    runners = {"run": queue.cmd_queue_run, "postsubmit": queue.cmd_queue_postsubmit}
+    monkeypatch.setattr(
+        queue, "run_from_pinned_controller", lambda args, argv: runners[argv[1]](args)
+    )
+    # The postsubmit runner runs in line instead of detached.
     monkeypatch.setattr(
         queue,
-        "run_from_pinned_controller",
-        lambda args, _argv: queue.cmd_queue_run(args),
+        "_start_postsubmit",
+        lambda _paths, _repo, args: runners["postsubmit"](args),
     )
     return root
 

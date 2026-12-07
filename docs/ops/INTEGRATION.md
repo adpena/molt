@@ -295,6 +295,7 @@ integration speedup.
 | `integrate` | controller → fetch → rebase → verify-commits → cite → markers → gates → push → confirm → cleanup. `--dry-run`, `--no-push`, `--cleanup-worktree`, `--marker`, `--extra-gate`, `--expected-upstream`, `--candidate-controller`, `--ignore` (cleanup only). |
 | `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's only push to main: it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts, changed-crate Clippy, changed-crate lib tests in every declared cell; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--dry-run` prints the merge and the static, try-run and waived gates ([design](../design/landing_queue.md), section 9). |
 | `queue run` | The runner (started by `land`): land queued commits in batches through `integrate`, bisecting failures. `--candidate-controller` for a controller repair. |
+| `queue postsubmit` | The postsubmit runner (started by each landing): qualify main's newest head in its own sandbox under its own lock, beside the landings, and search a RED range for its culprit. Exits 1 on a red or inconclusive main. |
 | `queue status` | Pending requests, the bisection plan and recent results as JSON. `--recent N`. |
 | `queue withdraw` | Close pending requests without testing them: `queue withdraw <request-id>... --reason TEXT`. Runs from main's pinned controller (`--candidate-controller` for a controller repair). Refuses while a batch runs, withdraws nothing if any id is not pending, and starts a runner when requests remain. |
 | `secure-wip` | Commit **all** tracked modifications in one `WIP-RECOVERY` commit. `--dry-run`, `-m/--message`, `--ignore`, `--include-untracked`. |
@@ -638,11 +639,15 @@ which outlives every lane it retires; the runner's OS file lock, not the
 process table, decides which runner works.
 
 Automatic culprit reverts require the exact local pytest call failures from
-postsubmit. The search pins one prepared Python image and disk scratch
-provider across revisions, checks build capacity before and after each probe,
-and corroborates the original JUnit node IDs and failure details. It requires
-a reproduced failure at the reported head, two failures at the culprit,
-and a completed passing parent. Farm failures remain reportable and are
+postsubmit, and probe each failed gate (a GATE failure) by its exit status
+under the bound postsubmit gives that gate: no deadline (no per-gate
+deadline authority exists for landing gates). A landing never stops a probe.
+The search pins one prepared Python image and disk scratch provider across
+revisions, checks build capacity before and after each probe, and
+corroborates the original JUnit node IDs and failure details. A commit where
+some failures reproduce and others do not is not one commit's regression and
+stops the search. It requires a reproduced failure at the reported head, two
+failures at the culprit, and a completed passing parent. Farm failures remain reportable and are
 inconclusive for automatic reverts without a matched farm provider. Missing,
 skipped or ambiguous tests, changed failure details and invalid guard
 outcomes are inconclusive. Capacity checks measure headroom at admission

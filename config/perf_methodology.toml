@@ -124,7 +124,7 @@ schema = "molt-perf-methodology-v1"
 # v218 removes unused resolver traffic from the compiler request schema.
 # v219 allows admitted Windows executables with long paths to run.
 version = 220
-content_sha256 = "bfca393ad4298ecbbff5733189581ca8eea5765bc3dd547b92d6579b38353590"
+content_sha256 = "7d9d834a093630daeb27b8f1d8312c986c8f57e8ab325c42623eb3c062404632"
 
 [[methodology]]
 path = "tools/safe_run.py"

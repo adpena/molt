@@ -699,13 +699,21 @@ fn prepare_application<'a>(
             ));
         }
     }
+    let application_rows: Vec<_> = originals.into_iter().chain(chunks).collect();
+    let bodies = application_rows.len();
+    // Extern rows that declare a body of the retained stdlib document.
+    let mut covered = FunctionSet::with_capacity(bodies);
+    let mut extern_rows = 0;
     let (rows, externs) = project_document_rows(
-        originals.into_iter().chain(chunks).collect(),
+        application_rows,
         |id| {
             let declaration = &program.declarations()[id.index()];
-            retained
-                .declarations
-                .get(declaration.symbol())
+            let stdlib = retained.declarations.get(declaration.symbol());
+            if stdlib.is_some_and(|stdlib| !stdlib.is_extern()) {
+                covered.insert(FunctionId::from_index(bodies + extern_rows));
+            }
+            extern_rows += 1;
+            stdlib
                 .unwrap_or(declaration)
                 .external_provider()
                 .expect("admitted provider declaration")
@@ -792,7 +800,11 @@ fn prepare_application<'a>(
         .validate_function_linkage_abis(&functions)
         .map_err(io::Error::other)?;
     if let Some(registry) = request.module_registry.as_mut() {
-        registry.partition_release_observers = Some(retained.release_observers.clone());
+        registry.partition_release_scan = Some(molt_ir::PartitionReleaseScan::new(
+            retained.release_observers.clone(),
+            covered,
+            &functions,
+        ));
     }
     eprintln!(
         "{}: incremental -- compiling {} user functions ({} stdlib extern from {})",

@@ -225,7 +225,7 @@ the copy it replaces.
 | 4 | Deferred by the owner: `molt.file_hashing` becomes the only content identity, keyed by durable file identity; delete private copies. | One hash per file per host |
 | 5 | Deferred by the owner: observed-input records (audit-hook reads, dep-info) in one host action store, with two-level lookup. | 13-17% of test-seconds today; more after stage 3 |
 | 6 | Deferred by the owner: derive selection, proof authority and perf-methodology inputs from records; retire the hand lists and merge-sensitive counts. | Removes HF-601 and HF-591 drift and the projection merge hazard |
-| 7 | Queue postsubmit runs the full selection on newest main after pending landings, retaining last green and red-head suspects for integrator-directed restoration. | Main health is restored without complete presubmit runs; cross-host farm qualification remains open |
+| 7 | Queue postsubmit runs the full selection on newest main beside the landings, in its own sandbox, retaining last green and red-head suspects for integrator-directed restoration. | Main health is restored without complete presubmit runs; cross-host farm qualification remains open |
 
 ## Costs to measure before stage 5
 
