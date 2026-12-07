@@ -75,16 +75,22 @@ pub fn partition_user_owned_functions(
     ir: &mut crate::ir::SimpleIR,
     is_user_owned: impl FnMut(&crate::ir::FunctionIR) -> bool,
 ) -> (Vec<crate::ir::FunctionIR>, Vec<crate::ir::FunctionIR>) {
-    partition_user_owned_functions_with(ir, is_user_owned, |_, _| {})
+    let (user, stdlib, _) = partition_user_owned_functions_with(ir, is_user_owned, |_, _| {});
+    (user, stdlib)
 }
 
 /// Report each retained row's source ID and ownership in projection order
-/// before remapping references and appending external declarations.
+/// before remapping references and appending external declarations. The set
+/// holds the user half's extern rows that declare a stdlib-half body.
 pub fn partition_user_owned_functions_with(
     ir: &mut crate::ir::SimpleIR,
     mut is_user_owned: impl FnMut(&crate::ir::FunctionIR) -> bool,
     mut retained_source: impl FnMut(crate::FunctionId, bool),
-) -> (Vec<crate::ir::FunctionIR>, Vec<crate::ir::FunctionIR>) {
+) -> (
+    Vec<crate::ir::FunctionIR>,
+    Vec<crate::ir::FunctionIR>,
+    crate::FunctionSet,
+) {
     use crate::function_table::{FunctionId, project_document, remap_function_ids};
     let user_names: BTreeSet<String> = ir
         .functions
@@ -130,9 +136,22 @@ pub fn partition_user_owned_functions_with(
     }
     // Each side becomes a document of its own: references to the other
     // side are extern rows (HF-847 slice 1, C2).
-    let user = project_document(user, |old| declarations[old.index()].clone());
+    let mut stdlib_body = vec![false; declarations.len()];
+    for (id, function) in &stdlib {
+        stdlib_body[id.index()] = !function.is_extern;
+    }
+    let bodies = user.len();
+    let mut covered = crate::FunctionSet::with_capacity(bodies);
+    let mut externs = 0;
+    let user = project_document(user, |old| {
+        if stdlib_body[old.index()] {
+            covered.insert(FunctionId::from_index(bodies + externs));
+        }
+        externs += 1;
+        declarations[old.index()].clone()
+    });
     let stdlib = project_document(stdlib, |old| declarations[old.index()].clone());
-    (user, stdlib)
+    (user, stdlib, covered)
 }
 
 #[cfg(test)]

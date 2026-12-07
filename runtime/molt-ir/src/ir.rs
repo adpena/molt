@@ -89,7 +89,59 @@ pub struct ModuleRegistryIR {
     /// (design 79, fact 1); `None`: not recorded, so code outside the module
     /// may name any observer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub partition_release_observers: Option<PartitionReleaseObservers>,
+    pub partition_release_scan: Option<PartitionReleaseScan>,
+}
+
+/// The release-observer scan of the shared stdlib document and the
+/// application rows it covers.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct PartitionReleaseScan {
+    /// Quantifies over every body of the shared stdlib document, which is
+    /// closed under static callees (`validate_shared_stdlib_partition`).
+    pub observers: PartitionReleaseObservers,
+    /// The application document's extern rows that declare a body of that
+    /// document, as rows of the application table at the split.
+    pub covered: crate::FunctionSet,
+    /// The covered rows' ids and linker symbols at the split, so a reader
+    /// whose table moved fails loud instead of trusting a stale id.
+    digest: [u8; 32],
+}
+
+impl PartitionReleaseScan {
+    pub fn new(
+        observers: PartitionReleaseObservers,
+        covered: crate::FunctionSet,
+        application: &[FunctionIR],
+    ) -> Self {
+        let digest = Self::digest(&covered, |id| application[id.index()].name.as_str());
+        Self {
+            observers,
+            covered,
+            digest,
+        }
+    }
+
+    /// Panics unless `table` holds each covered row where the split put it:
+    /// a pass that reorders application rows would make the ids stale.
+    pub fn verify(&self, table: &crate::FunctionTable) {
+        assert_eq!(
+            Self::digest(&self.covered, |id| table.symbol(id)),
+            self.digest,
+            "partition release scan: covered rows moved since the split"
+        );
+    }
+
+    fn digest<'a>(
+        covered: &crate::FunctionSet,
+        symbol: impl Fn(crate::FunctionId) -> &'a str,
+    ) -> [u8; 32] {
+        let mut key = crate::content_digest::CompilationCacheKey::new(b"partition-release-scan-v1");
+        for id in covered.iter() {
+            key.field(b"id", &id.0.to_le_bytes());
+            key.field(b"symbol", symbol(id).as_bytes());
+        }
+        key.finish_bytes()
+    }
 }
 
 /// What the functions compiled outside the application module can observe of
@@ -261,7 +313,7 @@ impl ModuleRegistryIR {
             blob,
             relocs,
             rows,
-            partition_release_observers: None,
+            partition_release_scan: None,
         };
         Ok(registry)
     }
