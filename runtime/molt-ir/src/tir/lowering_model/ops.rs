@@ -45,6 +45,13 @@ pub enum MissingPrimitive {
     MatchClass,
     /// PEP 750 `Template` / `Interpolation` construction.
     TemplateBuild,
+    /// PEP 695 `TypeAliasType` construction with a lazy value (CPython
+    /// `INTRINSIC_TYPEALIAS`).
+    TypeAliasNew,
+    /// PEP 695/696 `TypeVar`, `ParamSpec`, `TypeVarTuple` construction with
+    /// lazy bound, constraints and default, and the implicit `Generic[...]`
+    /// base (CPython `INTRINSIC_TYPEVAR*`, `INTRINSIC_SUBSCRIPT_GENERIC`).
+    TypeParamNew,
 }
 
 /// One lowering meaning.
@@ -215,6 +222,9 @@ pub enum LoweringOp {
     FormatSpec,
     StringJoin,
     TemplateBuild,
+    // Type parameters and aliases.
+    TypeAliasNew,
+    TypeParamNew,
     // Pattern matching.
     IsInstance,
     Len,
@@ -394,6 +404,8 @@ impl LoweringOp {
             L::FormatSpec => runtime(OpKind::StringFormat),
             L::StringJoin => runtime(OpKind::StringJoin),
             L::TemplateBuild => Emit::Missing(MissingPrimitive::TemplateBuild),
+            L::TypeAliasNew => Emit::Missing(MissingPrimitive::TypeAliasNew),
+            L::TypeParamNew => Emit::Missing(MissingPrimitive::TypeParamNew),
             L::IsInstance => runtime(OpKind::Isinstance),
             L::Len => runtime(OpKind::Len),
             L::TypeOf => runtime(OpKind::TypeOf),
@@ -554,6 +566,8 @@ impl LoweringOp {
         Self::FormatSpec,
         Self::StringJoin,
         Self::TemplateBuild,
+        Self::TypeAliasNew,
+        Self::TypeParamNew,
         Self::IsInstance,
         Self::Len,
         Self::TypeOf,

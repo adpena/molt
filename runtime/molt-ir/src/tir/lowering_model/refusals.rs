@@ -1,9 +1,11 @@
 //! Family 3: compile-time refusals.
 //!
 //! Each [`RefusalKind`] is an error or warning the pinned CPython raises for
-//! source that parses: in its symbol table, its code generator, or a target
-//! minor's grammar. The message is CPython's text; `{}` stands for the
-//! identifier the diagnostic names. Source locations come from the node.
+//! source that Ruff parses: in a target minor's grammar, its symbol table or
+//! its code generator. [`RefusalKind::message`] is CPython's exact text for
+//! the target minor, checked against `compile()` on 3.12.16, 3.13.18,
+//! 3.14.10 and 3.15.2 (2026-12-07); `{}` stands for the identifier,
+//! literal type or scope description the diagnostic names.
 //!
 //! Three outcomes stay distinct:
 //! - a refusal here: the target CPython rejects the source too;
@@ -14,15 +16,13 @@
 //!   elided class-frame `f_locals`, changed code-object execution fields) is
 //!   a runtime `TypeError` raised by the runtime operation itself. Lowering
 //!   emits the ordinary call or store; none is a compile-time refusal.
-//!
-//! A parse error is Ruff's; the rows here cover what parses.
 
 use super::Minors;
 
 /// Where the pinned CPython detects the error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// The grammar of one target minor rejects syntax another minor accepts.
+    /// The grammar of one target minor rejects syntax a later minor accepts.
     Grammar,
     /// `Python/symtable.c`.
     Symtable,
@@ -44,6 +44,7 @@ pub enum RefusalKind {
     // Control flow outside its owner.
     ReturnOutsideFunction,
     YieldOutsideFunction,
+    YieldFromOutsideFunction,
     AwaitOutsideFunction,
     AwaitOutsideAsyncFunction,
     AsyncForOutsideAsyncFunction,
@@ -75,12 +76,12 @@ pub enum RefusalKind {
     AssignedBeforeGlobal,
     UsedBeforeNonlocal,
     AssignedBeforeNonlocal,
-    AnnotatedBeforeGlobal,
-    AnnotatedBeforeNonlocal,
+    /// An annotated name declared `global`, in either order.
+    AnnotatedGlobal,
+    /// An annotated name declared `nonlocal`, in either order.
+    AnnotatedNonlocal,
     NoBindingForNonlocal,
     NonlocalTypeParameter,
-    AnnotatedNameGlobal,
-    AnnotatedNameNonlocal,
     DuplicateArgument,
     DuplicateTypeParameter,
     // Assignment expressions.
@@ -107,13 +108,13 @@ pub enum RefusalKind {
     WildcardMakesRemainingUnreachable,
     PatternNameRepeated,
     AlternativesBindDifferentNames,
-    MappingKeyNotLiteralOrAttribute,
     ClassPatternAttributeRepeated,
     // Version-gated expressions.
     TemplateStringBefore314,
     ComprehensionUnpackingBefore315,
-    // Compile-time warnings CPython emits.
+    // Compile-time warnings.
     IsWithLiteral,
+    IsNotWithLiteral,
     CallableNotCallable,
     SubscriptNotSubscriptable,
     AssertTuple,
@@ -136,12 +137,10 @@ impl RefusalKind {
             | K::AssignedBeforeGlobal
             | K::UsedBeforeNonlocal
             | K::AssignedBeforeNonlocal
-            | K::AnnotatedBeforeGlobal
-            | K::AnnotatedBeforeNonlocal
+            | K::AnnotatedGlobal
+            | K::AnnotatedNonlocal
             | K::NoBindingForNonlocal
             | K::NonlocalTypeParameter
-            | K::AnnotatedNameGlobal
-            | K::AnnotatedNameNonlocal
             | K::DuplicateArgument
             | K::DuplicateTypeParameter
             | K::NamedExprRebindsIterationVariable
@@ -154,6 +153,7 @@ impl RefusalKind {
             | K::YieldInGeneratorExpression
             | K::ImportStarNotAtModule
             | K::YieldOutsideFunction
+            | K::YieldFromOutsideFunction
             | K::AwaitOutsideFunction => Phase::Symtable,
             K::ReturnOutsideFunction
             | K::AwaitOutsideAsyncFunction
@@ -181,10 +181,10 @@ impl RefusalKind {
             | K::WildcardMakesRemainingUnreachable
             | K::PatternNameRepeated
             | K::AlternativesBindDifferentNames
-            | K::MappingKeyNotLiteralOrAttribute
             | K::ClassPatternAttributeRepeated
             | K::NonDefaultAfterDefaultTypeParameter
             | K::IsWithLiteral
+            | K::IsNotWithLiteral
             | K::CallableNotCallable
             | K::SubscriptNotSubscriptable
             | K::AssertTuple => Phase::Codegen,
@@ -195,6 +195,7 @@ impl RefusalKind {
         match self {
             Self::FinallyControlFlow
             | Self::IsWithLiteral
+            | Self::IsNotWithLiteral
             | Self::CallableNotCallable
             | Self::SubscriptNotSubscriptable
             | Self::AssertTuple => Severity::Warning,
@@ -216,12 +217,13 @@ impl RefusalKind {
         }
     }
 
-    /// CPython's message; `{}` is the named identifier or literal type.
-    pub const fn message(self) -> &'static str {
+    /// CPython's message on target `3.minor`.
+    pub const fn message(self, minor: u8) -> &'static str {
         use RefusalKind as K;
         match self {
             K::ReturnOutsideFunction => "'return' outside function",
             K::YieldOutsideFunction => "'yield' outside function",
+            K::YieldFromOutsideFunction => "'yield from' outside function",
             K::AwaitOutsideFunction => "'await' outside function",
             K::AwaitOutsideAsyncFunction => "'await' outside async function",
             K::AsyncForOutsideAsyncFunction => "'async for' outside async function",
@@ -254,13 +256,17 @@ impl RefusalKind {
             K::AssignedBeforeGlobal => "name '{}' is assigned to before global declaration",
             K::UsedBeforeNonlocal => "name '{}' is used prior to nonlocal declaration",
             K::AssignedBeforeNonlocal => "name '{}' is assigned to before nonlocal declaration",
-            K::AnnotatedBeforeGlobal => "annotated name '{}' can't be global",
-            K::AnnotatedBeforeNonlocal => "annotated name '{}' can't be nonlocal",
+            K::AnnotatedGlobal => "annotated name '{}' can't be global",
+            K::AnnotatedNonlocal => "annotated name '{}' can't be nonlocal",
             K::NoBindingForNonlocal => "no binding for nonlocal '{}' found",
             K::NonlocalTypeParameter => "nonlocal binding not allowed for type parameter '{}'",
-            K::AnnotatedNameGlobal => "annotated name '{}' can't be global",
-            K::AnnotatedNameNonlocal => "annotated name '{}' can't be nonlocal",
-            K::DuplicateArgument => "duplicate argument '{}' in function definition",
+            K::DuplicateArgument => {
+                if minor >= 15 {
+                    "duplicate parameter '{}' in function definition"
+                } else {
+                    "duplicate argument '{}' in function definition"
+                }
+            }
             K::DuplicateTypeParameter => "duplicate type parameter '{}'",
             K::NamedExprRebindsIterationVariable => {
                 "assignment expression cannot rebind comprehension iteration variable '{}'"
@@ -274,9 +280,7 @@ impl RefusalKind {
             K::YieldInAnnotationScope => "yield expression cannot be used within {}",
             K::AwaitInAnnotationScope => "await expression cannot be used within {}",
             K::NamedExprInAnnotationScope => "named expression cannot be used within {}",
-            K::TypeParameterDefaultBefore313 => {
-                "Type parameter defaults are only supported in Python 3.13 and greater"
-            }
+            K::TypeParameterDefaultBefore313 => "expected '('",
             K::NonDefaultAfterDefaultTypeParameter => {
                 "non-default type parameter '{}' follows default type parameter"
             }
@@ -286,7 +290,7 @@ impl RefusalKind {
             }
             K::FutureFeatureUndefined => "future feature {} is not defined",
             K::FutureBraces => "not a chance",
-            K::LazyImportBefore315 => "lazy imports are only supported in Python 3.15 and greater",
+            K::LazyImportBefore315 | K::TemplateStringBefore314 => "invalid syntax",
             K::BareExceptNotLast => "default 'except:' must be last",
             K::UnparenthesizedExceptTypesBefore314 => {
                 "multiple exception types must be parenthesized"
@@ -297,17 +301,12 @@ impl RefusalKind {
             K::WildcardMakesRemainingUnreachable => "wildcard makes remaining patterns unreachable",
             K::PatternNameRepeated => "multiple assignments to name '{}' in pattern",
             K::AlternativesBindDifferentNames => "alternative patterns bind different names",
-            K::MappingKeyNotLiteralOrAttribute => {
-                "mapping pattern keys may only match literals and attribute lookups"
-            }
             K::ClassPatternAttributeRepeated => "attribute name repeated in class pattern: {}",
-            K::TemplateStringBefore314 => {
-                "template strings are only supported in Python 3.14 and greater"
-            }
             K::ComprehensionUnpackingBefore315 => {
                 "iterable unpacking cannot be used in comprehension"
             }
             K::IsWithLiteral => "\"is\" with '{}' literal. Did you mean \"==\"?",
+            K::IsNotWithLiteral => "\"is not\" with '{}' literal. Did you mean \"!=\"?",
             K::CallableNotCallable => "'{}' object is not callable; perhaps you missed a comma?",
             K::SubscriptNotSubscriptable => {
                 "'{}' object is not subscriptable; perhaps you missed a comma?"
