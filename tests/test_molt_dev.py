@@ -16545,11 +16545,18 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
         assert (main / "a.txt").read_text(encoding="utf-8") == "local edit\n"
 
 
-def test_presubmit_runs_added_and_changed_differential_programs() -> None:
-    """A changed differential program runs before the push, on native and
-    LLVM, as one try-run gate; a deleted one and other paths do not (2026-11-30:
-    a lane landed a new differential that failed on every backend)."""
+@pytest.mark.parametrize(
+    ("mode", "target"), [("presubmit", "native"), ("postsubmit", "llvm")]
+)
+def test_landings_run_added_and_changed_differential_programs(
+    mode: str, target: str
+) -> None:
+    """A changed differential program runs before the push on native (the
+    Cranelift-only backend build) as a try-run gate, and in postsubmit on
+    LLVM; a deleted one and other paths do not (2026-11-30: a lane landed a
+    new differential that failed on every backend)."""
     from tools import molt_dev_policy
+    from tools.molt_dev_policy import LandingMode
 
     present = {
         "tests/differential/basic/new_case.py",
@@ -16570,10 +16577,10 @@ def test_presubmit_runs_added_and_changed_differential_programs() -> None:
         "tests/differential/basic/new_case.py",
         "tests/differential/stdlib/changed_case.py",
     )
-    gate = molt_dev_policy.changed_differential_gate(programs)
-    assert gate.try_run
+    gate = molt_dev_policy.changed_differential_gate(programs, LandingMode(mode))
+    assert gate.try_run == (mode == "presubmit")
     assert gate.command[:2] == ("python", "tests/molt_diff.py")
-    assert gate.command[gate.command.index("--target") + 1] == "native,llvm"
+    assert gate.command[gate.command.index("--target") + 1] == target
     assert gate.command[-2:] == programs
     assert set(molt_dev_policy.DIFFERENTIAL_TOOLCHAINS) <= set(gate.toolchains)
     assert molt_dev_policy.changed_differential_programs(["tools/x.py"], bool) == ()

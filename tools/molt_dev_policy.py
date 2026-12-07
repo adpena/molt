@@ -20,6 +20,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, assert_never
 
 from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
@@ -1380,7 +1381,7 @@ def cohort_options(select: Sequence[str], skip_slow: bool) -> tuple[str, ...]:
 def changed_differential_programs(
     touched: Collection[str], present: Callable[[str], bool]
 ) -> tuple[str, ...]:
-    """The added or changed differential programs a presubmit runs itself.
+    """The added or changed differential programs a landing runs itself.
 
     No rule runs a changed differential program before the push; named lanes
     run fixed lists. On 2026-11-30 a lane landed a new differential that
@@ -1398,20 +1399,34 @@ def changed_differential_programs(
     )
 
 
-def changed_differential_gate(programs: Sequence[str]) -> SelectedGate:
-    """One try-run gate that compares ``programs`` with CPython on native and LLVM."""
+# Each target needs its own release backend build: native is the Cranelift-only
+# backend, llvm the LLVM-enabled one. Presubmit compares on native and
+# postsubmit on llvm (HF-1047), so a landing builds one backend. Native comes
+# first: in the 60 days to 2026-12-06, 180 main commits changed non-LLVM backend
+# sources and 17 changed only LLVM ones (57 both; 498 changed the IR, passes or
+# runtime both consume), and its build needs no LLVM toolchain. An LLVM-only
+# difference surfaces at postsubmit, which owes every range it has not finished.
+DIFFERENTIAL_TARGETS: Final[Mapping[LandingMode, str]] = MappingProxyType(
+    {LandingMode.PRESUBMIT: "native", LandingMode.POSTSUBMIT: "llvm"}
+)
+
+
+def changed_differential_gate(
+    programs: Sequence[str], mode: LandingMode
+) -> SelectedGate:
+    """One gate that compares ``programs`` with CPython on ``mode``'s target."""
     return SelectedGate(
         command=(
             "python",
             "tests/molt_diff.py",
             "--target",
-            "native,llvm",
+            DIFFERENTIAL_TARGETS[mode],
             "--jobs",
             "4",
             *programs,
         ),
         toolchains=DIFFERENTIAL_TOOLCHAINS,
-        try_run=True,
+        try_run=mode is LandingMode.PRESUBMIT,
     )
 
 
@@ -1562,7 +1577,7 @@ def select_landing_gates(
             sep="\n",
             flush=True,
         )
-    if mode is LandingMode.PRESUBMIT and upstream is not None:
+    if upstream is not None:
         programs = changed_differential_programs(
             touched,
             lambda path: (
@@ -1571,7 +1586,8 @@ def select_landing_gates(
             ),
         )
         if programs:
-            gates.append(changed_differential_gate(programs))
+            gates.append(changed_differential_gate(programs, mode))
+    if mode is LandingMode.PRESUBMIT and upstream is not None:
         # A red main's failing tests that the precheck misses run here; a
         # test whose file this landing deletes is fixed by the deletion.
         from tools.molt_dev_queue import main_red_failures, queue_paths
