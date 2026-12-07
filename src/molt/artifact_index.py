@@ -23,6 +23,8 @@ from __future__ import annotations
 import atexit
 import hashlib
 import os
+import re
+import stat
 import threading
 import time
 from collections.abc import Generator, Iterable
@@ -81,6 +83,27 @@ class ArtifactRecord:
 def artifact_key(kind: ArtifactKind, relative: PurePosixPath) -> ArtifactKey:
     digest = hashlib.sha256(f"{kind}\0{relative.as_posix()}".encode()).hexdigest()
     return ArtifactKey(digest[:32])
+
+
+_LOCK_DIR = ("target", INDEX_DIRNAME, _INDEX_VERSION, "locks")
+_LOCK_NAME = re.compile(r"[0-9a-f]{32}\.lock")
+
+
+def is_record_lock_file(path: Path) -> bool:
+    """Recognize an empty record lock that `ArtifactIndex.lock_path` names.
+
+    An exec handoff carries these with the use's other shared locks.
+    """
+    if (
+        _LOCK_NAME.fullmatch(path.name) is None
+        or path.parent.parts[-len(_LOCK_DIR) :] != _LOCK_DIR
+    ):
+        return False
+    try:
+        found = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(found.st_mode) and found.st_size == 0
 
 
 def index_for(root: Path) -> ArtifactIndex | None:
