@@ -9388,6 +9388,15 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     receipts = drv._git_common_directory(lane) / "molt" / "landing-receipts"
     assert not receipts.exists() or not any(receipts.iterdir())
     assert _postsubmit_starts == []
+    # The stop is one queue result: its stage and reason class.
+    from tools.molt_dev_queue import queue_paths, recorded_results
+
+    [stop] = recorded_results(queue_paths(lane))
+    assert (stop["status"], stop["stop"]) == (
+        "stopped",
+        {"stage": "precheck", "reason": "candidate"},
+    )
+    assert stop["request"]["branch"] == "codex/fast-broken"
 
 
 def test_land_fast_retests_when_main_moves_before_publication(
@@ -9878,8 +9887,11 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
 
 
 def test_land_repair_refuses_paths_outside_the_lane(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tools import molt_dev_queue as queue
     from tools.molt_dev_precheck import RepairScopeRefusal
 
@@ -9905,8 +9917,10 @@ def test_land_repair_refuses_paths_outside_the_lane(
 
 
 def test_land_repair_writes_lane_paths_only(
-    drv, origin_and_clone, monkeypatch
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _, work = origin_and_clone
     _publish_policy(
         work,
