@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import contextlib
 import os
 import sys
 import uuid
@@ -268,7 +269,7 @@ def _host_syntax_facts_producer() -> Iterator[None]:
     generation to every later worker and run, and no test's settings decide
     the producer every later test uses.
     """
-    from molt import build_state_layout, temporary_artifacts
+    from molt import build_state_layout
     from molt.cli import product_store, syntax_facts
     from molt.cli.runtime_paths import _build_state_root_cached
 
@@ -281,9 +282,6 @@ def _host_syntax_facts_producer() -> Iterator[None]:
             "control_state_dir",
             build_state_layout.control_state_dir,
         ),
-        # A test that injects a deletion refusal must not fail the guarded
-        # toolchain probes of admission.
-        (temporary_artifacts, "delete_path", temporary_artifacts.delete_path),
     )
     admitted: list[syntax_facts.SyntaxFactsProducer] = []
 
@@ -306,6 +304,11 @@ def _host_syntax_facts_producer() -> Iterator[None]:
                 _build_state_root_cached.cache_clear()
         return admitted[0]
 
+    # Admit before any test runs: a test that fakes the guarded process runner
+    # or the deleter must not decide admission's toolchain probes. A host with
+    # no producer yet reports that in the first test that needs one.
+    with contextlib.suppress(syntax_facts.SyntaxFactsError):
+        host_admitted()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(syntax_facts, "_default_producer", host_admitted)
         yield
