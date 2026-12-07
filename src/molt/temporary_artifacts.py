@@ -22,7 +22,7 @@ closure it records; a reclaimed owner removes only receipts.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field as dataclass_field
 from functools import partial
@@ -84,6 +84,7 @@ from molt.dx import (
 )
 from molt.memory_guard_paths import STATE_ROOT_ENV, memory_guard_state_root
 from molt.toolchain_identity import StableRegularFileError
+from molt.typed_cache import typed_cache
 
 
 SCHEMA = "molt.guard-scratch.v2"
@@ -244,6 +245,132 @@ def outermost_lease_target(path: Path) -> Path | None:
         if (directory / _TARGET_RECEIPT).is_file():
             found = directory
     return found
+
+
+class StorageCustodyRefused(RuntimeError):
+    """A process in a pytest tree tried to write outside its guard lease."""
+
+
+def _runs_tests(environ: Mapping[str, str]) -> bool:
+    return bool(environ.get("PYTEST_CURRENT_TEST") or environ.get("PYTEST_VERSION"))
+
+
+@typed_cache(maxsize=None)
+def _an_ancestor_environment_runs_tests() -> bool:
+    """One read of the ancestors' environments per process: creation and
+    deletion ask the same question of the kernel."""
+    from molt.process_model import ancestor_environments
+    from molt.pytest_memory_guard_bootstrap import PYTEST_OUTER_GUARD_REEXEC_ENV
+
+    return any(
+        _runs_tests(env) or env.get(PYTEST_OUTER_GUARD_REEXEC_ENV)
+        for env in ancestor_environments()
+    )
+
+
+@typed_cache(maxsize=None)
+def _below_a_test_session(deleting: bool) -> bool:
+    """Whether an ancestor runs tests or is the guard that hosts a session.
+
+    Fixed for the process; the evidence is the host's typed plan
+    (``process_model.ANCESTRY_EVIDENCE``). With kernel environments no
+    descendant can drop the markers; the hosting guard's own marker counts
+    only in an ancestor, since that guard allocates the session's lease on
+    the real scratch root. Windows sees ancestors' command lines, not their
+    environments: creation trusts them, deletion refuses under any visible
+    pytest command or an unreadable snapshot. A host with no evidence
+    refuses deletion. Neither sees a pytest ancestor started under another
+    program name.
+    """
+    from molt.process_model import (
+        ANCESTRY_EVIDENCE,
+        AncestryEvidence,
+        pytest_ancestor_command,
+    )
+    from molt.pytest_memory_guard_bootstrap import PYTEST_OUTER_GUARD_REEXEC_ENV
+
+    match ANCESTRY_EVIDENCE:
+        case AncestryEvidence.KERNEL_ENVIRONMENT:
+            return _an_ancestor_environment_runs_tests()
+        case AncestryEvidence.COMMAND_LINES:
+            # Windows spawns the hosting guard from the pytest launcher
+            # (``handoff_to_outer_guard``); that guard is not in the tree.
+            hosting_guard = bool(os.environ.get(PYTEST_OUTER_GUARD_REEXEC_ENV))
+            return (
+                deleting
+                and not hosting_guard
+                and pytest_ancestor_command() is not False
+            )
+        case AncestryEvidence.NONE:
+            return deleting
+
+
+def test_storage_lease(
+    path: Path, environ: Mapping[str, str] | None = None
+) -> Path | None:
+    """The guard scratch lease that holds ``path`` when this process is in a
+    pytest tree, else None.
+
+    A lease alone does not make storage a test's: host guarded commands hold
+    leases too. Under both, the session owns ``path`` (its base directory
+    lies in its lease), so durable repository state may live there for the
+    session's life (``dx``'s artifact-root binding check).
+    """
+    lease = outermost_lease_target(Path(os.path.abspath(path)))
+    if lease is None:
+        return None
+    view = os.environ if environ is None else environ
+    return lease if _runs_tests(view) or _below_a_test_session(False) else None
+
+
+def storage_custody_refusal(
+    paths: Iterable[Path],
+    action: str,
+    environ: Mapping[str, str] | None = None,
+    *,
+    deleting: bool = False,
+) -> str | None:
+    """Why this process must not ``action`` at ``paths``, or None.
+
+    The one custody authority for tests: a process in a pytest tree (this
+    process runs tests, or an ancestor does) writes storage only inside a
+    guard scratch lease, the directory holding the receipt its parent guard
+    wrote. Every test's base directory is one; a host artifact root never
+    is. No environment variable names an allowed path.
+
+    Cost: callers ask only when they are about to create storage or APPLY
+    the collector. Paths inside a lease and a process that runs tests
+    decide from stats and its own environment. An installed compiler has
+    no test custody and stops there. Only a checkout process writing
+    outside a lease reads its ancestors (about 1.5 ms, once per process).
+    """
+    outside = [
+        path
+        for path in paths
+        if outermost_lease_target(Path(os.path.abspath(path))) is None
+    ]
+    if not outside:
+        return None
+    if not _runs_tests(os.environ if environ is None else environ):
+        from molt.source_root import compiler_source_root, installed_distribution_root
+
+        if installed_distribution_root(compiler_source_root()) is not None:
+            return None
+        if not _below_a_test_session(deleting):
+            return None
+    return (
+        f"{action} refused at {outside[0]}: this process is in a pytest tree "
+        "and the path lies outside every guard scratch lease"
+    )
+
+
+def require_storage_custody(
+    paths: Iterable[Path], action: str, *, deleting: bool = False
+) -> None:
+    if (
+        refusal := storage_custody_refusal(paths, action, deleting=deleting)
+    ) is not None:
+        raise StorageCustodyRefused(refusal)
 
 
 def bound_scratch_roots(
@@ -610,6 +737,7 @@ def acquire_guard_scratch(
         if measured_artifact.stat().st_dev != artifact_device:
             raise ValueError(f"guard scratch is outside the artifact volume: {root}")
     generation = _generation(root, token)
+    require_storage_custody((generation,), "guard scratch allocation")
     generation.mkdir(parents=True)
     handle = _try_acquire_file_lock(resolve_owned_path(generation / "lock"))
     if handle is None:
@@ -1064,7 +1192,13 @@ def _reclaim_locked(
     deletion that reports failure is not an interrupted transition: the
     payload stays retained, indexed and identity-bound, the owner records
     the attempt's error, and a later sweep retries it (``_REMOVAL_ATTEMPTS``).
+    A pytest tree mutates only generations inside its own lease, so a test
+    double's refusal can never be recorded on a real root.
     """
+    if not verify_only:
+        require_storage_custody(
+            (generation,), "guard scratch reclamation", deleting=True
+        )
     if not verify_only and _has_legacy_archive(generation, owner):
         raise ValueError(
             "legacy scratch archive requires explicit dry-run/apply cleanup"

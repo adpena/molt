@@ -1904,7 +1904,19 @@ def _storage_path_selection(
             binding = None if record is None else _read_artifact_root_binding(record)
             if isinstance(binding, str):
                 raise DxConfigError(binding)
-            if binding is not None and binding.root.resolve() != selected.resolve():
+            from molt.temporary_artifacts import test_storage_lease
+
+            if (
+                binding is not None
+                and binding.root.resolve() != selected.resolve()
+                # A test session's root lies in its guard lease and overrides
+                # the host binding; the session owns that storage for its life
+                # (HF-1063). A binding inside the lease is a test's own: it holds.
+                and (
+                    test_storage_lease(selected, view) is None
+                    or test_storage_lease(binding.root, view) is not None
+                )
+            ):
                 raise DxConfigError(
                     f"{ARTIFACT_ROOT_ENV}={selected} disagrees with the repository's "
                     f"artifact-root binding {binding.root}; {kind} is durable "

@@ -21,6 +21,7 @@ from molt.checkout_state import record_checkout_owner
 
 MIB = 1 << 20
 DAY = 86400.0
+SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 
 def _target(
@@ -406,3 +407,127 @@ def test_a_new_target_falls_back_to_the_next_root_and_stays_there(
     _record(fallback, artifact, lease=tmp_path / "checkout", used_at=time.time())
     # Free space returns to the preferred root: the existing target stays.
     assert place(lambda _p: 1 << 50) == fallback
+
+
+_CHILD = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+    from molt.artifact_index import CollectionRefused, CollectMode, collect_cargo_targets
+    from molt.checkout_state import scratch_state_root
+    from molt.temporary_artifacts import StorageCustodyRefused
+    root, owner = Path(sys.argv[1]), Path(sys.argv[2])
+    for write, refusal in (
+        (lambda: collect_cargo_targets((root,), mode=CollectMode.APPLY), CollectionRefused),
+        (lambda: scratch_state_root(root / "tmp", owner=owner), StorageCustodyRefused),
+    ):
+        try:
+            write()
+            print("written")
+        except refusal as refused:
+            print(refused)
+    """
+)
+
+
+def test_a_test_child_cannot_collect_or_create_outside_its_temporary_storage(
+    tmp_path: Path,
+) -> None:
+    from tests.process_guard_common import start_owned_test_process
+
+    owner = tmp_path / "checkout"
+    owner.mkdir()
+    inside = tmp_path / "root"
+    inside.mkdir()
+    # Never created: the refusal comes before any read or write.
+    outside = Path("/molt-hf1047-not-an-artifact-root") / tmp_path.name
+    # A child that drops every pytest variable is still in the tree (the
+    # kernel keeps its parents' environments), and an exported pytest root
+    # names no allowed root.
+    scrubbed = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": SRC}
+    widened = {**os.environ, "PYTEST_DEBUG_TEMPROOT": "/"}
+    results = {}
+    for name, root, env in (
+        ("inside", inside, scrubbed),
+        ("outside", outside, None),
+        ("scrubbed", outside, scrubbed),
+        ("widened", outside, widened),
+    ):
+        with start_owned_test_process(
+            [sys.executable, "-c", _CHILD, str(root), str(owner)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        ) as child:
+            out, err = child.communicate()
+        results[name] = (child.returncode, out, err)
+    assert results["inside"][:2] == (0, "written\nwritten\n"), results["inside"]
+    for name in ("outside", "scrubbed", "widened"):
+        code, out, _ = results[name]
+        apply, create = out.splitlines()
+        assert code == 0 and "APPLY refused" in apply and str(outside) in apply, out
+        assert "scratch root creation refused" in create, out
+    assert not outside.exists()
+
+
+def test_a_creating_selector_for_a_temporary_checkout_writes_only_under_basetemp(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from molt import dx, temporary_artifacts
+    from molt.checkout_state import _owner_key
+    from molt.path_custody import host_path_is_within
+
+    base = tmp_path_factory.getbasetemp()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    # The host root the guard bound before the session root replaced it.
+    host = dx.artifact_root(
+        Path(__file__).resolve().parents[2],
+        {k: v for k, v in os.environ.items() if k != dx.ARTIFACT_ROOT_ENV},
+    )
+    # Only names this checkout derives can appear; other sessions on the
+    # host write the rest of the listing concurrently.
+    ours = {_owner_key("scratch", checkout.resolve())}
+
+    def listing() -> set[str]:
+        try:
+            return ours & set(os.listdir(host / "tmp"))
+        except FileNotFoundError:
+            return set()
+
+    before = listing()
+    created = (
+        dx.scratch_dir(checkout, "probe"),
+        dx.scratch_root(checkout, create=True),
+        *temporary_artifacts.scratch_roots(checkout, os.environ),
+    )
+    assert all(host_path_is_within(path, base) for path in created), created
+    assert listing() == before == set()
+
+
+def test_a_stubbed_deletion_reaches_only_this_sessions_guard_scratch(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from molt import temporary_artifacts
+    from molt.path_custody import host_path_is_within
+
+    monkeypatch.setattr(
+        temporary_artifacts,
+        "delete_path",
+        lambda path, *, owning_root=None: (False, "test double"),
+    )
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    base = tmp_path_factory.getbasetemp()
+    for root in temporary_artifacts.scratch_roots(checkout, os.environ):
+        assert host_path_is_within(root, base), root
+    # A real generation: the refusal comes before any read or write.
+    real = Path("/molt-hf1047-not-an-artifact-root/gs/v2") / ("0" * 32)
+    with pytest.raises(
+        temporary_artifacts.StorageCustodyRefused, match="reclamation refused"
+    ):
+        temporary_artifacts._reclaim_locked(real, {"state": "retained"})
+    assert not real.parent.exists()

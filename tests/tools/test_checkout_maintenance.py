@@ -491,13 +491,7 @@ def test_real_dispatch_returns_before_collection_and_survives_lane_removal(
         os.utime(retired, (1, 1))
 
     barrier = tmp_path / "release-collector"
-    # The child runs the real collector: ambient artifact roots name host volumes.
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if key
-        not in {"MOLT_EXTERNAL_ARTIFACT_ROOTS", "MOLT_EXT_ROOT", "MOLT_TARGET_ROOT"}
-    }
+    environment = dict(os.environ)
     environment.update(
         MOLT_EXT_ROOT=str(artifacts),
         MOLT_TARGET_ROOT=str(tmp_path / "target-root"),

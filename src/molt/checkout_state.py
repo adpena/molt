@@ -970,6 +970,10 @@ def scratch_state_root(container: Path, *, owner: Path, create: bool = True) -> 
     owner = resolve_owned_path(owner.expanduser().absolute())
     root = resolve_owned_path(container / _owner_key("scratch", owner))
     if create:
+        if not root.is_dir():  # Reuse stamps; only creation asks custody.
+            from .temporary_artifacts import require_storage_custody
+
+            require_storage_custody((root,), "scratch root creation")
         with checkout_state_use(((root, None),), publish=False):
             root.mkdir(parents=True, exist_ok=True)
             resolve_owned_path(root / OWNER_RECORD)

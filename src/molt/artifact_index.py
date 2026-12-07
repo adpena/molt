@@ -914,34 +914,19 @@ def apply_refusal(
 ) -> str | None:
     """Why APPLY must not run on ``roots`` in this process, or None.
 
-    A process in a pytest tree retires only inside a guard scratch lease: a
-    directory that holds the receipt its parent guard wrote
-    (``temporary_artifacts.outermost_lease_target``). Every test's temporary
-    storage is one; a host artifact root never is. The tree is known from
-    this process's environment (``molt.dx._running_under_pytest``) or from
-    the kernel's copy of an ancestor's initial environment
-    (``process_model.ancestor_environments``), which a child cannot drop: a
-    child started with a scrubbed environment is still in the tree. No
-    environment variable names an allowed root (2026-12-06: a test child
-    adopted 39 targets on a real volume).
+    One authority decides: ``temporary_artifacts.storage_custody_refusal``.
+    A process in a pytest tree, even a child started with a scrubbed
+    environment, retires only inside its guard scratch lease (2026-12-06: a
+    test child adopted 39 targets on a real volume).
     """
-    from molt.dx import _running_under_pytest
-    from molt.process_model import ancestor_environments
-    from molt.temporary_artifacts import outermost_lease_target
+    from molt.temporary_artifacts import storage_custody_refusal
 
-    view = os.environ if environ is None else environ
-    if not _running_under_pytest(view) and not any(
-        _running_under_pytest(ancestor) for ancestor in ancestor_environments()
-    ):
-        return None
-    for root in roots:
-        if outermost_lease_target(_canonical_path(Path(root))) is None:
-            return (
-                f"artifact collector APPLY refused on {root}: this process is "
-                "in a pytest tree and the root lies outside every guard scratch "
-                "lease"
-            )
-    return None
+    return storage_custody_refusal(
+        (_canonical_path(Path(root)) for root in roots),
+        "artifact collector APPLY",
+        environ,
+        deleting=True,
+    )
 
 
 def collect_cargo_targets(

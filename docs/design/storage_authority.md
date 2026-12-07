@@ -860,15 +860,44 @@ Measured 2026-12-06 (DRY RUN, reclaim target 40 GiB):
   Each names its leases and sizes. The target goes to the artifact root,
   which admits it.
 
-**Tests and custody.** A process in a pytest tree cannot APPLY the collector
-outside a guard scratch lease (`apply_refusal`). It knows it is in the tree
-from its own environment or from the kernel's copy of an ancestor's initial
-environment, so a child with a scrubbed environment is still refused. An
-exported `PYTEST_DEBUG_TEMPROOT` names no allowed root. Ancestor environments
-come from `KERN_PROCARGS2` on Darwin and `/proc` on Linux; on Windows only
-the process's own environment counts (unverified cell). `tests/conftest.py`
-also fails a test whose process writes a record outside its base directory,
-except the harness checkout's own target.
+**Tests and custody.** One authority,
+`temporary_artifacts.storage_custody_refusal`, keeps a pytest tree inside
+its guard scratch lease. A process is in the tree when it runs tests or an
+ancestor does, or when an ancestor is the guard that hosts a session. The
+kernel's copy of each ancestor's initial environment shows this
+(`KERN_PROCARGS2` on Darwin, `/proc` on Linux), so a child with a scrubbed
+environment is still in the tree. Windows and other hosts see only the
+process's own environment: a scrubbed Windows test child is not detected
+(open cell; the plan reads the parent chain from a Toolhelp32 snapshot and
+each same-user ancestor's environment block through its PEB). Such a process must not create a scratch root
+(`checkout_state.scratch_state_root`), allocate or reclaim a guard scratch
+generation, or APPLY the collector outside the lease. A test double's
+deletion refusal therefore cannot reach a real generation's record. Callers ask only
+when they create storage or APPLY: reusing an existing scratch root, an
+admission without a shortfall and an installed compiler ask nothing. Only a
+checkout process creating outside a lease reads its ancestors' environments,
+about 1.5 ms, once per process. A no-change `molt build` reads them once
+(measured 2026-12-07, macOS arm64): its guarded linker probe
+(`llvm_link_plan._driver_library_directories`) allocates and reclaims one
+guard scratch generation. `tests/conftest.py`
+binds `MOLT_EXT_ROOT` under pytest's base directory before collection,
+drops `MOLT_EXTERNAL_ARTIFACT_ROOTS`, and pins the warm Cargo target as an
+explicit `CARGO_TARGET_DIR`. It also moves the scratch the gate derived from
+the host binding (`MOLT_DIFF_ROOT`, `MOLT_DIFF_TMPDIR`, `TMPDIR`, `TMP`,
+`TEMP` and `tempfile.tempdir`): a run context keeps a scratch variable it
+inherits, and a checkout without its own root nests scratch under the
+process temporary directory. Host-tool admission keeps the host's
+environment. A record that leases the warm target to anything but the
+harness checkout fails the test. Durable repository state (lane evidence,
+receipts) follows the session root: the artifact-root binding check
+(`dx._storage_path_selection`) admits a root that
+`temporary_artifacts.test_storage_lease` places in a pytest tree's guard
+lease over a binding outside it, and no other override; a binding inside the
+lease is a test's own and holds (HF-1063). The session's write check claims
+the guard lease (xdist workers share the controller's root and session
+locks), the current-test record its bootstrap admitted on the host guard
+root with its directory, and the warm target's artifact index, nothing else
+on the host volume.
 
 **Retired by this change.** The `lane` and flat `cargo-target-*` candidate
 kinds, the disk guard's lane-glob variable, the `lane_globs` parameter of

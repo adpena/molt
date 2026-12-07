@@ -21,6 +21,7 @@ from collections.abc import (
 )
 from dataclasses import MISSING, dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from functools import partial
 import os
 from pathlib import Path
@@ -1418,6 +1419,56 @@ def ancestor_environments(pid: int | None = None) -> tuple[dict[str, str], ...]:
             environments.append(environment)
         current = parents.get(current)
     return tuple(environments)
+
+
+class AncestryEvidence(StrEnum):
+    """What this host shows of a process's ancestors (one plan per host)."""
+
+    # Each ancestor's initial environment: Darwin KERN_PROCARGS2, Linux /proc.
+    KERNEL_ENVIRONMENT = "kernel-environment"
+    # Ancestors' command lines from the process snapshot; no environments.
+    COMMAND_LINES = "command-lines"
+    # Nothing beyond this process.
+    NONE = "none"
+
+
+ANCESTRY_EVIDENCE = (
+    AncestryEvidence.KERNEL_ENVIRONMENT
+    if sys.platform == "darwin" or sys.platform.startswith("linux")
+    else AncestryEvidence.COMMAND_LINES
+    if os.name == "nt"
+    else AncestryEvidence.NONE
+)
+
+
+def _runs_pytest(argv: Sequence[str]) -> bool:
+    stems = [Path(arg).stem.lower() for arg in argv]
+    return any(stem in {"pytest", "py.test"} for stem in stems) or any(
+        flag == "-m" and module == "pytest" for flag, module in zip(argv, argv[1:])
+    )
+
+
+def pytest_ancestor_command() -> bool | None:
+    """Whether a visible ancestor's command line runs pytest (Windows plan).
+
+    None when the snapshot cannot be read. An ancestor that started pytest
+    under another program name, or that exited and left this process
+    reparented, is not seen.
+    """
+    try:
+        samples = sample_processes_windows()
+    except ProcessSnapshotError:
+        return None
+    seen = {os.getpid()}
+    current = samples.get(os.getpid())
+    while current is not None and current.ppid not in seen:
+        seen.add(current.ppid)
+        current = samples.get(current.ppid)
+        if current is not None:
+            argv = current.argv or tuple(shlex.split(current.command, posix=False))
+            if _runs_pytest(argv):
+                return True
+    return False
 
 
 def _darwin_proc_table() -> dict[int, _DarwinKernelProcRow]:
