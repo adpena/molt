@@ -1025,6 +1025,7 @@ def _bind_test_storage_root(config: pytest.Config) -> None:
     from molt.dx import (
         ARTIFACT_ROOT_ENV,
         EXTERNAL_ARTIFACT_ROOTS_ENV,
+        backend_daemon_socket_dir,
         project_cargo_target_dir,
     )
 
@@ -1044,6 +1045,11 @@ def _bind_test_storage_root(config: pytest.Config) -> None:
     for name in ("MOLT_DIFF_TMPDIR", "TMPDIR", "TMP", "TEMP"):
         os.environ[name] = str(scratch)
     os.environ["MOLT_DIFF_ROOT"] = str(scratch / "diff")
+    # DX derives the socket directory from TMPDIR, and a launcher that ran
+    # dx_env (the farm worker) exports the one under its own scratch.
+    os.environ["MOLT_BACKEND_DAEMON_SOCKET_DIR"] = str(
+        backend_daemon_socket_dir(ROOT, os.environ)
+    )
     if "MOLT_GUARD_PROFILE_LOG" in os.environ:
         # A gate names its own profile; commands that tests run are not its rows.
         os.environ["MOLT_GUARD_PROFILE_LOG"] = str(scratch / "guard-profile.jsonl")

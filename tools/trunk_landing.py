@@ -355,6 +355,14 @@ def _run_remote(
     if not result.is_file():
         raise DriverError(f"remote landing omitted its receipt: {record_path}")
     receipt = json.loads(result.read_text(encoding="utf-8"))
+    if "error" in receipt:
+        # The farm names its logs under the run's stage, which retirement
+        # removed; the reader has the collected copy.
+        sep = "\\" if trunk_loop.record_host(record).is_windows else "/"
+        remote_output = record["stage"].rstrip("/\\") + sep + "landing"
+        receipt["error"] = str(receipt["error"]).replace(
+            remote_output, str(result.parent)
+        )
     admit_result(receipt, request, config=config)
     failure = (
         str(receipt.get("error"))
