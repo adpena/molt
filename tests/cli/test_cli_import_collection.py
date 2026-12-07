@@ -3242,6 +3242,13 @@ def test_prepare_entry_module_graph_serves_source_import_syntax_from_the_registr
     assert not prepared.runtime_import_support_policy.needs_runtime_import_support
     assert "importlib.util" not in prepared.module_graph
     assert "importlib.machinery" not in prepared.module_graph
+    entry_observations = [
+        row
+        for row in prepared.import_query_closure.observations
+        if row.query.module_name == "demo"
+    ]
+    assert len(entry_observations) == 1
+    assert entry_observations[0].admissions == {cli_models.ImportScanAdmission.SOURCE}
 
 
 @pytest.mark.usefixtures("isolated_frontend_state")

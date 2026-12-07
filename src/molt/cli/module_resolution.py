@@ -628,6 +628,9 @@ class _ImportScanDiagnostics:
 
 @dataclass
 class _ModuleResolutionCache:
+    entry_source: tuple[str, _module_source.PythonSourceSnapshot] | None = field(
+        default=None, init=False
+    )
     # One source-analysis operation; None denotes genuinely unknown runtime OS.
     target_sys_platform: str | None = None
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION
@@ -1175,6 +1178,17 @@ class _ModuleResolutionCache:
             raise
         self.ast_cache[cache_key] = tree
         return tree
+
+    def hold_entry_source(
+        self,
+        module: str,
+        snapshot: _module_source.PythonSourceSnapshot,
+        tree: ast.Module,
+    ) -> None:
+        self.entry_source = module, snapshot
+        self.ast_cache[
+            self.resolved_path(snapshot.path), self.target_python.tag, snapshot.text
+        ] = _ParsedModuleAst(tree)
 
     def module_ast_digest(
         self,
