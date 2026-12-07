@@ -315,8 +315,12 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                     // lattice goes blind after the first SimpleIR round-trip and
                     // the deferred Return-boundary release silently degrades to
                     // SSA-last-use.
-                    defines_del: attr_bool(&op.attrs, "defines_del"),
-                    bound_local: attr_bool(&op.attrs, "bound_local"),
+                    defines_del: op
+                        .has_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel)
+                        .then_some(true),
+                    bound_local: op
+                        .has_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal)
+                        .then_some(true),
                     ..OpIR::new(kind)
                 }
                 .with_cold(|cold| {
@@ -476,7 +480,9 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                         var, // Named-local fact (#58) — container literals (`list_new`/
                         // `tuple_new`) ride this passthrough; losing the attr here
                         // silently degrades the scope-boundary deferral.
-                        bound_local: attr_bool(&op.attrs, "bound_local"),
+                        bound_local: op
+                            .has_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal)
+                            .then_some(true),
                         ..OpIR::new(original_kind)
                     }
                     .with_cold(|cold| {
@@ -680,7 +686,9 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             args: Some(operand_args(op)),
             out: out_var,
             value: attr_int(&op.attrs, "value"),
-            frame_slot_release: attr_bool(&op.attrs, "frame_slot_release"),
+            frame_slot_release: op
+                .has_flag(molt_ir::tir::op_flags::TirOpFlag::FrameSlotRelease)
+                .then_some(true),
             ..OpIR::new(molt_ir::OpKind::ClosureStore)
         }),
         OpCode::Yield => Some(OpIR {
@@ -946,8 +954,12 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                 // Preserve the finalizer fact across the round-trip so a
                 // re-lowering still sees that this instance's class defines
                 // `__del__` and must not be stack-promoted / RC-stripped.
-                defines_del: attr_bool(&op.attrs, "defines_del"),
-                bound_local: attr_bool(&op.attrs, "bound_local"),
+                defines_del: op
+                    .has_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel)
+                    .then_some(true),
+                bound_local: op
+                    .has_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal)
+                    .then_some(true),
                 ..OpIR::new(molt_ir::OpKind::ObjectNewBound)
             }
             .with_cold(|cold| {

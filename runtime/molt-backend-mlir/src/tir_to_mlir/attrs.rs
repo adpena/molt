@@ -66,6 +66,13 @@ pub(super) fn mlir_attributes<'c>(
             StringAttribute::new(ctx, &routing).into(),
         ));
     }
+    if !op.flags().is_empty() {
+        let flags = u64::from(op.flags()) as i64;
+        attributes.push((
+            Identifier::new(ctx, "flags"),
+            IntegerAttribute::new(i64_type, flags).into(),
+        ));
+    }
     if op.has_definition_facts() {
         let facts =
             serde_json::to_string(op.definition_facts()).expect("serialize definition facts");

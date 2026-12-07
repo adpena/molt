@@ -57,8 +57,7 @@ fn flag(func: &mut TirFunction) -> ValueId {
 /// A named local: a Python-bound producer whose result a slot store holds.
 fn bind_local(result: ValueId) -> [TirOp; 2] {
     let mut make = produce(result);
-    make.attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    make.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     [
         make,
         original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![result], vec![]),

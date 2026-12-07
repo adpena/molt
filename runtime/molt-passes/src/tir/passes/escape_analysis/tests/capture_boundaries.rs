@@ -251,12 +251,9 @@ fn finalizer_obligations_flow_through_cfg_and_retained_fields() {
     target.terminator = Terminator::Return { values: vec![none] };
     func.blocks.insert(destination, target);
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(make_op_with_attrs(
-        OpCode::Alloc,
-        vec![],
-        vec![owner],
-        AttrDict::from_iter([("defines_del".into(), AttrValue::Bool(true))]),
-    ));
+    let mut allocation = make_op(OpCode::Alloc, vec![], vec![owner]);
+    allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
+    entry.ops.push(allocation);
     entry.ops.push(make_op(OpCode::Alloc, vec![], vec![child]));
     entry
         .ops

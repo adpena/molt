@@ -33,16 +33,16 @@ pub(super) fn const_str(result: ValueId) -> TirOp {
 }
 
 pub(super) fn finalizer_object(result: ValueId) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("defines_del".into(), AttrValue::Bool(true));
-    TirOp::new(OpCode::ObjectNewBound, vec![], vec![result])
-        .with_attrs(attrs)
-        .with_routing(molt_ir::tir::op_routing::OpRouting {
+    let mut op = TirOp::new(OpCode::ObjectNewBound, vec![], vec![result]).with_routing(
+        molt_ir::tir::op_routing::OpRouting {
             class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
                 "class:test:Fixture",
             )),
             ..Default::default()
-        })
+        },
+    );
+    op.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
+    op
 }
 
 /// A direct external fixture call. Its target is separate from its arguments;
@@ -131,15 +131,13 @@ pub(super) fn call_bind(callable: ValueId, builder: ValueId, results: Vec<ValueI
 
 pub(super) fn finalizer_call(result: ValueId) -> TirOp {
     let mut call = produce(result);
-    call.attrs
-        .insert("defines_del".into(), AttrValue::Bool(true));
+    call.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     call
 }
 
 pub(super) fn finalizer_call_bind(callable: ValueId, builder: ValueId, result: ValueId) -> TirOp {
     let mut call = call_bind(callable, builder, vec![result]);
-    call.attrs
-        .insert("defines_del".into(), AttrValue::Bool(true));
+    call.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     call
 }
 
@@ -179,8 +177,7 @@ pub(super) fn original_copy_with_operands(
 /// value dies at its last use even when it may run a finalizer (HF-1054).
 pub(super) fn python_local_store(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut copy = original_copy_with_operands(molt_ir::OpKind::StoreVar, operands, results);
-    copy.attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    copy.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     copy
 }
 

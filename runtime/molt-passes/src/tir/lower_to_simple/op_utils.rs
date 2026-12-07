@@ -36,10 +36,9 @@ pub(super) fn annotate_lowered_op(
 ) {
     annotate_type_flags(opir, tir_op);
     opir.stable_instance_class = molt_ir::class_identity::stable_allocation_class(tir_op).is_some();
-    if let Some(AttrValue::Int(bits)) = tir_op.attrs.get("runtime_requirement_bits") {
-        opir.runtime_requirement_bits = (*bits).try_into().unwrap_or_else(|_| {
-            panic!("TIR runtime_requirement_bits is outside the generated bitset domain: {bits}")
-        });
+    let requirement_bits = tir_op.flags().requirements().bits();
+    if requirement_bits != 0 {
+        opir.runtime_requirement_bits = requirement_bits;
     }
     opir.proven_target = tir_op.proven_target();
     // The typed callee (HF-847 slice 1) travels to every SimpleIR consumer.
@@ -49,10 +48,8 @@ pub(super) fn annotate_lowered_op(
     if tir_op.runtime.is_some() {
         opir.runtime = tir_op.runtime;
     }
-    opir.passes_execution_context = matches!(
-        tir_op.attrs.get("passes_execution_context"),
-        Some(AttrValue::Bool(true))
-    );
+    opir.passes_execution_context =
+        tir_op.has_flag(molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext);
     opir.exception_edge = tir_op.exception_edge_kind();
     opir.async_work_poll = tir_op.opcode != OpCode::CheckException && tir_op.is_async_work_poll();
     // A source call's typed operand custody is aligned with its operands,
@@ -66,7 +63,7 @@ pub(super) fn annotate_lowered_op(
             opir.kind
         );
     }
-    // The rare transport facts, written in one step: an operation that
+    // The rare transport facts, written in one step. An operation that
     // carries none keeps no cold storage (HF-887).
     opir.set_cold(|cold| {
         let routing = tir_op.routing();
@@ -100,13 +97,12 @@ pub(super) fn annotate_lowered_op(
             cold.argument_custody = argument_custody;
         }
     });
-    // Result-lifetime facts are TIR attrs, not opcode-local syntax. Preserve
+    // Result-lifetime flags apply to any result producer. Preserve
     // them through every TIR -> SimpleIR custody boundary so native's
     // optimize-roundtrip -> terminal-drop relift sees the same finalizer facts
     // the frontend/SSA path proved. This covers object_new_bound, call_bind, and
     // any future result producer whose runtime class is proven to define __del__.
-    if !tir_op.results.is_empty()
-        && matches!(tir_op.attrs.get("defines_del"), Some(AttrValue::Bool(true)))
+    if !tir_op.results.is_empty() && tir_op.has_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel)
     {
         opir.defines_del = Some(true);
     }

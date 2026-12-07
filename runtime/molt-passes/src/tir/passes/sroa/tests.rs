@@ -654,9 +654,7 @@ fn finalizer_bearing_allocation_artifact_cannot_erase_fields() {
     let value = func.fresh_value();
     let object = func.fresh_value();
     let mut allocation = raw_alloc(object, 24);
-    allocation
-        .attrs
-        .insert("defines_del".into(), AttrValue::Bool(true));
+    allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry
         .ops

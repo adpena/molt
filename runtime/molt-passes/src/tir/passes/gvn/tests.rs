@@ -904,9 +904,7 @@ fn heap_literal(opcode: OpCode, result: ValueId, bound: bool) -> TirOp {
         _ => panic!("heap literal fixture requires a heap literal opcode"),
     };
     if bound {
-        operation
-            .attrs
-            .insert("bound_local".into(), AttrValue::Bool(true));
+        operation.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     }
     operation
 }

@@ -2378,15 +2378,11 @@ fn positive_named_ownership_not_finalizer_absence_selects_python_boundary() {
                             op(producer_kind, vec![ValueId(0)], vec![value])
                         };
                         if named {
-                            producer
-                                .attrs
-                                .insert("bound_local".into(), AttrValue::Bool(true));
+                            producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
                         }
                         if known_absence_hint {
                             // False is transport data, never a stable no-finalizer proof.
-                            producer
-                                .attrs
-                                .insert("defines_del".into(), AttrValue::Bool(false));
+                            producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, false);
                         }
                         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
                         entry.ops.push(producer);
@@ -2468,9 +2464,7 @@ fn store_var_boundary_moved_on_one_arm_is_released_on_the_other() {
     {
         let block = func.blocks.get_mut(&entry).unwrap();
         let mut producer = named_call("fixture_external_call", vec![], vec![local]);
-        producer
-            .attrs
-            .insert("bound_local".into(), AttrValue::Bool(true));
+        producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
         block.ops = vec![
             producer,
             original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![local], vec![]),

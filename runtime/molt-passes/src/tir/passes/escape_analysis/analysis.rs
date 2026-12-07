@@ -8,7 +8,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use crate::tir::call_targets::static_call;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_has_local_only_operands_table;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::passes::value_identity::{copy_value_source, no_heap_alias_source};
 use crate::tir::value_edges::ValueEdges;
 use crate::tir::values::ValueId;
@@ -317,7 +317,7 @@ fn analyze_roots(
 /// result must keep both heap storage and its final reference-counted release;
 /// no local-use proof can replace the finalizer's external callback contract.
 pub(crate) fn op_result_defines_del(op: &TirOp) -> bool {
-    !op.results.is_empty() && matches!(op.attrs.get("defines_del"), Some(AttrValue::Bool(true)))
+    !op.results.is_empty() && op.has_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel)
 }
 
 /// The set of allocation roots positively known to define a `__del__` finalizer,

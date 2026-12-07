@@ -470,7 +470,6 @@ impl NativeFinalFunctions {
 
     pub(super) fn validate_extern_calls(&self) -> Result<(), String> {
         use molt_ir::tir::call_targets::final_call_arguments;
-        use molt_ir::tir::ops::AttrValue;
         for body in self.bodies() {
             for op in body.blocks.values().flat_map(|block| &block.ops) {
                 let Some((callee, arguments)) = final_call_arguments(op) else {
@@ -483,10 +482,7 @@ impl NativeFinalFunctions {
                 declaration.validate_extern_call(
                     &body.name,
                     arguments,
-                    matches!(
-                        op.attrs.get("passes_execution_context"),
-                        Some(AttrValue::Bool(true))
-                    ),
+                    op.has_flag(molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext),
                 )?;
             }
         }

@@ -334,9 +334,7 @@ fn deferred_named_owner_stored_into_a_home_is_refused() {
     let mut func = function("deferred_owner_after_store", &[]);
     let (value, view) = (owned(&mut func), owned(&mut func));
     let mut producer = produce(value);
-    producer
-        .attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     body(
         &mut func,
         vec![producer, store(0, value, view), marker(), exit()],

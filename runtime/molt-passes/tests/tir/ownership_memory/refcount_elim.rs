@@ -934,20 +934,15 @@ fn make_op_with_attr(
 
 #[test]
 fn finalizer_release_is_never_replaced_with_free() {
-    use molt_passes::tir::ops::AttrValue;
     let mut func = make_func();
     let del_obj = func.fresh_value();
     let callee = func.fresh_value();
     let call_result = func.fresh_value();
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(make_op_with_attr(
-        OpCode::ObjectNewBound,
-        vec![],
-        vec![del_obj],
-        "defines_del",
-        AttrValue::Bool(true),
-    ));
+    let mut allocation = make_op(OpCode::ObjectNewBound, vec![], vec![del_obj]);
+    allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
+    entry.ops.push(allocation);
     entry.ops.push(make_op(
         OpCode::Call,
         vec![callee, del_obj],

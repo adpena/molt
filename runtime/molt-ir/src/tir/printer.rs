@@ -150,6 +150,11 @@ fn print_op(op: &TirOp) -> String {
         format!(" {{{}}}", inner)
     };
 
+    let attrs_str = if op.flags().is_empty() {
+        attrs_str
+    } else {
+        format!(" flags={:?}{attrs_str}", op.flags())
+    };
     let attrs_str = match &op.routing {
         Some(routing) => format!(" routing={routing:?}{attrs_str}"),
         None => attrs_str,

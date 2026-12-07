@@ -5,8 +5,10 @@ use crate::ir::OpIR;
 
 use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_target};
 use super::super::dominators;
+use super::super::op_flags::TirOpFlag;
 use super::super::op_kinds_generated::{
-    kind_to_opcode_table, opcode_has_ssa_name_table, simpleir_first_trailing_result_arg_table,
+    SimpleIrRuntimeRequirements, kind_to_opcode_table, opcode_has_ssa_name_table,
+    simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
     AttrDict, AttrValue, ExceptionFrameMetadata, OpCode, OpPayload, StarShape, TirOp,
@@ -196,31 +198,6 @@ impl<'a> SsaContext<'a> {
             )
             .is_some()
         });
-        if op.runtime_requirement_bits != 0 {
-            attrs.insert(
-                "runtime_requirement_bits".into(),
-                AttrValue::Int(i64::from(op.runtime_requirement_bits)),
-            );
-        }
-        if op.passes_execution_context {
-            attrs.insert("passes_execution_context".into(), AttrValue::Bool(true));
-        }
-        // Finalizer fact for `object_new_bound`: the instance's class defines
-        // `__del__` (frontend-resolved through the MRO, excluding `object`). The
-        // escape pass reads this to keep the instance heap-allocated with a live
-        // refcount — never stack-promoting it to an IMMORTAL object and never
-        // stripping its IncRef/DecRef — so the finalizer-aware `dec_ref_ptr`
-        // dispatches `__del__` at the last reference drop.
-        if op.defines_del == Some(true) {
-            attrs.insert("defines_del".into(), AttrValue::Bool(true));
-        }
-        // Named-local fact (#58): generic lift, same shape as `defines_del`.
-        if op.bound_local == Some(true) {
-            attrs.insert("bound_local".into(), AttrValue::Bool(true));
-        }
-        if op.frame_slot_release == Some(true) {
-            attrs.insert("frame_slot_release".into(), AttrValue::Bool(true));
-        }
         if let Some(ref out) = op.out {
             attrs.insert("_simple_out".into(), AttrValue::Str(out.clone()));
         }
@@ -309,6 +286,20 @@ impl<'a> SsaContext<'a> {
             .with_attrs(attrs);
         tir_op.set_name(name);
         let cold = op.cold();
+        tir_op.set_flag(TirOpFlag::DefinesDel, op.defines_del == Some(true));
+        tir_op.set_flag(TirOpFlag::BoundLocal, op.bound_local == Some(true));
+        tir_op.set_flag(
+            TirOpFlag::FrameSlotRelease,
+            op.frame_slot_release == Some(true),
+        );
+        tir_op.set_flag(
+            TirOpFlag::PassesExecutionContext,
+            op.passes_execution_context,
+        );
+        tir_op.set_runtime_requirements(
+            SimpleIrRuntimeRequirements::from_bits(op.runtime_requirement_bits)
+                .expect("SimpleIR admits the runtime requirement mask"),
+        );
         tir_op.set_routing(super::super::op_routing::OpRouting::lift(
             op,
             &mut self.op_names,

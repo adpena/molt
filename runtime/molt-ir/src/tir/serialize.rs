@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use super::function::TirFunction;
 use super::names::{TirNameId, TirNameInterner};
+use super::op_flags::TirOpFlags;
 use super::op_routing::OpRouting;
 use super::ops::{
     AttrDict, AttrValue, Dialect, ExceptionFrameMetadata, OpCode, OpDefinitionFacts, OpPayload,
@@ -16,13 +17,14 @@ use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 
+/// v12: operations carry a typed flag word.
 /// v11: routing fields use typed metadata.
 /// v10: exception and frame facts use a typed record.
 /// v9: names are separate typed handles.
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v11\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v12\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -75,6 +77,8 @@ struct TirOpArtifact {
     callee: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition_facts: Option<Box<OpDefinitionFacts>>,
+    #[serde(default, skip_serializing_if = "TirOpFlags::is_empty")]
+    flags: TirOpFlags,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     routing: Option<Box<OpRouting>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,6 +142,8 @@ struct TirOpArtifactRef<'a> {
     callee: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     definition_facts: Option<&'a OpDefinitionFacts>,
+    #[serde(skip_serializing_if = "TirOpFlags::is_empty")]
+    flags: TirOpFlags,
     #[serde(skip_serializing_if = "Option::is_none")]
     routing: Option<&'a OpRouting>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,6 +226,7 @@ fn artifact_op_ref<'a>(
         runtime: op.runtime,
         callee: op.callee.map(|id| relocations.slot(id)),
         definition_facts: op.definition_facts.as_deref(),
+        flags: op.flags,
         routing: op.routing.as_deref(),
         exception_frame: op.exception_frame.as_deref(),
         name: op.name_id(),
@@ -306,6 +313,7 @@ impl TirOpArtifact {
                 None => None,
             },
             definition_facts: op.definition_facts,
+            flags: op.flags,
             routing: op.routing.map(|mut routing| {
                 routing.reintern(names);
                 routing
@@ -652,6 +660,11 @@ mod tests {
             ("native_callable_binding", "typed op routing"),
             ("native_callable_symbol", "typed op routing"),
             ("native_callable_abi", "typed op routing"),
+            ("defines_del", "typed op flags"),
+            ("bound_local", "typed op flags"),
+            ("frame_slot_release", "typed op flags"),
+            ("passes_execution_context", "typed op flags"),
+            ("runtime_requirement_bits", "typed op flags"),
         ] {
             let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
             op.attrs.insert(key.into(), AttrValue::Str("len".into()));

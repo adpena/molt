@@ -1,4 +1,5 @@
 use super::names::TirNameId;
+use super::op_flags::{TirOpFlag, TirOpFlags};
 use super::op_kinds_generated::{ExceptionEdgeKind, ProofKind};
 use super::op_routing::OpRouting;
 use crate::deterministic_hash::HashMap;
@@ -633,6 +634,8 @@ pub struct TirOp {
     /// Kept separately while the opcode payload representation is migrated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
+    #[serde(default, skip_serializing_if = "TirOpFlags::is_empty")]
+    pub(crate) flags: TirOpFlags,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) routing: Option<Box<OpRouting>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -733,6 +736,13 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "native_callable_symbol"
             | "native_callable_abi" => {
                 return Err("legacy routing attribute is forbidden; use typed op routing");
+            }
+            "defines_del"
+            | "bound_local"
+            | "frame_slot_release"
+            | "passes_execution_context"
+            | "runtime_requirement_bits" => {
+                return Err("legacy flag attribute is forbidden; use typed op flags");
             }
             "name" | "method" => {
                 return Err("legacy name or method attribute is forbidden; use the typed op name");
@@ -886,6 +896,29 @@ pub fn alloc_task_operands<T>(operands: &[T]) -> (&T, &[T]) {
 }
 
 impl TirOp {
+    pub fn flags(&self) -> TirOpFlags {
+        self.flags
+    }
+
+    pub fn set_flags(&mut self, flags: TirOpFlags) {
+        self.flags = flags;
+    }
+
+    pub fn has_flag(&self, flag: TirOpFlag) -> bool {
+        self.flags.contains(flag)
+    }
+
+    pub fn set_flag(&mut self, flag: TirOpFlag, enabled: bool) {
+        self.flags.set(flag, enabled);
+    }
+
+    pub fn set_runtime_requirements(
+        &mut self,
+        requirements: super::op_kinds_generated::SimpleIrRuntimeRequirements,
+    ) {
+        self.flags.set_requirements(requirements);
+    }
+
     pub fn name_id(&self) -> Option<&TirNameId> {
         self.name.as_ref()
     }
@@ -987,6 +1020,7 @@ impl TirOp {
             runtime: None,
             callee: None,
             definition_facts: None,
+            flags: Default::default(),
             routing: None,
             exception_frame: None,
             name: None,
@@ -1668,6 +1702,7 @@ impl TirOp {
             && !self.has_definition_facts()
             && self.exception_frame.is_none()
             && !self.has_routing()
+            && self.flags.is_empty()
             && self.attrs.is_empty()
     }
 

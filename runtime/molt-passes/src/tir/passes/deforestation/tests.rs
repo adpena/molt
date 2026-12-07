@@ -678,12 +678,13 @@ fn split_property_fixture() -> (TirFunction, ValueId) {
     split
         .attrs
         .insert("_source_file".into(), AttrValue::Str("parser.py".into()));
-    split
-        .attrs
-        .insert("passes_execution_context".into(), AttrValue::Bool(true));
-    split
-        .attrs
-        .insert("runtime_requirement_bits".into(), AttrValue::Int(3));
+    split.set_flag(
+        molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext,
+        true,
+    );
+    split.set_runtime_requirements(
+        molt_ir::tir::op_kinds_generated::SimpleIrRuntimeRequirements::from_bits(3).unwrap(),
+    );
     let mut literal = make_op(OpCode::ConstStr, vec![], vec![constant]);
     literal
         .attrs
@@ -756,14 +757,8 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
         span.attrs.get("_source_file"),
         Some(&AttrValue::Str("parser.py".into()))
     );
-    assert_eq!(
-        span.attrs.get("passes_execution_context"),
-        Some(&AttrValue::Bool(true))
-    );
-    assert_eq!(
-        span.attrs.get("runtime_requirement_bits"),
-        Some(&AttrValue::Int(3))
-    );
+    assert!(span.has_flag(molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext));
+    assert_eq!(span.flags().requirements().bits(), 3);
     assert!(!span.attrs.contains_key("_simple_out"));
     assert!(span.results.iter().all(|value| value.0 > old_next.0));
     let carriers = crate::representation_facts::analyze_representations(&function);

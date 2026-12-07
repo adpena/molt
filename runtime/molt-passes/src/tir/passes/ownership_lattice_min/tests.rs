@@ -12,14 +12,14 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 
 fn del_op(result: ValueId) -> TirOp {
     let mut o = op(OpCode::ObjectNewBound, vec![], vec![result]);
-    o.attrs.insert("defines_del".into(), AttrValue::Bool(true));
+    o.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     o
 }
 
 fn del_call_bind(result: ValueId) -> TirOp {
     let mut o = op(OpCode::Call, vec![], vec![result]);
     o.origin = Some(molt_ir::OpKind::CallBind);
-    o.attrs.insert("defines_del".into(), AttrValue::Bool(true));
+    o.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     o
 }
 
@@ -537,9 +537,7 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
     let conditional_stored = f.fresh_value();
     let entry = f.blocks.get_mut(&f.entry_block).unwrap();
     let mut bound_op = op(OpCode::ObjectNewBound, vec![], vec![bound]);
-    bound_op
-        .attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    bound_op.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     entry.ops.push(bound_op);
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::StoreVar,
@@ -561,9 +559,7 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
         vec![boundary],
         vec![boundary_stored],
     );
-    boundary_store
-        .attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    boundary_store.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     entry.ops.push(boundary_store);
     // A compiler slot (a phi transport) holding a finalizer-bearing value:
     // no binding, so its value dies at its last use (HF-1054).
@@ -583,18 +579,14 @@ fn python_lifetime_facts_track_bound_slots_and_explicit_releases() {
         .ops
         .push(op(OpCode::ObjectNewBound, vec![], vec![statement]));
     let mut deferred_op = op(OpCode::ObjectNewBound, vec![], vec![deferred]);
-    deferred_op
-        .attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    deferred_op.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     entry.ops.push(deferred_op);
     let mut iter_next = op(
         OpCode::IterNextUnboxed,
         vec![iterator],
         vec![conditional_value, conditional_done],
     );
-    iter_next
-        .attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    iter_next.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     entry.ops.push(iter_next);
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::StoreVar,
@@ -1610,9 +1602,7 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
         function.value_types.insert(value, TirType::DynBox);
         let mut producer = op(OpCode::Call, vec![], vec![value]);
         if value == named {
-            producer
-                .attrs
-                .insert("bound_local".into(), AttrValue::Bool(true));
+            producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
         }
         function
             .blocks

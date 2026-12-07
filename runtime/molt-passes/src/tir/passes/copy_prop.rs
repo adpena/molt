@@ -45,6 +45,7 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
     }
     if op.name_id().is_some()
         || op.has_definition_facts()
+        || !op.flags().is_empty()
         || op.has_routing()
         || op.exception_frame_metadata() != Default::default()
     {
@@ -346,8 +347,6 @@ mod final_projection_tests {
                 "_simple_out",
                 AttrValue::Str("alias".into()),
             ),
-            (None, "bound_local", AttrValue::Bool(true)),
-            (None, "passes_execution_context", AttrValue::Bool(true)),
             (None, "fused", AttrValue::Str("observable".into())),
         ] {
             let mut function =
@@ -355,6 +354,16 @@ mod final_projection_tests {
             let before = serde_json::to_vec(&function).unwrap();
             assert_eq!(run(&mut function).total_changes(), 0, "{key}");
             assert_eq!(serde_json::to_vec(&function).unwrap(), before, "{key}");
+        }
+        for flag in [
+            molt_ir::tir::op_flags::TirOpFlag::BoundLocal,
+            molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext,
+        ] {
+            let mut function = function_with_copy(None, AttrDict::default());
+            function.blocks.get_mut(&function.entry_block).unwrap().ops[0].set_flag(flag, true);
+            let before = serde_json::to_vec(&function).unwrap();
+            assert_eq!(run(&mut function).total_changes(), 0, "{flag:?}");
+            assert_eq!(serde_json::to_vec(&function).unwrap(), before, "{flag:?}");
         }
         let mut function = function_with_copy(None, AttrDict::default());
         function.blocks.get_mut(&function.entry_block).unwrap().ops[0]

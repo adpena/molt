@@ -819,7 +819,7 @@ impl PythonLifetimeFacts {
         };
         for block in func.blocks.values() {
             for op in &block.ops {
-                if matches!(op.attrs.get("bound_local"), Some(AttrValue::Bool(true))) {
+                if op.has_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal) {
                     facts.bound_local_roots.extend(
                         op.results
                             .iter()
@@ -834,7 +834,7 @@ impl PythonLifetimeFacts {
                             // A store binds its operand: a Python-name store
                             // marks the stored value even when the copy has
                             // no result.
-                            if matches!(op.attrs.get("bound_local"), Some(AttrValue::Bool(true))) {
+                            if op.has_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal) {
                                 facts.bound_local_roots.extend(
                                     op.operands.iter().copied().map(|value| aliases.root(value)),
                                 );

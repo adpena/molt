@@ -448,7 +448,7 @@ fn add_result_ownership_facts(
             "fresh roots seed capture analysis without granting placement or release erasure",
         );
     }
-    if matches!(op.attrs.get("defines_del"), Some(AttrValue::Bool(true))) {
+    if op.has_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel) {
         add_allocation_fact(
             nodes,
             result,

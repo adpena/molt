@@ -476,9 +476,7 @@ fn local_moved_into_a_handler_argument_is_released_once_at_scope_exit() {
     let exit = func.fresh_block();
     func.label_id_map.insert(handler.0, 47);
     let mut producer = produce(local);
-    producer
-        .attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     let entry = func.entry_block;
     func.blocks.insert(
         entry,
@@ -541,9 +539,7 @@ fn frame_boundary_of_a_moved_local_releases_it_only_where_it_is_owned() {
     let exit = func.fresh_block();
     func.label_id_map.insert(handler.0, 48);
     let mut producer = produce(local);
-    producer
-        .attrs
-        .insert("bound_local".into(), AttrValue::Bool(true));
+    producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
     let entry = func.entry_block;
     func.blocks.insert(
         entry,

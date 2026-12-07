@@ -421,8 +421,7 @@ fn finalizer_bearing_class_allocation_does_not_erase_final_fields() {
         .ops
         .last_mut()
         .unwrap()
-        .attrs
-        .insert("defines_del".into(), AttrValue::Bool(true));
+        .set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
     store(&mut func, object, value, 0, molt_ir::OpKind::Store);
     assert_eq!(run_fresh(&mut func).ops_removed, 0);
 }
@@ -537,8 +536,7 @@ fn terminal_fields_survive_unknown_absent_and_positive_finalizer_metadata() {
                     .ops
                     .last_mut()
                     .unwrap()
-                    .attrs
-                    .insert("defines_del".into(), AttrValue::Bool(finalizer));
+                    .set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, finalizer);
             }
             store(&mut func, object, value, 0, molt_ir::OpKind::Store);
             if late_mutation {

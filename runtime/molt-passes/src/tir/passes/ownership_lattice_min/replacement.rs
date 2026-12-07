@@ -37,7 +37,7 @@ use crate::representation_facts::non_heap_values_for;
 use crate::tir::ValueRangeResult;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::copy_kind_mints_owned_alias_ref_table;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::alias_analysis::{AliasUnionFind, build_alias_union_find};
 use crate::tir::passes::liveness::compute_raw_scalars;
 use crate::tir::values::ValueId;
@@ -47,9 +47,6 @@ use super::{OwnershipRootFacts, original_kind};
 /// The owned-alias `Copy` kind: its lowering retains the operand, so the result
 /// holds a reference of its own.
 const OWNED_ALIAS_KIND: molt_ir::OpKind = molt_ir::OpKind::BindingAlias;
-
-/// The producer attr of a value bound to a Python local (#58).
-const BOUND_LOCAL: &str = "bound_local";
 
 /// An owned alias of `source`: `result` names the same object and holds a
 /// reference of its own.
@@ -90,7 +87,7 @@ impl Replacements {
     /// one per result, each of a value equal to that result. Only a result that
     /// held a reference of its own is kept.
     pub(crate) fn record(&mut self, replaced: &TirOp) {
-        let bound = matches!(replaced.attrs.get(BOUND_LOCAL), Some(AttrValue::Bool(true)));
+        let bound = replaced.has_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal);
         for &result in &replaced.results {
             if OwnershipRootFacts::result_holds_own_reference(replaced, result, &self.aliases) {
                 self.owners.insert(result, bound);
@@ -144,7 +141,7 @@ impl Replacements {
                 }
                 mint_owner(op);
                 if bound {
-                    op.attrs.insert(BOUND_LOCAL.into(), AttrValue::Bool(true));
+                    op.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
                 }
             }
         }
