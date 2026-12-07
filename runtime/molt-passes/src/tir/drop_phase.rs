@@ -1871,7 +1871,7 @@ mod tests {
     #[test]
     fn direct_raise_split_cfg_preserves_payload_observations_and_projection() {
         use crate::tir::blocks::Terminator;
-        use crate::tir::ops::{Dialect, OpCode, TirOp};
+        use crate::tir::ops::{OpCode, TirOp};
         use crate::tir::{TirBlock, TirType, TirValue};
         for (case, expected_checks) in [
             ("equivalent", 0),
@@ -2001,17 +2001,7 @@ mod tests {
                 panic!("the real post-check continuation must be an unconditional block");
             };
             assert!(typed.blocks[&forwarding_block].ops.is_empty());
-            let effect = |opcode| TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: vec![other],
-                results: vec![],
-                attrs: Default::default(),
-                source_span: Some((17, 23)),
-            };
+            let effect = |opcode| TirOp::new(opcode, vec![other], vec![]).with_span((17, 23));
             match case {
                 "different_pre_payload" | "pre_poll" => {
                     let check = typed
@@ -2167,7 +2157,7 @@ mod tests {
     #[test]
     fn direct_raise_forwarding_preserves_valid_loop_and_resume_entries() {
         use crate::tir::blocks::LoopRole;
-        use crate::tir::ops::{Dialect, OpCode, TirOp};
+        use crate::tir::ops::{OpCode, TirOp};
         use crate::tir::{Terminator, TirBlock, TirType};
         for boundary in ["ordinary", "loop", "resume"] {
             let mut function = TirFunction::new(
@@ -2184,27 +2174,10 @@ mod tests {
             function.label_id_map.insert(handler.0, 9);
             function.has_exception_handling = true;
             function.blocks.get_mut(&entry).unwrap().ops = vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Raise,
-                    operands: vec![exception],
-                    results: vec![],
-                    attrs: Default::default(),
-                    source_span: None,
-                },
+                TirOp::new(OpCode::Raise, vec![exception], vec![]),
                 // Raise captures its own Origin; its transport check forwards.
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::CheckException,
-                    operands: vec![],
-                    results: vec![],
-                    attrs: [
+                TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(
+                    [
                         ("value".into(), AttrValue::Int(9)),
                         (
                             "exception_edge".into(),
@@ -2215,8 +2188,7 @@ mod tests {
                     ]
                     .into_iter()
                     .collect(),
-                    source_span: None,
-                },
+                ),
             ];
             function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Branch {
                 target: forwarding,
@@ -2434,7 +2406,7 @@ mod tests {
 
     #[test]
     fn direct_raise_shared_block_bounds_work_for_many_narrow_constructor_checks() {
-        use crate::tir::ops::{Dialect, OpCode, TirOp};
+        use crate::tir::ops::{OpCode, TirOp};
         use crate::tir::{Terminator, TirBlock, TirType, TirValue};
         const PREDECESSORS: usize = 128;
         const WIDTH: usize = 256;
@@ -2480,16 +2452,8 @@ mod tests {
                     },
                 );
             }
-            let operation = |opcode, operands, results, attrs| TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands,
-                results,
-                attrs,
-                source_span: None,
+            let operation = |opcode, operands, results, attrs| {
+                TirOp::new(opcode, operands, results).with_attrs(attrs)
             };
             // A constructor's check observes its own failure (Origin); Raise
             // captures its own Origin and its transport check forwards (Unwind).
@@ -2726,21 +2690,14 @@ mod tests {
         let value = tir.fresh_value();
         tir.value_types
             .insert(value, crate::tir::types::TirType::I64);
-        tir.blocks.get_mut(&tir.entry_block).unwrap().ops = vec![crate::tir::ops::TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: crate::tir::ops::Dialect::Molt,
-            opcode: crate::tir::ops::OpCode::ConstInt,
-            operands: vec![],
-            results: vec![value],
-            attrs: {
-                let mut attrs = crate::tir::ops::AttrDict::default();
-                attrs.insert("value".into(), crate::tir::ops::AttrValue::Int(7));
-                attrs
-            },
-            source_span: None,
-        }];
+        tir.blocks.get_mut(&tir.entry_block).unwrap().ops = vec![
+            crate::tir::ops::TirOp::new(crate::tir::ops::OpCode::ConstInt, vec![], vec![value])
+                .with_attrs({
+                    let mut attrs = crate::tir::ops::AttrDict::default();
+                    attrs.insert("value".into(), crate::tir::ops::AttrValue::Int(7));
+                    attrs
+                }),
+        ];
         tir.blocks.get_mut(&tir.entry_block).unwrap().terminator =
             crate::tir::blocks::Terminator::Return {
                 values: vec![value],

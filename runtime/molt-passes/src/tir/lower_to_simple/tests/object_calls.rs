@@ -65,17 +65,13 @@ fn builtin_roundtrip_uses_the_shared_named_and_dynamic_argument_contract() {
             Some("print"),
         ),
     ] {
-        let op = TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CallBuiltin,
-            operands: (0..count).map(ValueId).collect(),
-            results: vec![ValueId(4)],
-            attrs,
-            source_span: None,
-        };
+        let op = TirOp::new(
+            OpCode::CallBuiltin,
+            (0..count).map(ValueId).collect(),
+            vec![ValueId(4)],
+        )
+        .with_origin(origin)
+        .with_attrs(attrs);
         let simple = super::super::op_lowering::lower_op_many(&op);
         assert_eq!(simple.len(), 1);
         assert_eq!(simple[0].kind, expected_kind);
@@ -88,17 +84,12 @@ fn builtin_roundtrip_uses_the_shared_named_and_dynamic_argument_contract() {
 #[test]
 #[should_panic(expected = "malformed CallBuiltin identity or argument contract")]
 fn conflicting_builtin_identity_never_silently_disappears_in_roundtrip() {
-    let op = TirOp {
-        origin: Some(molt_ir::OpKind::Print),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallBuiltin,
-        operands: vec![ValueId(0)],
-        results: vec![ValueId(1)],
-        attrs: AttrDict::from_iter([("name".into(), AttrValue::Str("len".into()))]),
-        source_span: None,
-    };
+    let op = TirOp::new(OpCode::CallBuiltin, vec![ValueId(0)], vec![ValueId(1)])
+        .with_origin(molt_ir::OpKind::Print)
+        .with_attrs(AttrDict::from_iter([(
+            "name".into(),
+            AttrValue::Str("len".into()),
+        )]));
     super::super::op_lowering::lower_op_many(&op);
 }
 

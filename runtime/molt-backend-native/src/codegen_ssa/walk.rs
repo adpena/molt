@@ -974,7 +974,7 @@ mod tests {
         ThreadState, run_function, run_function_in,
     };
     use crate::tir::blocks::TirBlock;
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect};
+    use crate::tir::ops::{AttrDict, AttrValue};
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
@@ -1051,17 +1051,12 @@ mod tests {
         if let Some(value) = value {
             attrs.insert("value".into(), AttrValue::Int(value));
         }
-        TirOp {
-            dialect: Dialect::Molt,
+        TirOp::new(
             opcode,
-            operands: operands.iter().map(|&id| ValueId(id)).collect(),
-            results: results.iter().map(|&id| ValueId(id)).collect(),
-            attrs,
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        }
+            operands.iter().map(|&id| ValueId(id)).collect(),
+            results.iter().map(|&id| ValueId(id)).collect(),
+        )
+        .with_attrs(attrs)
     }
 
     #[test]

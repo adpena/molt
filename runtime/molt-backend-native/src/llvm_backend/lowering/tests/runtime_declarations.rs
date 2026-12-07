@@ -15,17 +15,11 @@ fn boxed_or_retains_selected_operand_result() {
     );
     let result = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Or,
-        operands: vec![ValueId(0), ValueId(1)],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::Or,
+        vec![ValueId(0), ValueId(1)],
+        vec![result],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![result],
     };
@@ -125,17 +119,9 @@ fn iterator_ops_lower_to_real_runtime_exports() {
         let result = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_none_def(operand));
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![operand],
-            results: vec![result],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(opcode, vec![operand], vec![result]));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };

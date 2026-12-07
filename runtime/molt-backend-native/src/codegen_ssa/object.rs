@@ -771,7 +771,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect};
+    
 
     /// A receiver no site body treats as an object: an inline int.
     const RECEIVER: u64 = (0x7ff8 << 48) | (1 << 48) | 5;
@@ -837,17 +837,12 @@ mod tests {
     }
 
     fn op(opcode: OpCode, origin: Option<OpKind>, operands: u32, result: bool) -> TirOp {
-        let mut op = TirOp {
-            dialect: Dialect::Molt,
+        let mut op = TirOp::new(
             opcode,
-            operands: (0..operands).map(ValueId).collect(),
-            results: if result { vec![ValueId(3)] } else { vec![] },
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin,
-            runtime: None,
-            callee: None,
-        };
+            (0..operands).map(ValueId).collect(),
+            if result { vec![ValueId(3)] } else { vec![] },
+        )
+        .with_origin(origin);
         op.set_source_op_index(4);
         op
     }

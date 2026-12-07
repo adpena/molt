@@ -1,20 +1,9 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::{AttrDict, Dialect};
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 const POINT: &str = "class:m:Point";

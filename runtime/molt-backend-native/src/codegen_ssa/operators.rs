@@ -452,7 +452,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect};
+    
     use crate::tir::types::TirType;
     use molt_ir::repr::Repr;
 
@@ -478,19 +478,13 @@ mod tests {
         plan: &[(ValueId, Repr)],
         machine_only: bool,
     ) -> Run<Vec<Option<HeldCarrier>>> {
-        let op = TirOp {
-            dialect: Dialect::Molt,
+        let op = TirOp::new(
             opcode,
-            operands: (0..inputs.len() as u32).map(ValueId).collect(),
-            results: (0..results as u32)
+            (0..inputs.len() as u32).map(ValueId).collect(),
+            (0..results as u32)
                 .map(|index| ValueId(10 + index))
                 .collect(),
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        };
+        );
         let mut facts = ProducerCarrierPlan::default();
         facts.repr_by_value.extend(plan.iter().copied());
         let lower = kernel!(

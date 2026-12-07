@@ -2,22 +2,12 @@ use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::call_facts::{CallFactsTable, CallTargetFact};
 use crate::tir::function::TirModule;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 fn op(opcode: OpCode, args: &[ValueId], results: &[ValueId]) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: args.to_vec(),
-        results: results.to_vec(),
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, args.to_vec(), results.to_vec())
 }
 
 fn function() -> TirFunction {

@@ -1,20 +1,10 @@
 use super::*;
-use crate::tir::ops::{AttrDict, Dialect, OpCode};
+use crate::tir::ops::{AttrDict, OpCode};
 
 fn allocation(opcode: OpCode, payload: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(payload));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![ValueId(0)],
-        results: vec![ValueId(1)],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(opcode, vec![ValueId(0)], vec![ValueId(1)]).with_attrs(attrs)
 }
 
 #[test]
@@ -103,17 +93,7 @@ use crate::tir::blocks::TirBlock;
 use crate::tir::types::TirType;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn field(opcode: OpCode, object: ValueId, value: ValueId, offset: i64) -> TirOp {

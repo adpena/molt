@@ -872,21 +872,11 @@ fn dedupe_consumers(mut consumers: Vec<FactConsumer>) -> Vec<FactConsumer> {
 mod tests {
     use super::*;
     use crate::tir::blocks::{BlockId, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, SOURCE_FILE_ATTR, SourceSite};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, SOURCE_FILE_ATTR, SourceSite};
     use crate::tir::values::TirValue;
 
     fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results,
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+        TirOp::new(opcode, operands, results)
     }
 
     #[test]
@@ -903,10 +893,12 @@ mod tests {
         func.value_types.insert(c, TirType::I64);
         func.value_types.insert(sum, TirType::I64);
         let block = func.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(13))]),
-            ..op(OpCode::ConstInt, vec![], vec![c])
-        });
+        block.ops.push(
+            op(OpCode::ConstInt, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(13),
+            )])),
+        );
         block
             .ops
             .push(op(OpCode::Add, vec![ValueId(0), c], vec![sum]));
@@ -990,17 +982,9 @@ mod tests {
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str("callee".into()));
         let block = func.blocks.get_mut(&func.entry_block).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![],
-            results: vec![call_result],
-            attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::Call, vec![], vec![call_result]).with_attrs(attrs));
         block.terminator = Terminator::Return {
             values: vec![call_result],
         };

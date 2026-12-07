@@ -1,6 +1,6 @@
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -33,48 +33,22 @@ fn make_bool_counting_func() -> TirFunction {
     {
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops = vec![
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![const_zero_id],
-                attrs: {
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), AttrValue::Int(0));
-                    m
-                },
-                source_span: None,
-            },
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![const_one_id],
-                attrs: {
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), AttrValue::Int(1));
-                    m
-                },
-                source_span: None,
-            },
+            TirOp::new(OpCode::ConstInt, vec![], vec![const_zero_id]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("value".into(), AttrValue::Int(0));
+                m
+            }),
+            TirOp::new(OpCode::ConstInt, vec![], vec![const_one_id]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("value".into(), AttrValue::Int(1));
+                m
+            }),
         ];
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Bool,
-            operands: vec![ValueId(0)],
-            results: vec![condition_id],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry.ops.push(TirOp::new(
+            OpCode::Bool,
+            vec![ValueId(0)],
+            vec![condition_id],
+        ));
         entry.terminator = Terminator::CondBranch {
             cond: condition_id,
             then_block: then_id,
@@ -89,17 +63,11 @@ fn make_bool_counting_func() -> TirFunction {
         TirBlock {
             id: then_id,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Add,
-                operands: vec![const_zero_id, const_one_id],
-                results: vec![add_result_id],
-                attrs: AttrDict::default(),
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(
+                OpCode::Add,
+                vec![const_zero_id, const_one_id],
+                vec![add_result_id],
+            )],
             terminator: Terminator::Branch {
                 target: merge_id,
                 args: vec![add_result_id],
@@ -183,21 +151,13 @@ fn branchless_count_skips_multi_op_then_block() {
     let mut func = make_bool_counting_func();
     let then_id = BlockId(1);
     let then_block = func.blocks.get_mut(&then_id).unwrap();
-    then_block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![ValueId(99)],
-        attrs: {
+    then_block.ops.push(
+        TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(99)]).with_attrs({
             let mut m = AttrDict::default();
             m.insert("value".into(), AttrValue::Int(42));
             m
-        },
-        source_span: None,
-    });
+        }),
+    );
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
@@ -254,47 +214,17 @@ fn branchless_count_works_with_comparison_cond() {
     {
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops = vec![
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Lt,
-                operands: vec![ValueId(0), ValueId(1)],
-                results: vec![cmp_result],
-                attrs: AttrDict::default(),
-                source_span: None,
-            },
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![counter_val],
-                attrs: {
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), AttrValue::Int(0));
-                    m
-                },
-                source_span: None,
-            },
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![const_one],
-                attrs: {
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), AttrValue::Int(1));
-                    m
-                },
-                source_span: None,
-            },
+            TirOp::new(OpCode::Lt, vec![ValueId(0), ValueId(1)], vec![cmp_result]),
+            TirOp::new(OpCode::ConstInt, vec![], vec![counter_val]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("value".into(), AttrValue::Int(0));
+                m
+            }),
+            TirOp::new(OpCode::ConstInt, vec![], vec![const_one]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("value".into(), AttrValue::Int(1));
+                m
+            }),
         ];
         entry.terminator = Terminator::CondBranch {
             cond: cmp_result,
@@ -310,17 +240,11 @@ fn branchless_count_works_with_comparison_cond() {
         TirBlock {
             id: then_id,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Add,
-                operands: vec![counter_val, const_one],
-                results: vec![add_result],
-                attrs: AttrDict::default(),
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(
+                OpCode::Add,
+                vec![counter_val, const_one],
+                vec![add_result],
+            )],
             terminator: Terminator::Branch {
                 target: merge_id,
                 args: vec![add_result],
@@ -369,17 +293,10 @@ fn branchless_count_works_with_comparison_cond() {
     for (value, integer) in [(left, 3), (right, 7)] {
         entry.ops.insert(
             0,
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![value],
-                attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(integer))]),
-                source_span: None,
-            },
+            TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                AttrValue::Int(integer),
+            )])),
         );
     }
     let stats = run(&mut func, &TargetInfo::native_release_fast());
@@ -455,21 +372,10 @@ fn branchless_count_preserves_same_source_exception_and_structural_labels() {
         for arm in [BlockId(1), BlockId(2)] {
             let mut func = make_bool_counting_func();
             func.label_id_map.insert(arm.0, 91);
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode,
-                    operands: vec![],
-                    results: vec![],
-                    attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(91))]),
-                    source_span: None,
-                });
+            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                TirOp::new(opcode, vec![], vec![])
+                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(91))])),
+            );
             assert_eq!(
                 crate::tir::dominators::build_pred_map(&func)[&arm],
                 vec![func.entry_block],

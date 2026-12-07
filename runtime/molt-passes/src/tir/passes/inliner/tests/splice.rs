@@ -149,17 +149,9 @@ fn splice_void_return() {
     call_attrs.insert("s_value".into(), AttrValue::Str("eff".into()));
     let centry = caller.entry_block;
     let block = caller.blocks.get_mut(&centry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![],
-        results: vec![],
-        attrs: call_attrs,
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(call_attrs));
     block.terminator = Terminator::Return { values: vec![] };
 
     #[allow(unused_mut)]
@@ -202,28 +194,12 @@ fn refcount_guard_refuses_arg_incref() {
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str("f".into()));
     let block = caller.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::IncRef,
-        operands: vec![arg],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![arg],
-        results: vec![],
-        attrs: call_attrs,
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::IncRef, vec![arg], vec![]));
+    block
+        .ops
+        .push(TirOp::new(OpCode::Call, vec![arg], vec![]).with_attrs(call_attrs));
     block.terminator = Terminator::Return { values: vec![] };
 
     #[allow(unused_mut)]
@@ -482,17 +458,9 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         let argument = if pass_parameter { parameter } else { temporary };
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str("obs_custody".into()));
-        let mut call = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![argument],
-            results: vec![result],
-            attrs: call_attrs,
-            source_span: Some((3, 9)),
-        };
+        let mut call = TirOp::new(OpCode::Call, vec![argument], vec![result])
+            .with_attrs(call_attrs)
+            .with_span((3, 9));
         call.set_argument_custody(&[custody]);
         let mut check_attrs = AttrDict::default();
         check_attrs.insert("value".into(), AttrValue::Int(90));
@@ -504,32 +472,12 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         let entry = caller.entry_block;
         let block = caller.blocks.get_mut(&entry).unwrap();
         block.ops = vec![
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Call,
-                operands: vec![],
-                results: vec![temporary],
-                attrs: AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str("fixture_produce_owned".into()),
-                )]),
-                source_span: None,
-            },
+            TirOp::new(OpCode::Call, vec![], vec![temporary]).with_attrs(AttrDict::from_iter([(
+                "s_value".into(),
+                AttrValue::Str("fixture_produce_owned".into()),
+            )])),
             call,
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CheckException,
-                operands: vec![],
-                results: vec![],
-                attrs: check_attrs,
-                source_span: None,
-            },
+            TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(check_attrs),
         ];
         block.terminator = Terminator::Return {
             values: vec![result],

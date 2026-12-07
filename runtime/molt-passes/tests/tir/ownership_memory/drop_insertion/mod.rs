@@ -4,7 +4,7 @@ pub(super) use molt_ir::ParameterCustody;
 pub(super) use molt_passes::tir::analysis::AnalysisManager;
 pub(super) use molt_passes::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 pub(super) use molt_passes::tir::function::TirFunction;
-pub(super) use molt_passes::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+pub(super) use molt_passes::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 pub(super) use molt_passes::tir::passes::drop_insertion::{
     DROP_INSERTED_ATTR, EXCEPTION_REGION_DROPS_INSERTED_ATTR, run,
 };
@@ -17,17 +17,7 @@ use molt_passes::tir::op_kinds_generated::{
 };
 
 pub(super) fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    let mut op = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    };
+    let mut op = TirOp::new(opcode, operands, results);
     // Every lifted check names its edge kind (HF-764). A fixture's check
     // observes the operation in front of it: an Origin edge.
     if opcode == OpCode::CheckException {
@@ -39,17 +29,7 @@ pub(super) fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) 
 pub(super) fn const_str(result: ValueId) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("s_value".into(), AttrValue::Str("x".into()));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstStr, vec![], vec![result]).with_attrs(attrs)
 }
 
 pub(super) fn finalizer_object(result: ValueId) -> TirOp {
@@ -59,17 +39,7 @@ pub(super) fn finalizer_object(result: ValueId) -> TirOp {
         "class_definition".into(),
         AttrValue::Str("class:test:Fixture".into()),
     );
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ObjectNewBound,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ObjectNewBound, vec![], vec![result]).with_attrs(attrs)
 }
 
 /// A direct external fixture call. Its target is separate from its arguments;

@@ -248,17 +248,11 @@ mod tests {
         );
         let v2 = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![ValueId(0), ValueId(1)],
-            results: vec![v2],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry.ops.push(TirOp::new(
+            OpCode::Add,
+            vec![ValueId(0), ValueId(1)],
+            vec![v2],
+        ));
         entry.terminator = Terminator::Return { values: vec![v2] };
         func
     }
@@ -314,17 +308,11 @@ mod tests {
     fn validate_duplicate_value_fails() {
         let mut f = make_add_func();
         let entry = f.blocks.get_mut(&f.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![ValueId(0)],
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(10))]),
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(0)]).with_attrs(AttrDict::from_iter(
+                [("value".into(), molt_ir::tir::ops::AttrValue::Int(10))],
+            )),
+        );
         assert!(validate_mlir_compat(&f).is_err());
     }
 
@@ -360,20 +348,9 @@ mod tests {
                 id: tb,
                 args: vec![],
                 terminator: Terminator::Return { values: vec![v1] },
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstInt,
-                    operands: vec![],
-                    results: vec![v1],
-                    attrs: AttrDict::from_iter([(
-                        "value".into(),
-                        molt_ir::tir::ops::AttrValue::Int(11),
-                    )]),
-                    source_span: None,
-                }],
+                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(
+                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(11))]),
+                )],
             },
         );
         f.blocks.insert(
@@ -382,20 +359,9 @@ mod tests {
                 id: eb,
                 args: vec![],
                 terminator: Terminator::Return { values: vec![v2] },
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstInt,
-                    operands: vec![],
-                    results: vec![v2],
-                    attrs: AttrDict::from_iter([(
-                        "value".into(),
-                        molt_ir::tir::ops::AttrValue::Int(12),
-                    )]),
-                    source_span: None,
-                }],
+                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(
+                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(12))]),
+                )],
             },
         );
         let text = to_mlir_text(&f);
@@ -419,17 +385,7 @@ mod tests {
             (OpCode::IsPending, vec![ValueId(1)], vec![waiting]),
             (OpCode::TaskWait, vec![ValueId(0)], vec![]),
         ] {
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands,
-                results,
-                attrs: AttrDict::default(),
-                source_span: None,
-            });
+            entry.ops.push(TirOp::new(opcode, operands, results));
         }
         entry.terminator = Terminator::Return {
             values: vec![ValueId(1)],

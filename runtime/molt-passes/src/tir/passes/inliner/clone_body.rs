@@ -487,21 +487,14 @@ mod transport_tests {
             let mut attrs = AttrDict::default();
 
             attrs.insert("_var".into(), AttrValue::Str(raw.into()));
-            let op = TirOp {
-                origin,
-                runtime: None,
-                callee: None,
-                dialect: if matches!(opcode, OpCode::ScfFor | OpCode::ScfWhile) {
+            let op = TirOp::new(opcode, vec![ValueId(0)], vec![])
+                .with_origin(origin)
+                .with_dialect(if matches!(opcode, OpCode::ScfFor | OpCode::ScfWhile) {
                     Dialect::Scf
                 } else {
                     Dialect::Molt
-                },
-                opcode,
-                operands: vec![ValueId(0)],
-                results: vec![],
-                attrs,
-                source_span: None,
-            };
+                })
+                .with_attrs(attrs);
             let cloned = clone_attrs_for_inlined_body(
                 &op,
                 &mut HashMap::default(),

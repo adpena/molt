@@ -169,7 +169,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect};
+    use crate::tir::ops::AttrDict;
     use crate::tir::values::ValueId;
 
     /// Lower one constant op binding %0; the fact is the carrier it bound.
@@ -178,17 +178,7 @@ mod tests {
         for (key, value) in attrs {
             dict.insert((*key).into(), value.clone());
         }
-        let op = TirOp {
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![ValueId(0)],
-            attrs: dict,
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        };
+        let op = TirOp::new(opcode, vec![], vec![ValueId(0)]).with_attrs(dict);
         let lower_one = kernel!(op: TirOp = op; |b, inputs| -> Option<HeldCarrier> {
             let func = TirFunction::new(
                 "f".into(),
@@ -300,17 +290,7 @@ mod tests {
     fn literal_op(opcode: OpCode, payload: &[u8], result: u32) -> TirOp {
         let mut attrs = AttrDict::default();
         attrs.insert("bytes".into(), AttrValue::Bytes(payload.to_vec()));
-        TirOp {
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![ValueId(result)],
-            attrs,
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        }
+        TirOp::new(opcode, vec![], vec![ValueId(result)]).with_attrs(attrs)
     }
 
     /// A heap literal's first evaluation fills its cell through one runtime

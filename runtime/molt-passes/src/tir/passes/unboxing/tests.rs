@@ -1,6 +1,6 @@
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use crate::tir::verify::verify_function;
@@ -81,12 +81,12 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
             id: next,
             args: vec![],
             ops: vec![
-                TirOp {
-                    opcode: OpCode::CheckException,
-                    operands: vec![],
-                    results: vec![],
-                    // Observes the box allocation's own failure: Origin.
-                    attrs: AttrDict::from_iter([
+                // Observes the box allocation's own failure: Origin.
+                box_op(raw, boxed)
+                    .with_opcode(OpCode::CheckException)
+                    .with_operands(vec![])
+                    .with_results(vec![])
+                    .with_attrs(AttrDict::from_iter([
                         ("value".into(), AttrValue::Int(17)),
                         (
                             "exception_edge".into(),
@@ -94,9 +94,7 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
                                 crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
                             ),
                         ),
-                    ]),
-                    ..box_op(raw, boxed)
-                },
+                    ])),
                 unbox_op(boxed, unboxed),
             ],
             terminator: Terminator::Return {
@@ -201,61 +199,21 @@ fn box_unbox_elision_requires_matching_semantic_result_and_target() {
 }
 
 fn box_op(operand: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BoxVal,
-        operands: vec![operand],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::BoxVal, vec![operand], vec![result])
 }
 
 fn unbox_op(operand: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::UnboxVal,
-        operands: vec![operand],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::UnboxVal, vec![operand], vec![result])
 }
 
 fn const_int_op(result: ValueId, value: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
 }
 
 fn add_op(lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![lhs, rhs],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::Add, vec![lhs, rhs], vec![result])
 }
 
 #[test]

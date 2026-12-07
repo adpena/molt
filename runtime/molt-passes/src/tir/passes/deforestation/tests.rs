@@ -6,35 +6,15 @@ use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn make_call_builtin(name: &str, operand: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallBuiltin,
-        operands: vec![operand],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("name".into(), AttrValue::Str(name.into()));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::CallBuiltin, vec![operand], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("name".into(), AttrValue::Str(name.into()));
+        m
+    })
 }
 
 /// Build a minimal element-consumer graph, NOT `sum(x for x in data)`:
@@ -86,17 +66,7 @@ fn build_iter_sum_function() -> TirFunction {
         TirBlock {
             id: bb1,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ForIter,
-                operands: vec![iter_val],
-                results: vec![elem_val],
-                attrs: AttrDict::default(),
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(OpCode::ForIter, vec![iter_val], vec![elem_val])],
             terminator: Terminator::CondBranch {
                 cond: elem_valid,
                 then_block: bb2,
@@ -183,17 +153,7 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
 fn make_unpack_sequence(source: ValueId, results: Vec<ValueId>, count: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(count));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::UnpackSequence,
-        operands: vec![source],
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::UnpackSequence, vec![source], results).with_attrs(attrs)
 }
 
 /// Build a minimal function representing `a, b = b, a + b`:
@@ -396,10 +356,12 @@ fn tuple_scalarize_no_tuples_no_changes() {
     let c = func.fresh_value();
     {
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(24))]),
-            ..make_op(OpCode::ConstInt, vec![], vec![c])
-        });
+        entry.ops.push(
+            make_op(OpCode::ConstInt, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(24),
+            )])),
+        );
         entry.terminator = Terminator::Return { values: vec![c] };
     }
 

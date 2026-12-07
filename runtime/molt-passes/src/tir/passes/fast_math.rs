@@ -109,54 +109,28 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
     fn make_const_float(result: u32) -> TirOp {
         let mut attrs = AttrDict::default();
         attrs.insert("f_value".into(), AttrValue::Float(1.0));
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstFloat,
-            operands: vec![],
-            results: vec![ValueId(result)],
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(result)]).with_attrs(attrs)
     }
 
     fn make_const_int(result: u32) -> TirOp {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(1));
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![ValueId(result)],
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(result)]).with_attrs(attrs)
     }
 
     fn make_binop(opcode: OpCode, result: u32, lhs: u32, rhs: u32) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
+        TirOp::new(
             opcode,
-            operands: vec![ValueId(lhs), ValueId(rhs)],
-            results: vec![ValueId(result)],
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+            vec![ValueId(lhs), ValueId(rhs)],
+            vec![ValueId(result)],
+        )
     }
 
     /// Run the pass on a function whose entry block contains `ops`.

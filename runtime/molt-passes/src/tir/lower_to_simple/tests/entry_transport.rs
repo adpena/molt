@@ -40,20 +40,12 @@ fn entry_reentry_seeds_once_and_reloads_parallel_arguments_in_both_lowering_form
                 args: vec![stop, args[2], args[1]],
             },
         );
-        body_block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstBool,
-            operands: vec![],
-            results: vec![stop],
-            attrs: AttrDict::from_iter([
+        body_block.ops.push(
+            TirOp::new(OpCode::ConstBool, vec![], vec![stop]).with_attrs(AttrDict::from_iter([
                 ("value".into(), AttrValue::Bool(false)),
                 ("_simple_out".into(), AttrValue::Str("stop".into())),
-            ]),
-            source_span: None,
-        });
+            ])),
+        );
         func.blocks.insert(body, body_block);
         func.blocks.insert(
             exit,
@@ -406,20 +398,9 @@ fn missing_label_after_lowering_is_never_an_optional_warning() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
-        .ops
-        .push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(999))]),
-            source_span: None,
-        });
+    func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+        TirOp::new(OpCode::CheckException, vec![], vec![])
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(999))])),
+    );
     lower_to_simple_ir(&func);
 }

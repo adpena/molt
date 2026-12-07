@@ -1,24 +1,14 @@
 use molt_passes::tir::analysis::AnalysisManager;
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_passes::tir::function::TirFunction;
-use molt_passes::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use molt_passes::tir::ops::{AttrValue, OpCode, TirOp};
 use molt_passes::tir::passes::PassStats;
 use molt_passes::tir::passes::dead_store_elim::run;
 use molt_passes::tir::types::TirType;
 use molt_passes::tir::values::ValueId;
 
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn run_fresh(func: &mut TirFunction) -> PassStats {

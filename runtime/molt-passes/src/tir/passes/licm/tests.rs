@@ -5,40 +5,20 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn make_const_int(value: i64, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(value));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("value".into(), AttrValue::Int(value));
+        m
+    })
 }
 
 fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![lhs, rhs],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, vec![lhs, rhs], vec![result])
 }
 
 struct SingleLoop {
@@ -85,17 +65,7 @@ fn build_single_loop(func: &mut TirFunction) -> SingleLoop {
                 id: loop_arg,
                 ty: TirType::I64,
             }],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![cond_input],
-                results: vec![cond],
-                attrs: AttrDict::default(),
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(OpCode::Copy, vec![cond_input], vec![cond])],
             terminator: Terminator::CondBranch {
                 cond,
                 then_block: body,
@@ -390,17 +360,7 @@ fn function_parameter_operand_can_hoist() {
         .get_mut(&loop_shape.body)
         .unwrap()
         .ops
-        .push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![parameter],
-            results: vec![copied],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        .push(TirOp::new(OpCode::Copy, vec![parameter], vec![copied]));
 
     run(&mut func, &mut AnalysisManager::new());
 
@@ -427,17 +387,11 @@ fn loop_block_argument_operand_cannot_hoist() {
         .get_mut(&loop_shape.body)
         .unwrap()
         .ops
-        .push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![loop_shape.loop_arg],
-            results: vec![copied],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        .push(TirOp::new(
+            OpCode::Copy,
+            vec![loop_shape.loop_arg],
+            vec![copied],
+        ));
 
     run(&mut func, &mut AnalysisManager::new());
 
@@ -467,17 +421,11 @@ fn sibling_definition_that_does_not_dominate_preheader_cannot_hoist() {
     let copied = func.fresh_value();
     {
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![entry_cond_input],
-            results: vec![entry_cond],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry.ops.push(TirOp::new(
+            OpCode::Copy,
+            vec![entry_cond_input],
+            vec![entry_cond],
+        ));
         entry.terminator = Terminator::CondBranch {
             cond: entry_cond,
             then_block: loop_shape.preheader,
@@ -499,17 +447,7 @@ fn sibling_definition_that_does_not_dominate_preheader_cannot_hoist() {
         .get_mut(&loop_shape.body)
         .unwrap()
         .ops
-        .push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![sibling_value],
-            results: vec![copied],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        .push(TirOp::new(OpCode::Copy, vec![sibling_value], vec![copied]));
 
     run(&mut func, &mut AnalysisManager::new());
 
@@ -652,17 +590,11 @@ fn fallback_semantic_copy_is_not_hoisted() {
         TirBlock {
             id: loop_body,
             args: vec![],
-            ops: vec![TirOp {
-                origin: Some(molt_ir::OpKind::ModuleGetAttr),
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![module, attr_name],
-                results: vec![lookup],
-                attrs: { AttrDict::default() },
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::Copy, vec![module, attr_name], vec![lookup])
+                    .with_origin(molt_ir::OpKind::ModuleGetAttr)
+                    .with_attrs({ AttrDict::default() }),
+            ],
             terminator: Terminator::Branch {
                 target: loop_header,
                 args: vec![loop_var],

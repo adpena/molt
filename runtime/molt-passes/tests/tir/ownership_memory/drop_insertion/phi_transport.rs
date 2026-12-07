@@ -738,13 +738,10 @@ fn dead_handler_argument_unbound_at_region_entry_releases_what_its_check_moved()
             entry,
             vec![],
             vec![
-                TirOp {
-                    attrs: AttrDict::from_iter([(
-                        "value".into(),
-                        molt_ir::tir::ops::AttrValue::Bool(true),
-                    )]),
-                    ..op(OpCode::ConstBool, vec![], vec![unbound])
-                },
+                op(OpCode::ConstBool, vec![], vec![unbound]).with_attrs(AttrDict::from_iter([(
+                    "value".into(),
+                    molt_ir::tir::ops::AttrValue::Bool(true),
+                )])),
                 protect(51, vec![unbound]),
                 produce(root),
                 observe(51, vec![root]),

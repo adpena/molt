@@ -1093,7 +1093,7 @@ pub(crate) fn dump_tir_artifact(func: &TirFunction, phase: &str, stats: &[PassSt
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
@@ -1114,23 +1114,17 @@ mod tests {
         );
         let result = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ObjectNewBound,
-            operands: vec![ValueId(0)],
-            results: vec![result],
-            attrs: AttrDict::from_iter([
-                ("value".into(), AttrValue::Int(16)),
-                (
-                    "class_definition".into(),
-                    AttrValue::Str("class:test:Fixture".into()),
-                ),
-            ]),
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::ObjectNewBound, vec![ValueId(0)], vec![result]).with_attrs(
+                AttrDict::from_iter([
+                    ("value".into(), AttrValue::Int(16)),
+                    (
+                        "class_definition".into(),
+                        AttrValue::Str("class:test:Fixture".into()),
+                    ),
+                ]),
+            ),
+        );
         entry.terminator = Terminator::Return { values: vec![] };
         build_default_pipeline(TargetInfo::native_release_fast()).run(&mut func);
         assert!(
@@ -1203,63 +1197,23 @@ mod tests {
                     ty: TirType::DynBox,
                 }],
                 // The handler reads its payload, so the edge payload is live.
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::DecRef,
-                    operands: vec![handler_arg],
-                    results: vec![],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                }],
+                ops: vec![TirOp::new(OpCode::DecRef, vec![handler_arg], vec![])],
                 terminator: Terminator::Return { values: vec![] },
             },
         );
         let labeled = |opcode| {
             let mut attrs = AttrDict::default();
             attrs.insert("value".into(), AttrValue::Int(70));
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: vec![ValueId(0)],
-                results: vec![],
-                attrs,
-                source_span: None,
-            }
+            TirOp::new(opcode, vec![ValueId(0)], vec![]).with_attrs(attrs)
         };
         func.blocks.get_mut(&entry).unwrap().ops = vec![
             labeled(OpCode::TryStart),
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Call,
-                operands: vec![ValueId(0)],
-                results: vec![],
-                attrs: AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str("fixture_borrow_operands".into()),
-                )]),
-                source_span: None,
-            },
+            TirOp::new(OpCode::Call, vec![ValueId(0)], vec![]).with_attrs(AttrDict::from_iter([(
+                "s_value".into(),
+                AttrValue::Str("fixture_borrow_operands".into()),
+            )])),
             labeled(OpCode::CheckException),
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::DecRef,
-                operands: vec![ValueId(0)],
-                results: vec![],
-                attrs: AttrDict::default(),
-                source_span: None,
-            },
+            TirOp::new(OpCode::DecRef, vec![ValueId(0)], vec![]),
         ];
         func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
 
@@ -1430,26 +1384,21 @@ mod tests {
             TirBlock {
                 id: body,
                 args: vec![],
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::CheckException,
-                    operands: vec![],
-                    results: vec![],
-                    // The latch observation is the loop's poll site: Origin.
-                    attrs: AttrDict::from_iter([
-                        ("value".into(), AttrValue::Int(90)),
-                        (
-                            "exception_edge".into(),
-                            AttrValue::Int(
-                                crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
+                // The latch observation is the loop's poll site: Origin.
+                ops: vec![
+                    TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(
+                        AttrDict::from_iter([
+                            ("value".into(), AttrValue::Int(90)),
+                            (
+                                "exception_edge".into(),
+                                AttrValue::Int(
+                                    crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin
+                                        as i64,
+                                ),
                             ),
-                        ),
-                    ]),
-                    source_span: None,
-                }],
+                        ]),
+                    ),
+                ],
                 terminator: Terminator::Branch {
                     target: header,
                     args: vec![],
@@ -1500,17 +1449,7 @@ mod tests {
         let exc = func.fresh_value();
         func.label_id_map.insert(handler.0, 9);
 
-        let mut try_start = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::TryStart,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let mut try_start = TirOp::new(OpCode::TryStart, vec![], vec![]);
         try_start
             .attrs
             .insert("value".into(), crate::tir::ops::AttrValue::Int(9));
@@ -1518,17 +1457,7 @@ mod tests {
         func.blocks.get_mut(&func.entry_block).unwrap().terminator =
             Terminator::Return { values: vec![] };
 
-        let mut match_ref = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![],
-            results: vec![exc],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let mut match_ref = TirOp::new(OpCode::Copy, vec![], vec![exc]);
         match_ref.origin = Some(molt_ir::OpKind::ExceptionLastPending);
         func.blocks.insert(
             handler,
@@ -1563,17 +1492,7 @@ mod tests {
             else_args: vec![],
         };
 
-        let mut try_start = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::TryStart,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let mut try_start = TirOp::new(OpCode::TryStart, vec![], vec![]);
         try_start
             .attrs
             .insert("value".into(), crate::tir::ops::AttrValue::Int(7));
@@ -1587,29 +1506,9 @@ mod tests {
             },
         );
 
-        let mut match_ref = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![],
-            results: vec![exc],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let mut match_ref = TirOp::new(OpCode::Copy, vec![], vec![exc]);
         match_ref.origin = Some(molt_ir::OpKind::ExceptionLastPending);
-        let mut exception_pop = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let mut exception_pop = TirOp::new(OpCode::Copy, vec![], vec![]);
         exception_pop.origin = Some(molt_ir::OpKind::ExceptionPop);
         func.blocks.insert(
             handler,
@@ -1685,7 +1584,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "pass 'unpolls' broke async-work coverage of 'polled_loop'")]
     fn per_pass_coverage_names_the_pass_that_unpolls_a_loop() {
-        use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+        use crate::tir::ops::{AttrValue, OpCode, TirOp};
         let mut func = TirFunction::new(
             "polled_loop".into(),
             vec![TirType::Bool],
@@ -1697,17 +1596,7 @@ mod tests {
         let leave = func.fresh_block();
         let handler = func.fresh_block();
         func.label_id_map.insert(handler.0, 70);
-        let mut check = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
         check.attrs.insert("value".into(), AttrValue::Int(70));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         check.mark_async_work_poll();
@@ -1775,20 +1664,14 @@ mod tests {
             let entry = func.entry_block;
             let parameter = func.blocks[&entry].args[0].id;
             let block = func.blocks.get_mut(&entry).unwrap();
-            block.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Call,
-                operands: vec![parameter],
-                results: vec![],
-                attrs: AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str("fixture_borrow_operands".into()),
-                )]),
-                source_span: None,
-            });
+            block.ops.push(
+                TirOp::new(OpCode::Call, vec![parameter], vec![]).with_attrs(AttrDict::from_iter(
+                    [(
+                        "s_value".into(),
+                        AttrValue::Str("fixture_borrow_operands".into()),
+                    )],
+                )),
+            );
             block.terminator = Terminator::Return { values: vec![] };
             build_drop_pipeline(target_info).run(&mut func);
             func.blocks

@@ -11,7 +11,7 @@ use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock}
 use crate::tir::call_graph::CallGraph;
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::ops::{
-    AttrDict, AttrValue, Dialect, OpCode, TirOp, dead_placeholder_const_for_type,
+    AttrDict, AttrValue, OpCode, TirOp, dead_placeholder_const_for_type,
 };
 use crate::tir::passes::ip_summary::ModuleSummaries;
 use crate::tir::target_info::TargetInfo;
@@ -32,17 +32,7 @@ fn binary_callee(name: &str, opcode: OpCode, return_type: TirType) -> TirFunctio
     let sum = f.fresh_value();
     let entry = f.entry_block;
     let block = f.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![p0, p1],
-        results: vec![sum],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    block.ops.push(TirOp::new(opcode, vec![p0, p1], vec![sum]));
     block.terminator = Terminator::Return { values: vec![sum] };
     f.value_types.insert(sum, return_type);
     f
@@ -89,17 +79,9 @@ fn const_callee() -> TirFunction {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(42));
     let block = f.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![v],
-        attrs,
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v]).with_attrs(attrs));
     block.terminator = Terminator::Return { values: vec![v] };
     f.value_types.insert(v, TirType::I64);
     f
@@ -123,39 +105,15 @@ fn caller_calling_const(callee_name: &str) -> TirFunction {
     let mut one_attrs = AttrDict::default();
     one_attrs.insert("value".into(), AttrValue::Int(1));
     let block = g.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![],
-        results: vec![call_res],
-        attrs: call_attrs,
-        source_span: None,
-    });
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![one],
-        attrs: one_attrs,
-        source_span: None,
-    });
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![call_res, one],
-        results: vec![y],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
+    block
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![one]).with_attrs(one_attrs));
+    block
+        .ops
+        .push(TirOp::new(OpCode::Add, vec![call_res, one], vec![y]));
     block.terminator = Terminator::Return { values: vec![y] };
     g
 }
@@ -173,17 +131,11 @@ fn over_base_budget_float_callee_with_return_type(name: &str, return_type: TirTy
         let value = f.fresh_value();
         let mut attrs = AttrDict::default();
         attrs.insert("f_value".into(), AttrValue::Float(i as f64));
-        f.blocks.get_mut(&entry).unwrap().ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstFloat,
-            operands: vec![],
-            results: vec![value],
-            attrs,
-            source_span: None,
-        });
+        f.blocks
+            .get_mut(&entry)
+            .unwrap()
+            .ops
+            .push(TirOp::new(OpCode::ConstFloat, vec![], vec![value]).with_attrs(attrs));
         f.value_types.insert(value, TirType::F64);
         last = value;
     }
@@ -211,39 +163,17 @@ fn loop_numeric_caller(callee_name: &str) -> TirFunction {
     let mut scale_attrs = AttrDict::default();
     scale_attrs.insert("f_value".into(), AttrValue::Float(2.0));
     let block = g.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![],
-        results: vec![call_res],
-        attrs: call_attrs,
-        source_span: None,
-    });
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstFloat,
-        operands: vec![],
-        results: vec![scale],
-        attrs: scale_attrs,
-        source_span: None,
-    });
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Mul,
-        operands: vec![call_res, scale],
-        results: vec![product],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
+    block
+        .ops
+        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![scale]).with_attrs(scale_attrs));
+    block.ops.push(TirOp::new(
+        OpCode::Mul,
+        vec![call_res, scale],
+        vec![product],
+    ));
     block.terminator = Terminator::Return {
         values: vec![product],
     };
@@ -327,17 +257,9 @@ fn observation_callee_with_type(name: &str, exc_label: i64, ty: TirType) -> TirF
             AttrValue::Int(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64),
         );
         let block = f.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: ce_attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(ce_attrs));
         block.terminator = Terminator::Branch {
             target: normal,
             args: vec![],
@@ -411,29 +333,13 @@ fn caller_calling_obs_with_label_and_type(
         );
         let block = c.blocks.get_mut(&entry).unwrap();
         block.ops.push(dead_placeholder_const_for_type(&ty, arg));
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![arg],
-            results: vec![call_res],
-            attrs: call_attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::Call, vec![arg], vec![call_res]).with_attrs(call_attrs));
         // The caller's own post-call exception observation.
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: ce_attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(ce_attrs));
         block.terminator = Terminator::Return {
             values: vec![call_res],
         };

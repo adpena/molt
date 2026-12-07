@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use std::f64::consts::PI;
@@ -48,17 +48,7 @@ fn make_op(
     results: Vec<ValueId>,
     attrs: AttrDict,
 ) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results).with_attrs(attrs)
 }
 
 fn int_attr(val: i64) -> AttrDict {

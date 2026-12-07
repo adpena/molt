@@ -644,21 +644,11 @@ fn negative_counts(delta: &BTreeMap<String, isize>) -> BTreeMap<String, usize> {
 mod tests {
     use super::*;
     use crate::tir::blocks::{Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect};
+    use crate::tir::ops::{AttrDict, AttrValue};
     use crate::tir::target_info::TargetInfo;
 
     fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results,
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+        TirOp::new(opcode, operands, results)
     }
 
     fn fixture_function() -> TirFunction {
@@ -701,17 +691,7 @@ mod tests {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(1));
         let block = func.blocks.get_mut(&func.entry_block).unwrap();
-        block.ops = vec![TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![value],
-            attrs,
-            source_span: None,
-        }];
+        block.ops = vec![TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(attrs)];
         block.terminator = Terminator::Return {
             values: vec![value],
         };
@@ -728,17 +708,7 @@ mod tests {
         let value = func.fresh_value();
         func.value_types.insert(value, TirType::I64);
         let block = func.blocks.get_mut(&func.entry_block).unwrap();
-        block.ops = vec![TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![],
-            results: vec![value],
-            attrs: AttrDict::default(),
-            source_span: None,
-        }];
+        block.ops = vec![TirOp::new(OpCode::Call, vec![], vec![value])];
         block.terminator = Terminator::Return {
             values: vec![value],
         };

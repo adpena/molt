@@ -37,7 +37,7 @@ use crate::representation_facts::non_heap_values_for;
 use crate::tir::ValueRangeResult;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::copy_kind_mints_owned_alias_ref_table;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::alias_analysis::{AliasUnionFind, build_alias_union_find};
 use crate::tir::passes::liveness::compute_raw_scalars;
 use crate::tir::values::ValueId;
@@ -58,17 +58,7 @@ pub(crate) fn owned_alias(
     result: ValueId,
     source_span: Option<(u32, u32)>,
 ) -> TirOp {
-    let mut alias = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![source],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span,
-    };
+    let mut alias = TirOp::new(OpCode::Copy, vec![source], vec![result]).with_span(source_span);
     mint_owner(&mut alias);
     alias
 }

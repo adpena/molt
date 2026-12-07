@@ -242,17 +242,7 @@ fn structured_if_emits_join_arg_store_load_without_phi() {
         TirBlock {
             id: then_blk,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![then_val],
-                attrs: then_attrs,
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![then_val]).with_attrs(then_attrs)],
             terminator: Terminator::Branch {
                 target: join_blk,
                 args: vec![then_val],
@@ -267,17 +257,7 @@ fn structured_if_emits_join_arg_store_load_without_phi() {
         TirBlock {
             id: else_blk,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![else_val],
-                attrs: else_attrs,
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![else_val]).with_attrs(else_attrs)],
             terminator: Terminator::Branch {
                 target: join_blk,
                 args: vec![else_val],
@@ -343,28 +323,12 @@ fn check_exception_materializes_handler_arg_stores() {
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![value],
-        attrs: const_attrs,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CheckException,
-        operands: vec![value],
-        results: vec![],
-        attrs: handler_attrs,
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(const_attrs));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::CheckException, vec![value], vec![]).with_attrs(handler_attrs));
     entry.terminator = Terminator::Branch {
         target: exit_block,
         args: vec![],
@@ -444,28 +408,12 @@ fn try_start_materializes_handler_arg_stores() {
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![value],
-        attrs: const_attrs,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::TryStart,
-        operands: vec![value],
-        results: vec![],
-        attrs: handler_attrs,
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(const_attrs));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::TryStart, vec![value], vec![]).with_attrs(handler_attrs));
     entry.terminator = Terminator::Branch {
         target: exit_block,
         args: vec![],
@@ -630,17 +578,11 @@ fn structured_if_skips_successor_with_nested_scf() {
         TirBlock {
             id: else_blk,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Scf,
-                opcode: OpCode::ScfWhile,
-                operands: vec![],
-                results: vec![],
-                attrs: HashMap::default(),
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::ScfWhile, vec![], vec![])
+                    .with_dialect(Dialect::Scf)
+                    .with_attrs(HashMap::default()),
+            ],
             terminator: Terminator::Branch {
                 target: join_blk,
                 args: vec![],
@@ -702,28 +644,8 @@ fn structured_if_skips_successor_with_try_region_markers() {
             id: then_blk,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::TryStart,
-                    operands: vec![],
-                    results: vec![],
-                    attrs: try_attrs.clone(),
-                    source_span: None,
-                },
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::TryEnd,
-                    operands: vec![],
-                    results: vec![],
-                    attrs: try_attrs,
-                    source_span: None,
-                },
+                TirOp::new(OpCode::TryStart, vec![], vec![]).with_attrs(try_attrs.clone()),
+                TirOp::new(OpCode::TryEnd, vec![], vec![]).with_attrs(try_attrs),
             ],
             terminator: Terminator::Branch {
                 target: join_blk,
@@ -1322,17 +1244,10 @@ fn structured_terminal_arms_preserve_generic_unreachable_emission() {
                 id: then_block,
                 args: vec![],
                 ops: if suspend {
-                    vec![TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::StateYield,
-                        operands: vec![value],
-                        results: vec![],
-                        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(7))]),
-                        source_span: None,
-                    }]
+                    vec![
+                        TirOp::new(OpCode::StateYield, vec![value], vec![])
+                            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(7))])),
+                    ]
                 } else {
                     vec![]
                 },

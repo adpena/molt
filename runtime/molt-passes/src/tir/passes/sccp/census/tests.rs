@@ -1,21 +1,14 @@
 use super::*;
 use crate::tir::blocks::TirBlock;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, Dialect};
 use crate::tir::values::TirValue;
 
 fn operation(opcode: OpCode, operands: &[u32], result: u32) -> TirOp {
-    TirOp {
-        origin: None,
-        dialect: Dialect::Molt,
+    TirOp::new(
         opcode,
-        operands: operands.iter().copied().map(ValueId).collect(),
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        runtime: None,
-        callee: None,
-        source_span: None,
-    }
+        operands.iter().copied().map(ValueId).collect(),
+        vec![ValueId(result)],
+    )
 }
 
 fn none_branch(annotation: TirType) -> TirFunction {

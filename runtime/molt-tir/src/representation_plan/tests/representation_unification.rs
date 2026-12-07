@@ -5,7 +5,7 @@ use crate::repr::Repr;
 use crate::representation_plan::{repr_by_value_for, value_range_for};
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -72,17 +72,7 @@ fn int_ops() -> Vec<IntOp> {
 }
 
 fn tir_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn tir_op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {

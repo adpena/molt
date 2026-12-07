@@ -287,10 +287,7 @@ fn new_op(
     results: Vec<ValueId>,
     span: Option<(u32, u32)>,
 ) -> TirOp {
-    TirOp {
-        source_span: span,
-        ..TirOp::new(opcode, operands, results)
-    }
+    TirOp::new(opcode, operands, results).with_span(span)
 }
 
 fn fresh(func: &mut TirFunction, ty: TirType) -> ValueId {

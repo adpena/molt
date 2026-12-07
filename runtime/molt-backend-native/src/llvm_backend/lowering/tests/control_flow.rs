@@ -27,29 +27,21 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
                 terminator: Terminator::Unwind,
             },
         );
-        let mut check = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(7))]),
-            source_span: None,
-        };
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![])
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(7))]));
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         if enters {
-            entry.ops.push(TirOp {
-                origin: Some(OpKind::TraceEnterSlot),
-                opcode: OpCode::Copy,
-                attrs: AttrDict::from_iter([
-                    ("s_value".into(), AttrValue::Str(func.name.clone())),
-                    ("value".into(), AttrValue::Int(0)),
-                ]),
-                ..check.clone()
-            });
+            entry.ops.push(
+                check
+                    .clone()
+                    .with_origin(OpKind::TraceEnterSlot)
+                    .with_opcode(OpCode::Copy)
+                    .with_attrs(AttrDict::from_iter([
+                        ("s_value".into(), AttrValue::Str(func.name.clone())),
+                        ("value".into(), AttrValue::Int(0)),
+                    ])),
+            );
         }
         entry.ops.push(check);
         entry.terminator = Terminator::Return { values: vec![] };
@@ -97,16 +89,10 @@ fn local_frame_credit_is_guarded_on_early_normal_and_suspension_returns() {
         else_block: early,
         else_args: vec![],
     };
-    let marker = |kind, attrs| TirOp {
-        origin: Some(kind),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![],
-        results: vec![],
-        attrs,
-        source_span: None,
+    let marker = |kind, attrs| {
+        TirOp::new(OpCode::Copy, vec![], vec![])
+            .with_origin(kind)
+            .with_attrs(attrs)
     };
     func.blocks.insert(
         entered,
@@ -206,27 +192,14 @@ fn path_local_try_markers_do_not_duplicate_explicit_exception_stack_state() {
     let left = func.fresh_block();
     let right = func.fresh_block();
     let previous_baseline = func.fresh_value();
-    let marker = |opcode| TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![],
-        results: vec![],
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(100))]),
-        source_span: None,
+    let marker = |opcode| {
+        TirOp::new(opcode, vec![], vec![])
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(100))]))
     };
-    let runtime = |kind: OpKind, operands, results| TirOp {
-        origin: Some(kind),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands,
-        results,
-        attrs: AttrDict::from_iter([]),
-        source_span: None,
+    let runtime = |kind: OpKind, operands, results| {
+        TirOp::new(OpCode::Copy, operands, results)
+            .with_origin(kind)
+            .with_attrs(AttrDict::from_iter([]))
     };
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.extend([
@@ -325,20 +298,14 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
             let pending = func.fresh_value();
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             let args: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
-            entry.ops.push(TirOp {
-                origin: Some(OpKind::TraceEnterSlot),
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![],
-                results: vec![],
-                attrs: AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str("task_failure_cleanup".into()),
-                )]),
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(OpCode::Copy, vec![], vec![])
+                    .with_origin(OpKind::TraceEnterSlot)
+                    .with_attrs(AttrDict::from_iter([(
+                        "s_value".into(),
+                        AttrValue::Str("task_failure_cleanup".into()),
+                    )])),
+            );
             let mut attrs = AttrDict::from_iter([
                 ("s_value".into(), AttrValue::Str("opaque_task_body".into())),
                 (
@@ -350,63 +317,38 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                 attrs.insert("task_kind".into(), AttrValue::Str(kind.into()));
             }
             let origin = call_async.then_some(OpKind::CallAsync);
-            entry.ops.push(TirOp {
-                origin,
-                runtime: None,
-                callee: Some(poll_id),
-                dialect: Dialect::Molt,
-                opcode: if call_async {
-                    OpCode::Copy
-                } else {
-                    OpCode::AllocTask
-                },
-                // alloc_task_operands: the function, then the payload.
-                operands: if call_async {
-                    args[..payload_count].to_vec()
-                } else {
-                    std::iter::once(args[2])
-                        .chain(args[..payload_count].iter().copied())
-                        .collect()
-                },
-                results: vec![result],
-                attrs,
-                source_span: None,
-            });
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ExceptionPending,
-                operands: vec![],
-                results: vec![pending],
-                attrs: AttrDict::default(),
-                source_span: None,
-            });
+            let opcode = if call_async {
+                OpCode::Copy
+            } else {
+                OpCode::AllocTask
+            };
+            // alloc_task_operands: the function, then the payload.
+            let operands = if call_async {
+                args[..payload_count].to_vec()
+            } else {
+                std::iter::once(args[2])
+                    .chain(args[..payload_count].iter().copied())
+                    .collect()
+            };
+            entry.ops.push(
+                TirOp::new(opcode, operands, vec![result])
+                    .with_origin(origin)
+                    .with_callee(poll_id)
+                    .with_attrs(attrs),
+            );
+            entry
+                .ops
+                .push(TirOp::new(OpCode::ExceptionPending, vec![], vec![pending]));
             for arg in args {
-                entry.ops.push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::DecRef,
-                    operands: vec![arg],
-                    results: vec![],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                });
+                entry
+                    .ops
+                    .push(TirOp::new(OpCode::DecRef, vec![arg], vec![]));
             }
-            entry.ops.push(TirOp {
-                origin: Some(OpKind::TraceExit),
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![],
-                results: vec![],
-                attrs: AttrDict::from_iter([]),
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(OpCode::Copy, vec![], vec![])
+                    .with_origin(OpKind::TraceExit)
+                    .with_attrs(AttrDict::from_iter([])),
+            );
             entry.terminator = Terminator::Return {
                 values: vec![result],
             };
@@ -648,25 +590,25 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
                 ("task_kind".into(), AttrValue::Str("future".into())),
             ]);
             let origin = call_async.then_some(OpKind::CallAsync);
-            entry.ops.push(TirOp {
-                origin,
-                runtime: RuntimeFn::from_symbol(symbol),
-                callee,
-                dialect: Dialect::Molt,
-                opcode: if call_async {
-                    OpCode::Copy
-                } else {
-                    OpCode::AllocTask
-                },
-                operands: if call_async {
-                    vec![]
-                } else {
-                    vec![entry.args[0].id]
-                },
-                results: vec![result],
-                attrs,
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(
+                    if call_async {
+                        OpCode::Copy
+                    } else {
+                        OpCode::AllocTask
+                    },
+                    if call_async {
+                        vec![]
+                    } else {
+                        vec![entry.args[0].id]
+                    },
+                    vec![result],
+                )
+                .with_origin(origin)
+                .with_runtime(RuntimeFn::from_symbol(symbol))
+                .with_callee(callee)
+                .with_attrs(attrs),
+            );
             entry.terminator = Terminator::Return {
                 values: vec![result],
             };
@@ -760,21 +702,13 @@ fn lower_const_and_return() {
     );
     let v0 = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![v0],
-        attrs: {
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs({
             let mut m = AttrDict::default();
             m.insert("value".into(), AttrValue::Int(42));
             m
-        },
-        source_span: None,
-    });
+        }));
     entry.terminator = Terminator::Return { values: vec![v0] };
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
@@ -805,30 +739,12 @@ fn lowers_exception_pop_then_dec_ref_from_shared_drop_shape() {
     let owned = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_none_def(owned));
-    let mut exception_pop = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    };
+    let mut exception_pop = TirOp::new(OpCode::Copy, vec![], vec![]);
     exception_pop.origin = Some(OpKind::ExceptionPop);
     entry.ops.push(exception_pop);
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::DecRef,
-        operands: vec![owned],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::DecRef, vec![owned], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
@@ -992,28 +908,13 @@ fn check_exception_edge_feeds_handler_phi() {
         let module_id = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_int_def(module_id, 1));
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ModuleImportClosed,
-            operands: vec![module_id],
-            results: vec![live_value],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
-        let mut check = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![live_value],
-            results: vec![],
-            attrs: handler_attrs,
-            source_span: None,
-        };
+        entry.ops.push(TirOp::new(
+            OpCode::ModuleImportClosed,
+            vec![module_id],
+            vec![live_value],
+        ));
+        let mut check =
+            TirOp::new(OpCode::CheckException, vec![live_value], vec![]).with_attrs(handler_attrs);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         entry.ops.push(check);
         entry.terminator = Terminator::Branch {
@@ -1084,29 +985,12 @@ fn check_exception_requires_explicit_target_inside_and_outside_try() {
             function.has_exception_handling = inside_try;
             let entry = function.blocks.get_mut(&function.entry_block).unwrap();
             if inside_try {
-                entry.ops.push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::TryStart,
-                    operands: vec![],
-                    results: vec![],
-                    attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(17))]),
-                    source_span: None,
-                });
+                entry.ops.push(
+                    TirOp::new(OpCode::TryStart, vec![], vec![])
+                        .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))])),
+                );
             }
-            let mut check = TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CheckException,
-                operands: vec![],
-                results: vec![],
-                attrs: AttrDict::default(),
-                source_span: None,
-            };
+            let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
             check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
             if poll {
                 check.mark_async_work_poll();

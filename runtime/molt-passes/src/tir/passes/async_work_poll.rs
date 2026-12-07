@@ -1042,22 +1042,12 @@ mod tests {
     use crate::tir::analysis::AnalysisManager;
     use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect};
+    use crate::tir::ops::AttrValue;
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
     fn op(opcode: OpCode) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+        TirOp::new(opcode, vec![], vec![])
     }
 
     fn labeled_op(opcode: OpCode, label: i64) -> TirOp {
@@ -1956,17 +1946,7 @@ mod tests {
             start,
             call,
             original_check,
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::DecRef,
-                operands: vec![ValueId(0)],
-                results: vec![],
-                attrs: AttrDict::default(),
-                source_span: None,
-            },
+            TirOp::new(OpCode::DecRef, vec![ValueId(0)], vec![]),
         ];
         func.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return { values: vec![] };
 

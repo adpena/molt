@@ -219,17 +219,7 @@ fn assert_lowering_error_contains(err: &LlvmLoweringError, needle: &str) {
 }
 
 fn const_none_def(result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstNone,
-        operands: vec![],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstNone, vec![], vec![result])
 }
 
 fn lowering_error_for_single_op(
@@ -253,17 +243,9 @@ fn lowering_error_for_single_op(
         for &value in &operands {
             entry.ops.push(const_none_def(value));
         }
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect,
-            opcode,
-            operands,
-            results: vec![result],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(opcode, operands, vec![result]).with_dialect(dialect));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -279,17 +261,7 @@ fn lowering_error_for_single_op(
 fn const_int_def(result: ValueId, value: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
 }
 
 /// A fixture for isolated builder operations with explicit carrier facts.
@@ -395,17 +367,11 @@ fn build_i64_add_func() -> (TirFunction, ValueId) {
     );
     let v_sum = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![ValueId(0), ValueId(1)],
-        results: vec![v_sum],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::Add,
+        vec![ValueId(0), ValueId(1)],
+        vec![v_sum],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![v_sum],
     };
@@ -441,17 +407,11 @@ fn lower_preserved_kind_ir(
     if let Some(s) = s_value {
         attrs.insert("s_value".into(), AttrValue::Str(s.to_string()));
     }
-    entry.ops.push(TirOp {
-        origin,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands,
-        results: result.into_iter().collect(),
-        attrs,
-        source_span: None,
-    });
+    entry.ops.push(
+        TirOp::new(OpCode::Copy, operands, result.into_iter().collect())
+            .with_origin(origin)
+            .with_attrs(attrs),
+    );
     entry.terminator = Terminator::Return {
         values: result.into_iter().collect(),
     };

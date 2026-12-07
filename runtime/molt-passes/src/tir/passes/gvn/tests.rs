@@ -1,94 +1,44 @@
 use super::run;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn make_const_int(value: i64, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(value));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("value".into(), AttrValue::Int(value));
+        m
+    })
 }
 
 fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![lhs, rhs],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, vec![lhs, rhs], vec![result])
 }
 
 fn make_const_bool(value: bool, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstBool,
-        operands: vec![],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Bool(value));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstBool, vec![], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("value".into(), AttrValue::Bool(value));
+        m
+    })
 }
 
 fn make_const_bytes(bytes: &[u8], result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstBytes,
-        operands: vec![],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("bytes".into(), AttrValue::Bytes(bytes.to_vec()));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstBytes, vec![], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("bytes".into(), AttrValue::Bytes(bytes.to_vec()));
+        m
+    })
 }
 
 fn make_static_cell_base(module: &str, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::StaticCellBase,
-        operands: vec![],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("s_value".into(), AttrValue::Str(module.to_string()));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::StaticCellBase, vec![], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("s_value".into(), AttrValue::Str(module.to_string()));
+        m
+    })
 }
 
 #[test]
@@ -240,28 +190,8 @@ fn side_effecting_ops_preserved() {
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     // Two identical Call ops — both must be preserved (side effects).
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![p0],
-        results: vec![r1],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![p0],
-        results: vec![r2],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(OpCode::Call, vec![p0], vec![r1]));
+    entry.ops.push(TirOp::new(OpCode::Call, vec![p0], vec![r2]));
     entry.terminator = Terminator::Return { values: vec![r2] };
 
     let _stats = run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
@@ -284,17 +214,9 @@ fn zero_result_unpack_remains_ordering_visible() {
     attrs.insert("value".into(), AttrValue::Int(0));
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     for _ in 0..2 {
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::UnpackSequence,
-            operands: vec![ValueId(0)],
-            results: vec![],
-            attrs: attrs.clone(),
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::UnpackSequence, vec![ValueId(0)], vec![]).with_attrs(attrs.clone()),
+        );
     }
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -971,21 +893,11 @@ fn cross_block_const_bool_not_folded() {
 
 fn heap_literal(opcode: OpCode, result: ValueId, bound: bool) -> TirOp {
     let mut operation = match opcode {
-        OpCode::ConstStr => TirOp {
-            origin: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![],
-            results: vec![result],
-            attrs: {
-                let mut attrs = AttrDict::default();
-                attrs.insert("s_value".into(), AttrValue::Str("literal-λ".into()));
-                attrs
-            },
-            runtime: None,
-            callee: None,
-            source_span: None,
-        },
+        OpCode::ConstStr => TirOp::new(opcode, vec![], vec![result]).with_attrs({
+            let mut attrs = AttrDict::default();
+            attrs.insert("s_value".into(), AttrValue::Str("literal-λ".into()));
+            attrs
+        }),
         OpCode::ConstBytes | OpCode::ConstBigInt => {
             let mut operation = make_const_bytes(b"123456789012345678901234567890", result);
             operation.opcode = opcode;
@@ -1097,17 +1009,7 @@ fn heap_literals_keep_sibling_and_exception_only_definitions() {
         let handler = func.fresh_block();
         let first = func.fresh_value();
         let second = func.fresh_value();
-        let mut check = TirOp {
-            origin: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            runtime: None,
-            callee: None,
-            source_span: None,
-        };
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
         check.attrs.insert("value".into(), AttrValue::Int(70));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();

@@ -1385,13 +1385,15 @@ fn version(
                         TirBlock {
                             id: transfer,
                             args: vec![],
-                            ops: vec![TirOp {
-                                results: vec![
-                                    alternate.expect("overflow transfer defines an exact result"),
-                                ],
-                                attrs: clone_attrs_without_simple_names(&original.attrs),
-                                ..original.clone()
-                            }],
+                            ops: vec![
+                                original
+                                    .clone()
+                                    .with_results(vec![
+                                        alternate
+                                            .expect("overflow transfer defines an exact result"),
+                                    ])
+                                    .with_attrs(clone_attrs_without_simple_names(&original.attrs)),
+                            ],
                             terminator: Terminator::Branch {
                                 target: slow_rest,
                                 args: vec![],

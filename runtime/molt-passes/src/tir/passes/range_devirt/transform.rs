@@ -2,7 +2,7 @@ use molt_ir::deterministic_hash::HashSet;
 
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -52,17 +52,8 @@ pub(super) fn apply_transform(
     {
         let block = func.blocks.get_mut(&step.step_block).expect("step block");
         let span = block.ops[step.step_index].source_span;
-        block.ops[step.step_index] = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: cmp_opcode,
-            operands: vec![counter, stop_val],
-            results: vec![cond],
-            attrs: AttrDict::default(),
-            source_span: span,
-        };
+        block.ops[step.step_index] =
+            TirOp::new(cmp_opcode, vec![counter, stop_val], vec![cond]).with_span(span);
     }
     stats.values_changed += 1;
 
@@ -134,17 +125,7 @@ pub(super) fn apply_transform(
     stats.ops_added += 1;
     (
         step.next,
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![counter, step_val],
-            results: vec![next],
-            attrs,
-            source_span: None,
-        },
+        TirOp::new(OpCode::Add, vec![counter, step_val], vec![next]).with_attrs(attrs),
     )
 }
 

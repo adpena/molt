@@ -13,17 +13,9 @@ fn recursive_not_inlined() {
     let mut attrs = AttrDict::default();
     attrs.insert("s_value".into(), AttrValue::Str("f".into()));
     let block = f.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![],
-        results: vec![],
-        attrs,
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(attrs));
     block.terminator = Terminator::Return { values: vec![] };
     let m = module(vec![f]);
     let (cg, sm) = analysis(&m);
@@ -49,17 +41,9 @@ fn too_large_not_inlined() {
     for v in &vals {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(1));
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![*v],
-            attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![*v]).with_attrs(attrs));
     }
     block.terminator = Terminator::Return {
         values: vec![vals[0]],
@@ -82,17 +66,7 @@ fn generator_not_inlined() {
     );
     let entry = f.entry_block;
     let block = f.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Yield,
-        operands: vec![],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    block.ops.push(TirOp::new(OpCode::Yield, vec![], vec![]));
     block.terminator = Terminator::Return { values: vec![] };
     let m = module(vec![f]);
     let (cg, sm) = analysis(&m);
@@ -153,28 +127,8 @@ fn handler_bearing_callee_not_inlined() {
     let entry = f.entry_block;
     {
         let block = f.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::TryStart,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::TryEnd,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block.ops.push(TirOp::new(OpCode::TryStart, vec![], vec![]));
+        block.ops.push(TirOp::new(OpCode::TryEnd, vec![], vec![]));
         block.terminator = Terminator::Return { values: vec![] };
     }
     assert!(f.has_exception_handlers(), "TryStart/TryEnd => handlers");
@@ -275,39 +229,17 @@ fn run_inliner_refuses_a_closure_site_without_its_captured_callable() {
     let mut tattrs = AttrDict::default();
     tattrs.insert("value".into(), AttrValue::Int(10));
     let block = g.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![func_val],
-        attrs: fattrs,
-        source_span: None,
-    });
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![ten],
-        attrs: tattrs,
-        source_span: None,
-    });
-    block.ops.push(TirOp {
-        origin: Some(molt_ir::OpKind::CallInternal),
-        runtime: None,
-        callee: Some(molt_ir::FunctionId(1)),
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![func_val, ten],
-        results: vec![res],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![func_val]).with_attrs(fattrs));
+    block
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![ten]).with_attrs(tattrs));
+    block.ops.push(
+        TirOp::new(OpCode::Call, vec![func_val, ten], vec![res])
+            .with_origin(molt_ir::OpKind::CallInternal)
+            .with_callee(molt_ir::FunctionId(1)),
+    );
     block.terminator = Terminator::Return { values: vec![res] };
     g.value_types.insert(res, TirType::I64);
 
@@ -429,17 +361,12 @@ fn inline_classification_preserves_custody_and_callback_precedence() {
                 (vec![released], vec![])
             };
             let entry = callee.entry_block;
-            callee.blocks.get_mut(&entry).unwrap().ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands,
-                results,
-                attrs: AttrDict::default(),
-                source_span: None,
-            });
+            callee
+                .blocks
+                .get_mut(&entry)
+                .unwrap()
+                .ops
+                .push(TirOp::new(opcode, operands, results));
         }
         crate::tir::verify::verify_function(&callee)
             .expect("custody classification must use a structurally valid fixture");

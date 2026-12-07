@@ -289,7 +289,7 @@ mod tests {
     use super::super::differential::{both, kernel};
     use super::super::scalar::tests::{HEAP_INT, Value};
     use super::*;
-    use crate::tir::ops::{AttrDict, OpCode};
+    use crate::tir::ops::OpCode;
     use molt_ir::repr::Repr;
 
     const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
@@ -322,17 +322,11 @@ mod tests {
     }
 
     fn op(operands: &[u32], results: &[u32]) -> TirOp {
-        TirOp {
-            dialect: crate::tir::ops::Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: operands.iter().map(|&id| ValueId(id)).collect(),
-            results: results.iter().map(|&id| ValueId(id)).collect(),
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        }
+        TirOp::new(
+            OpCode::Copy,
+            operands.iter().map(|&id| ValueId(id)).collect(),
+            results.iter().map(|&id| ValueId(id)).collect(),
+        )
     }
 
     #[test]

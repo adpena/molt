@@ -71,22 +71,12 @@ fn unknown_everything_proves_nothing() {
 
 // -- end-to-end through compute_value_range + compute_scev ---------------
 use crate::tir::blocks::TirBlock as Blk;
-use crate::tir::ops::{AttrDict, Dialect, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::types::TirType;
 use crate::tir::values::TirValue;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 fn op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut o = op(opcode, operands, results);
@@ -1459,16 +1449,13 @@ fn counted_loop_with_break(both_sides_stay: bool) -> (TirFunction, BlockId, Bloc
     };
     let flag = func.fresh_value();
     mark_bool_values(&mut func, [flag]);
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
-        .ops
-        .push(TirOp {
-            attrs: [("value".to_string(), AttrValue::Bool(false))]
+    func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+        op(OpCode::ConstBool, vec![], vec![flag]).with_attrs(
+            [("value".to_string(), AttrValue::Bool(false))]
                 .into_iter()
                 .collect(),
-            ..op(OpCode::ConstBool, vec![], vec![flag])
-        });
+        ),
+    );
     let latch = func.fresh_block();
     let other = func.fresh_block();
     let body_block = func.blocks.get_mut(&body).unwrap();

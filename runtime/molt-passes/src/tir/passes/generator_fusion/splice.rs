@@ -3,7 +3,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use super::super::super::blocks::Terminator;
 use super::super::super::function::TirFunction;
 use super::super::super::op_kinds_generated::opcode_generator_fusion_poll_role_table;
-use super::super::super::ops::{Dialect, OpCode, TirOp};
+use super::super::super::ops::{OpCode, TirOp};
 use super::super::super::types::TirType;
 use super::super::super::values::ValueId;
 use super::super::ownership_lattice_min::Replacements;
@@ -191,17 +191,7 @@ fn apply_fusion_staged(
             .cloned()
             .unwrap_or(TirType::DynBox);
         caller.value_types.insert(slot, ty);
-        preheader_init_ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![argument],
-            results: vec![slot],
-            attrs: Default::default(),
-            source_span: None,
-        });
+        preheader_init_ops.push(TirOp::new(OpCode::Copy, vec![argument], vec![slot]));
         owners.record_held(slot);
         arguments.insert(position, slot);
     }

@@ -560,7 +560,7 @@ pub(crate) mod named {
 mod tests {
     use crate::tir::blocks::Terminator;
     use crate::tir::function::{TirFunction, TirModule};
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
 
     /// Build a function whose entry block contains the given call ops, each as a
@@ -579,17 +579,9 @@ mod tests {
             if let Some(c) = callee {
                 attrs.insert("s_value".into(), AttrValue::Str((*c).to_string()));
             }
-            block.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Call,
-                operands: vec![],
-                results: vec![],
-                attrs,
-                source_span: None,
-            });
+            block
+                .ops
+                .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(attrs));
         }
         block.terminator = Terminator::Return { values: vec![] };
         func
@@ -649,17 +641,9 @@ mod tests {
         );
         let entry = f.entry_block;
         let block = f.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CallMethod,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::CallMethod, vec![], vec![]));
         block.terminator = Terminator::Return { values: vec![] };
         let cg = G::build(&module(vec![f]));
         assert!(!cg.leaf_functions().contains("f"));
@@ -688,17 +672,11 @@ mod tests {
                 .get_mut(&function.entry_block)
                 .unwrap()
                 .ops
-                .push(TirOp {
-                    origin: Some(molt_ir::OpKind::BuiltinFunc),
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode,
-                    operands: vec![argument],
-                    results: vec![result],
-                    attrs,
-                    source_span: None,
-                });
+                .push(
+                    TirOp::new(opcode, vec![argument], vec![result])
+                        .with_origin(molt_ir::OpKind::BuiltinFunc)
+                        .with_attrs(attrs),
+                );
             let graph = G::build(&module(vec![function]));
             assert!(graph.makes_any_call("f"));
             assert!(graph.has_opaque_call("f"));
@@ -827,17 +805,11 @@ mod tests {
         let mut attrs = AttrDict::default();
 
         attrs.insert("s_value".into(), AttrValue::Str("g".into()));
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::CallFunc),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![],
-            results: vec![],
-            attrs,
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![], vec![])
+                .with_origin(molt_ir::OpKind::CallFunc)
+                .with_attrs(attrs),
+        );
         block.terminator = Terminator::Return { values: vec![] };
         let g = func_calling("g", &[]);
         let cg = G::build(&module(vec![f, g]));
@@ -862,17 +834,7 @@ mod tests {
         let v = f.fresh_value();
         let w = f.fresh_value();
         let block = f.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![v],
-            results: vec![w],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block.ops.push(TirOp::new(OpCode::Copy, vec![v], vec![w]));
         block.terminator = Terminator::Return { values: vec![] };
         let cg = G::build(&module(vec![f]));
         assert!(cg.leaf_functions().contains("f"));
@@ -1025,17 +987,14 @@ mod tests {
         let block = g.blocks.get_mut(&entry).unwrap();
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str("g_poll".into()));
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::AllocTask,
-            operands: vec![],
-            results: vec![crate::tir::values::ValueId(0)],
-            attrs,
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(
+                OpCode::AllocTask,
+                vec![],
+                vec![crate::tir::values::ValueId(0)],
+            )
+            .with_attrs(attrs),
+        );
         block.terminator = Terminator::Return { values: vec![] };
         let g_poll = func_calling("g_poll", &[]);
         let cg = G::build(&module(vec![g, g_poll]));

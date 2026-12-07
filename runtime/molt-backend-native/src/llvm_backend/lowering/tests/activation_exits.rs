@@ -17,17 +17,7 @@ struct NormalizedWait {
 }
 
 fn tir_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, attrs: AttrDict) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results).with_attrs(attrs)
 }
 
 fn state_attr(state: i64) -> AttrDict {

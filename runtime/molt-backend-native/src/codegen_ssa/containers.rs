@@ -549,7 +549,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect};
+    use crate::tir::ops::AttrDict;
     use crate::tir::values::ValueId;
 
     const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
@@ -579,19 +579,13 @@ mod tests {
         raw_last: bool,
         on_machine: Option<bool>,
     ) -> Run<()> {
-        let op = TirOp {
-            dialect: Dialect::Molt,
+        let op = TirOp::new(
             opcode,
-            operands: (0..inputs.len() as u32).map(ValueId).collect(),
-            results: (0..results as u32)
+            (0..inputs.len() as u32).map(ValueId).collect(),
+            (0..results as u32)
                 .map(|index| ValueId(10 + index))
                 .collect(),
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        };
+        );
         let lower = kernel!(op: TirOp = op, build: Build = build, raw_last: bool = raw_last; |b, inputs| -> () {
             let func = TirFunction::new(
                 "containers".into(),
@@ -791,19 +785,15 @@ mod tests {
         if let Some(value) = value {
             attrs.insert("value".into(), AttrValue::Int(value));
         }
-        let op = TirOp {
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: (0..inputs.len() as u32).map(ValueId).collect(),
-            results: (0..results as u32)
+        let op = TirOp::new(
+            OpCode::Copy,
+            (0..inputs.len() as u32).map(ValueId).collect(),
+            (0..results as u32)
                 .map(|index| ValueId(10 + index))
                 .collect(),
-            attrs,
-            source_span: None,
-            origin: Some(kind),
-            runtime: None,
-            callee: None,
-        };
+        )
+        .with_attrs(attrs)
+        .with_origin(kind);
         let lower = kernel!(op: TirOp = op, kind: OpKind = kind, operand_ty: TirType = operand_ty; |b, inputs| -> bool {
             let mut func = TirFunction::new(
                 "preserved_containers".into(),
@@ -1000,17 +990,11 @@ mod tests {
         frozen: bool,
         fail_allocation: bool,
     ) -> Run<()> {
-        let op = TirOp {
-            dialect: Dialect::Molt,
-            opcode: OpCode::BuildSet,
-            operands: operands.iter().map(|&id| ValueId(id)).collect(),
-            results: vec![ValueId(10)],
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        };
+        let op = TirOp::new(
+            OpCode::BuildSet,
+            operands.iter().map(|&id| ValueId(id)).collect(),
+            vec![ValueId(10)],
+        );
         let carriers: Vec<HeldCarrier> = inputs.iter().map(|&(_, carrier)| carrier).collect();
         let lower = kernel!(op: TirOp = op, carriers: Vec<HeldCarrier> = carriers, frozen: bool = frozen; |b, inputs| -> () {
             let func = TirFunction::new(

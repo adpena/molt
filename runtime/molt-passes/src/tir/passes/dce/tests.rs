@@ -2,22 +2,12 @@ use super::run;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_raises_table as is_potentially_throwing;
-use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 // -----------------------------------------------------------------------
@@ -34,10 +24,12 @@ fn unused_constant_removed() {
     let v0 = func.fresh_value();
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(17))]),
-        ..make_op(OpCode::ConstInt, vec![], vec![v0])
-    });
+    entry.ops.push(
+        make_op(OpCode::ConstInt, vec![], vec![v0]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            molt_ir::tir::ops::AttrValue::Int(17),
+        )])),
+    );
     entry.terminator = Terminator::Return { values: vec![] };
 
     let stats = run(&mut func);
@@ -83,14 +75,18 @@ fn unused_arithmetic_removed() {
     let sum = func.fresh_value();
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(18))]),
-        ..make_op(OpCode::ConstInt, vec![], vec![p0])
-    });
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(19))]),
-        ..make_op(OpCode::ConstInt, vec![], vec![p1])
-    });
+    entry.ops.push(
+        make_op(OpCode::ConstInt, vec![], vec![p0]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            molt_ir::tir::ops::AttrValue::Int(18),
+        )])),
+    );
+    entry.ops.push(
+        make_op(OpCode::ConstInt, vec![], vec![p1]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            molt_ir::tir::ops::AttrValue::Int(19),
+        )])),
+    );
     entry
         .ops
         .push(make_op(OpCode::Add, vec![p0, p1], vec![sum]));
@@ -115,10 +111,12 @@ fn used_value_kept() {
     let v0 = func.fresh_value();
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(20))]),
-        ..make_op(OpCode::ConstInt, vec![], vec![v0])
-    });
+    entry.ops.push(
+        make_op(OpCode::ConstInt, vec![], vec![v0]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            molt_ir::tir::ops::AttrValue::Int(20),
+        )])),
+    );
     entry.terminator = Terminator::Return { values: vec![v0] };
 
     let stats = run(&mut func);
@@ -142,10 +140,14 @@ fn unused_call_result_with_runtime_effect_is_kept() {
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     // Pretend callee is a "known" value: const for the callee pointer.
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(21))]),
-        ..make_op(OpCode::ConstInt, vec![], vec![callee])
-    });
+    entry
+        .ops
+        .push(
+            make_op(OpCode::ConstInt, vec![], vec![callee]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(21),
+            )])),
+        );
     entry
         .ops
         .push(make_op(OpCode::Call, vec![callee], vec![result]));
@@ -477,10 +479,12 @@ fn cascade_removal() {
     let c = func.fresh_value();
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(22))]),
-        ..make_op(OpCode::ConstInt, vec![], vec![a])
-    });
+    entry.ops.push(
+        make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            molt_ir::tir::ops::AttrValue::Int(22),
+        )])),
+    );
     entry.ops.push(make_op(OpCode::Neg, vec![a], vec![b]));
     entry.ops.push(make_op(OpCode::Neg, vec![b], vec![c]));
     entry.terminator = Terminator::Return { values: vec![] };
@@ -514,10 +518,14 @@ fn dead_loop_block_arg_and_its_incoming_are_removed() {
         // Produce the initial arg value (before borrowing blocks mutably).
         let init = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(23))]),
-            ..make_op(OpCode::ConstInt, vec![], vec![init])
-        });
+        entry
+            .ops
+            .push(
+                make_op(OpCode::ConstInt, vec![], vec![init]).with_attrs(AttrDict::from_iter([(
+                    "value".into(),
+                    molt_ir::tir::ops::AttrValue::Int(23),
+                )])),
+            );
         entry.terminator = Terminator::Branch {
             target: loop_id,
             args: vec![init],

@@ -20,30 +20,28 @@ fn task_factory(
     );
     let result = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: Some(if has_closure {
+    entry.ops.push(
+        TirOp::new(
+            OpCode::Copy,
+            if has_closure {
+                vec![ValueId(0)]
+            } else {
+                vec![]
+            },
+            vec![result],
+        )
+        .with_origin(if has_closure {
             OpKind::FuncNewClosure
         } else {
             OpKind::FuncNew
-        }),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: if has_closure {
-            vec![ValueId(0)]
-        } else {
-            vec![]
-        },
-        results: vec![result],
-        attrs: AttrDict::from_iter([
+        })
+        .with_attrs(AttrDict::from_iter([
             ("s_value".into(), AttrValue::Str(poll.into())),
             ("value".into(), AttrValue::Int(arity as i64)),
             ("task_kind".into(), AttrValue::Str(task_kind.into())),
             ("task_closure_size".into(), AttrValue::Int(extent)),
-        ]),
-        source_span: None,
-    });
+        ])),
+    );
     entry.terminator = Terminator::Return {
         values: vec![result],
     };

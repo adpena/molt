@@ -12,7 +12,7 @@ use crate::tir::op_kinds_generated::{
     StrengthReductionRule, opcode_operand_independent_result_tir_type,
     opcode_strength_reduction_rule_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -166,17 +166,8 @@ fn try_mul_reduce(
         stats.values_changed += 1;
         return Some(StrengthRewrite {
             prefix: Vec::new(),
-            replacement: TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Add,
-                operands: vec![var_operand, var_operand],
-                results: vec![], // caller patches results
-                attrs: AttrDict::default(),
-                source_span: None,
-            },
+            // The caller patches the results.
+            replacement: TirOp::new(OpCode::Add, vec![var_operand, var_operand], vec![]),
         });
     }
 
@@ -197,17 +188,7 @@ fn try_pow_square_reduce(
         stats.values_changed += 1;
         return Some(StrengthRewrite {
             prefix: Vec::new(),
-            replacement: TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Mul,
-                operands: vec![lhs, lhs],
-                results: vec![],
-                attrs: AttrDict::default(),
-                source_span: None,
-            },
+            replacement: TirOp::new(OpCode::Mul, vec![lhs, lhs], vec![]),
         });
     }
     None
@@ -239,17 +220,8 @@ fn try_power_two_rhs_reduce(
     const_op.inherit_source_from(source);
     Some(StrengthRewrite {
         prefix: vec![const_op],
-        replacement: TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: replacement_opcode,
-            operands: vec![lhs, const_id],
-            results: vec![], // caller patches results
-            attrs: AttrDict::default(),
-            source_span: None,
-        },
+        // The caller patches the results.
+        replacement: TirOp::new(replacement_opcode, vec![lhs, const_id], vec![]),
     })
 }
 
@@ -264,17 +236,7 @@ fn positive_power_of_two_shift(value: i64) -> Option<i64> {
 fn const_int_op(result: ValueId, value: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
 }
 
 /// Check if a ValueId is known to have type I64.
@@ -287,54 +249,28 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
     fn make_const_int(result: u32, value: i64) -> TirOp {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(value));
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![ValueId(result)],
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(result)]).with_attrs(attrs)
     }
 
     fn make_const_float(result: u32, value: f64) -> TirOp {
         let mut attrs = AttrDict::default();
         attrs.insert("f_value".into(), AttrValue::Float(value));
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstFloat,
-            operands: vec![],
-            results: vec![ValueId(result)],
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(result)]).with_attrs(attrs)
     }
 
     fn make_binop(opcode: OpCode, result: u32, lhs: u32, rhs: u32) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
+        TirOp::new(
             opcode,
-            operands: vec![ValueId(lhs), ValueId(rhs)],
-            results: vec![ValueId(result)],
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+            vec![ValueId(lhs), ValueId(rhs)],
+            vec![ValueId(result)],
+        )
     }
 
     /// Helper: create a function with one I64 param and given ops, run strength reduction.

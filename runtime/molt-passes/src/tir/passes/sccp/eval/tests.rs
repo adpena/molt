@@ -57,19 +57,17 @@ fn s(v: &str) -> ConstVal {
 }
 
 fn builtin(name: &str, args: &[ConstVal]) -> Option<ConstVal> {
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, TirOp};
     use crate::tir::values::ValueId;
-    let op = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallBuiltin,
-        operands: (0..args.len()).map(|index| ValueId(index as u32)).collect(),
-        results: vec![ValueId(args.len() as u32)],
-        attrs: AttrDict::from_iter([("name".into(), AttrValue::Str(name.into()))]),
-        source_span: None,
-    };
+    let op = TirOp::new(
+        OpCode::CallBuiltin,
+        (0..args.len()).map(|index| ValueId(index as u32)).collect(),
+        vec![ValueId(args.len() as u32)],
+    )
+    .with_attrs(AttrDict::from_iter([(
+        "name".into(),
+        AttrValue::Str(name.into()),
+    )]));
     evaluate_builtin_call(&op, &args.iter().map(Some).collect::<Vec<_>>())
 }
 
@@ -348,21 +346,17 @@ fn public_builtin_constant_arguments_never_prove_callee_identity() {
 
 #[test]
 fn explicit_range_primitive_retains_constant_domain_without_public_name_folding() {
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, TirOp};
     use crate::tir::values::ValueId;
     for step in [-1, 0, 1] {
         let values = [ConstVal::Int(0), ConstVal::Int(3), ConstVal::Int(step)];
-        let mut op = TirOp {
-            origin: Some(molt_ir::OpKind::RangeNew),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CallBuiltin,
-            operands: vec![ValueId(0), ValueId(1), ValueId(2)],
-            results: vec![ValueId(3)],
-            attrs: AttrDict::from_iter([]),
-            source_span: None,
-        };
+        let mut op = TirOp::new(
+            OpCode::CallBuiltin,
+            vec![ValueId(0), ValueId(1), ValueId(2)],
+            vec![ValueId(3)],
+        )
+        .with_origin(molt_ir::OpKind::RangeNew)
+        .with_attrs(AttrDict::from_iter([]));
         assert_eq!(
             evaluate_builtin_call(&op, &values.iter().map(Some).collect::<Vec<_>>()),
             (step != 0).then_some(ConstVal::Range {

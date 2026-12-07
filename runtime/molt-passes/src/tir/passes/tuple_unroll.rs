@@ -367,10 +367,7 @@ fn unroll_from(
         let mut flag = TirOp::new(OpCode::ConstBool, vec![], vec![done]);
         flag.attrs
             .insert("value".into(), AttrValue::Bool(k == count));
-        let produced = TirOp {
-            source_span: span,
-            ..produced
-        };
+        let produced = produced.with_span(span);
         ops.splice(step.step_index..=step.step_index, [produced, flag]);
         match plan.items.get(k).and_then(|v| snapshot.value_types.get(v)) {
             Some(ty) => func.value_types.insert(item, ty.clone()),

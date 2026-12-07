@@ -118,7 +118,7 @@ use crate::tir::analysis::{AnalysisManager, ImmediateDoms, StrictReachable};
 use crate::tir::blocks::BlockId;
 use crate::tir::dominators::DominatorTree;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{Dialect, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 /// A planned rewrite of the load at `(block, op_idx)` into `Copy(source)`,
@@ -370,17 +370,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         if load.opcode != OpCode::LoadAttr {
             continue;
         }
-        let mut copy_op = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![fwd.source],
-            results: vec![load.results[0]],
-            attrs: Default::default(),
-            source_span: None,
-        };
+        let mut copy_op = TirOp::new(OpCode::Copy, vec![fwd.source], vec![load.results[0]]);
         copy_op.inherit_source_from(load);
         owners.record(load);
         *load = copy_op;

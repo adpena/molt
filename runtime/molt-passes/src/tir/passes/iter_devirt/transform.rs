@@ -1,6 +1,6 @@
 use crate::tir::blocks::{BlockId, LoopBreakKind, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -17,17 +17,8 @@ pub(super) fn apply_transform(
     //    Allocate a fresh result; iterator uses are removed by the loop rewrite.
     let len_val = func.fresh_value();
     func.value_types.insert(len_val, TirType::I64);
-    let mut len_op = TirOp {
-        origin: Some(molt_ir::OpKind::Len),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![c.list_val],
-        results: vec![len_val],
-        attrs: AttrDict::default(),
-        source_span: None,
-    };
+    let mut len_op =
+        TirOp::new(OpCode::Copy, vec![c.list_val], vec![len_val]).with_origin(molt_ir::OpKind::Len);
     len_op.inherit_source_from(&func.blocks[&c.setup_block].ops[c.get_iter_idx]);
 
     // Materialize ConstInt(0) for the initial index.
@@ -77,17 +68,7 @@ pub(super) fn apply_transform(
         // Replace IterNextUnboxed with Lt comparison.
         let cond_val = c.done_val; // Reuse done_val as the comparison result.
         func.value_types.insert(cond_val, TirType::Bool);
-        let cmp_op = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Lt,
-            operands: vec![idx_var, len_val],
-            results: vec![cond_val],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let cmp_op = TirOp::new(OpCode::Lt, vec![idx_var, len_val], vec![cond_val]);
 
         header.ops[c.iter_next_idx] = cmp_op;
         stats.values_changed += 1;
@@ -111,17 +92,8 @@ pub(super) fn apply_transform(
     if let Some(ref ct) = c.container_type {
         index_attrs.insert("container_type".to_string(), AttrValue::Str(ct.clone()));
     }
-    let index_op = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Index,
-        operands: vec![c.list_val, idx_var],
-        results: vec![c.elem_val],
-        attrs: index_attrs,
-        source_span: None,
-    };
+    let index_op = TirOp::new(OpCode::Index, vec![c.list_val, idx_var], vec![c.elem_val])
+        .with_attrs(index_attrs);
 
     if let Some(body) = func.blocks.get_mut(&c.body_block) {
         body.ops.insert(0, index_op);
@@ -168,21 +140,12 @@ pub(super) fn apply_transform(
             // counted-loop increment. Without this tag the canonical
             // `for x in seq:` index counter has no proven range, blocking SROA
             // hot-loop field promotion and BCE on devirtualized iterators.
-            let add_op = TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Add,
-                operands: vec![idx_var, one_val],
-                results: vec![next_val],
-                attrs: {
+            let add_op = TirOp::new(OpCode::Add, vec![idx_var, one_val], vec![next_val])
+                .with_attrs({
                     let mut a = AttrDict::default();
                     a.insert("no_signed_wrap".to_string(), AttrValue::Bool(true));
                     a
-                },
-                source_span: None,
-            };
+                });
             block.ops.push(add_op);
             stats.ops_added += 1;
 
@@ -204,19 +167,9 @@ pub(super) fn apply_transform(
 }
 
 pub(super) fn make_const_int(result: ValueId, value: i64) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("value".to_string(), AttrValue::Int(value));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("value".to_string(), AttrValue::Int(value));
+        m
+    })
 }

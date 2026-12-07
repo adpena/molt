@@ -24,7 +24,7 @@ pub(super) fn metadata_preserving_reachable_blocks(func: &TirFunction) -> HashSe
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopBreakKind, LoopRole, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -53,33 +53,19 @@ mod tests {
         func.loop_cond_blocks.insert(BlockId(1), BlockId(3));
         func.loop_break_kinds
             .insert(BlockId(4), LoopBreakKind::BreakIfFalse);
-        func.blocks.get_mut(&BlockId(3)).unwrap().ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::TryEnd,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(50))]),
-            source_span: None,
-        });
+        func.blocks.get_mut(&BlockId(3)).unwrap().ops.push(
+            TirOp::new(OpCode::TryEnd, vec![], vec![])
+                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(50))])),
+        );
         func.label_id_map.extend([(5, 50), (6, 60), (7, 70)]);
         func.blocks.get_mut(&BlockId(5)).unwrap().terminator = Terminator::Branch {
             target: BlockId(6),
             args: vec![],
         };
-        func.blocks.get_mut(&BlockId(6)).unwrap().ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(50))]),
-            source_span: None,
-        });
+        func.blocks.get_mut(&BlockId(6)).unwrap().ops.push(
+            TirOp::new(OpCode::CheckException, vec![], vec![])
+                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(50))])),
+        );
         func
     }
 
@@ -114,17 +100,11 @@ mod tests {
             let mut func = fixture();
             // Force SCCP's branch-fold cleanup, while keeping all structural roots.
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstBool,
-                operands: vec![],
-                results: vec![ValueId(0)],
-                attrs: AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(OpCode::ConstBool, vec![], vec![ValueId(0)]).with_attrs(
+                    AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
+                ),
+            );
             entry.terminator = Terminator::CondBranch {
                 cond: ValueId(0),
                 then_block: BlockId(6),

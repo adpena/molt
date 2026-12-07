@@ -45,17 +45,11 @@ fn transparent_parameter_alias_return_publishes_once_and_deduplicates_root() {
     let attrs = AttrDict::default();
 
     let block = func.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: Some(molt_ir::OpKind::LoadVar),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![param],
-        results: vec![alias],
-        attrs,
-        source_span: None,
-    });
+    block.ops.push(
+        TirOp::new(OpCode::Copy, vec![param], vec![alias])
+            .with_origin(molt_ir::OpKind::LoadVar)
+            .with_attrs(attrs),
+    );
     block.terminator = Terminator::Return {
         values: vec![alias, alias],
     };
@@ -117,17 +111,7 @@ fn fresh_and_raw_returns_do_not_gain_publication_retains() {
         .get_mut(&raw_entry)
         .unwrap()
         .ops
-        .push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![raw],
-            attrs: const_attrs,
-            source_span: None,
-        });
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![raw]).with_attrs(const_attrs));
     raw_func.blocks.get_mut(&raw_entry).unwrap().terminator =
         Terminator::Return { values: vec![raw] };
     let mut am = AnalysisManager::new();
@@ -983,17 +967,11 @@ fn unused_list_pop_result_is_dropped_at_pop_boundary() {
         b.ops.push(op(OpCode::ConstNone, vec![], vec![idx]));
         let attrs = AttrDict::default();
 
-        b.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::ListPop),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![list, idx],
-            results: vec![popped],
-            attrs,
-            source_span: None,
-        });
+        b.ops.push(
+            TirOp::new(OpCode::Copy, vec![list, idx], vec![popped])
+                .with_origin(molt_ir::OpKind::ListPop)
+                .with_attrs(attrs),
+        );
         b.ops.push(op(OpCode::ConstNone, vec![], vec![ret]));
         b.terminator = Terminator::Return { values: vec![ret] };
     }
@@ -1049,17 +1027,11 @@ fn call_bind_callargs_operand_not_dropped() {
         // builder = callargs_new (opaque Copy carrying origin).
         let ca = AttrDict::default();
 
-        b.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::CallargsNew),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![],
-            results: vec![builder],
-            attrs: ca,
-            source_span: None,
-        });
+        b.ops.push(
+            TirOp::new(OpCode::Copy, vec![], vec![builder])
+                .with_origin(molt_ir::OpKind::CallargsNew)
+                .with_attrs(ca),
+        );
         // result = call_bind(callee, builder) — Call carrying origin.
         b.ops.push(call_bind(callee, builder, vec![result]));
         b.terminator = Terminator::Return {
@@ -1123,13 +1095,12 @@ fn owned_getter_result_does_not_extend_receiver_lifetime() {
                 };
                 let mut operands = vec![receiver];
                 if getter == OpCode::Index {
-                    ops.push(TirOp {
-                        attrs: AttrDict::from_iter([(
+                    ops.push(op(OpCode::ConstInt, vec![], vec![key]).with_attrs(
+                        AttrDict::from_iter([(
                             "value".into(),
                             molt_ir::tir::ops::AttrValue::Int(37),
                         )]),
-                        ..op(OpCode::ConstInt, vec![], vec![key])
-                    });
+                    ));
                     operands.push(key);
                 }
                 ops.push(op(getter, operands, vec![result]));
@@ -1187,30 +1158,12 @@ fn raw_i64_gets_no_drops() {
         let b = func.blocks.get_mut(&entry).unwrap();
         let mut a0 = AttrDict::default();
         a0.insert("value".into(), AttrValue::Int(3));
-        b.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![c0],
-            attrs: a0,
-            source_span: None,
-        });
+        b.ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c0]).with_attrs(a0));
         let mut a1 = AttrDict::default();
         a1.insert("value".into(), AttrValue::Int(4));
-        b.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![c1],
-            attrs: a1,
-            source_span: None,
-        });
+        b.ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c1]).with_attrs(a1));
         b.ops.push(op(OpCode::Add, vec![c0, c1], vec![s]));
         b.terminator = Terminator::Return { values: vec![s] };
     }
@@ -1637,13 +1590,12 @@ fn dead_loop_phi_function() -> (TirFunction, BlockId, ValueId) {
         TirBlock {
             id: exit,
             args: vec![],
-            ops: vec![TirOp {
-                attrs: AttrDict::from_iter([(
+            ops: vec![
+                op(OpCode::ConstInt, vec![], vec![r]).with_attrs(AttrDict::from_iter([(
                     "value".into(),
                     molt_ir::tir::ops::AttrValue::Int(38),
-                )]),
-                ..op(OpCode::ConstInt, vec![], vec![r])
-            }],
+                )])),
+            ],
             terminator: Terminator::Return { values: vec![r] },
         },
     );
@@ -2769,10 +2721,12 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
             o
         });
         b.ops.push(const_str(fresh_owned));
-        b.ops.push(TirOp {
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(39))]),
-            ..op(OpCode::ConstInt, vec![], vec![sel])
-        });
+        b.ops.push(
+            op(OpCode::ConstInt, vec![], vec![sel]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(39),
+            )])),
+        );
         // Switch: case 0 → join(case0_alias); default → join(fresh_owned).
         // TWO arcs to `join` with DIFFERENT args ⇒ a critical edge.
         b.terminator = Terminator::Switch {

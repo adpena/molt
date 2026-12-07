@@ -160,21 +160,11 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect};
+    
 
     #[test]
     fn a_global_slot_base_borrows_its_activation_word_from_the_runtime() {
-        let op = TirOp {
-            dialect: Dialect::Molt,
-            opcode: OpCode::GlobalSlotBase,
-            operands: vec![ValueId(0)],
-            results: vec![ValueId(1)],
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        };
+        let op = TirOp::new(OpCode::GlobalSlotBase, vec![ValueId(0)], vec![ValueId(1)]);
         let lower = kernel!(op: TirOp = op; |b, inputs| -> () {
             let func = TirFunction::new(
                 "globals".into(),

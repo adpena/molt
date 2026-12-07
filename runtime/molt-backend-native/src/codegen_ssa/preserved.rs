@@ -486,7 +486,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode};
+    use crate::tir::ops::OpCode;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -501,17 +501,12 @@ mod tests {
     }
 
     fn preserved(kind: Option<OpKind>, operands: u32) -> TirOp {
-        TirOp {
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: (0..operands).map(ValueId).collect(),
-            results: vec![ValueId(operands)],
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin: kind,
-            runtime: None,
-            callee: None,
-        }
+        TirOp::new(
+            OpCode::Copy,
+            (0..operands).map(ValueId).collect(),
+            vec![ValueId(operands)],
+        )
+        .with_origin(kind)
     }
 
     /// Lower `op` over boxed inputs %0..: whether a family claimed it, and

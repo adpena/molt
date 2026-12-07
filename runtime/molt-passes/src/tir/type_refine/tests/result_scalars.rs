@@ -1621,10 +1621,10 @@ fn ordinary_opaque_and_internal_calls_cannot_borrow_gpu_scalar_or_nonheap_facts(
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
             let mut func = single_block_func(
-                vec![TirOp {
-                    origin: original_kind,
-                    ..make_op(OpCode::Call, vec![], vec![ValueId(0)], attrs)
-                }],
+                vec![
+                    make_op(OpCode::Call, vec![], vec![ValueId(0)], attrs)
+                        .with_origin(original_kind),
+                ],
                 1,
             );
             func.value_types.insert(ValueId(0), TirType::I64);

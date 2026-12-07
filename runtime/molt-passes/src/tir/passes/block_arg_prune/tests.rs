@@ -1,6 +1,6 @@
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -11,49 +11,19 @@ fn arg(id: ValueId, ty: TirType) -> TirValue {
 }
 
 fn copy(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::Copy, operands, results)
 }
 
 fn check_exception(label: i64, operands: Vec<ValueId>) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(label));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CheckException,
-        operands,
-        results: vec![],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::CheckException, operands, vec![]).with_attrs(attrs)
 }
 
 fn try_start(label: i64, operands: Vec<ValueId>) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(label));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::TryStart,
-        operands,
-        results: vec![],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::TryStart, operands, vec![]).with_attrs(attrs)
 }
 
 fn add_type(func: &mut TirFunction, id: ValueId, ty: TirType) {

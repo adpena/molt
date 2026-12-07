@@ -1,7 +1,7 @@
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -14,17 +14,7 @@ use super::run;
 // Helper: build a TirOp
 // -----------------------------------------------------------------------
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn op_with_attrs(
@@ -33,17 +23,7 @@ fn op_with_attrs(
     results: Vec<ValueId>,
     attrs: AttrDict,
 ) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results).with_attrs(attrs)
 }
 
 fn int_attrs(v: i64) -> AttrDict {

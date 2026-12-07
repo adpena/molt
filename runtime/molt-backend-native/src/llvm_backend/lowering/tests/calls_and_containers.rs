@@ -35,19 +35,15 @@ fn direct_runtime_calls_use_classified_boxed_abi() {
         let result = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_int_def(raw, 7));
-        entry.ops.push(TirOp {
-            origin: Some(OpKind::Call),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![raw; arity],
-            results: vec![result],
-            attrs: [("s_value".into(), AttrValue::Str(symbol.into()))]
-                .into_iter()
-                .collect(),
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::Call, vec![raw; arity], vec![result])
+                .with_origin(OpKind::Call)
+                .with_attrs(
+                    [("s_value".into(), AttrValue::Str(symbol.into()))]
+                        .into_iter()
+                        .collect(),
+                ),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -100,19 +96,15 @@ fn direct_raw_runtime_calls_bind_words_without_owners() {
     );
     let result = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: Some(OpKind::Call),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![],
-        results: vec![result],
-        attrs: [("s_value".into(), AttrValue::Str("molt_runtime_init".into()))]
-            .into_iter()
-            .collect(),
-        source_span: None,
-    });
+    entry.ops.push(
+        TirOp::new(OpCode::Call, vec![], vec![result])
+            .with_origin(OpKind::Call)
+            .with_attrs(
+                [("s_value".into(), AttrValue::Str("molt_runtime_init".into()))]
+                    .into_iter()
+                    .collect(),
+            ),
+    );
     entry.terminator = Terminator::Return {
         values: vec![result],
     };
@@ -155,19 +147,19 @@ fn direct_boxed_runtime_calls_preserve_void_result_contracts() {
             let result = func.fresh_value();
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             entry.ops.push(const_none_def(arg));
-            entry.ops.push(TirOp {
-                origin: Some(OpKind::Call),
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Call,
-                operands: vec![arg; arity],
-                results: if with_result { vec![result] } else { vec![] },
-                attrs: [("s_value".into(), AttrValue::Str(symbol.into()))]
-                    .into_iter()
-                    .collect(),
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(
+                    OpCode::Call,
+                    vec![arg; arity],
+                    if with_result { vec![result] } else { vec![] },
+                )
+                .with_origin(OpKind::Call)
+                .with_attrs(
+                    [("s_value".into(), AttrValue::Str(symbol.into()))]
+                        .into_iter()
+                        .collect(),
+                ),
+            );
             entry.terminator = Terminator::Return { values: vec![arg] };
             if with_result {
                 let error = try_lower_tir_to_llvm(&func, &backend).expect_err("void call result");
@@ -210,17 +202,14 @@ fn boxed_runtime_calls_require_selected_runtime_before_materialization() {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             entry.ops.push(const_int_def(arg, i64::MAX));
             entry.ops.push(const_none_def(none));
-            entry.ops.push(TirOp {
-                origin: Some(origin),
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: vec![arg],
-                results: if bound { vec![result] } else { vec![] },
-                attrs: AttrDict::from_iter([("s_value".into(), AttrValue::Str(symbol.clone()))]),
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(opcode, vec![arg], if bound { vec![result] } else { vec![] })
+                    .with_origin(origin)
+                    .with_attrs(AttrDict::from_iter([(
+                        "s_value".into(),
+                        AttrValue::Str(symbol.clone()),
+                    )])),
+            );
             entry.terminator = Terminator::Return { values: vec![none] };
             let error = try_lower_tir_to_llvm(&func, &backend)
                 .expect_err("runtime availability must precede materialization");
@@ -265,19 +254,15 @@ fn direct_runtime_calls_reject_unclassified_arity_and_internal_target() {
         let result = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_none_def(arg));
-        entry.ops.push(TirOp {
-            origin: Some(kind),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![arg; arity],
-            results: vec![result],
-            attrs: [("s_value".into(), AttrValue::Str(symbol.into()))]
-                .into_iter()
-                .collect(),
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::Call, vec![arg; arity], vec![result])
+                .with_origin(kind)
+                .with_attrs(
+                    [("s_value".into(), AttrValue::Str(symbol.into()))]
+                        .into_iter()
+                        .collect(),
+                ),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -304,19 +289,15 @@ fn boxed_runtime_calls_retire_unbound_owned_results() {
         let arg = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_none_def(arg));
-        entry.ops.push(TirOp {
-            origin: Some(kind),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![arg],
-            results: vec![],
-            attrs: [("s_value".into(), AttrValue::Str(symbol.into()))]
-                .into_iter()
-                .collect(),
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(opcode, vec![arg], vec![])
+                .with_origin(kind)
+                .with_attrs(
+                    [("s_value".into(), AttrValue::Str(symbol.into()))]
+                        .into_iter()
+                        .collect(),
+                ),
+        );
         entry.terminator = Terminator::Return { values: vec![arg] };
         let lowered = lower_tir_to_llvm(&func, &backend);
         let ir = lowered.print_to_string().to_string();
@@ -379,20 +360,14 @@ fn boxed_runtime_calls_retire_temporary_integer_owners_separately_from_results()
                 let entry = func.blocks.get_mut(&func.entry_block).unwrap();
                 entry.ops.push(const_int_def(arg, value));
                 entry.ops.push(const_none_def(none));
-                entry.ops.push(TirOp {
-                    origin: Some(origin),
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode,
-                    operands: vec![arg],
-                    results: if bound { vec![result] } else { vec![] },
-                    attrs: AttrDict::from_iter([(
-                        "s_value".into(),
-                        AttrValue::Str(symbol.clone()),
-                    )]),
-                    source_span: None,
-                });
+                entry.ops.push(
+                    TirOp::new(opcode, vec![arg], if bound { vec![result] } else { vec![] })
+                        .with_origin(origin)
+                        .with_attrs(AttrDict::from_iter([(
+                            "s_value".into(),
+                            AttrValue::Str(symbol.clone()),
+                        )])),
+                );
                 entry.terminator = Terminator::Return {
                     values: vec![if bound { result } else { none }],
                 };
@@ -500,39 +475,21 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
                 // CPython's CALL takes the pair its method load produced;
                 // the method-site pass stamps both with one site.
                 let pair = vec![func.fresh_value(), func.fresh_value()];
-                func.blocks
-                    .get_mut(&func.entry_block)
-                    .unwrap()
-                    .ops
-                    .push(TirOp {
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::LoadMethod,
-                        operands: vec![input],
-                        results: pair.clone(),
-                        attrs: AttrDict::from_iter([
+                func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                    TirOp::new(OpCode::LoadMethod, vec![input], pair.clone()).with_attrs(
+                        AttrDict::from_iter([
                             ("name".into(), AttrValue::Str("m".into())),
                             ("method_site".into(), AttrValue::Int(0)),
                         ]),
-                        source_span: None,
-                    });
+                    ),
+                );
                 pair
             } else {
                 vec![input; argc]
             };
-            let mut call = TirOp {
-                origin,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands,
-                results: if bound { vec![result] } else { vec![] },
-                attrs,
-                source_span: None,
-            };
+            let mut call = TirOp::new(opcode, operands, if bound { vec![result] } else { vec![] })
+                .with_origin(origin)
+                .with_attrs(attrs);
             if opcode == OpCode::CallLoadedMethod {
                 call.set_argument_custody(&[molt_ir::ParameterCustody::Transferred; 2]);
                 call.set_method_site(Some(0));
@@ -591,20 +548,18 @@ fn compiled_call_results_use_semantic_ownership_without_boxing_discarded_scalars
                 let result = func.fresh_value();
                 let entry = func.blocks.get_mut(&func.entry_block).unwrap();
                 entry.ops.push(const_none_def(input));
-                entry.ops.push(TirOp {
-                    origin: Some(kind),
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Call,
-                    operands: vec![],
-                    results: if bound { vec![result] } else { vec![] },
-                    attrs: AttrDict::from_iter([(
+                entry.ops.push(
+                    TirOp::new(
+                        OpCode::Call,
+                        vec![],
+                        if bound { vec![result] } else { vec![] },
+                    )
+                    .with_origin(kind)
+                    .with_attrs(AttrDict::from_iter([(
                         "s_value".into(),
                         AttrValue::Str("compiled_result_target".into()),
-                    )]),
-                    source_span: None,
-                });
+                    )])),
+                );
                 entry.terminator = Terminator::Return {
                     values: vec![if bound { result } else { input }],
                 };
@@ -679,17 +634,11 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
         let origin = preserved;
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_int_def(raw, i64::MAX));
-        entry.ops.push(TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![raw; width * 2],
-            results: vec![result],
-            attrs,
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(opcode, vec![raw; width * 2], vec![result])
+                .with_origin(origin)
+                .with_attrs(attrs),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -815,17 +764,11 @@ fn dictionary_full_pairs_materialize_once_before_the_constructor() {
     entry.ops.push(const_int_def(second, i64::MIN));
     // {first: first, second: first}: the second entry's key is new, its value
     // repeats the first entry's.
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildDict,
-        operands: vec![first, first, second, first],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::BuildDict,
+        vec![first, first, second, first],
+        vec![result],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![result],
     };
@@ -884,20 +827,14 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
         let result = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_int_def(raw, i64::MAX));
-        entry.ops.push(TirOp {
-            origin: Some(OpKind::Call),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![raw],
-            results: vec![result],
-            attrs: AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("borrowing_target".into()),
-            )]),
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::Call, vec![raw], vec![result])
+                .with_origin(OpKind::Call)
+                .with_attrs(AttrDict::from_iter([(
+                    "s_value".into(),
+                    AttrValue::Str("borrowing_target".into()),
+                )])),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -980,17 +917,11 @@ fn handwritten_container_owned_results_release_when_discarded() {
         }
         let attrs = AttrDict::default();
         let origin = preserved;
-        entry.ops.push(TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results: vec![],
-            attrs,
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(opcode, operands, vec![])
+                .with_origin(origin)
+                .with_attrs(attrs),
+        );
         entry.terminator = Terminator::Return {
             values: vec![fallback],
         };
@@ -1090,17 +1021,9 @@ fn handwritten_container_owned_results_release_when_discarded() {
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_none_def(fallback));
     entry.ops.push(const_none_def(iterator));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::IterNextUnboxed,
-        operands: vec![iterator],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::IterNextUnboxed, vec![iterator], vec![]));
     entry.terminator = Terminator::Return {
         values: vec![fallback],
     };
@@ -1132,17 +1055,11 @@ fn proven_pair_step_is_one_call_with_two_word_loads() {
     let [first, second, done] = [func.fresh_value(), func.fresh_value(), func.fresh_value()];
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_none_def(iterator));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::IterNextUnpack2,
-        operands: vec![iterator],
-        results: vec![first, second, done],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::IterNextUnpack2,
+        vec![iterator],
+        vec![first, second, done],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![second],
     };
@@ -1191,17 +1108,7 @@ fn iterator_calls_box_and_retire_raw_inputs() {
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(const_none_def(fallback));
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![raw],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry.ops.push(TirOp::new(opcode, vec![raw], vec![]));
         entry.terminator = Terminator::Return {
             values: vec![fallback],
         };
@@ -1259,17 +1166,9 @@ fn iterator_calls_box_and_retire_raw_inputs() {
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry.ops.push(const_none_def(fallback));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::IterNextUnboxed,
-        operands: vec![raw],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::IterNextUnboxed, vec![raw], vec![]));
     entry.terminator = Terminator::Return {
         values: vec![fallback],
     };
@@ -1332,22 +1231,16 @@ fn lower_call_guarded_uses_runtime_callable_dispatch_even_with_known_target() {
     entry
         .ops
         .extend([const_none_def(callable), const_none_def(arg0)]);
-    entry.ops.push(TirOp {
-        origin: Some(OpKind::CallGuarded),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![callable, arg0],
-        results: vec![result],
-        attrs: {
-            let mut attrs = AttrDict::default();
+    entry.ops.push(
+        TirOp::new(OpCode::Call, vec![callable, arg0], vec![result])
+            .with_origin(OpKind::CallGuarded)
+            .with_attrs({
+                let mut attrs = AttrDict::default();
 
-            attrs.insert("s_value".into(), AttrValue::Str("guarded_target".into()));
-            attrs
-        },
-        source_span: None,
-    });
+                attrs.insert("s_value".into(), AttrValue::Str("guarded_target".into()));
+                attrs
+            }),
+    );
     entry.terminator = Terminator::Return {
         values: vec![result],
     };
@@ -1375,17 +1268,11 @@ fn a_closed_import_reads_its_ready_word_and_ensures_only_when_it_is_zero() {
     let imported = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_int_def(id, 3));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ModuleImportClosed,
-        operands: vec![id],
-        results: vec![imported],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::ModuleImportClosed,
+        vec![id],
+        vec![imported],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![imported],
     };
@@ -1423,65 +1310,25 @@ fn lower_direct_container_builders_box_raw_i64_elements() {
     let ret = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_int_def(raw, 2));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![key],
-        attrs: {
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstStr, vec![], vec![key]).with_attrs({
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str("k".into()));
             attrs
-        },
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildList,
-        operands: vec![raw],
-        results: vec![list],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildTuple,
-        operands: vec![raw],
-        results: vec![tuple],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildSet,
-        operands: vec![raw],
-        results: vec![set],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildDict,
-        operands: vec![key, raw],
-        results: vec![dict],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+        }));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::BuildList, vec![raw], vec![list]));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::BuildTuple, vec![raw], vec![tuple]));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::BuildSet, vec![raw], vec![set]));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::BuildDict, vec![key, raw], vec![dict]));
     entry.ops.push(const_none_def(ret));
     entry.terminator = Terminator::Return { values: vec![ret] };
 
@@ -1525,38 +1372,24 @@ fn lower_preserved_container_builders_use_declared_append_abis() {
     let ret = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_int_def(raw, 2));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![key],
-        attrs: {
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstStr, vec![], vec![key]).with_attrs({
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str("k".into()));
             attrs
-        },
-        source_span: None,
-    });
+        }));
     for (kind, operands, result) in [
         (OpKind::ListNew, vec![raw], list),
         (OpKind::TupleNew, vec![raw], tuple),
         (OpKind::SetNew, vec![raw], set),
         (OpKind::DictNew, vec![key, raw], dict),
     ] {
-        entry.ops.push(TirOp {
-            origin: Some(kind),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands,
-            results: vec![result],
-            attrs: { AttrDict::default() },
-            source_span: None,
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::Copy, operands, vec![result])
+                .with_origin(kind)
+                .with_attrs({ AttrDict::default() }),
+        );
     }
     entry.ops.push(const_none_def(ret));
     entry.terminator = Terminator::Return { values: vec![ret] };
@@ -1610,17 +1443,11 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
         let body = func.fresh_block();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(const_int_def(raw, i64::MAX));
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstStr,
-            operands: vec![],
-            results: vec![text],
-            attrs: AttrDict::from_iter([("s_value".into(), AttrValue::Str("borrowed".into()))]),
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(
+                AttrDict::from_iter([("s_value".into(), AttrValue::Str("borrowed".into()))]),
+            ));
         entry.terminator = Terminator::Branch {
             target: body,
             args: vec![],
@@ -1634,17 +1461,11 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
             TirBlock {
                 id: body,
                 args: vec![],
-                ops: vec![TirOp {
-                    origin,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode,
-                    operands: vec![raw, text],
-                    results: vec![result],
-                    attrs,
-                    source_span: None,
-                }],
+                ops: vec![
+                    TirOp::new(opcode, vec![raw, text], vec![result])
+                        .with_origin(origin)
+                        .with_attrs(attrs),
+                ],
                 terminator: Terminator::Return {
                     values: vec![result],
                 },
@@ -1725,35 +1546,19 @@ fn loaded_method_call_function(argc: usize) -> TirFunction {
     let result = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops.push(const_none_def(receiver));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::LoadMethod,
-        operands: vec![receiver],
-        results: pair.clone(),
-        attrs: AttrDict::from_iter([
-            ("name".into(), AttrValue::Str("m".into())),
-            ("method_site".into(), AttrValue::Int(0)),
-        ]),
-        source_span: None,
-    });
+    entry.ops.push(
+        TirOp::new(OpCode::LoadMethod, vec![receiver], pair.clone()).with_attrs(
+            AttrDict::from_iter([
+                ("name".into(), AttrValue::Str("m".into())),
+                ("method_site".into(), AttrValue::Int(0)),
+            ]),
+        ),
+    );
     for &argument in &arguments {
         entry.ops.push(const_none_def(argument));
     }
     let operands: Vec<_> = pair.into_iter().chain(arguments).collect();
-    let mut call = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallLoadedMethod,
-        operands,
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    };
+    let mut call = TirOp::new(OpCode::CallLoadedMethod, operands, vec![result]);
     call.set_argument_custody(&vec![molt_ir::ParameterCustody::Transferred; argc + 2]);
     call.set_method_site(Some(0));
     entry.ops.push(call);
@@ -1844,17 +1649,11 @@ fn method_receiver_prefix_guards_the_null_and_ends_only_the_original_credit() {
     let nothing = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     let receiver = entry.args[1].id;
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallargsPushMethodReceiver,
-        operands: vec![entry.args[0].id, receiver],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::CallargsPushMethodReceiver,
+        vec![entry.args[0].id, receiver],
+        vec![],
+    ));
     entry.ops.push(const_none_def(nothing));
     entry.terminator = Terminator::Return {
         values: vec![nothing],
@@ -1928,52 +1727,34 @@ fn lower_class_def_boxes_raw_i64_attribute_values() {
     let attr_value = func.fresh_value();
     let class_obj = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![name],
-        attrs: {
+    entry.ops.push(
+        TirOp::new(OpCode::ConstStr, vec![], vec![name]).with_attrs({
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str("C".into()));
             attrs
-        },
-        source_span: None,
-    });
+        }),
+    );
     entry.ops.push(const_none_def(base));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![attr_key],
-        attrs: {
+    entry.ops.push(
+        TirOp::new(OpCode::ConstStr, vec![], vec![attr_key]).with_attrs({
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str("y".into()));
             attrs
-        },
-        source_span: None,
-    });
+        }),
+    );
     entry.ops.push(const_int_def(attr_value, 2));
     let mut attrs = AttrDict::default();
     let origin = Some(OpKind::ClassDef);
     attrs.insert("s_value".into(), AttrValue::Str("1,1,0,0,0".into()));
-    entry.ops.push(TirOp {
-        origin,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![name, base, attr_key, attr_value],
-        results: vec![class_obj],
-        attrs,
-        source_span: None,
-    });
+    entry.ops.push(
+        TirOp::new(
+            OpCode::Copy,
+            vec![name, base, attr_key, attr_value],
+            vec![class_obj],
+        )
+        .with_origin(origin)
+        .with_attrs(attrs),
+    );
     entry.terminator = Terminator::Return {
         values: vec![class_obj],
     };

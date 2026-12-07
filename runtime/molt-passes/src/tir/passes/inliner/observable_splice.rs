@@ -368,13 +368,10 @@ fn is_marker(op: &TirOp, kind: OpKind) -> bool {
 /// A home store's value copy, without the home: the spliced activation owns
 /// no record, so the copy only names the binding a frame state reads.
 fn plain_copy(op: TirOp) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        attrs: AttrDict::default(),
-        ..op
-    }
+    op.with_origin(None)
+        .with_runtime(None)
+        .with_callee(None)
+        .with_attrs(AttrDict::default())
 }
 
 /// The exits that leave only with an exception pending, or `None` when an exit

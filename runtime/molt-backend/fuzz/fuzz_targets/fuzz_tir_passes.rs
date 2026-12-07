@@ -152,10 +152,7 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
             let mut attrs: AttrDict = HashMap::default();
             populate_fuzz_attrs(shape.attr_payload, data, &mut attrs);
 
-            ops.push(TirOp {
-                attrs,
-                ..TirOp::new(opcode, operands, results)
-            });
+            ops.push(TirOp::new(opcode, operands, results).with_attrs(attrs));
         }
 
         if let Some(block) = func.blocks.get_mut(&bid) {

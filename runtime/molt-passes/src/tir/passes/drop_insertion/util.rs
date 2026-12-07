@@ -2,7 +2,7 @@ use molt_ir::deterministic_hash::HashSet;
 
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_is_drop_insertion_return_deferral_barrier_table;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 #[inline]
@@ -11,17 +11,7 @@ pub(crate) fn attr_is_true(func: &TirFunction, name: &str) -> bool {
 }
 
 pub(super) fn make_op(opcode: OpCode, operands: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, vec![])
 }
 
 pub(super) fn sorted_values(values: &[ValueId]) -> Vec<ValueId> {

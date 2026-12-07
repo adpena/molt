@@ -17,7 +17,7 @@ use crate::tir::clone_support::{
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::spliced_frame::{
     Binding, KeySpace, Level, bracket_ops, linked_origin_block, may_observe_frames,
@@ -32,47 +32,17 @@ use super::{attr_original_kind, attr_value_int};
 pub(super) fn const_int_op(result: ValueId, value: i64) -> TirOp {
     let mut a = AttrDict::default();
     a.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs: a,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(a)
 }
 
 pub(super) fn const_bool_op(result: ValueId, value: bool) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Bool(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstBool,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstBool, vec![], vec![result]).with_attrs(attrs)
 }
 
 pub(super) fn const_none_op(result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstNone,
-        operands: vec![],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstNone, vec![], vec![result])
 }
 
 // ---------------------------------------------------------------------------
@@ -468,39 +438,32 @@ pub(super) fn clone_and_rewrite_poll(
                                 index: op_index,
                             });
                         }
-                        new_ops.push(TirOp {
-                            origin: None,
-                            runtime: None,
-                            callee: None,
-                            dialect: op.dialect,
-                            opcode: OpCode::Copy,
-                            operands: vec![remap(op.operands[1], &value_map)],
-                            results: vec![value],
-                            attrs: AttrDict::default(),
-                            source_span: op.source_span,
-                        });
+                        new_ops.push(
+                            TirOp::new(
+                                OpCode::Copy,
+                                vec![remap(op.operands[1], &value_map)],
+                                vec![value],
+                            )
+                            .with_dialect(op.dialect)
+                            .with_span(op.source_span),
+                        );
                     }
                     continue;
                 }
                 if op.opcode == OpCode::ClosureLoad {
                     if let Some(&def) = plan.reads.get(&op.results[0]) {
-                        let load = TirOp {
-                            origin: None,
-                            runtime: None,
-                            callee: None,
-                            dialect: op.dialect,
-                            opcode: op.opcode,
-                            operands: Vec::new(),
-                            results: vec![remap(op.results[0], &value_map)],
-                            attrs: AttrDict::default(),
-                            source_span: op.source_span,
-                        };
+                        let load = TirOp::new(
+                            op.opcode,
+                            Vec::new(),
+                            vec![remap(op.results[0], &value_map)],
+                        )
+                        .with_dialect(op.dialect)
+                        .with_span(op.source_span);
                         owners.record(&load);
-                        new_ops.push(TirOp {
-                            opcode: OpCode::Copy,
-                            operands: vec![resolve(def)],
-                            ..load
-                        });
+                        new_ops.push(
+                            load.with_opcode(OpCode::Copy)
+                                .with_operands(vec![resolve(def)]),
+                        );
                     }
                     continue;
                 }

@@ -178,39 +178,12 @@ fn boxed_projection_preserves_independent_box_and_unbox_drop_obligations() {
     func.value_types.insert(unboxed, TirType::I64);
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops = vec![
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![raw],
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(i64::MAX))]),
-            source_span: None,
-        },
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::BoxVal,
-            operands: vec![raw],
-            results: vec![boxed],
-            attrs: AttrDict::default(),
-            source_span: None,
-        },
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::UnboxVal,
-            operands: vec![boxed],
-            results: vec![unboxed],
-            attrs: AttrDict::default(),
-            source_span: None,
-        },
+        TirOp::new(OpCode::ConstInt, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            AttrValue::Int(i64::MAX),
+        )])),
+        TirOp::new(OpCode::BoxVal, vec![raw], vec![boxed]),
+        TirOp::new(OpCode::UnboxVal, vec![boxed], vec![unboxed]),
     ];
     entry.terminator = Terminator::Return { values: vec![] };
     let ranges = crate::representation_facts::value_range_for(&func);
@@ -264,17 +237,11 @@ fn discarded_boxing_effect_survives_simple_ir_roundtrip() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BoxVal,
-        operands: vec![crate::tir::values::ValueId(0)],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::BoxVal,
+        vec![crate::tir::values::ValueId(0)],
+        vec![],
+    ));
     entry.terminator = Terminator::Return { values: vec![] };
     let ops = lower_to_simple_ir(&func);
     let boxed = ops
@@ -730,28 +697,8 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
             id: yield_block,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstNone,
-                    operands: vec![],
-                    results: vec![yielded_pair],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                },
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::StateYield,
-                    operands: vec![yielded_pair],
-                    results: vec![],
-                    attrs: yield_attrs,
-                    source_span: None,
-                },
+                TirOp::new(OpCode::ConstNone, vec![], vec![yielded_pair]),
+                TirOp::new(OpCode::StateYield, vec![yielded_pair], vec![]).with_attrs(yield_attrs),
             ],
             terminator: Terminator::Unreachable,
         },
@@ -770,17 +717,7 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
         TirBlock {
             id: resume_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstNone,
-                operands: vec![],
-                results: vec![done_value],
-                attrs: AttrDict::default(),
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(OpCode::ConstNone, vec![], vec![done_value])],
             terminator: Terminator::Return {
                 values: vec![done_value],
             },
@@ -846,31 +783,17 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
     let entry = func.entry_block;
     {
         let block = func.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![source],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::ConstNone, vec![], vec![source]));
         let mut attrs = AttrDict::default();
 
         attrs.insert("_var".into(), AttrValue::Str("slot".into()));
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![source],
-            results: vec![stored],
-            attrs,
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![source], vec![stored])
+                .with_origin(molt_ir::OpKind::StoreVar)
+                .with_attrs(attrs),
+        );
         block.terminator = Terminator::Return {
             values: vec![stored],
         };
@@ -967,30 +890,14 @@ fn copy_var_reemission_uses_ssa_source_not_preserved_local_metadata() {
     let entry = func.entry_block;
     {
         let block = func.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![source],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::ConstNone, vec![], vec![source]));
         let mut attrs = AttrDict::default();
         attrs.insert("_var".into(), AttrValue::Str("x".into()));
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![source],
-            results: vec![copied],
-            attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::Copy, vec![source], vec![copied]).with_attrs(attrs));
         block.terminator = Terminator::Return {
             values: vec![copied],
         };
@@ -1029,17 +936,9 @@ fn copy_source_substitution_never_revives_transport_metadata() {
             if let Some(metadata) = metadata {
                 attrs.insert("_var".into(), AttrValue::Str(metadata));
             }
-            let mut op = TirOp {
-                origin: kind,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![ValueId(1)],
-                results: vec![ValueId(2)],
-                attrs,
-                source_span: None,
-            };
+            let mut op = TirOp::new(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)])
+                .with_origin(kind)
+                .with_attrs(attrs);
             for source in [ValueId(1), ValueId(3)] {
                 op.operands[0] = source;
                 let lowered = super::super::op_lowering::lower_op_many(&op);
@@ -1056,17 +955,12 @@ fn copy_source_substitution_never_revives_transport_metadata() {
 #[test]
 fn named_store_substitution_changes_source_but_not_destination() {
     for results in [vec![], vec![ValueId(2)]] {
-        let mut op = TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![ValueId(1)],
-            results,
-            attrs: AttrDict::from_iter([("_var".into(), AttrValue::Str("destination".into()))]),
-            source_span: None,
-        };
+        let mut op = TirOp::new(OpCode::Copy, vec![ValueId(1)], results)
+            .with_origin(molt_ir::OpKind::StoreVar)
+            .with_attrs(AttrDict::from_iter([(
+                "_var".into(),
+                AttrValue::Str("destination".into()),
+            )]));
         for source in [ValueId(1), ValueId(3)] {
             op.operands[0] = source;
             let lowered = super::super::op_lowering::lower_op_many(&op);
@@ -1088,33 +982,21 @@ fn named_store_substitution_changes_source_but_not_destination() {
 #[test]
 #[should_panic(expected = "named-local mutation requires an explicit _var destination")]
 fn named_store_cannot_invent_a_destination_from_its_result() {
-    super::super::op_lowering::lower_op_many(&TirOp {
-        origin: Some(molt_ir::OpKind::StoreVar),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![ValueId(1)],
-        results: vec![ValueId(2)],
-        attrs: AttrDict::from_iter([]),
-        source_span: None,
-    });
+    super::super::op_lowering::lower_op_many(
+        &TirOp::new(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)])
+            .with_origin(molt_ir::OpKind::StoreVar)
+            .with_attrs(AttrDict::from_iter([])),
+    );
 }
 
 #[test]
 #[should_panic(expected = "named-local mutation requires an explicit _var destination")]
 fn named_delete_cannot_invent_a_destination_from_its_result() {
-    super::super::op_lowering::lower_op_many(&TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::DeleteVar,
-        operands: vec![],
-        results: vec![ValueId(2)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    super::super::op_lowering::lower_op_many(&TirOp::new(
+        OpCode::DeleteVar,
+        vec![],
+        vec![ValueId(2)],
+    ));
 }
 
 #[test]
@@ -1130,28 +1012,14 @@ fn lower_shift_ops_use_runtime_simple_ir_names() {
     let shr = ValueId(func.next_value);
     func.next_value += 1;
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Shl,
-        operands: vec![ValueId(0), ValueId(1)],
-        results: vec![shl],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Shr,
-        operands: vec![shl, ValueId(1)],
-        results: vec![shr],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::Shl,
+        vec![ValueId(0), ValueId(1)],
+        vec![shl],
+    ));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Shr, vec![shl, ValueId(1)], vec![shr]));
     entry.terminator = Terminator::Return { values: vec![shr] };
 
     let ops = lower_to_simple_ir(&func);
@@ -1174,32 +1042,18 @@ fn lower_import_with_operand_roundtrips_as_module_import() {
     let imported = ValueId(func.next_value);
     func.next_value += 1;
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![name],
-        attrs: {
+    entry.ops.push(
+        TirOp::new(OpCode::ConstStr, vec![], vec![name]).with_attrs({
             let mut attrs = AttrDict::default();
             attrs.insert("s_value".into(), AttrValue::Str("builtins".into()));
             attrs
-        },
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ModuleImportClosed,
-        operands: vec![name],
-        results: vec![imported],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+        }),
+    );
+    entry.ops.push(TirOp::new(
+        OpCode::ModuleImportClosed,
+        vec![name],
+        vec![imported],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![imported],
     };
@@ -1220,17 +1074,11 @@ fn assert_module_mutation_roundtrips(opcode: OpCode, simple_kind: molt_ir::OpKin
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
+    entry.ops.push(TirOp::new(
         opcode,
-        operands: (0..arity as u32).map(ValueId).collect(),
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+        (0..arity as u32).map(ValueId).collect(),
+        vec![],
+    ));
     entry.terminator = Terminator::Return { values: vec![] };
 
     let ops = lower_to_simple_ir(&func);
@@ -1610,17 +1458,7 @@ fn linearize_multi_block_emits_labels() {
         TirBlock {
             id: bb1,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![v1],
-                attrs: attrs1,
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1)],
             terminator: Terminator::Return { values: vec![v1] },
         },
     );
@@ -1632,17 +1470,7 @@ fn linearize_multi_block_emits_labels() {
         TirBlock {
             id: bb2,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![v2],
-                attrs: attrs2,
-                source_span: None,
-            }],
+            ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(attrs2)],
             terminator: Terminator::Return { values: vec![v2] },
         },
     );

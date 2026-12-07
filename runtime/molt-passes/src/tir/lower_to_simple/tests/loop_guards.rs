@@ -134,17 +134,9 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     let mut check_exc_attrs = AttrDict::default();
     check_exc_attrs.insert("value".into(), AttrValue::Int(100));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CheckException,
-        operands: vec![],
-        results: vec![],
-        attrs: check_exc_attrs,
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(check_exc_attrs));
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: handler_block,
@@ -158,17 +150,9 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
         TirBlock {
             id: handler_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![handler_value],
-                attrs: handler_attrs,
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![handler_value]).with_attrs(handler_attrs),
+            ],
             terminator: Terminator::Return {
                 values: vec![handler_value],
             },
@@ -179,17 +163,9 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
         TirBlock {
             id: else_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![else_value],
-                attrs: else_attrs,
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![else_value]).with_attrs(else_attrs),
+            ],
             terminator: Terminator::Return {
                 values: vec![else_value],
             },
@@ -233,28 +209,8 @@ fn emit_guard_raise_path_keeps_cleanup_blocks_after_raise() {
             id: raise_block,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstInt,
-                    operands: vec![],
-                    results: vec![raise_value],
-                    attrs: raise_attrs,
-                    source_span: None,
-                },
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Raise,
-                    operands: vec![raise_value],
-                    results: vec![],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                },
+                TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
+                TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
             ],
             terminator: Terminator::Branch {
                 target: cleanup_block,
@@ -270,17 +226,9 @@ fn emit_guard_raise_path_keeps_cleanup_blocks_after_raise() {
         TirBlock {
             id: cleanup_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![cleanup_value],
-                attrs: cleanup_attrs,
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
+            ],
             terminator: Terminator::Return {
                 values: vec![cleanup_value],
             },
@@ -373,31 +321,10 @@ fn explicit_loop_cond_block_is_not_reclassified_as_guard_when_exit_raises() {
             id: exit_raise,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstInt,
-                    operands: vec![],
-                    results: vec![raise_value],
-                    attrs: AttrDict::from_iter([(
-                        "value".into(),
-                        molt_ir::tir::ops::AttrValue::Int(8),
-                    )]),
-                    source_span: None,
-                },
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Raise,
-                    operands: vec![raise_value],
-                    results: vec![],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                },
+                TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(
+                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(8))]),
+                ),
+                TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
             ],
             terminator: Terminator::Branch {
                 target: cleanup,
@@ -765,17 +692,9 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CheckException,
-        operands: vec![],
-        results: vec![],
-        attrs: handler_attrs.clone(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(handler_attrs.clone()));
     entry.terminator = Terminator::Branch {
         target: header,
         args: vec![],
@@ -832,28 +751,8 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
             id: raise_block,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstInt,
-                    operands: vec![],
-                    results: vec![raise_value],
-                    attrs: raise_attrs,
-                    source_span: None,
-                },
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Raise,
-                    operands: vec![raise_value],
-                    results: vec![],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                },
+                TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
+                TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
             ],
             terminator: Terminator::Branch {
                 target: cleanup_block,
@@ -869,17 +768,9 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         TirBlock {
             id: exit_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![exit_value],
-                attrs: exit_attrs,
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![exit_value]).with_attrs(exit_attrs),
+            ],
             terminator: Terminator::Return {
                 values: vec![exit_value],
             },
@@ -891,17 +782,10 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         TirBlock {
             id: body_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CheckException,
-                operands: vec![],
-                results: vec![],
-                attrs: handler_attrs.clone(),
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::CheckException, vec![], vec![])
+                    .with_attrs(handler_attrs.clone()),
+            ],
             terminator: Terminator::CondBranch {
                 cond: ValueId(2),
                 then_block: return_block,
@@ -919,17 +803,9 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         TirBlock {
             id: return_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![return_value],
-                attrs: return_attrs,
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![return_value]).with_attrs(return_attrs),
+            ],
             terminator: Terminator::Return {
                 values: vec![return_value],
             },
@@ -941,17 +817,10 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         TirBlock {
             id: continue_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CheckException,
-                operands: vec![],
-                results: vec![],
-                attrs: handler_attrs.clone(),
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::CheckException, vec![], vec![])
+                    .with_attrs(handler_attrs.clone()),
+            ],
             terminator: Terminator::Branch {
                 target: header,
                 args: vec![],
@@ -966,17 +835,9 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         TirBlock {
             id: cleanup_block,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![cleanup_value],
-                attrs: cleanup_attrs,
-                source_span: None,
-            }],
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
+            ],
             terminator: Terminator::Return {
                 values: vec![cleanup_value],
             },

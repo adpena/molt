@@ -41,7 +41,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     ExplicitReleaseOperands, opcode_explicit_release_operands_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::alias_analysis::{AliasUnionFind, build_alias_union_find};
 use crate::tir::passes::drop_insertion::{DROP_INSERTED_ATTR, frame_clear};
 use crate::tir::passes::escape_analysis::{ParameterCapture, op_result_defines_del};
@@ -498,17 +498,7 @@ fn released_operands(op: &TirOp) -> Vec<ValueId> {
 
 /// The Python boundary that ends the binding `value`.
 fn del_boundary(value: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::DelBoundary,
-        operands: vec![value],
-        results: Vec::new(),
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::DelBoundary, vec![value], Vec::new())
 }
 
 /// The type `func` gives `value`, an op result or a block argument.

@@ -1502,10 +1502,7 @@ fn new_op(
     results: Vec<ValueId>,
     span: Option<(u32, u32)>,
 ) -> TirOp {
-    TirOp {
-        source_span: span,
-        ..TirOp::new(opcode, operands, results)
-    }
+    TirOp::new(opcode, operands, results).with_span(span)
 }
 
 fn fresh_typed(func: &mut TirFunction, ty: TirType) -> ValueId {
@@ -2353,10 +2350,8 @@ fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> Expan
     );
     let int_ops = vec![
         new_op(OpCode::UnboxInlineInt, vec![value], vec![payload], span),
-        TirOp {
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(0))]),
-            ..new_op(OpCode::ConstInt, vec![], vec![zero], span)
-        },
+        new_op(OpCode::ConstInt, vec![], vec![zero], span)
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(0))])),
         new_op(OpCode::Ne, vec![payload, zero], vec![int_truth], span),
     ];
     func.blocks.insert(

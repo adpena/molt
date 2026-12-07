@@ -258,13 +258,10 @@ fn raw_operand_carries_no_reference_into_the_call() {
     body(
         &mut func,
         vec![
-            TirOp {
-                attrs: AttrDict::from_iter([(
-                    "value".into(),
-                    molt_ir::tir::ops::AttrValue::Bool(true),
-                )]),
-                ..op(OpCode::ConstBool, vec![], vec![raw])
-            },
+            op(OpCode::ConstBool, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Bool(true),
+            )])),
             transfer(vec![raw]),
         ],
         done(vec![]),

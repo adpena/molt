@@ -30,17 +30,11 @@ fn make_sub_func() -> TirFunction {
     );
     let result = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Sub,
-        operands: vec![ValueId(0), ValueId(1)],
-        results: vec![result],
-        attrs: AttrDict::new(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::Sub,
+        vec![ValueId(0), ValueId(1)],
+        vec![result],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![result],
     };

@@ -22,22 +22,12 @@ use crate::tir::values::ValueId;
 
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue as TirAttrValue, Dialect, OpCode as TirOpCode, TirOp};
+use crate::tir::ops::{AttrValue as TirAttrValue, OpCode as TirOpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::TirValue;
 
 fn tir_op(opcode: TirOpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 fn tir_op_nsw(opcode: TirOpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut o = tir_op(opcode, operands, results);

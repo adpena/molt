@@ -2,22 +2,12 @@ use super::run;
 use super::transform::make_const_int;
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn make_op_with_container(
@@ -31,17 +21,7 @@ fn make_op_with_container(
         "container_type".to_string(),
         AttrValue::Str(container_type.to_string()),
     );
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results).with_attrs(attrs)
 }
 
 /// Build a function matching `for x in some_list: body_op(x)`.
@@ -84,17 +64,7 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
             "container_type".to_string(),
             AttrValue::Str("list".to_string()),
         );
-        entry_ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CallBuiltin,
-            operands: vec![],
-            results: vec![list_val],
-            attrs,
-            source_span: None,
-        });
+        entry_ops.push(TirOp::new(OpCode::CallBuiltin, vec![], vec![list_val]).with_attrs(attrs));
     }
 
     entry_ops.push(make_op(OpCode::GetIter, vec![list_val], vec![iter_val]));

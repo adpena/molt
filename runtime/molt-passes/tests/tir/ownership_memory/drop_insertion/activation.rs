@@ -182,23 +182,19 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
     block.ops = vec![
         set_state(op(OpCode::ClosureLoad, vec![frame], vec![future]), 24),
         set_state(
-            TirOp {
-                attrs: AttrDict::from_iter([(
-                    "value".into(),
-                    molt_ir::tir::ops::AttrValue::Int(35),
-                )]),
-                ..op(OpCode::ConstInt, vec![], vec![pending])
-            },
+            op(OpCode::ConstInt, vec![], vec![pending]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(35),
+            )])),
             9,
         ),
         set_state(
-            TirOp {
-                attrs: AttrDict::from_iter([(
+            op(OpCode::StateTransition, vec![future, pending], vec![result]).with_attrs(
+                AttrDict::from_iter([(
                     molt_ir::ir_schema::AWAIT_SLOT_ATTR.into(),
                     molt_ir::tir::ops::AttrValue::Int(24),
                 )]),
-                ..op(OpCode::StateTransition, vec![future, pending], vec![result])
-            },
+            ),
             10,
         ),
     ];

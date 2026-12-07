@@ -9,22 +9,12 @@ use super::path_state::{
 use super::*;
 use crate::tir::analysis::AnalysisId;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, Dialect, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 fn op(opcode: OpCode) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![],
-        results: vec![],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, vec![], vec![])
 }
 
 fn original(kind: molt_ir::OpKind, results: Vec<ValueId>) -> TirOp {

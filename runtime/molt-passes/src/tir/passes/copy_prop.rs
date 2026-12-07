@@ -119,22 +119,12 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
     fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results,
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+        TirOp::new(opcode, operands, results)
     }
 
     // -----------------------------------------------------------------------
@@ -153,10 +143,12 @@ mod tests {
         let c = func.fresh_value();
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(14))]),
-            ..make_op(OpCode::ConstInt, vec![], vec![a])
-        });
+        entry.ops.push(
+            make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(14),
+            )])),
+        );
         entry.ops.push(make_op(OpCode::Copy, vec![a], vec![b]));
         entry.ops.push(make_op(OpCode::Copy, vec![b], vec![c]));
         entry.terminator = Terminator::Return { values: vec![c] };
@@ -186,26 +178,20 @@ mod tests {
         let b = func.fresh_value();
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(15))]),
-            ..make_op(OpCode::ConstInt, vec![], vec![a])
-        });
+        entry.ops.push(
+            make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(15),
+            )])),
+        );
         // Copy with a fused attribute — must NOT be propagated.
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![a],
-            results: vec![b],
-            attrs: {
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Copy, vec![a], vec![b]).with_attrs({
                 let mut m = AttrDict::default();
                 m.insert("fused".into(), AttrValue::Str("sum".into()));
                 m
-            },
-            source_span: None,
-        });
+            }));
         entry.terminator = Terminator::Return { values: vec![b] };
 
         let stats = run(&mut func);
@@ -273,10 +259,12 @@ mod tests {
         let a = func.fresh_value();
 
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(16))]),
-            ..make_op(OpCode::ConstInt, vec![], vec![a])
-        });
+        entry.ops.push(
+            make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                molt_ir::tir::ops::AttrValue::Int(16),
+            )])),
+        );
         entry.terminator = Terminator::Return { values: vec![a] };
 
         let stats = run(&mut func);
@@ -288,7 +276,7 @@ mod tests {
 mod final_projection_tests {
     use super::*;
     use crate::tir::blocks::Terminator;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode};
+    use crate::tir::ops::{AttrDict, OpCode};
     use crate::tir::types::TirType;
 
     fn function_with_copy(origin: Option<molt_ir::OpKind>, attrs: AttrDict) -> TirFunction {
@@ -300,17 +288,12 @@ mod final_projection_tests {
         );
         let result = function.fresh_value();
         let entry = function.blocks.get_mut(&function.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![ValueId(0)],
-            results: vec![result],
-            attrs,
-            source_span: Some((10, 20)),
-        });
+        entry.ops.push(
+            TirOp::new(OpCode::Copy, vec![ValueId(0)], vec![result])
+                .with_origin(origin)
+                .with_attrs(attrs)
+                .with_span((10, 20)),
+        );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };

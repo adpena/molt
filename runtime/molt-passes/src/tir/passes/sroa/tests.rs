@@ -3,7 +3,7 @@
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::passes::PassStats;
 use crate::tir::passes::value_identity::ScalarFacts;
 use crate::tir::types::TirType;
@@ -12,17 +12,7 @@ use crate::tir::values::ValueId;
 use super::run;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 /// Owned raw boxed allocation with a statically known complete payload extent.
@@ -208,13 +198,12 @@ fn exact_bool_store_value_is_neutral() {
     let obj = func.fresh_value();
     {
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            attrs: AttrDict::from_iter([(
+        entry.ops.push(
+            op(OpCode::ConstBool, vec![], vec![b]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
                 molt_ir::tir::ops::AttrValue::Bool(true),
-            )]),
-            ..op(OpCode::ConstBool, vec![], vec![b])
-        });
+            )])),
+        );
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, b, 0));
         entry.terminator = Terminator::Return { values: vec![] };

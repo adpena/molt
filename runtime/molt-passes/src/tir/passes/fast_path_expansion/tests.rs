@@ -354,10 +354,10 @@ fn with_constant(opcode: OpCode, c: i64) -> (TirFunction, ValueId, ValueId) {
     func.value_types.insert(result, TirType::DynBox);
     let entry = func.entry_block;
     let block = func.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(c))]),
-        ..TirOp::new(OpCode::ConstInt, vec![], vec![constant])
-    });
+    block.ops.push(
+        TirOp::new(OpCode::ConstInt, vec![], vec![constant])
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(c))])),
+    );
     block
         .ops
         .push(TirOp::new(opcode, vec![ValueId(0), constant], vec![result]));
@@ -663,10 +663,10 @@ fn truthiness_of_raw_scalars_keeps_its_lowering() {
         };
         let entry = func.entry_block;
         let block = func.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            attrs: AttrDict::from_iter([(key.into(), value)]),
-            ..TirOp::new(opcode, vec![], vec![scalar])
-        });
+        block.ops.push(
+            TirOp::new(opcode, vec![], vec![scalar])
+                .with_attrs(AttrDict::from_iter([(key.into(), value)])),
+        );
         block
             .ops
             .push(TirOp::new(OpCode::Bool, vec![scalar], vec![truth]));
@@ -823,10 +823,10 @@ fn raw_operand_comparisons_keep_their_lowering() {
         let entry = func.entry_block;
         let block = func.blocks.get_mut(&entry).unwrap();
         for (value, c) in [(lhs, 3), (rhs, 4)] {
-            block.ops.push(TirOp {
-                attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(c))]),
-                ..TirOp::new(OpCode::ConstInt, vec![], vec![value])
-            });
+            block.ops.push(
+                TirOp::new(OpCode::ConstInt, vec![], vec![value])
+                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(c))])),
+            );
         }
         block
             .ops
@@ -1069,9 +1069,11 @@ fn counted_loop(exact_accumulator: bool) -> (TirFunction, ValueId, ValueId) {
         func.fresh_block(),
         func.fresh_block(),
     );
-    let constant = |value: i64, result: ValueId| TirOp {
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(value))]),
-        ..TirOp::new(OpCode::ConstInt, vec![], vec![result])
+    let constant = |value: i64, result: ValueId| {
+        TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            AttrValue::Int(value),
+        )]))
     };
     let entry = func.entry_block;
     let block = func.blocks.get_mut(&entry).unwrap();
@@ -1428,10 +1430,9 @@ fn exact_operand_kinds_select_the_arms() {
     let block = func.blocks.get_mut(&entry).unwrap();
     block.ops.insert(
         0,
-        TirOp {
-            attrs: AttrDict::from_iter([("f_value".into(), AttrValue::Float(0.5))]),
-            ..TirOp::new(OpCode::ConstFloat, vec![], vec![float_const])
-        },
+        TirOp::new(OpCode::ConstFloat, vec![], vec![float_const]).with_attrs(AttrDict::from_iter(
+            [("f_value".into(), AttrValue::Float(0.5))],
+        )),
     );
     block.ops[1].operands[1] = float_const;
     assert_eq!(run(&mut func).values_changed, 1);
@@ -1469,10 +1470,10 @@ fn an_exact_str_operand_takes_no_numeric_arm() {
         let block = func.blocks.get_mut(&entry).unwrap();
         block.ops.insert(
             0,
-            TirOp {
-                attrs: AttrDict::from_iter([("s_value".into(), AttrValue::Str("%d".into()))]),
-                ..TirOp::new(OpCode::ConstStr, vec![], vec![text])
-            },
+            TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(AttrDict::from_iter([(
+                "s_value".into(),
+                AttrValue::Str("%d".into()),
+            )])),
         );
         block.ops[1].operands[0] = text;
         let before = crate::tir::printer::print_function(&func);
@@ -1823,10 +1824,8 @@ fn two_constants(opcode: OpCode, a: i64, b: i64) -> (TirFunction, ValueId, Value
     let block = func.blocks.get_mut(&entry).unwrap();
     block.ops.insert(
         1,
-        TirOp {
-            attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(b))]),
-            ..TirOp::new(OpCode::ConstInt, vec![], vec![rhs])
-        },
+        TirOp::new(OpCode::ConstInt, vec![], vec![rhs])
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(b))])),
     );
     block.ops.last_mut().unwrap().operands = vec![lhs, rhs];
     (func, lhs, rhs)
@@ -2051,14 +2050,20 @@ fn a_raw_int_meets_a_boxed_block_argument_on_its_own_edge() {
     let exit = func.fresh_block();
     let other = func.fresh_block();
     let block = func.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(1 << 50))]),
-        ..TirOp::new(OpCode::ConstInt, vec![], vec![wide])
-    });
-    block.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
-        ..TirOp::new(OpCode::ConstBool, vec![], vec![flag])
-    });
+    block
+        .ops
+        .push(
+            TirOp::new(OpCode::ConstInt, vec![], vec![wide]).with_attrs(AttrDict::from_iter([(
+                "value".into(),
+                AttrValue::Int(1 << 50),
+            )])),
+        );
+    block.ops.push(
+        TirOp::new(OpCode::ConstBool, vec![], vec![flag]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            AttrValue::Bool(true),
+        )])),
+    );
     block.terminator = Terminator::CondBranch {
         cond: flag,
         then_block: exit,
@@ -2636,10 +2641,10 @@ fn a_checked_add_of_a_boxed_operand_takes_the_plain_inline_arm() {
     func.value_types.insert(overflow, TirType::Bool);
     let entry = func.entry_block;
     let block = func.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(1))]),
-        ..TirOp::new(OpCode::ConstInt, vec![], vec![one])
-    });
+    block.ops.push(
+        TirOp::new(OpCode::ConstInt, vec![], vec![one])
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(1))])),
+    );
     block.ops.push(TirOp::new(
         OpCode::CheckedAdd,
         vec![x, one],

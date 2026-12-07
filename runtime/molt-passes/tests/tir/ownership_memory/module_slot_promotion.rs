@@ -1,23 +1,13 @@
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_passes::tir::function::{TirFunction, TirModule};
-use molt_passes::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use molt_passes::tir::ops::{AttrValue, OpCode, TirOp};
 use molt_passes::tir::passes::alias_analysis::AliasAnalysisResult;
 use molt_passes::tir::passes::module_slot_promotion::run_module_slot_promotion;
 use molt_passes::tir::types::TirType;
 use molt_passes::tir::values::ValueId;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn const_str(func: &mut TirFunction, s: &str) -> (TirOp, ValueId) {

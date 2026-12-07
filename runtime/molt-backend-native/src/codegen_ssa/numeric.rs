@@ -443,7 +443,7 @@ mod tests {
     use super::super::differential::{Run, both, kernel};
     use super::super::scalar::tests::Value;
     use super::*;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode};
+    use crate::tir::ops::OpCode;
     use molt_ir::repr::Repr;
 
     const LHS: ValueId = ValueId(0);
@@ -451,17 +451,7 @@ mod tests {
     const RESULT: ValueId = ValueId(2);
 
     fn op() -> TirOp {
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![LHS, RHS],
-            results: vec![RESULT],
-            attrs: AttrDict::default(),
-            source_span: None,
-        }
+        TirOp::new(OpCode::Add, vec![LHS, RHS], vec![RESULT])
     }
 
     fn plan(facts: &[(ValueId, Repr)]) -> ProducerCarrierPlan {

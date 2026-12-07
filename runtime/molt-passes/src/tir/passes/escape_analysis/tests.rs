@@ -1,23 +1,13 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 /// Helper to make a simple TirOp.
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 /// Phase 5 step 2: ObjectNewBound result that is only used by
@@ -196,17 +186,9 @@ fn make_store_attr(original_kind: molt_ir::OpKind, target: ValueId, value: Value
         attrs.insert("value".into(), AttrValue::Int(0));
     }
 
-    TirOp {
-        origin: Some(original_kind),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::StoreAttr,
-        operands: vec![target, value],
-        results: vec![],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::StoreAttr, vec![target, value], vec![])
+        .with_origin(original_kind)
+        .with_attrs(attrs)
 }
 
 /// Build a `Copy` op carrying an `origin` passthrough (the form the
@@ -219,17 +201,9 @@ fn make_passthrough(
 ) -> TirOp {
     let attrs = AttrDict::default();
 
-    TirOp {
-        origin: Some(original_kind),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::Copy, operands, results)
+        .with_origin(original_kind)
+        .with_attrs(attrs)
 }
 
 /// Regression for the real production lowering: container constructors
@@ -295,24 +269,17 @@ fn object_new_bound_into_dict_new_passthrough_escapes() {
     attrs.insert("value".into(), AttrValue::Int(8));
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([(
-            "s_value".into(),
-            molt_ir::tir::ops::AttrValue::Str("fixture".into()),
-        )]),
-        ..make_op(OpCode::ConstStr, vec![], vec![key_val])
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ObjectNewBound,
-        operands: vec![class_ref],
-        results: vec![inst_val],
-        attrs,
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(
+            make_op(OpCode::ConstStr, vec![], vec![key_val]).with_attrs(AttrDict::from_iter([(
+                "s_value".into(),
+                molt_ir::tir::ops::AttrValue::Str("fixture".into()),
+            )])),
+        );
+    entry.ops.push(
+        TirOp::new(OpCode::ObjectNewBound, vec![class_ref], vec![inst_val]).with_attrs(attrs),
+    );
     entry.ops.push(make_passthrough(
         molt_ir::OpKind::DictNew,
         vec![key_val, inst_val],
@@ -544,17 +511,7 @@ fn make_op_with_attrs(
     results: Vec<ValueId>,
     attrs: AttrDict,
 ) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results).with_attrs(attrs)
 }
 
 /// A builtin spelling is not a proof that callbacks cannot retain an argument.

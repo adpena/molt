@@ -217,7 +217,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode};
+    use crate::tir::ops::OpCode;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
     use molt_ir::OpKind;
@@ -233,17 +233,12 @@ mod tests {
     }
 
     fn op(opcode: OpCode, origin: Option<OpKind>, operands: &[u32], results: &[u32]) -> TirOp {
-        TirOp {
-            dialect: Dialect::Molt,
+        TirOp::new(
             opcode,
-            operands: operands.iter().map(|&id| ValueId(id)).collect(),
-            results: results.iter().map(|&id| ValueId(id)).collect(),
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin,
-            runtime: None,
-            callee: None,
-        }
+            operands.iter().map(|&id| ValueId(id)).collect(),
+            results.iter().map(|&id| ValueId(id)).collect(),
+        )
+        .with_origin(origin)
     }
 
     /// Lower `op` over %0 (a boxed object) and %1 (a raw int); the fact is

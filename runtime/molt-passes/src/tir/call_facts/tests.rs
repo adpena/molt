@@ -2,7 +2,7 @@ use super::*;
 use crate::repr::Repr;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirModule;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 
 /// A function `name` whose entry block makes a `Call` to each callee (with a
@@ -25,30 +25,14 @@ fn func_calling(
     for (callee, &res) in callees.iter().zip(&call_results) {
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str((*callee).to_string()));
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![],
-            results: vec![res],
-            attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::Call, vec![], vec![res]).with_attrs(attrs));
     }
     for v in filler {
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![v],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::ConstNone, vec![], vec![v]));
     }
     block.terminator = Terminator::Return { values: vec![] };
     (func, first_result)
@@ -61,17 +45,9 @@ fn leaf_callee(name: &str, ret: TirType) -> TirFunction {
     let entry = f.entry_block;
     let v = f.fresh_value();
     let block = f.blocks.get_mut(&entry).unwrap();
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstNone,
-        operands: vec![],
-        results: vec![v],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::ConstNone, vec![], vec![v]));
     block.terminator = Terminator::Return { values: vec![] };
     f
 }
@@ -87,17 +63,7 @@ fn callee_with_handlers(name: &str) -> TirFunction {
     let entry = f.entry_block;
     let block = f.blocks.get_mut(&entry).unwrap();
     for oc in [OpCode::TryStart, OpCode::TryEnd] {
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: oc,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block.ops.push(TirOp::new(oc, vec![], vec![]));
     }
     block.terminator = Terminator::Return { values: vec![] };
     f
@@ -341,17 +307,7 @@ fn handlerless_raising_and_transitive_calls_never_mint_nothrow_facts() {
         .get_mut(&raising.entry_block)
         .unwrap()
         .ops
-        .push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Raise,
-            operands: vec![value],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        .push(TirOp::new(OpCode::Raise, vec![value], vec![]));
     let (transitive, _) = func_calling("b", TirType::None, &["external"], 0);
     for callee in [raising, transitive] {
         assert!(!callee.has_exception_handlers());
@@ -378,31 +334,15 @@ fn builtin_names_do_not_prove_argument_admission_or_effects() {
             let result = caller.fresh_value();
             let block = caller.blocks.get_mut(&caller.entry_block).unwrap();
             for &operand in &operands {
-                block.ops.push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstNone,
-                    operands: vec![],
-                    results: vec![operand],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                });
+                block
+                    .ops
+                    .push(TirOp::new(OpCode::ConstNone, vec![], vec![operand]));
             }
             let mut attrs = AttrDict::default();
             attrs.insert("name".into(), AttrValue::Str(name.into()));
-            block.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::CallBuiltin,
-                operands,
-                results: vec![result],
-                attrs,
-                source_span: None,
-            });
+            block
+                .ops
+                .push(TirOp::new(OpCode::CallBuiltin, operands, vec![result]).with_attrs(attrs));
             block.terminator = Terminator::Return {
                 values: vec![result],
             };
@@ -620,17 +560,7 @@ fn namespace_acquisition_callbacks_remain_opaque_and_prevent_leaf_proofs() {
             .collect();
         let result = caller.fresh_value();
         let block = caller.blocks.get_mut(&caller.entry_block).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results: vec![result],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        block.ops.push(TirOp::new(opcode, operands, vec![result]));
         block.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -671,17 +601,11 @@ fn a_call_into_an_allocating_callee_proves_nothing() {
     let mut b = leaf_callee("b", TirType::None);
     let list = b.fresh_value();
     let entry = b.entry_block;
-    b.blocks.get_mut(&entry).unwrap().ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildList,
-        operands: vec![],
-        results: vec![list],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    b.blocks
+        .get_mut(&entry)
+        .unwrap()
+        .ops
+        .push(TirOp::new(OpCode::BuildList, vec![], vec![list]));
     let m = module(vec![caller, b]);
     let table = module_table_for(&m, "a");
     assert_eq!(table.get(res).unwrap().no_alloc, FactValue::Unknown);

@@ -21,17 +21,11 @@ mod numeric_family_tests {
             );
             let result = func.fresh_value();
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: vec![ValueId(0), ValueId(1)],
-                results: vec![result],
-                attrs: AttrDict::from_iter([("fast_math".into(), AttrValue::Bool(true))]),
-                source_span: None,
-            });
+            entry.ops.push(
+                TirOp::new(opcode, vec![ValueId(0), ValueId(1)], vec![result]).with_attrs(
+                    AttrDict::from_iter([("fast_math".into(), AttrValue::Bool(true))]),
+                ),
+            );
             entry.terminator = Terminator::Return {
                 values: vec![result],
             };

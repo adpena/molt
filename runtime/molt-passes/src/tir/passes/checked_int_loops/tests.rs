@@ -14,11 +14,9 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 fn const_int(value: i64, result: ValueId) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        dialect: Dialect::Molt,
-        attrs,
-        ..TirOp::new(OpCode::ConstInt, vec![], vec![result])
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result])
+        .with_dialect(Dialect::Molt)
+        .with_attrs(attrs)
 }
 
 fn int(func: &mut TirFunction) -> ValueId {

@@ -462,7 +462,7 @@ fn ops_sensitive(id: AnalysisId) -> bool {
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, OpCode, TirOp};
     use crate::tir::types::TirType;
 
     /// Linear chain bb0 → bb1 → bb2.
@@ -519,17 +519,9 @@ mod tests {
         let cond_input = crate::fixture_support::append_parameter(&mut func, TirType::Bool);
         {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![cond_input],
-                results: vec![cond],
-                attrs: AttrDict::default(),
-                source_span: None,
-            });
+            entry
+                .ops
+                .push(TirOp::new(OpCode::Copy, vec![cond_input], vec![cond]));
             entry.terminator = Terminator::CondBranch {
                 cond,
                 then_block: bb1,
@@ -586,17 +578,7 @@ mod tests {
             TirBlock {
                 id: header,
                 args: vec![],
-                ops: vec![TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Copy,
-                    operands: vec![cond_input],
-                    results: vec![cond],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                }],
+                ops: vec![TirOp::new(OpCode::Copy, vec![cond_input], vec![cond])],
                 terminator: Terminator::CondBranch {
                     cond,
                     then_block: header,
@@ -783,20 +765,11 @@ mod tests {
         let v = func.fresh_value();
         {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![v],
-                attrs: AttrDict::from_iter([(
-                    "value".into(),
-                    molt_ir::tir::ops::AttrValue::Int(7),
-                )]),
-                source_span: None,
-            });
+            entry
+                .ops
+                .push(TirOp::new(OpCode::ConstInt, vec![], vec![v]).with_attrs(
+                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(7))]),
+                ));
             entry.terminator = Terminator::Return { values: vec![] };
         }
         let mut am = AnalysisManager::new();

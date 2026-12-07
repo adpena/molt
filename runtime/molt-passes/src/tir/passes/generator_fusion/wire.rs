@@ -19,7 +19,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     GeneratorFusionIterUseRole, opcode_generator_fusion_iter_use_role_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::spliced_frame::{finish_op, publish_if_observed};
 use crate::tir::ssa_update::{self, Variable};
@@ -67,17 +67,11 @@ pub(super) fn wire_fused_loop(
     // eliminated `IterNextUnboxed` returned its element owned: elem is a copy
     // that keeps that reference (`owners`), and the drop plane releases it
     // once. Fusion places no reference operation (design 20 §1.2).
-    let elem_op = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![clone.yield_value],
-        results: vec![candidate.elem_val],
-        attrs: AttrDict::default(),
-        source_span: None,
-    };
+    let elem_op = TirOp::new(
+        OpCode::Copy,
+        vec![clone.yield_value],
+        vec![candidate.elem_val],
+    );
     let yielded_type = caller
         .value_types
         .get(&clone.yield_value)

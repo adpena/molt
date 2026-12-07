@@ -12,19 +12,11 @@ fn block(id: BlockId, ops: Vec<TirOp>, terminator: Terminator) -> TirBlock {
 }
 
 fn operation(opcode: OpCode, operands: Vec<ValueId>, value: Option<i64>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results: vec![],
-        attrs: value
+    TirOp::new(opcode, operands, vec![]).with_attrs(
+        value
             .map(|value| AttrDict::from_iter([("value".into(), AttrValue::Int(value))]))
             .unwrap_or_default(),
-        source_span: None,
-    }
+    )
 }
 
 fn branch(target: BlockId) -> Terminator {

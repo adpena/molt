@@ -602,21 +602,11 @@ mod operation_shape_tests {
             if let Some(value) = value {
                 attrs.insert("value".into(), AttrValue::Int(value));
             }
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .push(TirOp {
-                    origin,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Copy,
-                    operands: (0..operands).map(ValueId).collect(),
-                    results: vec![],
-                    attrs,
-                    source_span: None,
-                });
+            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                TirOp::new(OpCode::Copy, (0..operands).map(ValueId).collect(), vec![])
+                    .with_origin(origin)
+                    .with_attrs(attrs),
+            );
             let error = try_lower_tir_to_llvm(&func, &backend).expect_err("checked shape failure");
             assert!(error.to_string().contains("code_slot_set"));
             assert_eq!(backend.module.get_functions().count(), 0);

@@ -764,28 +764,17 @@ fn apply_promotion(
                 "s_value".into(),
                 AttrValue::Str(plan.slots[slot_idx].clone()),
             );
-            hoist_ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: crate::tir::ops::Dialect::Molt,
-                opcode: OpCode::ConstStr,
-                operands: vec![],
-                results: vec![fresh_name],
-                attrs: name_attrs,
-                source_span: None,
-            });
-            hoist_ops.push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: crate::tir::ops::Dialect::Molt,
-                opcode: load_opcode,
-                operands: vec![module_root, fresh_name],
-                results: vec![plan.entry_values[slot_idx]],
-                attrs: crate::tir::ops::AttrDict::default(),
-                source_span: None,
-            });
+            hoist_ops.push(
+                TirOp::new(OpCode::ConstStr, vec![], vec![fresh_name]).with_attrs(name_attrs),
+            );
+            hoist_ops.push(
+                TirOp::new(
+                    load_opcode,
+                    vec![module_root, fresh_name],
+                    vec![plan.entry_values[slot_idx]],
+                )
+                .with_attrs(crate::tir::ops::AttrDict::default()),
+            );
         }
         let pre = func.blocks.get_mut(&lp.preheader).expect("preheader");
         pre.ops.extend(hoist_ops);
@@ -1112,28 +1101,15 @@ fn alloc_store_back_ops(
             .insert(name_id, crate::tir::types::TirType::Str);
         let mut name_attrs = crate::tir::ops::AttrDict::default();
         name_attrs.insert("s_value".into(), AttrValue::Str(slot.clone()));
-        ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: crate::tir::ops::Dialect::Molt,
-            opcode: OpCode::ConstStr,
-            operands: vec![],
-            results: vec![name_id],
-            attrs: name_attrs,
-            source_span: None,
-        });
-        ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: crate::tir::ops::Dialect::Molt,
-            opcode: OpCode::ModuleSetAttr,
-            operands: vec![module_root, name_id, values[i]],
-            results: vec![],
-            attrs: crate::tir::ops::AttrDict::default(),
-            source_span: None,
-        });
+        ops.push(TirOp::new(OpCode::ConstStr, vec![], vec![name_id]).with_attrs(name_attrs));
+        ops.push(
+            TirOp::new(
+                OpCode::ModuleSetAttr,
+                vec![module_root, name_id, values[i]],
+                vec![],
+            )
+            .with_attrs(crate::tir::ops::AttrDict::default()),
+        );
     }
     ops
 }

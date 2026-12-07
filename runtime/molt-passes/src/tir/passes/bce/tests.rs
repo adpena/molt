@@ -3,7 +3,7 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -12,17 +12,7 @@ use crate::tir::values::{TirValue, ValueId};
 // ------------------------------------------------------------------
 
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn make_nsw_add(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
@@ -35,33 +25,15 @@ fn make_nsw_add(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 fn make_const_int(result: ValueId, value: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
 }
 
 fn make_len_primitive(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let attrs = AttrDict::default();
 
-    TirOp {
-        origin: Some(molt_ir::OpKind::Len),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::Copy, operands, results)
+        .with_origin(molt_ir::OpKind::Len)
+        .with_attrs(attrs)
 }
 
 /// Build a list of length `len` via `BuildList` with `len` const-0 elements.

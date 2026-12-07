@@ -2,7 +2,7 @@ use molt_ir::deterministic_hash::HashSet;
 
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::values::ValueId;
 
@@ -156,17 +156,11 @@ fn apply_rewrites(func: &mut TirFunction, rewrites: Vec<Rewrite>, stats: &mut Pa
     for rw in rewrites {
         let new_counter = func.fresh_value();
 
-        let add_op = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![rw.counter_val, rw.cond_val],
-            results: vec![new_counter],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let add_op = TirOp::new(
+            OpCode::Add,
+            vec![rw.counter_val, rw.cond_val],
+            vec![new_counter],
+        );
 
         let cond_block = func.blocks.get_mut(&rw.cond_block).unwrap();
         cond_block.ops.push(add_op);

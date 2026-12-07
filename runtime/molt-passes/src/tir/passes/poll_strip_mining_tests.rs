@@ -2,7 +2,6 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::{AttrDict, Dialect};
 
 /// How the fixture's loop departs from the canonical counted loop.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,17 +30,7 @@ struct Fixture {
 }
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn int(func: &mut TirFunction, value: i64, proven: bool) -> (ValueId, TirOp) {

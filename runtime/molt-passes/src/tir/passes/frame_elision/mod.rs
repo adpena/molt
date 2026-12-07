@@ -205,10 +205,8 @@ pub fn run(func: &mut TirFunction) -> bool {
                 None => true,
                 Some(FrameOp::Drop) => false,
                 Some(FrameOp::Home) => {
-                    *op = TirOp {
-                        source_span: op.source_span,
-                        ..TirOp::new(OpCode::Copy, op.operands.clone(), op.results.clone())
-                    };
+                    *op = TirOp::new(OpCode::Copy, op.operands.clone(), op.results.clone())
+                        .with_span(op.source_span);
                     true
                 }
             }

@@ -24,17 +24,11 @@ pub(super) fn add_function() -> TirFunction {
     func.next_value += 1;
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![ValueId(0), ValueId(1)],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::Add,
+        vec![ValueId(0), ValueId(1)],
+        vec![result],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![result],
     };

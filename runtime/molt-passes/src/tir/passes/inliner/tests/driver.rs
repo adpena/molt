@@ -143,17 +143,9 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.clone()));
         let block = g.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![p, q],
-            results: vec![res],
-            attrs: call_attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::Call, vec![p, q], vec![res]).with_attrs(call_attrs));
         block.terminator = Terminator::Return { values: vec![res] };
         let mut m = module(vec![g, callee]);
         for function in &m.functions {
@@ -418,32 +410,14 @@ fn run_inliner_two_sites_same_block_both_inlined() {
     let mk_call = |name: &str, out: ValueId| {
         let mut a = AttrDict::default();
         a.insert("s_value".into(), AttrValue::Str(name.to_string()));
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![],
-            results: vec![out],
-            attrs: a,
-            source_span: None,
-        }
+        TirOp::new(OpCode::Call, vec![], vec![out]).with_attrs(a)
     };
     let block = g.blocks.get_mut(&entry).unwrap();
     block.ops.push(mk_call("constfn", x));
     block.ops.push(mk_call("constfn", y));
-    block.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![x, y],
-        results: vec![sum],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    block
+        .ops
+        .push(TirOp::new(OpCode::Add, vec![x, y], vec![sum]));
     block.terminator = Terminator::Return { values: vec![sum] };
 
     let mut m = module(vec![g, callee]);
@@ -549,33 +523,13 @@ fn looped_caller_with_polls(shared_latch_check: bool) -> TirFunction {
     let poll = || {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(label));
-        let mut check = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs,
-            source_span: None,
-        };
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs);
         assert!(check.mark_async_work_poll());
         check
     };
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str("constfn".to_string()));
-    let call = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![],
-        results: vec![call_res],
-        attrs: call_attrs,
-        source_span: None,
-    };
+    let call = TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs);
     let block = |id, ops, terminator| TirBlock {
         id,
         args: vec![],

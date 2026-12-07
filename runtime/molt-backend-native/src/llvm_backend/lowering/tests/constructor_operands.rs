@@ -100,32 +100,14 @@ impl OperandConstructor {
                 (OpCode::Copy, [vec![none], words].concat(), attrs)
             }
         };
-        TirOp {
-            origin,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands,
-            results,
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(opcode, operands, results)
+            .with_origin(origin)
+            .with_attrs(attrs)
     }
 }
 
 fn slice_operation(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildSlice,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::BuildSlice, operands, results)
 }
 
 /// One function over the constants `first`, `second` and None whose single
@@ -363,43 +345,20 @@ fn constructor_ranges_and_out_parameter_slots_are_static_entry_block_allocas() {
     };
     // Every operation below runs in a block that may execute repeatedly.
     let mut ops = vec![
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstStr,
-            operands: vec![],
-            results: vec![text],
-            attrs: AttrDict::from_iter([("s_value".into(), AttrValue::Str("slot".into()))]),
-            source_span: None,
-        },
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::IterNextUnboxed,
-            operands: vec![none],
-            results: vec![item, done],
-            attrs: AttrDict::default(),
-            source_span: None,
-        },
+        TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(AttrDict::from_iter([(
+            "s_value".into(),
+            AttrValue::Str("slot".into()),
+        )])),
+        TirOp::new(OpCode::IterNextUnboxed, vec![none], vec![item, done]),
     ];
     for (constructor, &result) in OperandConstructor::ALL.into_iter().zip(&constructed) {
         ops.push(constructor.operation(first, second, none, vec![result]));
     }
-    ops.push(TirOp {
-        origin: Some(OpKind::UnpackSequence),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![constructed[0]],
-        results: vec![unpacked],
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(1))]),
-        source_span: None,
-    });
+    ops.push(
+        TirOp::new(OpCode::Copy, vec![constructed[0]], vec![unpacked])
+            .with_origin(OpKind::UnpackSequence)
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(1))])),
+    );
     func.blocks.insert(
         body,
         TirBlock {
@@ -2024,20 +1983,14 @@ fn family_op(
     results: Vec<ValueId>,
     attrs: &[(&str, AttrValue)],
 ) -> TirOp {
-    TirOp {
-        origin,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: attrs
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), value.clone()))
-            .collect(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
+        .with_origin(origin)
+        .with_attrs(
+            attrs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+        )
 }
 
 fn home_op(kind_name: OpKind, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {

@@ -2114,10 +2114,9 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
                     stats.ops_removed += 1;
                 } else {
                     // The binding stays in its SSA value; the result names it.
-                    ops.push(TirOp {
-                        source_span: op.source_span,
-                        ..TirOp::new(OpCode::Copy, op.operands, op.results)
-                    });
+                    ops.push(
+                        TirOp::new(OpCode::Copy, op.operands, op.results).with_span(op.source_span),
+                    );
                     stats.values_changed += 1;
                 }
                 continue;

@@ -2,7 +2,7 @@ use molt_ir::deterministic_hash::HashMap;
 
 use molt_backend::tir::blocks::Terminator;
 use molt_backend::tir::function::TirFunction;
-use molt_backend::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+use molt_backend::tir::ops::{OpCode, TirOp};
 use molt_backend::tir::types::TirType;
 use molt_backend::tir::values::ValueId;
 use molt_ir::repr::Repr;
@@ -12,17 +12,12 @@ use super::json_report::aggregate_functions;
 use super::stats::collect_function_stats;
 
 fn op(opcode: OpCode, origin: Option<molt_ir::OpKind>, operands: &[u32], results: &[u32]) -> TirOp {
-    TirOp {
-        origin,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
+    TirOp::new(
         opcode,
-        operands: operands.iter().copied().map(ValueId).collect(),
-        results: results.iter().copied().map(ValueId).collect(),
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+        operands.iter().copied().map(ValueId).collect(),
+        results.iter().copied().map(ValueId).collect(),
+    )
+    .with_origin(origin)
 }
 
 /// A function whose entry block holds `ops` and returns `result`.

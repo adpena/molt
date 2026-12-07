@@ -1,7 +1,7 @@
 use molt_passes::tir::analysis::AnalysisManager;
 use molt_passes::tir::blocks::{Terminator, TirBlock};
 use molt_passes::tir::function::TirFunction;
-use molt_passes::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use molt_passes::tir::ops::{AttrValue, OpCode, TirOp};
 use molt_passes::tir::passes::PassStats;
 use molt_passes::tir::passes::alias_analysis::AliasAnalysisResult;
 use molt_passes::tir::passes::mem_gvn::run;
@@ -9,17 +9,7 @@ use molt_passes::tir::types::TirType;
 use molt_passes::tir::values::ValueId;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {

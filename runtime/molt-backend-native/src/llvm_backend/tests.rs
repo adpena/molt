@@ -90,17 +90,7 @@ fn refcount_cfg_is_deterministic_and_inlined_at_every_optimization_level() {
             let left = func.fresh_block();
             let right = func.fresh_block();
             let join = func.fresh_block();
-            let rc = |opcode| TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: vec![owner],
-                results: vec![],
-                attrs: AttrDict::default(),
-                source_span: None,
-            };
+            let rc = |opcode| TirOp::new(opcode, vec![owner], vec![]);
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             entry.ops.push(rc(OpCode::IncRef));
             entry.terminator = Terminator::CondBranch {
@@ -197,17 +187,9 @@ fn refcount_sites_past_the_inline_budget_call_one_outlined_transition() {
     let sites = 600;
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     for _ in 0..sites {
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::DecRef,
-            operands: vec![owner],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry
+            .ops
+            .push(TirOp::new(OpCode::DecRef, vec![owner], vec![]));
     }
     backend.function_repr_facts.insert(
         func.name.clone(),

@@ -1,54 +1,24 @@
 use super::*;
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn const_int_op(result: ValueId, value: i64) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![result],
-        attrs: {
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(value));
-            m
-        },
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
+        let mut m = AttrDict::default();
+        m.insert("value".into(), AttrValue::Int(value));
+        m
+    })
 }
 
 fn add_op(lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![lhs, rhs],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::Add, vec![lhs, rhs], vec![result])
 }
 
 fn cmp_op(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![lhs, rhs],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, vec![lhs, rhs], vec![result])
 }
 
 struct TestLoop {
@@ -581,27 +551,15 @@ fn unrolls_with_check_exception_observation_in_body() {
     // coarse flag, exactly as the production frontend does.
     func.blocks.get_mut(&body).unwrap().ops.insert(
         0,
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckException,
-            operands: vec![],
-            results: vec![],
-            attrs: {
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(99));
-                m.insert(
-                    "exception_edge".into(),
-                    AttrValue::Int(
-                        crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
-                    ),
-                );
-                m
-            },
-            source_span: None,
-        },
+        TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs({
+            let mut m = AttrDict::default();
+            m.insert("value".into(), AttrValue::Int(99));
+            m.insert(
+                "exception_edge".into(),
+                AttrValue::Int(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64),
+            );
+            m
+        }),
     );
     func.has_exception_handling = true;
     func.label_id_map.insert(exit.0, 99);
@@ -628,19 +586,9 @@ fn unroll_rejects_external_label_and_loop_metadata_obligations_before_mutation()
         } = build_test_loop(0, 4, 1, 1);
         if label_reference {
             func.label_id_map.insert(header.0, 99);
-            func.blocks
-                .get_mut(&func.entry_block)
-                .unwrap()
-                .ops
-                .push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::CheckException,
-                    operands: vec![],
-                    results: vec![],
-                    attrs: AttrDict::from_iter([
+            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(AttrDict::from_iter(
+                    [
                         ("value".into(), AttrValue::Int(99)),
                         (
                             "exception_edge".into(),
@@ -648,9 +596,9 @@ fn unroll_rejects_external_label_and_loop_metadata_obligations_before_mutation()
                                 crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin as i64,
                             ),
                         ),
-                    ]),
-                    source_span: None,
-                });
+                    ],
+                )),
+            );
             func.has_exception_handling = true;
         } else {
             // Another loop's condition relation is not retired with this header.
@@ -680,20 +628,11 @@ fn does_not_unroll_with_try_handler_in_body() {
         body,
         ..
     } = build_test_loop(0, 4, 1, 1);
-    func.blocks.get_mut(&body).unwrap().ops.insert(
-        0,
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::TryStart,
-            operands: vec![],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        },
-    );
+    func.blocks
+        .get_mut(&body)
+        .unwrap()
+        .ops
+        .insert(0, TirOp::new(OpCode::TryStart, vec![], vec![]));
     func.has_exception_handling = true;
     assert!(func.has_exception_handlers());
     let stats = run(&mut func, &TargetInfo::native_release_fast());
@@ -895,17 +834,7 @@ fn build_multiarg_counted_loop(start: i64, stop: i64, step: i64) -> MultiArgLoop
             id: cond,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Copy,
-                    operands: vec![iv],
-                    results: vec![iv_view],
-                    attrs: AttrDict::default(),
-                    source_span: None,
-                },
+                TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]),
                 cmp_op(cmp_kind, iv_view, stop_val, cmp),
             ],
             terminator: Terminator::CondBranch {
@@ -979,17 +908,9 @@ fn split_with_observation(func: &mut TirFunction, block: BlockId, at: usize) -> 
             args: vec![],
         },
     );
-    source.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ExceptionPending,
-        operands: vec![],
-        results: vec![pending],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    source
+        .ops
+        .push(TirOp::new(OpCode::ExceptionPending, vec![], vec![pending]));
     func.blocks.insert(
         tail,
         TirBlock {
@@ -1524,21 +1445,11 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
             id: cond,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Copy,
-                    operands: vec![iv],
-                    results: vec![iv_view],
-                    attrs: {
-                        let mut m = AttrDict::default();
-                        m.insert("_simple_out".into(), AttrValue::Str("i".into()));
-                        m
-                    },
-                    source_span: None,
-                },
+                TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]).with_attrs({
+                    let mut m = AttrDict::default();
+                    m.insert("_simple_out".into(), AttrValue::Str("i".into()));
+                    m
+                }),
                 cmp_op(OpCode::Lt, iv_view, stop_val, cmp),
             ],
             terminator: Terminator::CondBranch {
@@ -1559,33 +1470,15 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
             id: body,
             args: vec![],
             ops: vec![
-                TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::InplaceAdd,
-                    operands: vec![acc, iv_view],
-                    results: vec![acc_next],
-                    attrs: {
-                        let mut m = AttrDict::default();
-                        m.insert("_simple_out".into(), AttrValue::Str("total".into()));
-                        m
-                    },
-                    source_span: None,
-                },
+                TirOp::new(OpCode::InplaceAdd, vec![acc, iv_view], vec![acc_next]).with_attrs({
+                    let mut m = AttrDict::default();
+                    m.insert("_simple_out".into(), AttrValue::Str("total".into()));
+                    m
+                }),
                 // store-to-slot: Copy(value, slot) -> () (no result, 2 operands)
-                TirOp {
-                    origin: Some(molt_ir::OpKind::Store),
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::Copy,
-                    operands: vec![acc_next, slot],
-                    results: vec![],
-                    attrs: { AttrDict::default() },
-                    source_span: None,
-                },
+                TirOp::new(OpCode::Copy, vec![acc_next, slot], vec![])
+                    .with_origin(molt_ir::OpKind::Store)
+                    .with_attrs({ AttrDict::default() }),
                 add_op(iv_view, step_val, iv_next),
             ],
             terminator: Terminator::Branch {
@@ -1748,17 +1641,7 @@ fn does_not_unroll_a_body_with_a_conditional_exit() {
     } = build_test_loop(0, 4, 1, 1);
     let flag = func.fresh_value();
     func.value_types.insert(flag, TirType::Bool);
-    let mut constant = TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstBool,
-        operands: vec![],
-        results: vec![flag],
-        attrs: AttrDict::default(),
-        source_span: None,
-    };
+    let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![flag]);
     constant
         .attrs
         .insert("value".into(), AttrValue::Bool(false));

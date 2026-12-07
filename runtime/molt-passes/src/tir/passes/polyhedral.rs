@@ -170,28 +170,15 @@ mod tests {
         let bid = func.entry_block;
         let block = func.blocks.get_mut(&bid).unwrap();
         // Add a ForIter op with only affine body ops
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Scf,
-            opcode: OpCode::ForIter,
-            operands: vec![],
-            results: vec![],
-            attrs: HashMap::default(),
-            source_span: None,
-        });
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands: vec![ValueId(0), ValueId(1)],
-            results: vec![ValueId(2)],
-            attrs: HashMap::default(),
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::ForIter, vec![], vec![])
+                .with_dialect(Dialect::Scf)
+                .with_attrs(HashMap::default()),
+        );
+        block.ops.push(
+            TirOp::new(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![ValueId(2)])
+                .with_attrs(HashMap::default()),
+        );
         add_self_backedge(&mut func);
         func
     }
@@ -205,29 +192,16 @@ mod tests {
         );
         let bid = func.entry_block;
         let block = func.blocks.get_mut(&bid).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Scf,
-            opcode: OpCode::ForIter,
-            operands: vec![],
-            results: vec![],
-            attrs: HashMap::default(),
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::ForIter, vec![], vec![])
+                .with_dialect(Dialect::Scf)
+                .with_attrs(HashMap::default()),
+        );
         // A Call op makes it non-affine
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![ValueId(0)],
-            results: vec![ValueId(1)],
-            attrs: HashMap::default(),
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::Call, vec![ValueId(0)], vec![ValueId(1)])
+                .with_attrs(HashMap::default()),
+        );
         add_self_backedge(&mut func);
         func
     }

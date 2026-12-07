@@ -3,7 +3,7 @@ use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -12,49 +12,19 @@ use super::{classify::RaiseFacts, run};
 fn make_check_exception() -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(100));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CheckException,
-        operands: vec![],
-        results: vec![],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs)
 }
 
 fn make_const_int(value: i64, out: ValueId) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![out],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![out]).with_attrs(attrs)
 }
 
 fn make_call(callee: &str, out: ValueId) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("s_value".into(), AttrValue::Str(callee.to_string()));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Call,
-        operands: vec![],
-        results: vec![out],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::Call, vec![], vec![out]).with_attrs(attrs)
 }
 
 #[test]
@@ -125,47 +95,19 @@ fn frame_region_clear_fact_survives_only_nonraising_backedges() {
 }
 
 fn make_module_get_attr(module: ValueId, attr_name: ValueId, out: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ModuleGetAttr,
-        operands: vec![module, attr_name],
-        results: vec![out],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::ModuleGetAttr, vec![module, attr_name], vec![out])
 }
 
 fn make_binary(opcode: OpCode, lhs: ValueId, rhs: ValueId, out: ValueId) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![lhs, rhs],
-        results: vec![out],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, vec![lhs, rhs], vec![out])
 }
 
 fn make_original_kind(kind: molt_ir::OpKind) -> TirOp {
     let attrs = AttrDict::default();
 
-    TirOp {
-        origin: Some(kind),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![],
-        results: vec![],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::Copy, vec![], vec![])
+        .with_origin(kind)
+        .with_attrs(attrs)
 }
 
 fn with_check_handler(mut function: TirFunction) -> TirFunction {
@@ -231,17 +173,7 @@ fn fixed_literals_drop_their_checks_and_raising_ones_keep_them() {
     ] {
         let mut function = make_func_with_block(vec![
             make_check_exception(),
-            TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: operands.clone(),
-                results: vec![ValueId(0)],
-                attrs: AttrDict::default(),
-                source_span: None,
-            },
+            TirOp::new(opcode, operands.clone(), vec![ValueId(0)]),
             make_check_exception(),
         ]);
         run(&mut function);
@@ -331,17 +263,7 @@ fn full_width_boxing_raises_nothing_locally_or_across_cfg() {
         "each box makes a new object"
     );
     for split_block in [false, true] {
-        let boxed = TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::BoxVal,
-            operands: vec![ValueId(0)],
-            results: vec![ValueId(1)],
-            attrs: AttrDict::default(),
-            source_span: None,
-        };
+        let boxed = TirOp::new(OpCode::BoxVal, vec![ValueId(0)], vec![ValueId(1)]);
         let mut ops = vec![
             make_const_int(i64::MAX, ValueId(0)),
             make_check_exception(),
@@ -383,17 +305,9 @@ fn untargeted_observers_preserve_poll_failures_and_literals_raise_nothing() {
             }
             let mut ops = vec![make_check_exception()];
             if let Some(opcode) = literal {
-                ops.push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode,
-                    operands: vec![],
-                    results: vec![ValueId(0)],
-                    attrs: AttrDict::from_iter([("s_value".into(), AttrValue::Str("123".into()))]),
-                    source_span: None,
-                });
+                ops.push(TirOp::new(opcode, vec![], vec![ValueId(0)]).with_attrs(
+                    AttrDict::from_iter([("s_value".into(), AttrValue::Str("123".into()))]),
+                ));
             }
             ops.push(observer);
             let mut func = if split_block {
@@ -825,17 +739,7 @@ fn class_allocation_preserves_pending_exception_checks_across_blocks() {
     let class_alloc = |opcode| {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(16));
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode,
-            operands: vec![ValueId(0)],
-            results: vec![ValueId(1)],
-            attrs,
-            source_span: None,
-        }
+        TirOp::new(opcode, vec![ValueId(0)], vec![ValueId(1)]).with_attrs(attrs)
     };
     let mut generic = make_original_kind(molt_ir::OpKind::AllocClass);
     generic.operands = vec![ValueId(0)];

@@ -178,28 +178,16 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
 
         load_attrs.insert("_var".into(), AttrValue::Str("i".into()));
         let block = callee.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![param],
-            results: vec![stored],
-            attrs: store_attrs,
-            source_span: None,
-        });
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::LoadVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![stored],
-            results: vec![loaded],
-            attrs: load_attrs,
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![param], vec![stored])
+                .with_origin(molt_ir::OpKind::StoreVar)
+                .with_attrs(store_attrs),
+        );
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![stored], vec![loaded])
+                .with_origin(molt_ir::OpKind::LoadVar)
+                .with_attrs(load_attrs),
+        );
         block.terminator = Terminator::Return {
             values: vec![loaded],
         };
@@ -220,17 +208,11 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
         let mut attrs = AttrDict::default();
 
         attrs.insert("_var".into(), AttrValue::Str("i".into()));
-        caller.blocks.get_mut(&entry).unwrap().ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![arg],
-            results: vec![caller_slot],
-            attrs,
-            source_span: None,
-        });
+        caller.blocks.get_mut(&entry).unwrap().ops.push(
+            TirOp::new(OpCode::Copy, vec![arg], vec![caller_slot])
+                .with_origin(molt_ir::OpKind::StoreVar)
+                .with_attrs(attrs),
+        );
     }
 
     let cloned = clone_function_body_with_fresh_ids(&callee, &mut caller, &[arg]);
@@ -304,50 +286,26 @@ fn clone_drops_dead_initial_missing_store_to_private_callee_local() {
 
         load_attrs.insert("_var".into(), AttrValue::Str("ij".into()));
         let block = callee.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::Missing),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![],
-            results: vec![missing],
-            attrs: missing_attrs,
-            source_span: None,
-        });
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![missing],
-            results: vec![missing_store],
-            attrs: missing_store_attrs,
-            source_span: None,
-        });
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![param],
-            results: vec![assigned],
-            attrs: assigned_store_attrs,
-            source_span: None,
-        });
-        block.ops.push(TirOp {
-            origin: Some(molt_ir::OpKind::LoadVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![assigned],
-            results: vec![loaded],
-            attrs: load_attrs,
-            source_span: None,
-        });
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![], vec![missing])
+                .with_origin(molt_ir::OpKind::Missing)
+                .with_attrs(missing_attrs),
+        );
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![missing], vec![missing_store])
+                .with_origin(molt_ir::OpKind::StoreVar)
+                .with_attrs(missing_store_attrs),
+        );
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![param], vec![assigned])
+                .with_origin(molt_ir::OpKind::StoreVar)
+                .with_attrs(assigned_store_attrs),
+        );
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![assigned], vec![loaded])
+                .with_origin(molt_ir::OpKind::LoadVar)
+                .with_attrs(load_attrs),
+        );
         block.terminator = Terminator::Return {
             values: vec![loaded],
         };
@@ -420,17 +378,9 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
         attrs.insert("value".into(), AttrValue::Int(1));
         attrs.insert("_simple_out".into(), AttrValue::Str("collide".into()));
         let block = callee.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![cv],
-            attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![cv]).with_attrs(attrs));
         block.terminator = Terminator::Return { values: vec![cv] };
     }
     callee.value_types.insert(cv, TirType::I64);
@@ -452,28 +402,12 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str("c".into()));
         let block = g.blocks.get_mut(&entry).unwrap();
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![own],
-            attrs: own_attrs,
-            source_span: None,
-        });
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Call,
-            operands: vec![],
-            results: vec![call_res],
-            attrs: call_attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![own]).with_attrs(own_attrs));
+        block
+            .ops
+            .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
         block.terminator = Terminator::Return { values: vec![own] };
     }
     g.value_types.insert(own, TirType::I64);

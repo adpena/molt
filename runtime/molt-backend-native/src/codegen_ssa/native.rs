@@ -210,7 +210,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode};
+    use crate::tir::ops::{AttrDict, OpCode};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -224,17 +224,12 @@ mod tests {
         let mut attrs = AttrDict::default();
         attrs.insert(NATIVE_SYMBOL_ATTR.into(), AttrValue::Str(symbol.into()));
         attrs.insert(NATIVE_ABI_ATTR.into(), AttrValue::Str(abi.into()));
-        TirOp {
-            dialect: Dialect::Molt,
+        TirOp::new(
             opcode,
-            operands: (0..operands).map(ValueId).collect(),
-            results: vec![ValueId(operands)],
-            attrs,
-            source_span: None,
-            origin: None,
-            runtime: None,
-            callee: None,
-        }
+            (0..operands).map(ValueId).collect(),
+            vec![ValueId(operands)],
+        )
+        .with_attrs(attrs)
     }
 
     /// Lower `op` over boxed inputs %0.., and return its result value (none

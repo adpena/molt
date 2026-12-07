@@ -1,38 +1,18 @@
 use super::compute_liveness;
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn const_str(result: ValueId) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("s_value".into(), AttrValue::Str("x".into()));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![result],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstStr, vec![], vec![result]).with_attrs(attrs)
 }
 
 /// Straight-line: v1 = Call(); v2 = Call(v1); Return(v2). v1's last op-use is
@@ -237,30 +217,12 @@ fn raw_i64_excluded_from_live_sets() {
         let b = func.blocks.get_mut(&entry).unwrap();
         let mut a0 = AttrDict::default();
         a0.insert("value".into(), AttrValue::Int(3));
-        b.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![c0],
-            attrs: a0,
-            source_span: None,
-        });
+        b.ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c0]).with_attrs(a0));
         let mut a1 = AttrDict::default();
         a1.insert("value".into(), AttrValue::Int(4));
-        b.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![c1],
-            attrs: a1,
-            source_span: None,
-        });
+        b.ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c1]).with_attrs(a1));
         b.ops.push(op(OpCode::Add, vec![c0, c1], vec![s]));
         b.terminator = Terminator::Return { values: vec![s] };
     }
@@ -285,13 +247,12 @@ fn bool_excluded_from_live_sets() {
     let entry = func.entry_block;
     {
         let b = func.blocks.get_mut(&entry).unwrap();
-        b.ops.push(TirOp {
-            attrs: AttrDict::from_iter([(
+        b.ops.push(
+            op(OpCode::ConstBool, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
                 "value".into(),
                 molt_ir::tir::ops::AttrValue::Bool(true),
-            )]),
-            ..op(OpCode::ConstBool, vec![], vec![c])
-        });
+            )])),
+        );
         b.terminator = Terminator::Return { values: vec![c] };
     }
     let res = compute_liveness(&func);
@@ -442,17 +403,9 @@ fn exact_float_copy_excludes_heap_obligation_without_refinement() {
         let block = func.blocks.get_mut(&func.entry_block).unwrap();
         let mut float_attrs = AttrDict::default();
         float_attrs.insert("f_value".into(), AttrValue::Float(1.0));
-        block.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstFloat,
-            operands: vec![],
-            results: vec![constant],
-            attrs: float_attrs,
-            source_span: None,
-        });
+        block
+            .ops
+            .push(TirOp::new(OpCode::ConstFloat, vec![], vec![constant]).with_attrs(float_attrs));
         block
             .ops
             .push(op(OpCode::Copy, vec![constant], vec![copied]));

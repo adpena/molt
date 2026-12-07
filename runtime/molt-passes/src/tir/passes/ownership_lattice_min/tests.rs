@@ -1,23 +1,13 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::passes::alias_analysis::build_alias_union_find;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn del_op(result: ValueId) -> TirOp {
@@ -481,10 +471,12 @@ fn drop_eligibility_combines_root_facts_and_raw_scalar_filter() {
         vec![heap],
         vec![heap_alias],
     ));
-    entry.ops.push(TirOp {
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(27))]),
-        ..op(OpCode::ConstInt, vec![], vec![raw])
-    });
+    entry.ops.push(
+        op(OpCode::ConstInt, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            molt_ir::tir::ops::AttrValue::Int(27),
+        )])),
+    );
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::FunctionClosureBits,
         vec![heap],

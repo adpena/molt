@@ -76,19 +76,13 @@ fn f64_add_requires_exact_producers() {
             let right = func.fresh_value();
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             for (id, value) in [(left, 1.25), (right, 2.5)] {
-                entry.ops.push(TirOp {
-                    origin: None,
-                    runtime: None,
-                    callee: None,
-                    dialect: Dialect::Molt,
-                    opcode: OpCode::ConstFloat,
-                    operands: vec![],
-                    results: vec![id],
-                    attrs: [("f_value".into(), AttrValue::Float(value))]
-                        .into_iter()
-                        .collect(),
-                    source_span: None,
-                });
+                entry.ops.push(
+                    TirOp::new(OpCode::ConstFloat, vec![], vec![id]).with_attrs(
+                        [("f_value".into(), AttrValue::Float(value))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                );
             }
             vec![left, right]
         } else {
@@ -96,17 +90,7 @@ fn f64_add_requires_exact_producers() {
         };
         let sum = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-        entry.ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Add,
-            operands,
-            results: vec![sum],
-            attrs: AttrDict::default(),
-            source_span: None,
-        });
+        entry.ops.push(TirOp::new(OpCode::Add, operands, vec![sum]));
         entry.terminator = Terminator::Return { values: vec![sum] };
         let llvm_fn = lower_tir_to_llvm(&func, &backend);
         backend.module.verify().unwrap();
@@ -130,17 +114,11 @@ fn lower_dynbox_add_calls_runtime() {
     );
     let v_sum = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![ValueId(0), ValueId(1)],
-        results: vec![v_sum],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry.ops.push(TirOp::new(
+        OpCode::Add,
+        vec![ValueId(0), ValueId(1)],
+        vec![v_sum],
+    ));
     entry.terminator = Terminator::Return {
         values: vec![v_sum],
     };
@@ -188,21 +166,13 @@ fn lower_conditional_branch() {
         TirBlock {
             id: then_id,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![v_one],
-                attrs: {
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![v_one]).with_attrs({
                     let mut m = AttrDict::default();
                     m.insert("value".into(), AttrValue::Int(1));
                     m
-                },
-                source_span: None,
-            }],
+                }),
+            ],
             terminator: Terminator::Return {
                 values: vec![v_one],
             },
@@ -215,21 +185,13 @@ fn lower_conditional_branch() {
         TirBlock {
             id: else_id,
             args: vec![],
-            ops: vec![TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::ConstInt,
-                operands: vec![],
-                results: vec![v_zero],
-                attrs: {
+            ops: vec![
+                TirOp::new(OpCode::ConstInt, vec![], vec![v_zero]).with_attrs({
                     let mut m = AttrDict::default();
                     m.insert("value".into(), AttrValue::Int(0));
                     m
-                },
-                source_span: None,
-            }],
+                }),
+            ],
             terminator: Terminator::Return {
                 values: vec![v_zero],
             },

@@ -20,17 +20,7 @@ fn simple_value_names_use_entry_param_names() {
             .get_mut(&func.entry_block)
             .unwrap()
             .ops
-            .push(TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Scf,
-                opcode,
-                operands: vec![],
-                results: vec![],
-                attrs: AttrDict::default(),
-                source_span: None,
-            });
+            .push(TirOp::new(opcode, vec![], vec![]).with_dialect(Dialect::Scf));
     }
 
     let names = SimpleValueNames::for_function(&func);
@@ -89,17 +79,9 @@ fn block_argument_roundtrip_uses_valid_local_slot_transport() {
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     let mut value = AttrDict::default();
     value.insert("value".into(), AttrValue::Int(42));
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![incoming],
-        attrs: value,
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![incoming]).with_attrs(value));
     entry.terminator = Terminator::Branch {
         target: join,
         args: vec![incoming],
@@ -177,29 +159,16 @@ fn canonical_name_collision_with_override_is_resolved() {
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     // A is a const result (canonical-named).
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![a],
-        attrs: AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(9))]),
-        source_span: None,
-    });
+    entry.ops.push(
+        TirOp::new(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            molt_ir::tir::ops::AttrValue::Int(9),
+        )])),
+    );
     // B carries the explicit override "_v2".
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![b],
-        attrs: b_attrs,
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![b]).with_attrs(b_attrs));
     entry.terminator = Terminator::Return { values: vec![b] };
 
     let names = SimpleValueNames::for_function(&func);
@@ -250,39 +219,12 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
 
     store_attrs.insert("_var".into(), AttrValue::Str("value".into()));
     func.blocks.get_mut(&func.entry_block).unwrap().ops = vec![
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![first],
-            attrs: single_attrs,
-            source_span: None,
-        },
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::CheckedAdd,
-            operands: vec![first, first],
-            results: vec![second, third],
-            attrs: multi_attrs,
-            source_span: None,
-        },
-        TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![first],
-            results: vec![slot_value],
-            attrs: store_attrs,
-            source_span: None,
-        },
+        TirOp::new(OpCode::ConstNone, vec![], vec![first]).with_attrs(single_attrs),
+        TirOp::new(OpCode::CheckedAdd, vec![first, first], vec![second, third])
+            .with_attrs(multi_attrs),
+        TirOp::new(OpCode::Copy, vec![first], vec![slot_value])
+            .with_origin(molt_ir::OpKind::StoreVar)
+            .with_attrs(store_attrs),
     ];
     func.blocks.insert(
         join,
@@ -460,50 +402,12 @@ fn local_rebind_and_delete_cannot_overwrite_a_live_abi_parameter() {
     delete_attrs.insert("_var".into(), AttrValue::Str("value".into()));
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     entry.ops = vec![
-        TirOp {
-            origin: Some(molt_ir::OpKind::StoreVar),
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: vec![replacement],
-            results: vec![stored],
-            attrs: store_attrs,
-            source_span: None,
-        },
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstNone,
-            operands: vec![],
-            results: vec![missing],
-            attrs: AttrDict::default(),
-            source_span: None,
-        },
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::DeleteVar,
-            operands: vec![missing, stored],
-            results: vec![],
-            attrs: delete_attrs,
-            source_span: None,
-        },
-        TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ModuleCacheSet,
-            operands: vec![old, replacement],
-            results: vec![],
-            attrs: AttrDict::default(),
-            source_span: None,
-        },
+        TirOp::new(OpCode::Copy, vec![replacement], vec![stored])
+            .with_origin(molt_ir::OpKind::StoreVar)
+            .with_attrs(store_attrs),
+        TirOp::new(OpCode::ConstNone, vec![], vec![missing]),
+        TirOp::new(OpCode::DeleteVar, vec![missing, stored], vec![]).with_attrs(delete_attrs),
+        TirOp::new(OpCode::ModuleCacheSet, vec![old, replacement], vec![]),
     ];
     entry.terminator = Terminator::Return { values: vec![old] };
     let lowered = lower_to_simple_ir(&func);
@@ -924,39 +828,15 @@ fn type_propagation_types_integer_arithmetic_as_i64() {
     attrs1.insert("value".into(), AttrValue::Int(20));
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![v0],
-        attrs: attrs0,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![v1],
-        attrs: attrs1,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![v0, v1],
-        results: vec![v2],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs(attrs0));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Add, vec![v0, v1], vec![v2]));
     entry.terminator = Terminator::Return { values: vec![v2] };
 
     // Run type refinement.
@@ -1005,39 +885,15 @@ fn type_propagation_types_float_arithmetic_as_f64() {
     attrs1.insert("f_value".into(), AttrValue::Float(2.5));
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstFloat,
-        operands: vec![],
-        results: vec![v0],
-        attrs: attrs0,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstFloat,
-        operands: vec![],
-        results: vec![v1],
-        attrs: attrs1,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Add,
-        operands: vec![v0, v1],
-        results: vec![v2],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![v0]).with_attrs(attrs0));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![v1]).with_attrs(attrs1));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Add, vec![v0, v1], vec![v2]));
     entry.terminator = Terminator::Return { values: vec![v2] };
 
     refine_types(&mut func);
@@ -1077,39 +933,15 @@ fn type_propagation_does_not_emit_type_hint_for_bool() {
     attrs1.insert("value".into(), AttrValue::Int(2));
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![v0],
-        attrs: attrs0,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![v1],
-        attrs: attrs1,
-        source_span: None,
-    });
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Eq,
-        operands: vec![v0, v1],
-        results: vec![v2],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs(attrs0));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1));
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Eq, vec![v0, v1], vec![v2]));
     entry.terminator = Terminator::Return { values: vec![v2] };
 
     refine_types(&mut func);
@@ -1142,17 +974,9 @@ fn type_propagation_does_not_emit_scalar_type_hint_for_call_result() {
     func.next_value += 1;
 
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    entry.ops.push(TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallMethod,
-        operands: vec![],
-        results: vec![result],
-        attrs: AttrDict::default(),
-        source_span: None,
-    });
+    entry
+        .ops
+        .push(TirOp::new(OpCode::CallMethod, vec![], vec![result]));
     entry.terminator = Terminator::Return {
         values: vec![result],
     };

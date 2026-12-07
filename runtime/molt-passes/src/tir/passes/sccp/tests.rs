@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::TirBlock;
 use crate::tir::numeric_facts::python_range_len;
-use crate::tir::ops::{Dialect, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::types::TirType;
 
 #[test]
@@ -40,79 +40,33 @@ fn run_sccp_on_ops(ops: Vec<TirOp>, next_value: u32) -> (Vec<TirOp>, Terminator)
 fn make_const_int(result: u32, value: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstInt,
-        operands: vec![],
-        results: vec![ValueId(result)],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(result)]).with_attrs(attrs)
 }
 
 fn make_const_float(result: u32, value: f64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("f_value".into(), AttrValue::Float(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstFloat,
-        operands: vec![],
-        results: vec![ValueId(result)],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(result)]).with_attrs(attrs)
 }
 
 fn make_const_bool(result: u32, value: bool) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Bool(value));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstBool,
-        operands: vec![],
-        results: vec![ValueId(result)],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstBool, vec![], vec![ValueId(result)]).with_attrs(attrs)
 }
 
 fn make_binop(opcode: OpCode, result: u32, lhs: u32, rhs: u32) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
+    TirOp::new(
         opcode,
-        operands: vec![ValueId(lhs), ValueId(rhs)],
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+        vec![ValueId(lhs), ValueId(rhs)],
+        vec![ValueId(result)],
+    )
 }
 
 fn make_check_exception(target_label: i64) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("value".into(), AttrValue::Int(target_label));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CheckException,
-        operands: vec![],
-        results: vec![],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs)
 }
 
 #[test]
@@ -340,33 +294,18 @@ fn fold_float_multiplication() {
 fn make_const_str(result: u32, value: &str) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("s_value".into(), AttrValue::Str(value.into()));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstStr,
-        operands: vec![],
-        results: vec![ValueId(result)],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstStr, vec![], vec![ValueId(result)]).with_attrs(attrs)
 }
 
 fn make_call_builtin(result: u32, name: &str, args: Vec<u32>) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("name".into(), AttrValue::Str(name.into()));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallBuiltin,
-        operands: args.into_iter().map(ValueId).collect(),
-        results: vec![ValueId(result)],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(
+        OpCode::CallBuiltin,
+        args.into_iter().map(ValueId).collect(),
+        vec![ValueId(result)],
+    )
+    .with_attrs(attrs)
 }
 
 fn make_bool(result: u32, operand: u32) -> TirOp {
@@ -378,17 +317,12 @@ fn make_bool(result: u32, operand: u32) -> TirOp {
 fn make_call_method(result: u32, method: &str, args: Vec<u32>) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("method".into(), AttrValue::Str(method.into()));
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallMethod,
-        operands: args.into_iter().map(ValueId).collect(),
-        results: vec![ValueId(result)],
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(
+        OpCode::CallMethod,
+        args.into_iter().map(ValueId).collect(),
+        vec![ValueId(result)],
+    )
+    .with_attrs(attrs)
 }
 
 #[test]
@@ -491,45 +425,27 @@ fn no_fold_print_builtin() {
 // --- Compound constant folding tests ---
 
 fn make_build_list(result: u32, elements: Vec<u32>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildList,
-        operands: elements.into_iter().map(ValueId).collect(),
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(
+        OpCode::BuildList,
+        elements.into_iter().map(ValueId).collect(),
+        vec![ValueId(result)],
+    )
 }
 
 fn make_build_tuple(result: u32, elements: Vec<u32>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildTuple,
-        operands: elements.into_iter().map(ValueId).collect(),
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(
+        OpCode::BuildTuple,
+        elements.into_iter().map(ValueId).collect(),
+        vec![ValueId(result)],
+    )
 }
 
 fn make_build_dict(result: u32, kv_pairs: Vec<u32>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::BuildDict,
-        operands: kv_pairs.into_iter().map(ValueId).collect(),
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(
+        OpCode::BuildDict,
+        kv_pairs.into_iter().map(ValueId).collect(),
+        vec![ValueId(result)],
+    )
 }
 
 #[test]
@@ -1391,17 +1307,10 @@ fn ret(values: &[u32]) -> Terminator {
 }
 
 fn make_try_start(target_label: i64) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::TryStart,
-        operands: vec![],
-        results: vec![],
-        attrs: AttrDict::from_iter([("value".into(), AttrValue::Int(target_label))]),
-        source_span: None,
-    }
+    TirOp::new(OpCode::TryStart, vec![], vec![]).with_attrs(AttrDict::from_iter([(
+        "value".into(),
+        AttrValue::Int(target_label),
+    )]))
 }
 
 fn binding_check_exception(target_label: i64, operands: &[u32]) -> TirOp {
@@ -1862,17 +1771,7 @@ fn non_int_switch_constant_keeps_every_case() {
 }
 
 fn make_copy(result: u32, source: u32, origin: Option<molt_ir::OpKind>) -> TirOp {
-    TirOp {
-        origin,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::Copy,
-        operands: vec![ValueId(source)],
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::Copy, vec![ValueId(source)], vec![ValueId(result)]).with_origin(origin)
 }
 
 /// `if param: x = 5 else: x = 5; return x + 1`, where each arm assigns through
@@ -1993,17 +1892,7 @@ fn a_frame_home_store_does_not_forward_a_string() {
 }
 
 fn make_const_none(result: u32) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::ConstNone,
-        operands: vec![],
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(OpCode::ConstNone, vec![], vec![ValueId(result)])
 }
 
 /// `flag = p is p` (an exact bool that is not one constant), `other` as
@@ -2149,17 +2038,7 @@ fn identity_of_constants_follows_singletons_only() {
 }
 
 fn make_unary(opcode: OpCode, result: u32, operand: u32) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands: vec![ValueId(operand)],
-        results: vec![ValueId(result)],
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, vec![ValueId(operand)], vec![ValueId(result)])
 }
 
 fn cond_branch(cond: u32, then_block: BlockId, else_block: BlockId) -> Terminator {

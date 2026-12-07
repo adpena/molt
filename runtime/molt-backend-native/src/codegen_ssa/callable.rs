@@ -655,7 +655,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode};
+    use crate::tir::ops::{AttrDict, OpCode};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
     use molt_codegen_abi::inline_refcount::RefcountOperation;
@@ -685,17 +685,7 @@ mod tests {
                 functions: &Default::default(),
                 call_sites: &Cell::new(0),
             };
-            let op = TirOp {
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![ValueId(0)],
-                results: vec![ValueId(1)],
-                attrs: AttrDict::default(),
-                source_span: None,
-                origin: Some(*kind),
-                runtime: None,
-                callee: None,
-            };
+            let op = TirOp::new(OpCode::Copy, vec![ValueId(0)], vec![ValueId(1)]).with_origin(*kind);
             let lowered = cx.callable_runtime_op(b, &op, *kind);
             let results = cx.values.value(ValueId(1)).into_iter().collect();
             ((lowered, cx.values.repr(ValueId(1))), results)
@@ -734,17 +724,12 @@ mod tests {
     /// The preserved op `kind` through the family's table, over `operands`
     /// boxed %0.. and with result %9 when `result`.
     fn preserved(kind: OpKind, operands: usize, result: bool) -> Run<bool> {
-        let op = TirOp {
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: (0..operands as u32).map(ValueId).collect(),
-            results: if result { vec![ValueId(9)] } else { vec![] },
-            attrs: AttrDict::default(),
-            source_span: None,
-            origin: Some(kind),
-            runtime: None,
-            callee: None,
-        };
+        let op = TirOp::new(
+            OpCode::Copy,
+            (0..operands as u32).map(ValueId).collect(),
+            if result { vec![ValueId(9)] } else { vec![] },
+        )
+        .with_origin(kind);
         let lowering = kernel!(kind: OpKind = kind, op: TirOp = op; |b, inputs| -> bool {
             let func = TirFunction::new(
                 "callable".into(),
@@ -818,17 +803,14 @@ mod tests {
         let mut attrs = AttrDict::default();
         attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
         attrs.insert("value".into(), AttrValue::Int(arity as i64));
-        let op = TirOp {
-            dialect: Dialect::Molt,
-            opcode: OpCode::Copy,
-            operands: (0..inputs.len() as u32).map(ValueId).collect(),
-            results: vec![ValueId(9)],
-            attrs,
-            source_span: None,
-            origin: Some(kind),
-            runtime,
-            callee: None,
-        };
+        let op = TirOp::new(
+            OpCode::Copy,
+            (0..inputs.len() as u32).map(ValueId).collect(),
+            vec![ValueId(9)],
+        )
+        .with_attrs(attrs)
+        .with_origin(kind)
+        .with_runtime(runtime);
         let lowering = kernel!(kind: OpKind = kind, op: TirOp = op, linkage: std::collections::BTreeMap<String, NativeFunctionLinkageAbi> = linkage; |b, inputs| -> (bool, Vec<String>) {
             let func = TirFunction::new(
                 "callable".into(),

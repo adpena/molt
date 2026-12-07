@@ -1,23 +1,13 @@
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_passes::tir::function::TirFunction;
 use molt_passes::tir::op_kinds_generated::opcode_refcount_balance_role_table;
-use molt_passes::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+use molt_passes::tir::ops::{OpCode, TirOp};
 use molt_passes::tir::passes::refcount_elim::{run, run_post_drop};
 use molt_passes::tir::types::TirType;
 use molt_passes::tir::values::{TirValue, ValueId};
 
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn make_func() -> TirFunction {

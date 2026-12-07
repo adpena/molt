@@ -70,7 +70,7 @@ use crate::tir::analysis::{Analysis, LoopForest};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::clone_support::{clone_attrs_without_simple_names, clone_op_with};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::values::ValueId;
 
@@ -334,17 +334,9 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
         let iter_const_id = func.fresh_value();
         let mut const_attrs = AttrDict::default();
         const_attrs.insert("value".into(), AttrValue::Int(iter_value));
-        landing_ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![iter_const_id],
-            attrs: const_attrs,
-            source_span: None,
-        });
+        landing_ops.push(
+            TirOp::new(OpCode::ConstInt, vec![], vec![iter_const_id]).with_attrs(const_attrs),
+        );
         current_carried[c.iv_arg_index] = iter_const_id;
 
         // Bind header args to the current carried state.
@@ -396,17 +388,8 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
     {
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(final_iv_value));
-        landing_ops.push(TirOp {
-            origin: None,
-            runtime: None,
-            callee: None,
-            dialect: Dialect::Molt,
-            opcode: OpCode::ConstInt,
-            operands: vec![],
-            results: vec![final_iv_const],
-            attrs,
-            source_span: None,
-        });
+        landing_ops
+            .push(TirOp::new(OpCode::ConstInt, vec![], vec![final_iv_const]).with_attrs(attrs));
     }
     // `current_carried` now holds the final values for every non-IV slot; set
     // the IV slot to the post-loop constant.

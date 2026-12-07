@@ -137,22 +137,12 @@ mod tests {
 
     #[test]
     fn location_marker_is_nothrow_without_becoming_pure() {
-        use crate::tir::ops::{AttrDict, Dialect};
+        
         for (kind, nothrow, may_call_python) in [
             (molt_ir::OpKind::Line, true, false),
             (molt_ir::OpKind::BuiltinFunc, false, true),
         ] {
-            let op = TirOp {
-                origin: Some(kind),
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![],
-                results: vec![],
-                attrs: AttrDict::default(),
-                runtime: None,
-                callee: None,
-                source_span: None,
-            };
+            let op = TirOp::new(OpCode::Copy, vec![], vec![]).with_origin(kind);
             let effects = op_effects_with_types(&op, &HashMap::default());
             assert_eq!(effects.nothrow, nothrow, "{kind:?}");
             assert_eq!(effects.may_call_python, may_call_python, "{kind:?}");
@@ -166,7 +156,7 @@ mod tests {
 
     #[test]
     fn builtin_reference_lookup_keeps_opaque_effects_without_allocation_facts() {
-        use crate::tir::ops::{AttrDict, AttrValue, Dialect};
+        use crate::tir::ops::{AttrDict, AttrValue};
         for named in [false, true] {
             let mut attrs = AttrDict::default();
 
@@ -175,17 +165,13 @@ mod tests {
             if named {
                 attrs.insert("builtin_name".into(), AttrValue::Str("len".into()));
             }
-            let op = TirOp {
-                origin: Some(molt_ir::OpKind::BuiltinFunc),
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: if named { vec![ValueId(0)] } else { vec![] },
-                results: vec![ValueId(1)],
-                attrs,
-                source_span: None,
-            };
+            let op = TirOp::new(
+                OpCode::Copy,
+                if named { vec![ValueId(0)] } else { vec![] },
+                vec![ValueId(1)],
+            )
+            .with_origin(molt_ir::OpKind::BuiltinFunc)
+            .with_attrs(attrs);
             assert_eq!(
                 op_effects_with_types(&op, &HashMap::default()),
                 crate::tir::op_kinds_generated::OPCODE_EFFECTS_IMPURE
@@ -267,7 +253,7 @@ mod tests {
 
     #[test]
     fn value_selection_requires_exact_left_operand_for_effect_elision() {
-        use crate::tir::ops::{AttrDict, Dialect};
+        
         for opcode in [OpCode::And, OpCode::Or] {
             assert!(
                 crate::tir::op_kinds_generated::opcode_raises_table(opcode),
@@ -279,17 +265,7 @@ mod tests {
             );
             let coarse = opcode_effects_table(opcode);
             assert!(!coarse.consistent || !coarse.effect_free);
-            let op = TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode,
-                operands: vec![ValueId(0), ValueId(1)],
-                results: vec![ValueId(2)],
-                attrs: AttrDict::default(),
-                source_span: None,
-            };
+            let op = TirOp::new(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]);
             assert!(op_may_throw_with_types(&op, &HashMap::default()));
             assert!(op_has_observable_effect_when_dead_with_types(
                 &op,

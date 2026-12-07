@@ -1388,7 +1388,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect};
+    use crate::tir::ops::AttrDict;
     use molt_ir::repr::Repr;
     use std::collections::BTreeMap;
 
@@ -1444,17 +1444,7 @@ mod tests {
                 Route::Bind => cx.call_bind_runtime(b, ValueId(0), &args),
                 Route::FuncOrBind => cx.call_func_or_bind_runtime(b, ValueId(0), &args),
                 Route::Owned(candidate) => {
-                    let mut op = TirOp {
-                        dialect: Dialect::Molt,
-                        opcode: OpCode::Call,
-                        operands: (0..inputs.len() as u32).map(ValueId).collect(),
-                        results: vec![],
-                        attrs: AttrDict::default(),
-                        source_span: None,
-                        origin: None,
-                        runtime: None,
-                        callee: None,
-                    };
+                    let mut op = TirOp::new(OpCode::Call, (0..inputs.len() as u32).map(ValueId).collect(), vec![]);
                     if let Some(candidate) = candidate {
                         op.attrs.insert(molt_ir::tir::call_targets::RUNTIME_CANDIDATE_ATTR.into(),
                             AttrValue::RuntimeCandidate(candidate));
@@ -1596,17 +1586,13 @@ mod tests {
         if let Some(name) = name {
             attrs.insert("name".into(), AttrValue::Str(name.into()));
         }
-        TirOp {
-            dialect: Dialect::Molt,
+        TirOp::new(
             opcode,
-            operands: operands.iter().map(|&id| ValueId(id)).collect(),
-            results: results.iter().map(|&id| ValueId(id)).collect(),
-            attrs,
-            source_span: None,
-            origin,
-            runtime: None,
-            callee: None,
-        }
+            operands.iter().map(|&id| ValueId(id)).collect(),
+            results.iter().map(|&id| ValueId(id)).collect(),
+        )
+        .with_attrs(attrs)
+        .with_origin(origin)
     }
 
     /// Lower `op` by `family` over boxed inputs %0.. in a program whose

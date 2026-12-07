@@ -7,7 +7,7 @@ use crate::tir::op_kinds_generated::{
     GvnNumberingRole, opcode_gvn_numbering_role_table, opcode_gvn_value_key_spec_table,
     opcode_owned_literal_payload_kind_table,
 };
-use crate::tir::ops::{Dialect, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::value_range::ValueRange;
 use crate::tir::values::ValueId;
@@ -299,17 +299,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         {
             let old = block.ops[*op_idx].clone();
             let result = old.results[0];
-            let mut replacement = TirOp {
-                origin: None,
-                runtime: None,
-                callee: None,
-                dialect: Dialect::Molt,
-                opcode: OpCode::Copy,
-                operands: vec![*leader],
-                results: vec![result],
-                attrs: Default::default(),
-                source_span: None,
-            };
+            let mut replacement = TirOp::new(OpCode::Copy, vec![*leader], vec![result]);
             replacement.inherit_source_from(&old);
             owners.record(&old);
             block.ops[*op_idx] = replacement;

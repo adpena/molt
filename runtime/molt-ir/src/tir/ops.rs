@@ -807,6 +807,73 @@ impl TirOp {
         }
     }
 
+    /// The op in another dialect.
+    #[must_use]
+    pub fn with_dialect(mut self, dialect: Dialect) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
+    /// The op with another opcode.
+    #[must_use]
+    pub fn with_opcode(mut self, opcode: OpCode) -> Self {
+        self.opcode = opcode;
+        self
+    }
+
+    /// The op with these operands.
+    #[must_use]
+    pub fn with_operands(mut self, operands: Vec<ValueId>) -> Self {
+        self.operands = operands;
+        self
+    }
+
+    /// The op with these results.
+    #[must_use]
+    pub fn with_results(mut self, results: Vec<ValueId>) -> Self {
+        self.results = results;
+        self
+    }
+
+    /// The op with these attributes (HF-1068: string-keyed payloads only
+    /// shrink; prefer a typed field).
+    #[must_use]
+    pub fn with_attrs(mut self, attrs: AttrDict) -> Self {
+        self.attrs = attrs;
+        self
+    }
+
+    /// The op with this wire identity, or none.
+    #[must_use]
+    pub fn with_origin(mut self, origin: impl Into<Option<crate::OpKind>>) -> Self {
+        self.origin = origin.into();
+        self
+    }
+
+    /// The op with this runtime entry, or none.
+    #[must_use]
+    pub fn with_runtime(
+        mut self,
+        runtime: impl Into<Option<crate::runtime_fn_generated::RuntimeFn>>,
+    ) -> Self {
+        self.runtime = runtime.into();
+        self
+    }
+
+    /// The op with this compiled callee, or none.
+    #[must_use]
+    pub fn with_callee(mut self, callee: impl Into<Option<crate::FunctionId>>) -> Self {
+        self.callee = callee.into();
+        self
+    }
+
+    /// The op with this source byte range, or none.
+    #[must_use]
+    pub fn with_span(mut self, span: impl Into<Option<(u32, u32)>>) -> Self {
+        self.source_span = span.into();
+        self
+    }
+
     pub fn exception_source_kind(&self) -> Option<super::op_kinds_generated::ExceptionEdgeKind> {
         match self.attrs.get("exception_source") {
             Some(AttrValue::Int(tag)) => {
@@ -887,11 +954,6 @@ impl TirOp {
                         .contains_key(crate::call_binding::PYTHON_SIGNATURE_ATTR)
                 })
             })
-    }
-
-    pub fn with_origin(mut self, origin: crate::OpKind) -> Self {
-        self.origin = Some(origin);
-        self
     }
 
     /// The runtime entry that implements this numeric op on boxed operands:

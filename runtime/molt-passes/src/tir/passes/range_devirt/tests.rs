@@ -1,41 +1,23 @@
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::INLINE_INT47_HI;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 use super::run;
 
 fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    TirOp {
-        origin: None,
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode,
-        operands,
-        results,
-        attrs: AttrDict::default(),
-        source_span: None,
-    }
+    TirOp::new(opcode, operands, results)
 }
 
 fn make_call_builtin(name: &str, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("name".to_string(), AttrValue::Str(name.to_string()));
 
-    TirOp {
-        origin: Some(molt_ir::OpKind::RangeNew),
-        runtime: None,
-        callee: None,
-        dialect: Dialect::Molt,
-        opcode: OpCode::CallBuiltin,
-        operands,
-        results,
-        attrs,
-        source_span: None,
-    }
+    TirOp::new(OpCode::CallBuiltin, operands, results)
+        .with_origin(molt_ir::OpKind::RangeNew)
+        .with_attrs(attrs)
 }
 
 fn make_const(result: ValueId, value: i64) -> TirOp {
