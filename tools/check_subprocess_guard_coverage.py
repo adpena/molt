@@ -287,6 +287,14 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
         "actual status; the command or existing outer guard owns descendants",
     ),
     AllowedRawSubprocessUse(
+        "tools/venv_exec.py",
+        "<module>",
+        "call",
+        "Windows counterpart of the bootstrap's POSIX re-exec without site "
+        "hooks: one child runs this launcher again and its status is the exit "
+        "status; that child's forward_command owns the command",
+    ),
+    AllowedRawSubprocessUse(
         "tools/memory_guard_core/process_custody.py",
         "ChildExecutionClock.send_signal",
         "os.kill",

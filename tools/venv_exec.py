@@ -17,6 +17,21 @@ from pathlib import Path
 
 
 if __name__ == "__main__":
+    if not sys.flags.no_site:
+        # The bootstrap needs only the standard library and this checkout. An
+        # ambient environment's site hooks can load another checkout's `molt`
+        # first: `uv run --no-project` in a worktree nested in a checkout
+        # finds the enclosing `.venv`, whose editable path and sitecustomize
+        # import the enclosing package, and import custody then refuses this
+        # one. Run once more without site processing; the forwarded command
+        # keeps normal site handling in the selected environment.
+        _argv = [sys.executable, "-S", *sys.orig_argv[1:]]
+        if os.name == "nt":
+            import subprocess
+
+            # Windows has no exec that keeps the process identity.
+            sys.exit(subprocess.call(_argv))
+        os.execv(sys.executable, _argv)
     # Only the forwarded command has selected an owned bytecode cache.
     sys.dont_write_bytecode = True
 

@@ -195,6 +195,53 @@ def test_direct_bootstrap_does_not_cache_repository_imports(tmp_path: Path) -> N
     assert not list(tmp_path.rglob("import_file.*.pyc"))
 
 
+def test_bootstrap_binds_this_checkout_under_a_foreign_ambient_environment(
+    tmp_path: Path,
+) -> None:
+    # A worktree nested in a checkout borrows the enclosing `.venv`, whose
+    # site startup imports that checkout's `molt` (editable path plus
+    # sitecustomize). The launcher must still bind this checkout's package.
+    foreign = tmp_path / "foreign-src"
+    (foreign / "molt").mkdir(parents=True)
+    (foreign / "molt" / "__init__.py").write_text("", encoding="utf-8")
+    (foreign / "sitecustomize.py").write_text("import molt\n", encoding="utf-8")
+    ambient = tmp_path / "ambient"
+    created = run_guarded_test_process(
+        [sys.executable, "-I", "-m", "venv", "--without-pip", str(ambient)],
+        timeout=120,
+    )
+    assert created.returncode == 0, created.stderr
+    python = ambient / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    probe = run_guarded_test_process(
+        [str(python), "-c", "import site; print(site.getsitepackages()[0])"],
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stderr
+    Path(probe.stdout.strip(), "foreign.pth").write_text(
+        f"{foreign}\n", encoding="utf-8"
+    )
+    result = run_guarded_test_process(
+        [
+            str(python),
+            "-B",
+            str(ROOT / "tools" / "venv_exec.py"),
+            "python",
+            "-c",
+            "print('forwarded')",
+        ],
+        cwd=ROOT,
+        # A caller's PYTHONPATH would bind this checkout before the hooks run.
+        env=ProcessEnvironment(os.environ)
+        .without(("PYTHONPATH",))
+        .updated({"MOLT_VENV": sys.prefix}),
+        timeout=120,
+    )
+    # The bootstrap's import custody refuses any `molt` but this checkout's,
+    # so reaching the forwarded command proves which package it bound.
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "forwarded\n"
+
+
 @pytest.mark.parametrize("status", [0, 7])
 @pytest.mark.parametrize("borrow", ["argument", "environment"])
 def test_wrapped_command_exit_status_propagates(status: int, borrow: str) -> None:
