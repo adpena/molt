@@ -75,7 +75,7 @@ def test_a_failed_retry_is_still_a_candidate_failure(tmp_path):
     assert (result.candidate, result.flake) == (2, 0)
 
 
-def test_a_family_drops_commit_ids_and_per_run_targets(tmp_path):
+def test_a_family_drops_commit_ids_and_per_run_targets(tmp_path: Path) -> None:
     """Yield moves gate families: the same gate on another base, or another
     graph cohort with the same options, is one family."""
     crate = "python tools/check_changed_crate_tests.py --base {sha} --mode presubmit"
