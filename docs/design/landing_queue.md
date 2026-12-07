@@ -213,9 +213,22 @@ unsuccessfully and waits for an explicit `queue run`. LUCI Buildbucket makes
 the same split: FAILURE for the input, INFRA_FAILURE for the infrastructure
 (https://chromium.googlesource.com/infra/luci/luci-go/+/ad07866c5533/buildbucket/proto/common.proto).
 
+A RED receipt (`molt.postsubmit-result.v2`) names each failure as one typed
+`molt_dev_policy.MainFailure`: a TEST is a failing pytest node; a GATE is a
+gate that failed without naming a failing test (a Cargo test or Clippy cell, a
+scanner, or a pytest gate that crashed before any report), recorded with the
+bound command and toolchains postsubmit ran. A receipt of an older schema
+is no result: readers skip it, so the range since the last decisive v2
+result stays owed and `refs/molt/last-green` alone bounds the first v2 run.
+Before 2026-12-07 a failed non-pytest
+gate left `failing_tests: []`: 3 of 11 RED runs (two Cargo cells) stopped no
+landing and gave the culprit search nothing to probe.
+
 Health reporting keeps the most recent decisive verdict. Cancelled and
 inconclusive attempts stay visible in the receipt list while an earlier red
-continues to select its failing tests for a repair landing.
+continues to select its failures for a repair landing: its failing tests as
+one try-run pytest gate, and each failed gate as itself. `land --fast` pushes
+on a red main only when its precheck ran and passed every failure.
 
 Red receipts list every commit since the previous green as suspect. Restoration
 commands walk first parents newest first, using `git revert --no-edit -m 1` for

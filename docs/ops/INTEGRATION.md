@@ -638,11 +638,16 @@ which outlives every lane it retires; the runner's OS file lock, not the
 process table, decides which runner works.
 
 Automatic culprit reverts require the exact local pytest call failures from
-postsubmit. The search pins one prepared Python image and disk scratch
-provider across revisions, checks build capacity before and after each probe,
-and corroborates the original JUnit node IDs and failure details. It requires
-a reproduced failure at the reported head, two failures at the culprit,
-and a completed passing parent. Farm failures remain reportable and are
+postsubmit, and probe each failed gate (a GATE failure) by its exit status
+under the bound postsubmit gives that gate: no deadline, and postsubmit's
+cancellation predicate, so a pending landing stops a probe as it stops a
+gate and the search is inconclusive.
+The search pins one prepared Python image and disk scratch provider across
+revisions, checks build capacity before and after each probe, and
+corroborates the original JUnit node IDs and failure details. A commit where
+some failures reproduce and others do not is not one commit's regression and
+stops the search. It requires a reproduced failure at the reported head, two
+failures at the culprit, and a completed passing parent. Farm failures remain reportable and are
 inconclusive for automatic reverts without a matched farm provider. Missing,
 skipped or ambiguous tests, changed failure details and invalid guard
 outcomes are inconclusive. Capacity checks measure headroom at admission

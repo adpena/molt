@@ -562,6 +562,7 @@ def gate_failure(
         + "\n    Integration halts before push; fix the gate and re-run."
     )
     failure.returncode = rc
+    failure.shown = (shown,)
     return failure
 
 
@@ -1007,10 +1008,12 @@ def run_selected_gates(
         raise
     _check_cancellation(runtime)
     if failures:
-        raise CandidateFailure(
+        failure = CandidateFailure(
             f"{len(failures)} gate(s) failed:\n"
             + "\n".join(str(failure).splitlines()[0] for failure in failures)
         )
+        failure.shown = tuple(name for each in failures for name in each.shown)
+        raise failure
 
 
 def _run_heavy_batches(
@@ -2159,7 +2162,6 @@ def _run_executor_block(
         failure.stop_cleanup_only = bool(unresolved) and not (
             control_failures or runner_errors
         )
-        failure.shown = (display(command.gate.command),)
         raise failure
     if (
         unresolved

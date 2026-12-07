@@ -139,11 +139,14 @@ from tools import controller_source, detached_execution  # noqa: E402
 from tools import harness_memory_guard, memory_guard, molt_dev_gates  # noqa: E402
 from tools import dirty_tree_policy, molt_dev, molt_dev_retire  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
+    FailureKind,
     GateConfig,
     GateEnvironment,
     LandingMode,
+    MainFailure,
     PreparedGates,
     SelectedGate,
+    failed_gate,
 )
 from tools.driver_errors import (  # noqa: E402
     EXIT_OK,
@@ -607,8 +610,12 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         assert record["error"]
         assert queue.recent_postsubmit_failures(paths) == ()
     if outcome == "passing-gate-failing-junit":
-        assert record["failing_tests"] == ["tests/test_value.py::test_value"]
-        assert queue.recent_postsubmit_failures(paths) == tuple(record["failing_tests"])
+        assert record["failures"] == [
+            {"kind": "test", "name": "tests/test_value.py::test_value"}
+        ]
+        assert queue.recent_postsubmit_failures(paths) == (
+            "tests/test_value.py::test_value",
+        )
     assert git.head_sha() == head, "postsubmit never reverts main on its own"
     assert queue.last_green(git) == (
         head
@@ -621,10 +628,9 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         assert successor != head and git.is_ancestor(head, successor)
         assert queue.last_green(git) == head
     if outcome == "red":
-        assert record["failing_tests"] == [
-            "tests/test_value.py::TestValue::test_value[param]"
-        ]
-        assert queue.recent_postsubmit_failures(paths) == tuple(record["failing_tests"])
+        red_test = "tests/test_value.py::TestValue::test_value[param]"
+        assert record["failures"] == [{"kind": "test", "name": red_test}]
+        assert queue.recent_postsubmit_failures(paths) == (red_test,)
         assert queue.recent_postsubmit_failures(paths, now=time.time() + 86401) == ()
         # Failure history orders work, and cannot block requalification after
         # a host/tool repair. Keep that history after a later green receipt.
@@ -640,7 +646,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             is queue.PostsubmitStatus.GREEN
         )
         assert len(queue.postsubmit_results(paths)) == 2
-        assert queue.recent_postsubmit_failures(paths) == tuple(record["failing_tests"])
+        assert queue.recent_postsubmit_failures(paths) == (red_test,)
     elif outcome in {"cas-race", "upstream-ref-race"}:
         assert "update-ref" in record["error"]
     if outcome == "deferred":
@@ -828,7 +834,12 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
     environment = object()
 
     def fails(
-        _sandbox: object, commit: str, _tests: object, selected: object, _evidence: Path
+        _sandbox: object,
+        commit: str,
+        _tests: object,
+        selected: object,
+        _evidence: Path,
+        **_kwargs: object,
     ) -> bool:
         assert selected is environment
         calls.append(commit)
@@ -847,10 +858,15 @@ def test_a_confirmed_postsubmit_culprit_is_reverted_on_main(
         git,
         green,
         head,
-        {"tests/test_x.py::test_y": queue.PytestFailure("boom", "")},
+        {
+            MainFailure(
+                FailureKind.TEST, "tests/test_x.py::test_y"
+            ): queue.PytestFailure("boom", "")
+        },
         evidence=tmp_path,
         remote="origin",
         branch="main",
+        cancelled=lambda: False,
     )
     assert outcome["culprit"] == (None if verdict == "inconclusive" else bad)
     main = _git(origin, "rev-parse", "main").stdout.strip()
@@ -997,12 +1013,22 @@ def test_culprit_probe_requires_exact_executed_tests_and_admitted_storage(
     if expected is None:
         with pytest.raises((DriverError, ValueError)):
             queue._tests_fail_at(
-                sandbox, "deadbeef", failures, context, tmp_path / "evidence"
+                sandbox,
+                "deadbeef",
+                failures,
+                context,
+                tmp_path / "evidence",
+                cancelled=lambda: False,
             )
     else:
         assert (
             queue._tests_fail_at(
-                sandbox, "deadbeef", failures, context, tmp_path / "evidence"
+                sandbox,
+                "deadbeef",
+                failures,
+                context,
+                tmp_path / "evidence",
+                cancelled=lambda: False,
             )
             is expected
         )
@@ -1015,15 +1041,19 @@ def test_culprit_failure_must_have_stable_local_evidence(tmp_path: Path) -> None
     from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY
 
     node = "tests/test_x.py::test_y"
+    test = MainFailure(FailureKind.TEST, node)
+    gate = failed_gate(SelectedGate("cargo test -p a", ("cargo",)))
     _junit_report(tmp_path / "gate-001.junit.xml", {node: "failed"})
-    assert queue._culprit_failures(tmp_path, [node]) == {
-        node: queue.PytestFailure("boom", "")
+    # A failed gate's probe evidence is its exit status.
+    assert queue._culprit_failures(tmp_path, [test, gate]) == {
+        test: queue.PytestFailure("boom", ""),
+        gate: None,
     }
     farm = tmp_path / FARM_EVIDENCE_DIRECTORY
     farm.mkdir()
     _junit_report(farm / "gate-001.junit.xml", {node: "failed"})
     with pytest.raises(queue.DriverError, match="matched farm provider"):
-        queue._culprit_failures(tmp_path, [node])
+        queue._culprit_failures(tmp_path, [test])
 
 
 def test_many_failing_tests_get_no_automatic_culprit(tmp_path: Path) -> None:
@@ -1035,12 +1065,13 @@ def test_many_failing_tests_get_no_automatic_culprit(tmp_path: Path) -> None:
         "g",
         "h",
         {
-            f"t{i}": queue.PytestFailure("boom", "")
+            MainFailure(FailureKind.TEST, f"t{i}"): queue.PytestFailure("boom", "")
             for i in range(queue.CULPRIT_MAX_TESTS + 1)
         },
         evidence=tmp_path,
         remote="origin",
         branch="main",
+        cancelled=lambda: False,
     )
     assert outcome["culprit"] is None and "not one commit" in str(outcome["reason"])
 
@@ -1179,8 +1210,12 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
             queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
         assert stopped.value.reason is CancelReason.PENDING_LANDING
     elif farm_failure:
-        with pytest.raises(CandidateFailure, match="farm postsubmit gates failed"):
+        with pytest.raises(
+            CandidateFailure, match="farm postsubmit gates failed"
+        ) as failed:
             queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
+        # The farm ran gate 0 and passed none; gate 1 it deferred.
+        assert failed.value.failed_gates == ((neutral.command, neutral.toolchains),)
     else:
         assert (
             queue._run_postsubmit_gates(git, "c" * 40, None, lambda: False, output)
@@ -16586,15 +16621,27 @@ def test_landings_run_added_and_changed_differential_programs(
     assert molt_dev_policy.changed_differential_programs(["tools/x.py"], bool) == ()
 
 
-def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> None:
+def test_a_red_main_blocks_a_landing_that_does_not_run_its_failures() -> None:
     """Stop the line: each red test must be named by a gate the precheck ran,
-    by node or by file; anything else is reported as uncovered."""
+    by node or by file, and each failed gate must be a gate it ran; anything
+    else is reported as uncovered."""
     from tools import molt_dev_policy
 
+    cargo = failed_gate(
+        molt_dev_policy.SelectedGate("cargo test -p a --lib", ("cargo",))
+    )
+    clippy = failed_gate(molt_dev_policy.SelectedGate("cargo clippy -p a", ("cargo",)))
     red = (
-        "tests/test_a.py::test_one",
-        "tests/test_b.py::test_two",
-        "tests/test_c.py::test_three[param]",
+        *(
+            MainFailure(FailureKind.TEST, test)
+            for test in (
+                "tests/test_a.py::test_one",
+                "tests/test_b.py::test_two",
+                "tests/test_c.py::test_three[param]",
+            )
+        ),
+        cargo,
+        clippy,
     )
     gates = [
         molt_dev_policy.SelectedGate(
@@ -16615,11 +16662,10 @@ def test_a_red_main_blocks_a_landing_that_does_not_run_its_failing_tests() -> No
             pytest=True,
         ),
         molt_dev_policy.SelectedGate(command="python tools/check.py", toolchains=()),
+        cargo.gate,
     ]
-    assert molt_dev_policy.uncovered_red_tests(red, gates) == (
-        "tests/test_c.py::test_three[param]",
-    )
-    assert molt_dev_policy.uncovered_red_tests((), gates) == ()
+    assert molt_dev_policy.uncovered_red_failures(red, gates) == (red[2], clippy)
+    assert molt_dev_policy.uncovered_red_failures((), gates) == ()
 
 
 def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
@@ -16629,10 +16675,40 @@ def test_a_red_main_runs_its_uncovered_failing_tests_in_the_try_run() -> None:
     gate, so the landing runs them instead of being refused."""
     from tools import molt_dev_policy
 
-    red = ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
-    gate = molt_dev_policy.red_test_gate(molt_dev_policy.uncovered_red_tests(red, []))
+    red = tuple(
+        molt_dev_policy.MainFailure(molt_dev_policy.FailureKind.TEST, test)
+        for test in ("tests/test_a.py::test_one", "tests/test_c.py::test_three[param]")
+    )
+    gate = molt_dev_policy.red_test_gate(
+        [failure.name for failure in molt_dev_policy.uncovered_red_failures(red, [])]
+    )
     assert gate.try_run and gate.pytest
-    assert molt_dev_policy.uncovered_red_tests(red, [gate]) == ()
+    assert molt_dev_policy.uncovered_red_failures(red, [gate]) == ()
+
+
+def test_a_red_record_names_failed_gates_that_named_no_test() -> None:
+    """2026-12-01: two postsubmit runs went RED on a failed cargo cell with
+    `failing_tests: []`, so no landing stopped and no culprit search ran."""
+    from tools.molt_dev_policy import main_failures
+
+    cargo = SelectedGate(("cargo", "test", "-p", "a"), ("cargo",))
+    pytest_gate = SelectedGate("python -m pytest tests/test_a.py", ("python",))
+    node = "tests/test_a.py::test_one"
+
+    def runs_pytest(gate: SelectedGate) -> bool:
+        return gate is pytest_gate
+
+    named = main_failures([node], [cargo, pytest_gate], runs_pytest=runs_pytest)
+    assert [(failure.kind, failure.name) for failure in named] == [
+        (FailureKind.TEST, node),
+        (FailureKind.GATE, "cargo test -p a"),
+    ]
+    assert named[1].gate is not None and named[1].gate.try_run
+    assert [MainFailure.load(failure.record()) for failure in named] == list(named)
+    # A pytest gate that crashed before any report is named itself.
+    (crash,) = main_failures([], [pytest_gate], runs_pytest=runs_pytest)
+    assert crash.kind is FailureKind.GATE
+    assert crash.name == "python -m pytest tests/test_a.py"
 
 
 def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) -> None:
@@ -16653,7 +16729,7 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
                     "status": status,
                     "finished_at": finished,
                     "commit": name,
-                    "failing_tests": failing,
+                    "failures": [{"kind": "test", "name": test} for test in failing],
                 }
             ),
             encoding="utf-8",
@@ -16663,7 +16739,9 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
     record("a", "red", "2026-11-30T01:00:00+00:00", ["tests/test_x.py::test_y"])
     record("cancelled", "cancelled", "2026-11-30T01:10:00+00:00", ["other::observed"])
     record("inconclusive", "inconclusive", "2026-11-30T01:20:00+00:00", [])
-    assert queue.main_red_failures(paths) == ("tests/test_x.py::test_y",)
+    assert queue.main_red_failures(paths) == (
+        MainFailure(FailureKind.TEST, "tests/test_x.py::test_y"),
+    )
     assert "RED at a" in (queue.main_health_report(paths) or "")
     record("b", "green", "2026-11-30T02:00:00+00:00", [])
     record("pending", "cancelled", "2026-11-30T02:10:00+00:00", [])

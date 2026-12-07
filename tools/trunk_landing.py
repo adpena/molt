@@ -273,6 +273,9 @@ class RemoteRun(NamedTuple):
     # Request indices of gates this host could not admit (a refused
     # toolchain); the caller runs them on its own host.
     deferred: tuple[int, ...] = ()
+    # Request indices of gates that passed; a failed keep-going run names
+    # the rest it ran as failed.
+    passed: tuple[int, ...] = ()
 
 
 def run_remote_keep_going(
@@ -361,6 +364,7 @@ def _run_remote(
         result.parent,
         failure,
         tuple(int(ordinal) for ordinal in receipt.get("deferred", [])),
+        tuple(int(ordinal) for ordinal in receipt.get("passed", [])),
     )
 
 

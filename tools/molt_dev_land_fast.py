@@ -519,7 +519,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
-    from tools.molt_dev_policy import uncovered_red_tests
+    from tools.molt_dev_policy import uncovered_red_failures
     from tools.molt_dev_queue import main_health_report, main_red_failures, queue_paths
 
     health = main_health_report(queue_paths(repo))
@@ -625,17 +625,19 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 )
                 return EXIT_FAIL
             # Stop the line: on a red main only a landing that runs and passes
-            # every red test (a fix, a revert, or work on a since-repaired
-            # main) is pushed.
+            # every red test and failed gate (a fix, a revert, or work on a
+            # since-repaired main) is pushed.
             red = main_red_failures(queue_paths(repo))
-            # The try run selected every uncovered red test still present
-            # (molt_dev_policy.red_test_gate); one this landing deletes is
-            # fixed by the deletion.
+            # The try run selected every uncovered red failure
+            # (molt_dev_policy.select_landing_gates); a test whose file this
+            # landing deletes is fixed by the deletion.
             missing = tuple(
-                test
-                for test in uncovered_red_tests(red, precheck.passed)
-                if git._run(
-                    ["cat-file", "-e", f"{head}:{test.partition('::')[0]}"], check=False
+                failure.name
+                for failure in uncovered_red_failures(red, precheck.passed)
+                if failure.gate is not None
+                or git._run(
+                    ["cat-file", "-e", f"{head}:{failure.name.partition('::')[0]}"],
+                    check=False,
                 ).returncode
                 == 0
             )
@@ -644,12 +646,12 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
                 _fail(
                     f"main's post-submit is red and this landing's precheck did not run "
-                    f"{len(missing)} of its failing test(s): {shown}{more}. Land a fix "
+                    f"{len(missing)} of its failure(s): {shown}{more}. Land a fix "
                     "or a revert that runs them, then land this."
                 )
                 return EXIT_FAIL
             if red:
-                _ok(f"main was red; this landing passed all {len(red)} failing test(s)")
+                _ok(f"main was red; this landing passed all {len(red)} failure(s)")
             drv._assert_integration_source(git, head)
             receipt = _receipt_for(
                 precheck,

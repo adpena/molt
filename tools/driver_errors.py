@@ -35,6 +35,15 @@ class DriverError(Exception):
 class CandidateFailure(DriverError):
     """The candidate failed a check that its own commits decide."""
 
+    # The failed gates' display forms (`molt_dev_gates.display`); empty when
+    # no gate failed (an invalid policy). Postsubmit names each in its RED
+    # record, and a landing reruns exactly that gate.
+    shown: tuple[str, ...] = ()
+    # Postsubmit only: the bound command and toolchains of each gate
+    # ``shown`` names, set by molt_dev_queue._run_postsubmit_gates, which
+    # holds the selection. Plain data: this low module imports no policy.
+    failed_gates: tuple[tuple[str | tuple[str, ...], tuple[str, ...]], ...] = ()
+
 
 class GateFailure(CandidateFailure):
     """A selected gate failed on the candidate.
@@ -50,8 +59,6 @@ class GateFailure(CandidateFailure):
     # macOS): the landing may still rerun the failed gate's named tests alone,
     # but never the whole gate.
     stop_cleanup_only: bool = False
-    # The failed gate's display form; the landing reruns exactly that gate.
-    shown: tuple[str, ...] = ()
     # The failed gate's exit status: a pytest exit 2 is an interrupted run.
     returncode: int | None = None
 
