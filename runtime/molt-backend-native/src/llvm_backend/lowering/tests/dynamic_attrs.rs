@@ -39,13 +39,13 @@ fn guarded_fields_preserve_tagged_receivers_at_runtime_admission() {
             )
             .with_origin(kind)
             .with_name("x")
-            .with_attrs(AttrDict::from_iter([
-                ("value".into(), AttrValue::Int(0)),
-                (
-                    "class_definition".into(),
-                    AttrValue::Str("class:m:C".into()),
-                ),
-            ])),
+            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(0))]))
+            .with_routing(molt_ir::tir::op_routing::OpRouting {
+                class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+                    "class:m:C",
+                )),
+                ..Default::default()
+            }),
         );
         if !read {
             entry.ops.push(const_none_def(result));

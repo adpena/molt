@@ -32,8 +32,8 @@ fn plain_borrowing_op(op: &TirOp) -> bool {
     op.runtime.is_none()
         && op.callee.is_none()
         && !op.is_async_work_poll()
-        && !op.attrs.contains_key("runtime_symbol")
-        && !op.attrs.contains_key("native_callable_symbol")
+        && op.routing().runtime_symbol.is_none()
+        && op.routing().native_callable_symbol.is_none()
         && (0..op.operands.len())
             .all(|position| op.operand_custody(position) == molt_ir::ParameterCustody::Borrowed)
 }

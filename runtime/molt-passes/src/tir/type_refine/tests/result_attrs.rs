@@ -130,11 +130,14 @@ fn object_new_bound_class_statement_is_its_exact_result_type() {
     let mut attrs = AttrDict::default();
     // A spelled hint is inert; the stable class statement types the result.
     attrs.insert("_type_hint".into(), AttrValue::Str("Other".into()));
-    attrs.insert(
-        "class_definition".into(),
-        AttrValue::Str("class:m:Point".into()),
+    let mut allocation = make_op(OpCode::ObjectNewBound, vec![], vec![result], attrs).with_routing(
+        molt_ir::tir::op_routing::OpRouting {
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+                "class:m:Point",
+            )),
+            ..Default::default()
+        },
     );
-    let mut allocation = make_op(OpCode::ObjectNewBound, vec![], vec![result], attrs);
     allocation.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
         stable_instance_class: true,
         ..Default::default()
@@ -224,9 +227,6 @@ fn builtin_reference_results_are_dynamic_independent_of_name_operands() {
 
         attrs.insert("s_value".into(), AttrValue::Str("molt_len".into()));
         attrs.insert("value".into(), AttrValue::Int(1));
-        if let Some(name) = name {
-            attrs.insert("builtin_name".into(), AttrValue::Str(name.into()));
-        }
         let operands = if name.is_some() {
             vec![name_value]
         } else {
@@ -241,7 +241,11 @@ fn builtin_reference_results_are_dynamic_independent_of_name_operands() {
                     str_attr(name.unwrap_or("unused")),
                 ),
                 make_op(OpCode::Copy, operands, vec![result], attrs)
-                    .with_origin(molt_ir::OpKind::BuiltinFunc),
+                    .with_origin(molt_ir::OpKind::BuiltinFunc)
+                    .with_routing(molt_ir::tir::op_routing::OpRouting {
+                        builtin_name: name.map(Into::into),
+                        ..Default::default()
+                    }),
             ],
             2,
         );

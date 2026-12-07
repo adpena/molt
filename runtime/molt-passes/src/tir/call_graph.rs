@@ -664,8 +664,10 @@ mod tests {
             let mut op = TirOp::new(opcode, vec![argument], vec![result])
                 .with_origin(molt_ir::OpKind::BuiltinFunc);
             if opcode == OpCode::Copy {
-                op.attrs
-                    .insert("builtin_name".into(), AttrValue::Str("len".into()));
+                op.set_routing(molt_ir::tir::op_routing::OpRouting {
+                    builtin_name: Some("len".into()),
+                    ..Default::default()
+                });
             } else {
                 op.set_name(Some("print".into()));
             }

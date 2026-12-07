@@ -1,6 +1,8 @@
 //! Typed kind of a task created from the IR constructor metadata.
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
+)]
 pub enum TaskKind {
     Future,
     Generator,
@@ -16,6 +18,15 @@ impl TaskKind {
             b"coroutine" => Some(Self::Coroutine),
             b"async_generator" => Some(Self::AsyncGenerator),
             _ => None,
+        }
+    }
+
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Future => "future",
+            Self::Generator => "generator",
+            Self::Coroutine => "coroutine",
+            Self::AsyncGenerator => "async_generator",
         }
     }
 

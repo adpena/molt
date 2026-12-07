@@ -69,21 +69,19 @@ pub(super) fn annotate_lowered_op(
     // The rare transport facts, written in one step: an operation that
     // carries none keeps no cold storage (HF-887).
     opir.set_cold(|cold| {
-        if let Some(AttrValue::Str(name)) = tir_op.attrs.get("builtin_name") {
-            cold.builtin_name = Some(name.clone());
-        }
-        // Canonical callable provenance and execution-context threading are
-        // typed SimpleIR transport fields carried as TIR attrs during
-        // optimization. They must survive every relift/back-conversion before
-        // target admission and source emission consume them.
-        if let Some(AttrValue::Str(symbol)) = tir_op.attrs.get("runtime_symbol") {
-            cold.runtime_symbol = Some(symbol.clone());
-        }
-        // The class statement a layout guard trusts (HF-220) is a typed
-        // transport field; every relift and back-conversion keeps it.
-        if let Some(AttrValue::Str(symbol)) = tir_op.attrs.get("class_definition") {
-            cold.class_definition = Some(symbol.clone());
-        }
+        let routing = tir_op.routing();
+        cold.builtin_name = routing
+            .builtin_name
+            .as_ref()
+            .map(|name| name.as_str().to_owned());
+        cold.runtime_symbol = routing
+            .runtime_symbol
+            .as_ref()
+            .map(|name| name.as_str().to_owned());
+        cold.class_definition = routing
+            .class_definition
+            .as_ref()
+            .map(|name| name.symbol().to_owned());
         let facts = tir_op.definition_facts();
         cold.release_plan = facts.release_plan;
         cold.exact_method = facts.exact_method.clone();

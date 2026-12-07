@@ -1,7 +1,7 @@
 //! Exact positive Python type tests over an init-once class publication.
 
 use molt_ir::deterministic_hash::HashMap;
-use molt_ir::{ClassId, OpKind, ParameterCustody};
+use molt_ir::{OpKind, ParameterCustody};
 
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
@@ -17,9 +17,9 @@ pub(super) fn fold_exact_isinstance(func: &mut TirFunction) -> bool {
         .filter_map(|op| {
             if matches!(op.opcode, OpCode::ModuleGetGlobal | OpCode::StaticCellLoad)
                 && let [result] = op.results.as_slice()
-                && let Some(AttrValue::Str(definition)) = op.attrs.get("class_definition")
+                && let Some(definition) = &op.routing().class_definition
             {
-                return Some((*result, ClassId::of_definition(definition)));
+                return Some((*result, definition.id()));
             }
             None
         })
@@ -58,6 +58,7 @@ pub(super) fn fold_exact_isinstance(func: &mut TirFunction) -> bool {
 mod tests {
     use super::*;
     use crate::tir::lower_from_simple::lower_to_tir;
+    use molt_ir::ClassId;
 
     #[test]
     fn only_the_exact_published_class_folds() {

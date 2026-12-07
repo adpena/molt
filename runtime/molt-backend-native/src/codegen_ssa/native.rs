@@ -9,6 +9,7 @@ use molt_ir::native_callable_abi::{
     NativeCallableMachineSignature, NativeCallableMachineType, parse_native_callable_abi,
 };
 use molt_ir::runtime_fn_generated::RuntimeBoxedReturn;
+use molt_ir::tir::op_routing::NativeCallableBinding;
 
 use super::builder::CodegenBuilder;
 use super::function::{FunctionCx, ResultCustody};
@@ -22,13 +23,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         use molt_codegen_abi::inline_refcount::RefcountOperation;
         use molt_ir::runtime_fn_generated::RuntimeFn;
 
-        if matches!(op.attrs.get("native_callable_binding"), Some(AttrValue::Str(binding)) if binding == "direct_symbol")
-        {
+        if op.routing().native_callable_binding == Some(NativeCallableBinding::DirectSymbol) {
             self.fatal("direct_symbol invoke_ffi survived native_call_expansion");
             return;
         }
-        let prebuilt = matches!(op.attrs.get("native_callable_abi"), Some(AttrValue::Str(token))
-            if parse_native_callable_abi(token).is_some_and(|abi| abi.uses_callargs()));
+        let prebuilt = op
+            .routing()
+            .native_callable_abi
+            .is_some_and(|abi| abi.uses_callargs());
         if op.operands.is_empty() || (prebuilt && op.operands.len() != 2) {
             self.fatal("invoke_ffi requires a callable and the payload specified by its ABI");
             return;

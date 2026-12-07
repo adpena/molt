@@ -8,7 +8,7 @@ use crate::tir::passes::guarded_value::select_guarded_result;
 fn plain(op: &TirOp) -> bool {
     !op.is_async_work_poll()
         && op.callee.is_none()
-        && !op.attrs.contains_key("runtime_symbol")
+        && op.routing().runtime_symbol.is_none()
         && !op.attrs.contains_key(ARGUMENT_CUSTODY_ATTR)
 }
 

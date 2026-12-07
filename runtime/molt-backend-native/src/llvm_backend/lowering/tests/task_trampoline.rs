@@ -38,9 +38,12 @@ fn task_factory(
         .with_attrs(AttrDict::from_iter([
             ("s_value".into(), AttrValue::Str(poll.into())),
             ("value".into(), AttrValue::Int(arity as i64)),
-            ("task_kind".into(), AttrValue::Str(task_kind.into())),
-            ("task_closure_size".into(), AttrValue::Int(extent)),
-        ])),
+        ]))
+        .with_routing(molt_ir::tir::op_routing::OpRouting {
+            task_kind: molt_ir::task_kind::TaskKind::parse(task_kind),
+            task_closure_size: Some(extent),
+            ..Default::default()
+        }),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -562,15 +565,13 @@ fn task_constructor_metadata_rejects_partial_unknown_negative_and_undersized_fra
             true,
             80,
         );
-        let attrs = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0].attrs;
-        attrs.remove("task_kind");
-        attrs.remove("task_closure_size");
-        if let Some(kind) = kind {
-            attrs.insert("task_kind".into(), AttrValue::Str(kind.into()));
-        }
-        if let Some(size) = size {
-            attrs.insert("task_closure_size".into(), AttrValue::Int(size));
-        }
+        func.blocks.get_mut(&func.entry_block).unwrap().ops[0].set_routing(
+            molt_ir::tir::op_routing::OpRouting {
+                task_kind: kind.and_then(molt_ir::task_kind::TaskKind::parse),
+                task_closure_size: size,
+                ..Default::default()
+            },
+        );
         // Both a structured lowering error and the shared layout authority's
         // panic reject this invalid input. An unrelated panic does not pass.
         let message =

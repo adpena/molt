@@ -3267,9 +3267,10 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
             lookup.attrs.insert("value".into(), AttrValue::Int(1));
             if let Some(name) = name {
                 lookup.operands.push(name_value);
-                lookup
-                    .attrs
-                    .insert("builtin_name".into(), AttrValue::Str(name.into()));
+                lookup.set_routing(molt_ir::tir::op_routing::OpRouting {
+                    builtin_name: Some(name.into()),
+                    ..Default::default()
+                });
             }
             function.blocks.get_mut(&entry).unwrap().ops.push(lookup);
             function.blocks.get_mut(&entry).unwrap().terminator = Terminator::Return {

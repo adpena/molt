@@ -313,8 +313,10 @@ fn append_counter_consumer(
         let mut at = op(OpCode::AllocTask, vec![function, n5], vec![g]);
         at.attrs
             .insert("s_value".into(), AttrValue::Str("counter_poll".into()));
-        at.attrs
-            .insert("task_kind".into(), AttrValue::Str("generator".into()));
+        at.set_routing(molt_ir::tir::op_routing::OpRouting {
+            task_kind: Some(molt_ir::task_kind::TaskKind::Generator),
+            ..Default::default()
+        });
         at.attrs.insert("value".into(), AttrValue::Int(64));
         e.ops.push(at);
         let mut iter = op(OpCode::Copy, vec![g], vec![it]);

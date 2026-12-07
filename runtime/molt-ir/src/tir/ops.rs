@@ -1,5 +1,6 @@
 use super::names::TirNameId;
 use super::op_kinds_generated::{ExceptionEdgeKind, ProofKind};
+use super::op_routing::OpRouting;
 use crate::deterministic_hash::HashMap;
 
 use super::types::TirType;
@@ -633,6 +634,8 @@ pub struct TirOp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) routing: Option<Box<OpRouting>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) exception_frame: Option<Box<ExceptionFrameMetadata>>,
     /// Interned Python spelling on a named operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -719,6 +722,18 @@ pub(crate) fn validate_op_attr_keys<'a>(
                     "legacy exception/frame attribute is forbidden; use typed exception/frame metadata",
                 );
             }
+            "task_kind"
+            | "task_closure_size"
+            | "container_type"
+            | "builtin_name"
+            | "runtime_symbol"
+            | "class_definition"
+            | "native_callable_export"
+            | "native_callable_binding"
+            | "native_callable_symbol"
+            | "native_callable_abi" => {
+                return Err("legacy routing attribute is forbidden; use typed op routing");
+            }
             "name" | "method" => {
                 return Err("legacy name or method attribute is forbidden; use the typed op name");
             }
@@ -801,14 +816,10 @@ pub fn builtin_call_view<'a, T>(
     operands: &'a [T],
 ) -> Option<BuiltinCallView<'a, T>> {
     if op.opcode != OpCode::CallBuiltin
-        || [
-            "callee",
-            "runtime_symbol",
-            "native_callable_symbol",
-            "native_callable_export",
-        ]
-        .iter()
-        .any(|key| op.attrs.contains_key(*key))
+        || op.attrs.contains_key("callee")
+        || op.routing().runtime_symbol.is_some()
+        || op.routing().native_callable_symbol.is_some()
+        || op.routing().native_callable_export.is_some()
     {
         return None;
     }
@@ -929,11 +940,30 @@ impl TirOp {
         }
     }
 
+    pub fn has_routing(&self) -> bool {
+        self.routing.is_some()
+    }
+
+    pub fn routing(&self) -> &OpRouting {
+        self.routing.as_deref().unwrap_or(&OpRouting::EMPTY)
+    }
+
+    pub fn set_routing(&mut self, routing: OpRouting) {
+        if routing == OpRouting::EMPTY {
+            self.routing = None;
+        } else {
+            *self.routing.get_or_insert_with(Box::default).as_mut() = routing;
+        }
+    }
+
+    #[must_use]
+    pub fn with_routing(mut self, routing: OpRouting) -> Self {
+        self.set_routing(routing);
+        self
+    }
+
     pub fn task_kind(&self) -> Option<crate::task_kind::TaskKind> {
-        let AttrValue::Str(kind) = self.attrs.get("task_kind")? else {
-            return None;
-        };
-        crate::task_kind::TaskKind::parse(kind)
+        self.routing().task_kind
     }
 
     /// Operand that borrows a spliced activation's identity slot.
@@ -957,6 +987,7 @@ impl TirOp {
             runtime: None,
             callee: None,
             definition_facts: None,
+            routing: None,
             exception_frame: None,
             name: None,
             dialect: Dialect::Molt,
@@ -1636,6 +1667,7 @@ impl TirOp {
             && self.name.is_none()
             && !self.has_definition_facts()
             && self.exception_frame.is_none()
+            && !self.has_routing()
             && self.attrs.is_empty()
     }
 

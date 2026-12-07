@@ -1,8 +1,10 @@
+use molt_ir::tir::op_routing::{ContainerType, OpRouting};
+
 use super::run;
 use super::transform::make_const_int;
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -14,14 +16,12 @@ fn make_op_with_container(
     opcode: OpCode,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
-    container_type: &str,
+    container_type: ContainerType,
 ) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert(
-        "container_type".to_string(),
-        AttrValue::Str(container_type.to_string()),
-    );
-    TirOp::new(opcode, operands, results).with_attrs(attrs)
+    TirOp::new(opcode, operands, results).with_routing(OpRouting {
+        container_type: Some(container_type),
+        ..OpRouting::EMPTY
+    })
 }
 
 /// Build a function matching `for x in some_list: body_op(x)`.
@@ -58,15 +58,13 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
     } else {
         // A named zero-argument call is canonical. Its container annotation
         // remains the fact under test; admission needs no fabricated operand.
-        let mut attrs = AttrDict::default();
-        attrs.insert(
-            "container_type".to_string(),
-            AttrValue::Str("list".to_string()),
-        );
         entry_ops.push(
             TirOp::new(OpCode::CallBuiltin, vec![], vec![list_val])
                 .with_name("get_data")
-                .with_attrs(attrs),
+                .with_routing(OpRouting {
+                    container_type: Some(ContainerType::List),
+                    ..OpRouting::EMPTY
+                }),
         );
     }
 
@@ -312,8 +310,8 @@ fn devirt_list_from_function_value_type() {
         .find(|op| op.opcode == OpCode::Index)
         .expect("typed-list devirt should synthesize Index");
     assert_eq!(
-        index_op.attrs.get("container_type"),
-        Some(&AttrValue::Str("list".to_string())),
+        index_op.routing().container_type,
+        Some(ContainerType::List),
         "synthesized Index should carry semantic list metadata derived from the typed proof"
     );
     let increment_op = body
@@ -333,29 +331,6 @@ fn devirt_list_from_function_value_type() {
         "list increment result must carry an i64 type fact"
     );
 
-    crate::tir::verify::verify_function(&func).expect("verification should pass");
-}
-
-#[test]
-fn no_devirt_from_legacy_list_int_container_type() {
-    let mut func = build_list_for_loop(false);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-    let source_op = entry
-        .ops
-        .iter_mut()
-        .find(|op| op.opcode == OpCode::CallBuiltin)
-        .expect("source op exists");
-    source_op.attrs.insert(
-        "container_type".to_string(),
-        AttrValue::Str("list_int".to_string()),
-    );
-
-    let stats = run(&mut func);
-
-    assert_eq!(
-        stats.values_changed, 0,
-        "legacy flat-list storage must not be accepted as semantic container metadata"
-    );
     crate::tir::verify::verify_function(&func).expect("verification should pass");
 }
 
@@ -383,7 +358,7 @@ fn no_devirt_from_get_iter_container_type_only() {
             OpCode::GetIter,
             vec![param],
             vec![iter_val],
-            "list",
+            ContainerType::List,
         )];
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -629,7 +604,12 @@ fn no_devirt_dict_with_container_type() {
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops = vec![
             make_op(OpCode::BuildDict, vec![], vec![dict_val]),
-            make_op_with_container(OpCode::GetIter, vec![dict_val], vec![iter_val], "dict"),
+            make_op_with_container(
+                OpCode::GetIter,
+                vec![dict_val],
+                vec![iter_val],
+                ContainerType::Dict,
+            ),
         ];
         entry.terminator = Terminator::Branch {
             target: header_id,
@@ -774,8 +754,8 @@ fn devirt_list_repeat_mul_build_list() {
     assert!(index_op.is_some(), "Body must contain synthesized Index op");
     let idx_op = index_op.unwrap();
     assert_eq!(
-        idx_op.attrs.get("container_type"),
-        Some(&AttrValue::Str("list".to_string())),
+        idx_op.routing().container_type,
+        Some(ContainerType::List),
         "Synthesized Index must carry container_type=list"
     );
 
@@ -811,8 +791,8 @@ fn list_source_walk_handles_cycles_and_right_operand_producers() {
     ];
 
     assert_eq!(
-        infer_list_container_type(&func, a, &[entry]).as_deref(),
-        Some("list")
+        infer_list_container_type(&func, a, &[entry]),
+        Some(ContainerType::List)
     );
     assert_eq!(infer_list_container_type(&func, add, &[entry]), None);
     assert_eq!(
@@ -827,8 +807,8 @@ fn list_source_walk_handles_cycles_and_right_operand_producers() {
     func.value_types
         .insert(add, TirType::List(Box::new(TirType::DynBox)));
     assert_eq!(
-        infer_list_container_type(&func, add, &[entry]).as_deref(),
-        Some("list")
+        infer_list_container_type(&func, add, &[entry]),
+        Some(ContainerType::List)
     );
 }
 
@@ -860,8 +840,8 @@ fn hundred_thousand_repeat_operands_fit_two_mib_stack() {
             let entry = func.entry_block;
             func.blocks.get_mut(&entry).unwrap().ops = ops;
             assert_eq!(
-                infer_list_container_type(&func, value, &[entry]).as_deref(),
-                Some("list")
+                infer_list_container_type(&func, value, &[entry]),
+                Some(ContainerType::List)
             );
 
             // The same depth with no list producer must finish conservatively.

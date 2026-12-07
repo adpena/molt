@@ -21,17 +21,14 @@ fn kind(op: &TirOp) -> Option<molt_ir::OpKind> {
 /// Explicit callable identity is not a string-primitive observation. A lowered
 /// runtime target override cannot be copied onto a different primitive.
 fn has_target_override(op: &TirOp) -> bool {
-    op.name_id().is_some()
-        || [
-            "runtime_symbol",
-            "callee",
-            "builtin_name",
-            "native_callable_symbol",
-            "native_callable_export",
-            "native_callable_abi",
-        ]
-        .iter()
-        .any(|key| op.attrs.contains_key(*key))
+    let routing = op.routing();
+    op.attrs.contains_key("callee")
+        || op.name_id().is_some()
+        || routing.runtime_symbol.is_some()
+        || routing.builtin_name.is_some()
+        || routing.native_callable_symbol.is_some()
+        || routing.native_callable_export.is_some()
+        || routing.native_callable_abi.is_some()
 }
 
 fn replace_kind(op: &mut TirOp, name: molt_ir::OpKind, operands: Vec<ValueId>) {

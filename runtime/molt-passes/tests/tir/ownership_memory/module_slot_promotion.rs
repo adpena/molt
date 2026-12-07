@@ -463,10 +463,12 @@ fn field_initialization_does_not_hide_allocation_or_old_value_callbacks() {
             "object_new_bound" => {
                 body.ops[0].opcode = OpCode::ObjectNewBound;
                 body.ops[0].operands = vec![class];
-                body.ops[0].attrs.insert(
-                    "class_definition".into(),
-                    AttrValue::Str("class:test:Fixture".into()),
-                );
+                body.ops[0].set_routing(molt_ir::tir::op_routing::OpRouting {
+                    class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+                        "class:test:Fixture",
+                    )),
+                    ..Default::default()
+                });
             }
             "alloc_class" => {
                 body.ops[0].opcode = OpCode::Copy;
@@ -476,10 +478,12 @@ fn field_initialization_does_not_hide_allocation_or_old_value_callbacks() {
             "guarded_field_set" => {
                 let store = &mut body.ops[2];
                 store.origin = Some(molt_ir::OpKind::GuardedFieldSet);
-                store.attrs.insert(
-                    "class_definition".into(),
-                    AttrValue::Str("class:m:Owner".into()),
-                );
+                store.set_routing(molt_ir::tir::op_routing::OpRouting {
+                    class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+                        "class:m:Owner",
+                    )),
+                    ..Default::default()
+                });
             }
             _ => unreachable!(),
         }

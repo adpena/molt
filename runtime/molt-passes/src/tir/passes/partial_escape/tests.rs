@@ -54,10 +54,12 @@ fn field_store(object: ValueId, value: ValueId, offset: i64) -> TirOp {
 fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
     let mut op = op(OpCode::ObjectAllocPlanned, vec![class], vec![result]);
     op.attrs.insert("value".into(), AttrValue::Int(24));
-    op.attrs.insert(
-        "class_definition".into(),
-        AttrValue::Str("class:m:Point".into()),
-    );
+    op.set_routing(molt_ir::tir::op_routing::OpRouting {
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+            "class:m:Point",
+        )),
+        ..Default::default()
+    });
     op.mark_proof(ProofKind::ReleaseUnobservable);
     op
 }

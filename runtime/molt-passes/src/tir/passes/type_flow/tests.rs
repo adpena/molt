@@ -223,9 +223,10 @@ fn factory_result_specializes_a_field_only_clone() {
     let entry = factory.entry_block;
     let class_object = factory.blocks[&entry].args[0].id;
     let mut stamp = field_op(OpKind::ClassSetDefinition, vec![class_object], vec![]);
-    stamp
-        .attrs
-        .insert("class_definition".into(), AttrValue::Str(symbol.into()));
+    stamp.set_routing(molt_ir::tir::op_routing::OpRouting {
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(symbol)),
+        ..Default::default()
+    });
     stamp.set_definition_facts(OpDefinitionFacts {
         exact_field_slots: Some(vec![("x".into(), 8)]),
         ..Default::default()
@@ -233,8 +234,10 @@ fn factory_result_specializes_a_field_only_clone() {
     push(&mut factory, entry, stamp);
     let allocated = factory.fresh_value();
     let mut new = field_op(OpKind::ObjectNewBound, vec![class_object], vec![allocated]);
-    new.attrs
-        .insert("class_definition".into(), AttrValue::Str(symbol.into()));
+    new.set_routing(molt_ir::tir::op_routing::OpRouting {
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(symbol)),
+        ..Default::default()
+    });
     new.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
         stable_instance_class: true,
         ..Default::default()
@@ -806,9 +809,10 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
     let mut alloc = TirOp::new(OpCode::ObjectNewBound, vec![cls], vec![child]);
     alloc.origin = Some(OpKind::ObjectNewBound);
     let symbol = "class:m:Child";
-    alloc
-        .attrs
-        .insert("class_definition".into(), AttrValue::Str(symbol.into()));
+    alloc.set_routing(molt_ir::tir::op_routing::OpRouting {
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(symbol)),
+        ..Default::default()
+    });
     alloc.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
         stable_instance_class: true,
         ..Default::default()

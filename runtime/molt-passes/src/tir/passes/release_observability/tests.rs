@@ -1,6 +1,7 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::ops::AttrValue;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, results)
@@ -18,9 +19,10 @@ fn planned(func: &mut TirFunction, definition: &str) -> ValueId {
     let class = func.fresh_value();
     let object = func.fresh_value();
     let mut allocation = op(OpCode::ObjectAllocPlanned, vec![class], vec![object]);
-    allocation
-        .attrs
-        .insert("class_definition".into(), AttrValue::Str(definition.into()));
+    allocation.set_routing(molt_ir::tir::op_routing::OpRouting {
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(definition)),
+        ..Default::default()
+    });
     allocation.attrs.insert("value".into(), AttrValue::Int(24));
     push(func, allocation);
     object

@@ -29,42 +29,30 @@
 //! machine signature the backend declares the symbol with. Every operand stays borrowed, as on the
 //! `invoke_ffi` it replaces, and each result is one owned word.
 
-use molt_ir::native_callable_abi::{
-    NativeCallableAbi, NativeCallableLowering, parse_native_callable_abi,
-};
+use molt_ir::native_callable_abi::{NativeCallableAbi, NativeCallableLowering};
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_routing::NativeCallableBinding;
 
 use super::PassStats;
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrValue, NATIVE_ABI_ATTR, NATIVE_SYMBOL_ATTR, OpCode, TirOp};
 use crate::tir::types::TirType;
 
-const INVOKE_FFI_ATTRS: [&str; 5] = [
-    "native_callable_export",
-    "native_callable_binding",
-    "native_callable_symbol",
-    "native_callable_abi",
-    "s_value",
-];
-
-fn attr_str<'a>(op: &'a TirOp, key: &str) -> Option<&'a str> {
-    match op.attrs.get(key) {
-        Some(AttrValue::Str(value)) => Some(value.as_str()),
-        _ => None,
-    }
-}
-
 /// The direct-symbol native callable an op invokes, if it is one.
 fn direct_symbol(op: &TirOp) -> Option<(String, NativeCallableAbi)> {
     if op.opcode != OpCode::Call || op.origin != Some(molt_ir::OpKind::InvokeFfi) {
         return None;
     }
-    if attr_str(op, "native_callable_binding") != Some("direct_symbol") {
+    if op.routing().native_callable_binding != Some(NativeCallableBinding::DirectSymbol) {
         return None;
     }
-    let symbol = attr_str(op, "native_callable_symbol")?.to_string();
-    // The TIR verifier admitted the token and the arity.
-    let abi = parse_native_callable_abi(attr_str(op, "native_callable_abi")?)?;
+    let symbol = op
+        .routing()
+        .native_callable_symbol
+        .as_ref()?
+        .as_str()
+        .to_owned();
+    let abi = op.routing().native_callable_abi?;
     Some((symbol, abi))
 }
 
@@ -90,9 +78,13 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 rewritten.push(op);
                 continue;
             };
-            for key in INVOKE_FFI_ATTRS {
-                op.attrs.remove(key);
-            }
+            let mut routing = op.routing().clone();
+            routing.native_callable_export = None;
+            routing.native_callable_binding = None;
+            routing.native_callable_symbol = None;
+            routing.native_callable_abi = None;
+            op.set_routing(routing);
+            op.attrs.remove("s_value");
             op.origin = None;
             // Every native callable ABI produces an owned object. A discarded
             // source destination still needs an SSA definition for the drop pass.

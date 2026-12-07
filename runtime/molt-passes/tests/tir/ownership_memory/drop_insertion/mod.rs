@@ -35,11 +35,14 @@ pub(super) fn const_str(result: ValueId) -> TirOp {
 pub(super) fn finalizer_object(result: ValueId) -> TirOp {
     let mut attrs = AttrDict::default();
     attrs.insert("defines_del".into(), AttrValue::Bool(true));
-    attrs.insert(
-        "class_definition".into(),
-        AttrValue::Str("class:test:Fixture".into()),
-    );
-    TirOp::new(OpCode::ObjectNewBound, vec![], vec![result]).with_attrs(attrs)
+    TirOp::new(OpCode::ObjectNewBound, vec![], vec![result])
+        .with_attrs(attrs)
+        .with_routing(molt_ir::tir::op_routing::OpRouting {
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+                "class:test:Fixture",
+            )),
+            ..Default::default()
+        })
 }
 
 /// A direct external fixture call. Its target is separate from its arguments;

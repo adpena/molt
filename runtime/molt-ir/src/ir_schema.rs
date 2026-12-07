@@ -8,20 +8,6 @@ use crate::tir::op_kinds_generated::{
 };
 use crate::{OpIR, ParameterCustody};
 
-const CONTAINER_TYPES: &[&str] = &[
-    "bytearray",
-    "bytes",
-    "dict",
-    "frozenset",
-    "list",
-    "list_bool",
-    "list_float",
-    "range",
-    "set",
-    "str",
-    "tuple",
-];
-
 const BCE_SAFE_KINDS: &[crate::OpKind] = &[crate::OpKind::Index, crate::OpKind::StoreIndex];
 /// The reads and stores of a module global that a global slot can serve
 /// (call_anatomy.md 4.5): reads of the frame's globals, stores into the
@@ -640,12 +626,20 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     }
     if let Some(container_type) = op.cold().container_type.as_deref() {
         validate_clean_symbol(container_type, &format!("op `{}` container_type", op.kind))?;
-        if !CONTAINER_TYPES.contains(&container_type) {
+        if crate::tir::op_routing::ContainerType::from_token(container_type).is_none() {
             return Err(format!(
                 "op `{}` has unsupported container_type `{container_type}`",
                 op.kind
             ));
         }
+    }
+    if let Some(kind) = op.cold().task_kind.as_deref()
+        && crate::task_kind::TaskKind::parse(kind).is_none()
+    {
+        return Err(format!(
+            "op `{}` has unsupported task_kind `{kind}`",
+            op.kind
+        ));
     }
     if matches!(
         op.kind,
@@ -948,11 +942,11 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
             "invoke_ffi native callable export `{export_name}` requires native_callable_binding"
         ));
     };
-    if !matches!(binding, "module_attr" | "direct_symbol") {
+    let Some(binding) = crate::tir::op_routing::NativeCallableBinding::from_token(binding) else {
         return Err(format!(
             "invoke_ffi native callable export `{export_name}` has unsupported binding `{binding}`"
         ));
-    }
+    };
     let Some(abi) = op.cold().native_callable_abi.as_deref() else {
         return Err(format!(
             "invoke_ffi native callable export `{export_name}` requires native_callable_abi"
@@ -964,12 +958,14 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
             "invoke_ffi native callable export `{export_name}` has unknown native_callable_abi `{abi}`; expected one of: {NATIVE_CALLABLE_ABI_CHOICES}"
         ));
     };
-    if binding == "module_attr" && parsed_abi.requires_direct_symbol_binding() {
+    if binding == crate::tir::op_routing::NativeCallableBinding::ModuleAttr
+        && parsed_abi.requires_direct_symbol_binding()
+    {
         return Err(format!(
             "invoke_ffi native callable export `{export_name}` uses module_attr direct-symbol ABI `{abi}`"
         ));
     }
-    if binding == "direct_symbol" {
+    if binding == crate::tir::op_routing::NativeCallableBinding::DirectSymbol {
         let Some(symbol) = op.cold().native_callable_symbol.as_deref() else {
             return Err(format!(
                 "invoke_ffi native callable export `{export_name}` direct_symbol requires native_callable_symbol"
@@ -983,7 +979,8 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
         ));
     };
     if let Some(fixed_payload_arity) = parsed_abi.fixed_arity() {
-        let expected = fixed_payload_arity + usize::from(binding == "module_attr");
+        let expected = fixed_payload_arity
+            + usize::from(binding == crate::tir::op_routing::NativeCallableBinding::ModuleAttr);
         if args.len() != expected {
             return Err(format!(
                 "invoke_ffi native callable export `{export_name}` with ABI `{abi}` has {} argument(s), expected {expected}",

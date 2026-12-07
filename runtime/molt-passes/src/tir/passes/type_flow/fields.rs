@@ -231,14 +231,14 @@ impl FieldFacts {
                 )
             })
         {
-            let Some(AttrValue::Str(definition)) = op.attrs.get("class_definition") else {
+            let Some(definition) = &op.routing().class_definition else {
                 continue;
             };
             let site = op
                 .callee
                 .ok_or("a construction of the class names no initializer");
             constructed
-                .entry(ClassId::of_definition(definition))
+                .entry(definition.id())
                 .and_modify(|agreed| {
                     if *agreed != site {
                         *agreed = Err("the class's constructions name different initializers");

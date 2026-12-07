@@ -1967,6 +1967,7 @@ fn materialize(
             let mut allocation = TirOp::new(OpCode::ObjectAllocPlanned, vec![*class], vec![object]);
             allocation.attrs = template.attrs.clone();
             allocation.set_definition_facts(template.definition_facts().clone());
+            allocation.set_routing(template.routing().clone());
             allocation.set_exception_frame_metadata(template.exception_frame_metadata());
             allocation.source_span = plan.span;
             ops.push(allocation);

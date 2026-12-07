@@ -78,10 +78,12 @@ fn int_attr(op: &TirOp) -> i64 {
 
 /// The class statement's program slot a layout op names (HF-220).
 pub(crate) fn class_definition_slot<B: CodegenBuilder>(b: &mut B, op: &TirOp) -> B::Word {
-    let owner = match op.attrs.get("class_definition") {
-        Some(AttrValue::Str(owner)) => owner.as_str(),
-        _ => panic!("admitted class statement symbol"),
-    };
+    let owner = op
+        .routing()
+        .class_definition
+        .as_ref()
+        .expect("admitted class statement symbol")
+        .symbol();
     b.program_slot(molt_ir::code_slots::ProgramSlotKind::Code, owner)
 }
 
@@ -909,9 +911,10 @@ mod tests {
             "field",
         );
         guarded.attrs.insert("value".into(), AttrValue::Int(24));
-        guarded
-            .attrs
-            .insert("class_definition".into(), AttrValue::Str("Point".into()));
+        guarded.set_routing(molt_ir::tir::op_routing::OpRouting {
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("Point")),
+            ..Default::default()
+        });
         let run = object_op(guarded, TirType::DynBox, &words(&[RECEIVER, KEY]), None);
         let slot = super::super::scalar::tests::program_slot_word(
             &molt_ir::code_slots::program_slot_symbol(

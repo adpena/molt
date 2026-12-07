@@ -189,30 +189,6 @@ impl<'a> SsaContext<'a> {
         // Preserve additional SimpleIR metadata fields that the native backend
         // reads on specific op kinds (task kind/closure size, container_type, var).
         // Without these, passthrough ops lose critical information.
-        if let Some(ref v) = op.cold().task_kind {
-            attrs.insert("task_kind".into(), AttrValue::Str(v.clone()));
-        }
-        if let Some(v) = op.cold().task_closure_size {
-            attrs.insert("task_closure_size".into(), AttrValue::Int(v));
-        }
-        if let Some(ref v) = op.cold().container_type {
-            attrs.insert("container_type".into(), AttrValue::Str(v.clone()));
-        }
-        if let Some(ref v) = op.cold().native_callable_export {
-            attrs.insert("native_callable_export".into(), AttrValue::Str(v.clone()));
-        }
-        if let Some(ref v) = op.cold().native_callable_binding {
-            attrs.insert("native_callable_binding".into(), AttrValue::Str(v.clone()));
-        }
-        if let Some(ref v) = op.cold().native_callable_symbol {
-            attrs.insert("native_callable_symbol".into(), AttrValue::Str(v.clone()));
-        }
-        if let Some(ref v) = op.cold().native_callable_abi {
-            attrs.insert("native_callable_abi".into(), AttrValue::Str(v.clone()));
-        }
-        if let Some(ref v) = op.cold().builtin_name {
-            attrs.insert("builtin_name".into(), AttrValue::Str(v.clone()));
-        }
         let runtime_candidate = op.cold().runtime_candidate.filter(|&candidate| {
             super::super::call_targets::positional_runtime_candidate(
                 candidate,
@@ -220,12 +196,6 @@ impl<'a> SsaContext<'a> {
             )
             .is_some()
         });
-        if let Some(ref v) = op.cold().runtime_symbol {
-            attrs.insert("runtime_symbol".into(), AttrValue::Str(v.clone()));
-        }
-        if let Some(ref v) = op.cold().class_definition {
-            attrs.insert("class_definition".into(), AttrValue::Str(v.clone()));
-        }
         if op.runtime_requirement_bits != 0 {
             attrs.insert(
                 "runtime_requirement_bits".into(),
@@ -339,6 +309,10 @@ impl<'a> SsaContext<'a> {
             .with_attrs(attrs);
         tir_op.set_name(name);
         let cold = op.cold();
+        tir_op.set_routing(super::super::op_routing::OpRouting::lift(
+            op,
+            &mut self.op_names,
+        ));
         tir_op.set_exception_frame_metadata(ExceptionFrameMetadata {
             source: cold.exception_source,
             edge: op.exception_edge,

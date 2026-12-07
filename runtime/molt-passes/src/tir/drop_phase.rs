@@ -936,7 +936,7 @@ fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
                 if matches!(kind, molt_ir::OpKind::ExceptionNewBuiltin | molt_ir::OpKind::ExceptionNewBuiltinEmpty | molt_ir::OpKind::ExceptionNewBuiltinOne))
                 || producer.results.len() != 1
                 || producer.is_async_work_poll()
-                || producer.attrs.contains_key("runtime_symbol")
+                || producer.routing().runtime_symbol.is_some()
             {
                 continue;
             }
@@ -2058,9 +2058,11 @@ mod tests {
                         .push(operation);
                 }
                 "constructor_override" => {
-                    typed.blocks.get_mut(&entry).unwrap().ops[0].attrs.insert(
-                        "runtime_symbol".into(),
-                        AttrValue::Str("user_constructor".into()),
+                    typed.blocks.get_mut(&entry).unwrap().ops[0].set_routing(
+                        molt_ir::tir::op_routing::OpRouting {
+                            runtime_symbol: Some("user_constructor".into()),
+                            ..Default::default()
+                        },
                     );
                 }
                 "wrong_raised_value" => {

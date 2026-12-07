@@ -7,6 +7,7 @@ use molt_ir::native_callable_abi::{
     NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1,
 };
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_routing::{NativeCallableBinding, OpRouting};
 
 /// `return invoke_ffi[@symbol, abi](params...)`, as `backend_ir.py` emits a
 /// source extension's direct-symbol call.
@@ -25,14 +26,13 @@ fn native_call(abi: &str, symbol: &str, params: usize) -> (TirFunction, ValueId)
         vec![result],
     );
     op.origin = Some(molt_ir::OpKind::InvokeFfi);
-    for (key, value) in [
-        ("native_callable_export", "ext.f"),
-        ("native_callable_binding", "direct_symbol"),
-        ("native_callable_abi", abi),
-        ("native_callable_symbol", symbol),
-    ] {
-        op.attrs.insert(key.into(), AttrValue::Str(value.into()));
-    }
+    op.set_routing(OpRouting {
+        native_callable_export: Some("ext.f".into()),
+        native_callable_binding: Some(NativeCallableBinding::DirectSymbol),
+        native_callable_abi: molt_ir::native_callable_abi::parse_native_callable_abi(abi),
+        native_callable_symbol: Some(symbol.into()),
+        ..OpRouting::EMPTY
+    });
     let entry = func.entry_block;
     let block = func.blocks.get_mut(&entry).unwrap();
     block.ops.push(op);
@@ -55,14 +55,7 @@ fn str_attr<'a>(op: &'a TirOp, key: &str) -> Option<&'a str> {
 
 fn assert_no_invoke_ffi_metadata(op: &TirOp) {
     assert_eq!(op.origin, None);
-    for key in [
-        "native_callable_export",
-        "native_callable_binding",
-        "native_callable_abi",
-        "native_callable_symbol",
-    ] {
-        assert!(!op.attrs.contains_key(key), "{key} left on {:?}", op.opcode);
-    }
+    assert!(!op.routing().has_native_callable(), "{:?}", op.opcode);
 }
 
 #[test]
@@ -124,10 +117,10 @@ fn address_abis_pass_the_symbol_address_to_their_runtime_transaction() {
 fn a_function_without_native_calls_is_unchanged() {
     let (mut func, _) = native_call(NATIVE_CALLABLE_ABI_OBJECT_CALL_V1, "ext_f", 1);
     let call = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
-    call.attrs.insert(
-        "native_callable_binding".into(),
-        AttrValue::Str("module_attr".into()),
-    );
+    call.set_routing(OpRouting {
+        native_callable_binding: Some(NativeCallableBinding::ModuleAttr),
+        ..call.routing().clone()
+    });
     assert_eq!(super::run(&mut func).total_changes(), 0);
     let [call] = entry_ops(&func) else {
         panic!("one op: {:?}", entry_ops(&func));

@@ -841,9 +841,10 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
                 entry.ops.push(user);
             }
             "runtime_override" => {
-                entry.ops[3]
-                    .attrs
-                    .insert("runtime_symbol".into(), AttrValue::Str("custom_len".into()));
+                entry.ops[3].set_routing(molt_ir::tir::op_routing::OpRouting {
+                    runtime_symbol: Some("custom_len".into()),
+                    ..Default::default()
+                });
             }
             _ => unreachable!(),
         }

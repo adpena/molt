@@ -363,11 +363,9 @@ impl<'a> TaskTrampoline<'a> {
         arity: usize,
         has_closure: bool,
     ) -> Option<Self> {
-        if !op.attrs.contains_key("task_kind") && !op.attrs.contains_key("task_closure_size") {
-            return None;
-        }
-        let (kind, closure_size) = match (op.task_kind(), op.attrs.get("task_closure_size")) {
-            (Some(kind), Some(AttrValue::Int(size))) => (kind, *size),
+        let (kind, closure_size) = match (op.task_kind(), op.routing().task_closure_size) {
+            (None, None) => return None,
+            (Some(kind), Some(size)) => (kind, size),
             _ => panic!(
                 "{symbol} requires complete callable task_kind and task_closure_size metadata"
             ),

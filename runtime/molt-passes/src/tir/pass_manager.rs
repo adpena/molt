@@ -1115,15 +1115,14 @@ mod tests {
         let result = func.fresh_value();
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops.push(
-            TirOp::new(OpCode::ObjectNewBound, vec![ValueId(0)], vec![result]).with_attrs(
-                AttrDict::from_iter([
-                    ("value".into(), AttrValue::Int(16)),
-                    (
-                        "class_definition".into(),
-                        AttrValue::Str("class:test:Fixture".into()),
-                    ),
-                ]),
-            ),
+            TirOp::new(OpCode::ObjectNewBound, vec![ValueId(0)], vec![result])
+                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(16))]))
+                .with_routing(molt_ir::tir::op_routing::OpRouting {
+                    class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+                        "class:test:Fixture",
+                    )),
+                    ..Default::default()
+                }),
         );
         entry.terminator = Terminator::Return { values: vec![] };
         build_default_pipeline(TargetInfo::native_release_fast()).run(&mut func);

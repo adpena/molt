@@ -1122,21 +1122,19 @@ fn layout_guards_pass_the_class_statement_slot_and_a_tagged_receiver() {
     let result = func.fresh_value();
     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
     let params: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
-    let named = || {
-        AttrDict::from_iter([(
-            "class_definition".into(),
-            AttrValue::Str("class:m:C".into()),
-        )])
+    let named = || molt_ir::tir::op_routing::OpRouting {
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("class:m:C")),
+        ..Default::default()
     };
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![params[0]], vec![])
             .with_origin(OpKind::ClassSetDefinition)
-            .with_attrs(named()),
+            .with_routing(named()),
     );
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![params[1], params[2]], vec![result])
             .with_origin(OpKind::GuardLayout)
-            .with_attrs(named()),
+            .with_routing(named()),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -1438,11 +1436,9 @@ fn lower_preserved_len_ignores_transport_container_type() {
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![obj], vec![result])
             .with_origin(OpKind::Len)
-            .with_attrs({
-                let mut attrs = AttrDict::default();
-
-                attrs.insert("container_type".into(), AttrValue::Str("tuple".into()));
-                attrs
+            .with_routing(molt_ir::tir::op_routing::OpRouting {
+                container_type: Some(molt_ir::tir::op_routing::ContainerType::Tuple),
+                ..Default::default()
             }),
     );
     entry.terminator = Terminator::Return {

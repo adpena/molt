@@ -897,10 +897,12 @@ fn guarded_field_get_fallback_blocks_forwarding() {
         let mut o = op(OpCode::LoadAttr, vec![obj, ver], vec![r]);
         o.attrs.insert("value".into(), AttrValue::Int(offset));
         o.origin = Some(molt_ir::OpKind::GuardedFieldGet);
-        o.attrs.insert(
-            "class_definition".into(),
-            AttrValue::Str("class:m:Point".into()),
-        );
+        o.set_routing(molt_ir::tir::op_routing::OpRouting {
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+                "class:m:Point",
+            )),
+            ..Default::default()
+        });
         o
     }
     let mut func = TirFunction::new(

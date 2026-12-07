@@ -9,6 +9,7 @@ pub mod lowering_model;
 pub mod names;
 pub mod numeric_facts;
 pub mod op_kinds_generated;
+pub mod op_routing;
 pub mod op_semantics;
 pub mod ops;
 pub mod printer;

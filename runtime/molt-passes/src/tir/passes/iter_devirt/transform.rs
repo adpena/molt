@@ -3,6 +3,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::tir::op_routing::OpRouting;
 
 use super::PassStats;
 use super::candidate::ListLoopCandidate;
@@ -88,12 +89,11 @@ pub(super) fn apply_transform(
     //    block, so all uses of elem_val in the body see the correct element.
     //    Propagate container_type so the backend emits inline list access
     //    instead of a generic runtime call.
-    let mut index_attrs = AttrDict::default();
-    if let Some(ref ct) = c.container_type {
-        index_attrs.insert("container_type".to_string(), AttrValue::Str(ct.clone()));
-    }
     let index_op = TirOp::new(OpCode::Index, vec![c.list_val, idx_var], vec![c.elem_val])
-        .with_attrs(index_attrs);
+        .with_routing(OpRouting {
+            container_type: c.container_type,
+            ..OpRouting::EMPTY
+        });
 
     if let Some(body) = func.blocks.get_mut(&c.body_block) {
         body.ops.insert(0, index_op);

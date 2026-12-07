@@ -17,11 +17,17 @@ pub const NATIVE_CALLABLE_ABIS: &[&str] = &[
 pub const NATIVE_CALLABLE_ABI_CHOICES: &str =
     "molt.object_call_v1, molt.object_callargs_v1, molt.forward_f32_v1, molt.pyinit_module_v1";
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
+)]
 pub enum NativeCallableAbi {
+    #[serde(rename = "molt.object_call_v1")]
     ObjectCallV1,
+    #[serde(rename = "molt.object_callargs_v1")]
     ObjectCallargsV1,
+    #[serde(rename = "molt.forward_f32_v1")]
     ForwardF32V1,
+    #[serde(rename = "molt.pyinit_module_v1")]
     PyinitModuleV1,
 }
 

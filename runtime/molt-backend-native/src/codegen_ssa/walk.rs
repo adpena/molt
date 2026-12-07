@@ -1844,8 +1844,10 @@ mod tests {
         func.value_types.insert(object_id, TirType::DynBox);
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         let mut new = op(OpCode::ObjectNewBound, &[0], &[object_id.0], None);
-        new.attrs
-            .insert("class_definition".into(), AttrValue::Str("Point".into()));
+        new.set_routing(molt_ir::tir::op_routing::OpRouting {
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("Point")),
+            ..Default::default()
+        });
         entry.ops.push(new);
         entry.terminator = Terminator::Return {
             values: vec![object_id],

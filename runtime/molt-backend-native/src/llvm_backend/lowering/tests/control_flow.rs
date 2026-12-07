@@ -306,16 +306,13 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                         AttrValue::Str("task_failure_cleanup".into()),
                     )])),
             );
-            let mut attrs = AttrDict::from_iter([
+            let attrs = AttrDict::from_iter([
                 ("s_value".into(), AttrValue::Str("opaque_task_body".into())),
                 (
                     "value".into(),
                     AttrValue::Int(i64::from(payload_base) + (payload_count as i64) * 8),
                 ),
             ]);
-            if let Some(kind) = task_kind {
-                attrs.insert("task_kind".into(), AttrValue::Str(kind.into()));
-            }
             let origin = call_async.then_some(OpKind::CallAsync);
             let opcode = if call_async {
                 OpCode::Copy
@@ -334,7 +331,11 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                 TirOp::new(opcode, operands, vec![result])
                     .with_origin(origin)
                     .with_callee(poll_id)
-                    .with_attrs(attrs),
+                    .with_attrs(attrs)
+                    .with_routing(molt_ir::tir::op_routing::OpRouting {
+                        task_kind: task_kind.and_then(molt_ir::task_kind::TaskKind::parse),
+                        ..Default::default()
+                    }),
             );
             entry
                 .ops
@@ -587,7 +588,6 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
             let attrs = AttrDict::from_iter([
                 ("s_value".into(), AttrValue::Str(symbol.into())),
                 ("value".into(), AttrValue::Int(16)),
-                ("task_kind".into(), AttrValue::Str("future".into())),
             ]);
             let origin = call_async.then_some(OpKind::CallAsync);
             entry.ops.push(
@@ -607,7 +607,11 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
                 .with_origin(origin)
                 .with_runtime(RuntimeFn::from_symbol(symbol))
                 .with_callee(callee)
-                .with_attrs(attrs),
+                .with_attrs(attrs)
+                .with_routing(molt_ir::tir::op_routing::OpRouting {
+                    task_kind: Some(molt_ir::task_kind::TaskKind::Future),
+                    ..Default::default()
+                }),
             );
             entry.terminator = Terminator::Return {
                 values: vec![result],

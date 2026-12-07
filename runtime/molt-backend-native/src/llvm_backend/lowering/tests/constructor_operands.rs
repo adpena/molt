@@ -2755,9 +2755,12 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                 &[
                     ("s_value", AttrValue::Str("fam_poll".into())),
                     ("value", AttrValue::Int(task_size)),
-                    ("task_kind", AttrValue::Str("generator".into())),
                 ],
-            );
+            )
+            .with_routing(molt_ir::tir::op_routing::OpRouting {
+                task_kind: Some(molt_ir::task_kind::TaskKind::Generator),
+                ..Default::default()
+            });
             op.callee = Some(molt_ir::FunctionId::from_index(0));
             vec![op]
         }),

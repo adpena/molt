@@ -324,10 +324,12 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
         for (&block, body) in &function.blocks {
             for (index, op) in body.ops.iter().enumerate() {
                 if op.origin == Some(OpKind::ClassSetDefinition)
-                    && let Some(AttrValue::Str(definition)) = op.attrs.get("class_definition")
+                    && let Some(definition) = &op.routing().class_definition
                 {
-                    let class = ClassId::of_definition(definition);
-                    table.definitions.insert(class, definition.clone());
+                    let class = definition.id();
+                    table
+                        .definitions
+                        .insert(class, definition.symbol().to_owned());
                     stamps
                         .entry(class)
                         .and_modify(|unique| *unique = false)
@@ -760,7 +762,9 @@ pub(super) fn run_with_cells(
             }
             op.origin = Some(field_op);
             op.attrs.insert("value".into(), AttrValue::Int(offset));
-            op.attrs.remove("class_definition");
+            let mut routing = op.routing().clone();
+            routing.class_definition = None;
+            op.set_routing(routing);
             rewritten += 1;
         }
     }

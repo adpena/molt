@@ -3,6 +3,7 @@ use molt_ir::native_callable_abi::{
     NATIVE_CALLABLE_ABI_FORWARD_F32_V1, NATIVE_CALLABLE_ABI_OBJECT_CALL_V1,
     NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1,
 };
+use molt_ir::tir::op_routing::{NativeCallableBinding, OpRouting};
 
 /// `return invoke_ffi[@symbol, abi](params...)`, run through the production
 /// late stage (`native_call_expansion`) and lowered.
@@ -23,14 +24,13 @@ fn lower_native_call(abi: &str, symbol: &str, params: usize) -> String {
         vec![result],
     );
     op.origin = Some(OpKind::InvokeFfi);
-    for (key, value) in [
-        ("native_callable_export", "ext.f"),
-        ("native_callable_binding", "direct_symbol"),
-        ("native_callable_abi", abi),
-        ("native_callable_symbol", symbol),
-    ] {
-        op.attrs.insert(key.into(), AttrValue::Str(value.into()));
-    }
+    op.set_routing(OpRouting {
+        native_callable_export: Some("ext.f".into()),
+        native_callable_binding: Some(NativeCallableBinding::DirectSymbol),
+        native_callable_abi: molt_ir::native_callable_abi::parse_native_callable_abi(abi),
+        native_callable_symbol: Some(symbol.into()),
+        ..OpRouting::EMPTY
+    });
     let entry = func.entry_block;
     let block = func.blocks.get_mut(&entry).unwrap();
     block.ops.push(op);

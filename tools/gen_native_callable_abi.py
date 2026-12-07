@@ -526,11 +526,13 @@ def render_rust(schema: Schema) -> str:
         [
             "];\n",
             f"pub const NATIVE_CALLABLE_ABI_CHOICES: &str = {_rust_string(choices)};\n\n",
-            "#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]\n",
+            "#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, "
+            "serde::Deserialize, serde::Serialize)]\n",
             "pub enum NativeCallableAbi {\n",
         ]
     )
     for abi in schema.abis:
+        lines.append(f"    #[serde(rename = {_rust_string(abi.token)})]\n")
         lines.append(f"    {abi.rust_variant},\n")
     lines.extend(
         [

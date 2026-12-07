@@ -260,7 +260,12 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             let mut opir = binary_op(kind, op, out_var);
             // Restore semantic container_type from the preserved attr so
             // backend dispatch can use typed container facts.
-            opir.set_cold(|cold| cold.container_type = attr_str(&op.attrs, "container_type"));
+            opir.set_cold(|cold| {
+                cold.container_type = op
+                    .routing()
+                    .container_type
+                    .map(|kind| kind.token().to_owned())
+            });
             // Propagate BCE proof so codegen can skip bounds checks.
             opir.bce_safe = attr_bool(&op.attrs, ProofKind::BoundsChecked.attr());
             Some(opir)
@@ -277,7 +282,10 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                     ..OpIR::new(kind)
                 }
                 .with_cold(|cold| {
-                    cold.container_type = attr_str(&op.attrs, "container_type");
+                    cold.container_type = op
+                        .routing()
+                        .container_type
+                        .map(|kind| kind.token().to_owned());
                 }),
             )
         }
@@ -312,10 +320,24 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                     ..OpIR::new(kind)
                 }
                 .with_cold(|cold| {
-                    cold.native_callable_export = attr_str(&op.attrs, "native_callable_export");
-                    cold.native_callable_binding = attr_str(&op.attrs, "native_callable_binding");
-                    cold.native_callable_symbol = attr_str(&op.attrs, "native_callable_symbol");
-                    cold.native_callable_abi = attr_str(&op.attrs, "native_callable_abi");
+                    cold.native_callable_export = op
+                        .routing()
+                        .native_callable_export
+                        .as_ref()
+                        .map(|name| name.as_str().to_owned());
+                    cold.native_callable_binding = op
+                        .routing()
+                        .native_callable_binding
+                        .map(|binding| binding.token().to_owned());
+                    cold.native_callable_symbol = op
+                        .routing()
+                        .native_callable_symbol
+                        .as_ref()
+                        .map(|name| name.as_str().to_owned());
+                    cold.native_callable_abi = op
+                        .routing()
+                        .native_callable_abi
+                        .map(|abi| abi.token().to_owned());
                 }),
             )
         }
@@ -459,9 +481,12 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                     }
                     .with_cold(|cold| {
                         cold.f_value = attr_float(&op.attrs, "f_value");
-                        cold.task_kind = attr_str(&op.attrs, "task_kind");
-                        cold.task_closure_size = attr_int(&op.attrs, "task_closure_size");
-                        cold.container_type = attr_str(&op.attrs, "container_type");
+                        cold.task_kind = op.task_kind().map(|kind| kind.token().to_owned());
+                        cold.task_closure_size = op.routing().task_closure_size;
+                        cold.container_type = op
+                            .routing()
+                            .container_type
+                            .map(|kind| kind.token().to_owned());
                     }),
                 )
             } else if let (Some(src), Some(dst)) = (op.operands.first(), op.results.first()) {
@@ -591,7 +616,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                 ..OpIR::new(molt_ir::OpKind::AllocTask)
             }
             .with_cold(|cold| {
-                cold.task_kind = attr_str(&op.attrs, "task_kind");
+                cold.task_kind = op.task_kind().map(|kind| kind.token().to_owned());
             }),
         ),
         OpCode::StateSwitch => Some(OpIR {

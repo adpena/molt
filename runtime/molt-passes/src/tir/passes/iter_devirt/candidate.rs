@@ -1,4 +1,5 @@
 use molt_ir::deterministic_hash::HashMap;
+use molt_ir::tir::op_routing::ContainerType;
 
 use crate::tir::blocks::{BlockId, LoopRole, Terminator};
 use crate::tir::function::TirFunction;
@@ -32,7 +33,7 @@ pub(super) struct ListLoopCandidate {
     /// Semantic container type proven by function-owned type facts or a
     /// structural list producer. Propagated to the synthesized Index op so
     /// legacy SimpleIR consumers preserve the known list shape.
-    pub(super) container_type: Option<String>,
+    pub(super) container_type: Option<ContainerType>,
 }
 
 /// Scan the function for list-loop patterns.

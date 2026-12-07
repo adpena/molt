@@ -161,16 +161,17 @@ mod tests {
 
             attrs.insert("s_value".into(), AttrValue::Str("molt_len".into()));
             attrs.insert("value".into(), AttrValue::Int(1));
-            if named {
-                attrs.insert("builtin_name".into(), AttrValue::Str("len".into()));
-            }
             let op = TirOp::new(
                 OpCode::Copy,
                 if named { vec![ValueId(0)] } else { vec![] },
                 vec![ValueId(1)],
             )
             .with_origin(molt_ir::OpKind::BuiltinFunc)
-            .with_attrs(attrs);
+            .with_attrs(attrs)
+            .with_routing(molt_ir::tir::op_routing::OpRouting {
+                builtin_name: named.then(|| "len".into()),
+                ..Default::default()
+            });
             assert_eq!(
                 op_effects_with_types(&op, &HashMap::default()),
                 crate::tir::op_kinds_generated::OPCODE_EFFECTS_IMPURE

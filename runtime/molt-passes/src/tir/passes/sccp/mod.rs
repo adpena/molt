@@ -1101,9 +1101,8 @@ fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
     op.opcode = opcode;
     op.operands.clear();
     op.attrs = attrs;
+    op.set_routing(Default::default());
     op.origin = None;
-    op.set_name(None);
-    op.set_exception_frame_metadata(Default::default());
     true
 }
 

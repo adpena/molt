@@ -88,17 +88,13 @@ pub fn stable_allocation_class(op: &TirOp) -> Option<ClassId> {
     if !op.definition_facts().stable_instance_class {
         return None;
     }
-    match op.attrs.get("class_definition") {
-        Some(AttrValue::Str(symbol)) => {
-            assert!(
-                !matches!(op.attrs.get("defines_del"), Some(AttrValue::Bool(true))),
-                "exact allocation of {symbol}, whose MRO defines __del__: release \
-                 observability has no per-class finalizer fact to refuse it"
-            );
-            Some(ClassId::of_definition(symbol))
-        }
-        _ => None,
-    }
+    let definition = op.routing().class_definition.as_ref()?;
+    assert!(
+        !matches!(op.attrs.get("defines_del"), Some(AttrValue::Bool(true))),
+        "exact allocation of {}, whose MRO defines __del__: release observability has no per-class finalizer fact to refuse it",
+        definition.symbol()
+    );
+    Some(definition.id())
 }
 
 /// A closed, ordinary method binding on the operation that creates its
@@ -131,7 +127,7 @@ impl ExactMethod {
 
     pub fn validate_tir(&self, op: &TirOp) -> Result<(), String> {
         if op.opcode != crate::tir::ops::OpCode::Copy
-            || op.attrs.contains_key("task_kind")
+            || op.task_kind().is_some()
             || op.results.len() != 1
         {
             return Err("exact_method must describe a synchronous function creation".into());

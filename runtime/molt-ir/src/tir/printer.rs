@@ -150,6 +150,10 @@ fn print_op(op: &TirOp) -> String {
         format!(" {{{}}}", inner)
     };
 
+    let attrs_str = match &op.routing {
+        Some(routing) => format!(" routing={routing:?}{attrs_str}"),
+        None => attrs_str,
+    };
     let attrs_str = match &op.exception_frame {
         Some(metadata) => format!(" exception_frame={metadata:?}{attrs_str}"),
         None => attrs_str,

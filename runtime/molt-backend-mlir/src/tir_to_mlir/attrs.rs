@@ -59,6 +59,13 @@ pub(super) fn mlir_attributes<'c>(
             StringAttribute::new(ctx, &metadata).into(),
         ));
     }
+    if op.has_routing() {
+        let routing = serde_json::to_string(op.routing()).expect("serialize typed routing");
+        attributes.push((
+            Identifier::new(ctx, "routing"),
+            StringAttribute::new(ctx, &routing).into(),
+        ));
+    }
     if op.has_definition_facts() {
         let facts =
             serde_json::to_string(op.definition_facts()).expect("serialize definition facts");

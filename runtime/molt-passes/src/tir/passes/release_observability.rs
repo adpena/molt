@@ -41,7 +41,7 @@ use molt_ir::{
 };
 
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, FreshContainer, OpCode, TirOp};
+use crate::tir::ops::{FreshContainer, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -102,10 +102,10 @@ fn allocation_class(op: &TirOp) -> Option<ClassId> {
     if op.opcode != OpCode::ObjectAllocPlanned {
         return None;
     }
-    match op.attrs.get("class_definition") {
-        Some(AttrValue::Str(definition)) => Some(ClassId::of_definition(definition)),
-        _ => None,
-    }
+    op.routing()
+        .class_definition
+        .as_ref()
+        .map(|definition| definition.id())
 }
 
 /// Each value's planned allocation class, through identity forwarding.
