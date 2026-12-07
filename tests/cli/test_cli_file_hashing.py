@@ -94,7 +94,7 @@ def test_git_admission_is_shared_by_every_identity_walk(tmp_path, monkeypatch):
     import hashlib
 
     from molt import input_report
-    from molt.cli import backend_binary, build_inputs, cache_fingerprints
+    from molt.cli import backend_binary, cache_fingerprints
     from molt.cli.compiler_identity import CompilerSourceGeneration
     from molt.cli.link_fingerprints import _link_fingerprint
     from molt.cli.runtime_build_identity import (
@@ -168,7 +168,6 @@ def test_git_admission_is_shared_by_every_identity_walk(tmp_path, monkeypatch):
             digest.hexdigest(),
             file_hashing._hash_source_tree_metadata(directories, root),
             _link_fingerprint(project_root=root, inputs=directories, link_cmd=["link"]),
-            build_inputs._latest_mtime(directories),
         )
 
     before = keys()

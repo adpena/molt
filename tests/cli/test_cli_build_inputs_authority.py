@@ -24,10 +24,7 @@ from tests.process_guard_common import run_guarded_test_process
 _BUILD_INPUT_NAMES = (
     "_VALID_AUDIT_SINKS",
     "_binary_image_kind",
-    "_build_config_entry_value",
     "_collect_env_overrides",
-    "_is_stdlib_path",
-    "_latest_mtime",
     "_parse_audit_log_flag",
     "_parse_io_mode_flag",
     "_prepare_build_config",

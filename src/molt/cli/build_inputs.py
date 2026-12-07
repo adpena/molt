@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from molt.compilation_target import is_wasm_target
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -64,7 +64,6 @@ from molt.cli.models import (
 )
 from molt.cli.module_resolution import (
     _ModuleRootAliases,
-    _is_stdlib_resolved_path,
     _module_name_from_path,
     resolve_module_roots,
     _resolve_module_path,
@@ -97,7 +96,6 @@ class _BuildEntrySelector:
     target: BuildEntrySelectorTarget
     value: str
     source: str
-    config_key: str | None = None
 
     @property
     def file_path(self) -> str | None:
@@ -219,25 +217,6 @@ def _entry_package_root(
     return directory
 
 
-def _build_config_entry_value(
-    build_config: Mapping[str, Any] | None,
-    keys: Sequence[str],
-) -> tuple[str | None, str | None]:
-    if not build_config:
-        return None, None
-    for key in keys:
-        raw = build_config.get(key)
-        if raw is None:
-            continue
-        if not isinstance(raw, str):
-            return None, f"[tool.molt.build] {key} must be a string"
-        value = raw.strip()
-        if not value:
-            return None, f"[tool.molt.build] {key} must not be empty"
-        return value, key
-    return None, None
-
-
 def _entry_value_looks_like_path(value: str) -> bool:
     path_markers = ("/", "\\")
     return (
@@ -250,91 +229,48 @@ def _entry_value_looks_like_path(value: str) -> bool:
 def _configured_build_entry_selector(
     build_config: Mapping[str, Any] | None,
 ) -> tuple[_BuildEntrySelector | None, str | None]:
-    entry_file, entry_file_key = _build_config_entry_value(
-        build_config,
+    if not build_config:
+        return None, None
+    groups: tuple[tuple[BuildEntrySelectorTarget | None, tuple[str, ...]], ...] = (
         (
-            "entry-file",
-            "entry_file",
-            "entry-script",
-            "entry_script",
-            "script",
             "file",
+            (
+                "entry-file",
+                "entry_file",
+                "entry-script",
+                "entry_script",
+                "script",
+                "file",
+            ),
         ),
+        ("module", ("entry-module", "entry_module", "module")),
+        (None, ("entry", "main")),
     )
-    if entry_file_key is not None and entry_file is None:
-        return None, entry_file_key
-    entry_module, entry_module_key = _build_config_entry_value(
-        build_config,
-        ("entry-module", "entry_module", "module"),
-    )
-    if entry_module_key is not None and entry_module is None:
-        return None, entry_module_key
-    generic_entry, generic_entry_key = _build_config_entry_value(
-        build_config,
-        ("entry", "main"),
-    )
-    if generic_entry_key is not None and generic_entry is None:
-        return None, generic_entry_key
-    selectors = [
-        key
-        for key, value in (
-            (entry_file_key, entry_file),
-            (entry_module_key, entry_module),
-            (generic_entry_key, generic_entry),
-        )
-        if key is not None and value is not None
-    ]
+    selectors: list[_BuildEntrySelector] = []
+    for target, keys in groups:
+        for key in keys:
+            raw = build_config.get(key)
+            if raw is None:
+                continue
+            if not isinstance(raw, str):
+                return None, f"[tool.molt.build] {key} must be a string"
+            value = raw.strip()
+            if not value:
+                return None, f"[tool.molt.build] {key} must not be empty"
+            if target is None:
+                target = "file" if _entry_value_looks_like_path(value) else "module"
+                source = f"config:{key}:{target}"
+            else:
+                source = f"config:{key}"
+            selectors.append(_BuildEntrySelector("config", target, value, source))
+            break
     if len(selectors) > 1:
         return (
             None,
             "Build config has multiple entry selectors; use exactly one of "
             "entry-file, entry-module, or entry.",
         )
-    if entry_file is not None:
-        return (
-            _BuildEntrySelector(
-                origin="config",
-                target="file",
-                value=entry_file,
-                source=f"config:{entry_file_key}",
-                config_key=entry_file_key,
-            ),
-            None,
-        )
-    if entry_module is not None:
-        return (
-            _BuildEntrySelector(
-                origin="config",
-                target="module",
-                value=entry_module,
-                source=f"config:{entry_module_key}",
-                config_key=entry_module_key,
-            ),
-            None,
-        )
-    if generic_entry is not None and generic_entry_key is not None:
-        if _entry_value_looks_like_path(generic_entry):
-            return (
-                _BuildEntrySelector(
-                    origin="config",
-                    target="file",
-                    value=generic_entry,
-                    source=f"config:{generic_entry_key}:file",
-                    config_key=generic_entry_key,
-                ),
-                None,
-            )
-        return (
-            _BuildEntrySelector(
-                origin="config",
-                target="module",
-                value=generic_entry,
-                source=f"config:{generic_entry_key}:module",
-                config_key=generic_entry_key,
-            ),
-            None,
-        )
-    return None, None
+    return (selectors[0] if selectors else None), None
 
 
 def _resolve_build_entry_selector(
@@ -373,16 +309,7 @@ def _resolve_build_entry_selector(
         path = Path(configured_selector.value).expanduser()
         if not path.is_absolute():
             path = project_root / path
-        return (
-            _BuildEntrySelector(
-                origin=configured_selector.origin,
-                target="file",
-                value=os.fspath(path),
-                source=configured_selector.source,
-                config_key=configured_selector.config_key,
-            ),
-            None,
-        )
+        return replace(configured_selector, value=os.fspath(path)), None
     if configured_selector is not None:
         return configured_selector, None
     return (
@@ -1058,20 +985,6 @@ def _prepare_build_inputs(
         prepared_build_config,
         resolved_build_entry,
     ), None
-
-
-def _is_stdlib_path(path: Path, stdlib_root: Path) -> bool:
-    resolved = path.resolve()
-    resolved_stdlib_root = stdlib_root.resolve()
-    return _is_stdlib_resolved_path(resolved, resolved_stdlib_root)
-
-
-def _latest_mtime(paths: list[Path]) -> float:
-    from molt.source_admission import admitted_source_files
-
-    return max(
-        (path.stat().st_mtime for path in admitted_source_files(paths)), default=0.0
-    )
 
 
 def _parse_audit_log_flag(value: str) -> dict[str, str]:
