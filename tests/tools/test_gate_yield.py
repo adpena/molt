@@ -46,7 +46,7 @@ def test_yield_separates_candidate_failures_flakes_and_infrastructure(tmp_path):
         gate.command: gate
         for gate in gate_yield.gate_yields(gate_yield.load_receipts(tmp_path))
     }
-    wasm_gate = gates["python -m pytest tests/test_wasm_x.py"]
+    wasm_gate = gates["python -m pytest"]
     assert (wasm_gate.runs, wasm_gate.flake, wasm_gate.candidate) == (2, 1, 0)
     assert wasm_gate.seconds == 1100 and wasm_gate.peak_rss_bytes == 7 << 30
     crate_gate = gates["python tools/check_changed_crate_tests.py"]
@@ -54,7 +54,7 @@ def test_yield_separates_candidate_failures_flakes_and_infrastructure(tmp_path):
     lint_gate = gates["/bin/sh -c python tools/check_x.py"]
     assert (lint_gate.candidate, lint_gate.flake) == (1, 0)
     ordered = gate_yield.gate_yields(gate_yield.load_receipts(tmp_path))
-    assert ordered[0].command == "python -m pytest tests/test_wasm_x.py"
+    assert ordered[0].command == "python -m pytest"
 
 
 def test_a_failed_retry_is_still_a_candidate_failure(tmp_path):
@@ -73,3 +73,56 @@ def test_a_failed_retry_is_still_a_candidate_failure(tmp_path):
     )
     (result,) = gate_yield.gate_yields(gate_yield.load_receipts(tmp_path))
     assert (result.candidate, result.flake) == (2, 0)
+
+
+def test_a_family_drops_commit_ids_and_per_run_targets(tmp_path):
+    """Yield moves gate families: the same gate on another base, or another
+    graph cohort with the same options, is one family."""
+    crate = "python tools/check_changed_crate_tests.py --base {sha} --mode presubmit"
+    pytest_options = ["python", "-m", "pytest", "-q", "--skip-slow"]
+    _write(
+        tmp_path,
+        "d.try-run.heavy.json",
+        "d",
+        [
+            _command(["/bin/sh", "-c", crate.format(sha="a" * 40)], seconds=10),
+            _command([*pytest_options, "tests/test_a.py"], seconds=3),
+        ],
+    )
+    _write(
+        tmp_path,
+        "e.try-run.heavy.json",
+        "e",
+        [
+            _command(
+                ["/bin/sh", "-c", crate.format(sha="b" * 40)],
+                seconds=20,
+                reason="exit 1",
+            ),
+            _command(
+                [
+                    *pytest_options,
+                    "--molt-skip-selection=tests/test_b.py::x",
+                    "--molt-result-keys=/tmp/keys.json",
+                    "tests/test_b.py",
+                    "tests/test_c.py",
+                ],
+                seconds=4,
+            ),
+        ],
+    )
+    gates = {
+        gate.command: gate
+        for gate in gate_yield.gate_yields(gate_yield.load_receipts(tmp_path))
+    }
+    assert set(gates) == {
+        "/bin/sh -c " + crate.format(sha="{commit}"),
+        "python -m pytest -q --skip-slow",
+    }
+    crate_family = gates["/bin/sh -c " + crate.format(sha="{commit}")]
+    assert (crate_family.runs, crate_family.candidate, crate_family.seconds) == (
+        2,
+        1,
+        30,
+    )
+    assert gates["python -m pytest -q --skip-slow"].runs == 2

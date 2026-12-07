@@ -3,7 +3,7 @@
 
 Reads the proof receipts the landing executor writes under the integration
 evidence root (``molt.dx.storage_path(..., "integration-receipts")``) and
-reports, per gate command, how often it ran, its wall and child CPU seconds,
+reports, per gate family (``gate_family``), how often it ran, its wall and child CPU seconds,
 its peak memory, and its failures split three ways:
 
 * candidate: the gate exited nonzero and no retry of it on the same source
@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,13 @@ if str(_REPO_ROOT) not in sys.path:
 from tools.import_file import bind_repository_imports  # noqa: E402
 
 ROOT = bind_repository_imports(__file__)
+# Options whose value names this run's nodes (molt_dev_policy cohorts and
+# the landing's test-level reruns).
+_PER_RUN_OPTIONS = (
+    "--molt-skip-selection=",
+    "--molt-run-nodes=",
+    "--molt-skip-nodes=",
+)
 
 
 @dataclass
@@ -66,12 +74,35 @@ class GateYield:
         }
 
 
-def gate_command(argv: list[str]) -> str:
-    """One gate's identity: its argv after the interpreter path."""
+def _python_argv(argv: Sequence[object]) -> list[str]:
     parts = [str(part) for part in argv]
     if parts and Path(parts[0]).name.startswith("python"):
         parts[0] = "python"
-    return " ".join(parts)
+    return parts
+
+
+def gate_command(argv: Sequence[object]) -> str:
+    """One gate run's identity across landings: its argv after the
+    interpreter path, as ``gate_cost_key`` normalises it (commit ids)."""
+    from tools.molt_dev_gates import gate_cost_key
+
+    return gate_cost_key(_python_argv(argv)).replace("\0", " ")
+
+
+def gate_family(argv: Sequence[object]) -> str:
+    """The gate family a yield decision moves: ``gate_command`` without the
+    per-run test targets a Python program takes after its script or module
+    (pytest cohorts, differential programs) and the per-run node options.
+    A ``/bin/sh -c`` gate keeps its whole command string."""
+    parts = _python_argv(argv)
+    if parts[:1] == ["python"] and len(parts) > 1:
+        program = 3 if parts[1] == "-m" else 2
+        parts = parts[:program] + [
+            word
+            for word in parts[program:]
+            if not word.startswith(("tests/", *_PER_RUN_OPTIONS))
+        ]
+    return gate_command(parts)
 
 
 def _is_exit(reason: object) -> bool:
@@ -93,7 +124,8 @@ def gate_yields(receipts: list[tuple[Path, dict]]) -> list[GateYield]:
         source = str(payload.get("source_commit"))
         for command in payload.get("commands", ()):
             key = gate_command(command.get("argv", ()))
-            gate = gates.setdefault(key, GateYield(key))
+            family = gate_family(command.get("argv", ()))
+            gate = gates.setdefault(family, GateYield(family))
             gate.runs += 1
             gate.seconds += float(command.get("duration_seconds") or 0.0)
             gate.cpu_seconds += float(command.get("child_cpu_seconds") or 0.0)
