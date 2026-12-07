@@ -1661,30 +1661,58 @@ def interrupt_on_termination() -> Iterator[None]:
             signal.signal(getattr(signal, name), handler)
 
 
-def observe(host, transport, worker: ProcessProbe | None):
+# A waiting collector's round trip holds this long on the remote host, which
+# checks for the receipt each second: completion is seen within a second, and
+# the wait costs one SSH round trip per REMOTE_WAIT_S. The 20 s host-side poll
+# it replaces added up to 20 s to every exec (10 s on average).
+REMOTE_WAIT_S = 50
+
+
+def observe(
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    worker: ProcessProbe | None,
+    *,
+    wait_s: int = 0,
+) -> tuple[ProcessProbe | None, dict | None]:
     """One round trip: the worker's process first, then its terminal receipt.
 
     A receipt still absent after the worker was seen gone can never appear;
-    the reverse order would race the worker's last publication.
+    the reverse order would race the worker's last publication. With
+    ``wait_s``, the host first waits up to that many seconds while the
+    receipt is absent and the worker's pid exists; the probe then decides.
     """
     marker = transport.remote_path("terminal.json")
+    pid = int(worker.pid) if worker else None
     if host.is_windows:
-        probe = windows_probe(str(int(worker.pid))) if worker else "'null'"
+        probe = windows_probe(str(pid)) if worker else "'null'"
+        wait = (
+            f"$waited=0; while (-not (Test-Path -LiteralPath {ps(marker)}) -and "
+            f"(Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and "
+            f"$waited -lt {int(wait_s)}) {{ Start-Sleep -Seconds 1; $waited++ }}\n"
+            if worker and wait_s
+            else ""
+        )
         script = (
-            f"{probe}\nif (Test-Path -LiteralPath {ps(marker)}) "
+            f"{wait}{probe}\nif (Test-Path -LiteralPath {ps(marker)}) "
             f"{{ Get-Content -Raw -LiteralPath {ps(marker)} }}"
         )
     else:
-        probe = (
-            f"{posix_probe(host)}molt_probe {int(worker.pid)}"
-            if worker
-            else "echo null"
+        probe = f"{posix_probe(host)}molt_probe {pid}" if worker else "echo null"
+        wait = (
+            f"waited=0; while test ! -f {shlex.quote(marker)} && "
+            f"kill -0 {pid} 2>/dev/null && test $waited -lt {int(wait_s)}; "
+            "do sleep 1; waited=$((waited + 1)); done\n"
+            if worker and wait_s
+            else ""
         )
         script = (
-            f"set -eu\n{probe}\n"
+            f"set -eu\n{wait}{probe}\n"
             f"if test -f {shlex.quote(marker)}; then cat {shlex.quote(marker)}; fi"
         )
-    first, _, rest = transport.shell_command(script).partition("\n")
+    first, _, rest = transport.shell_command(script, timeout=60 + wait_s).partition(
+        "\n"
+    )
     current = None if first.strip() == "null" else ProcessProbe.parse(first)
     return current, json.loads(rest) if rest.strip() else None
 
@@ -1793,7 +1821,9 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
     )
     while True:
-        current, terminal = observe(host, transport, launched)
+        current, terminal = observe(
+            host, transport, launched, wait_s=REMOTE_WAIT_S if wait else 0
+        )
         if terminal is not None:
             break
         if "launcher_pid" not in record:
@@ -1817,7 +1847,6 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
             "waiting for terminal receipt",
             flush=True,
         )
-        time.sleep(20)
     if (
         terminal.get("commit") != record["commit"]
         or terminal.get("run_id") != record["run_id"]

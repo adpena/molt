@@ -404,7 +404,7 @@ def test_trunk_collect_recovers_interrupted_transfer_and_preserves_evidence(
         def remote_path(self, name):
             return "/owned/" + name
 
-        def shell_command(self, _script):
+        def shell_command(self, _script: str, *, timeout: int = 60) -> str:
             # The worker published its receipt and exited: the receipt wins.
             gone = {**worker, "state": "", "started": ""}
             return json.dumps(gone) + "\n" + json.dumps(terminal)
@@ -599,7 +599,7 @@ class _ObservedTransport:
     def remote_path(self, name):
         return "/home/adpena/Molt/scratch/trunk-loop/molt-cross-owned/" + name
 
-    def shell_command(self, script):
+    def shell_command(self, script: str, *, timeout: int = 60) -> str:
         self.scripts.append(script)
         probe, terminal = self.observations.pop(0)
         return json.dumps(probe) + ("\n" + json.dumps(terminal) if terminal else "")
@@ -659,9 +659,10 @@ def test_collect_fails_at_once_with_evidence_when_the_worker_vanishes(
     assert saved["state"] == "vanished"
     assert saved["vanished"]["reason"] == reason
     assert saved["vanished"]["current"]["pid"] == 592
-    # One round trip probes the worker before it reads the receipt.
+    # One round trip probes the worker before it reads the receipt (after
+    # the host's wait, which only tests for it).
     script = transport.scripts[0]
-    assert script.index("molt_probe 592") < script.index("terminal.json")
+    assert script.index("molt_probe 592") < script.index("if test -f")
 
 
 def test_collect_fails_at_once_when_the_worker_never_published_identity(
@@ -714,7 +715,10 @@ def test_collect_waits_only_while_the_worker_identity_holds(tmp_path, monkeypatc
     )
     with pytest.raises(ValueError, match="does not bind this run"):
         trunk_loop.collect(record_path)
-    assert slept == [20]
+    # The wait is on the host, a second at a time; the collector never sleeps.
+    assert slept == []
+    assert "kill -0" not in transport.scripts[0]
+    assert "kill -0 592" in transport.scripts[-1]
     assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "launched"
 
 
@@ -2455,7 +2459,7 @@ class _RetirementTransport:
     def __init__(self, probe="null"):
         self.scripts, self.cleaned, self.probe = [], 0, probe
 
-    def shell_command(self, script, *, timeout=60):
+    def shell_command(self, script: str, *, timeout: int = 60) -> str:
         self.scripts.append(script)
         return (
             self.probe + "\n"
