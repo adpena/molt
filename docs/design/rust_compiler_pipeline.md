@@ -768,8 +768,8 @@ already Rust queries. The phases below name where the queries live, not a sequen
 
 1. Discovery and binding analysis: `runtime/molt-discovery`, guarded module-local tables, global
    solve, shipped stdlib tables (HF-938; lane in flight).
-2. Frontend lowering, Python AST to SimpleIR (`src/molt/frontend`): the largest remaining Python
-   phase of a cold build.
+2. Frontend lowering from the Ruff-backed source tree to typed TIR. The current
+   Python AST to SimpleIR path is the largest remaining Python phase of a cold build.
 3. The no-change check: answer an unchanged build from the build record in Rust before any
    Python starts, so the floor falls from ~0.25 s toward 10 ms (`build_early_cutoff.md`).
 4. The rest of the CLI driver, until no Python runs on the build path.
@@ -783,12 +783,47 @@ these two obligations independently.
 
 ## Porting method
 
-Work on translating code into Rust with language models, and on Python analyzers, sets the method:
+The Rust frontend translates an admitted syntax tree to typed TIR. The pinned
+CPython compiler supplies the reference for binding, evaluation order and control
+flow. Molt adds typed facts, closed-world identities and the refusals required by
+[contract 0216](../spec/areas/compat/contracts/dynamic_execution_policy_contract.md).
+Use the source pin for each target minor. [Source pins](../../config/cpython_regrtest_sources.toml)
+· [Binding in CPython 3.15.2](https://github.com/python/cpython/blob/v3.15.2/Python/symtable.c#L628)
+· [Region unwinding in CPython 3.15.2](https://github.com/python/cpython/blob/v3.15.2/Python/codegen.c#L492)
+
+| Part | Model | Oracle |
+|---|---|---|
+| Binding | Resolve each name to a typed local, cell, free, explicit or implicit global, or class namespace access. Keep comprehension and annotation scopes explicit. Start from the existing Rust symbol table. | Compare each lexical scope and symbol with the selected CPython's `symtable` on its pinned `Lib` and the program corpus. Check cell ordering, implicit class cells and code-object free variables against the corresponding CPython compiled code objects. |
+| Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Compare the old frontend IR to locate a discrepancy. |
+| Regions | Use typed transitions for `try`/`finally`, `with`, loops with `else`, generators and async. Model pending exits and cleanup, including a cleanup that replaces an exit or suspends. | Compare CPython's observable order, payloads and exceptions through normal and abrupt exits, nested cleanup, and suspension or resumption. |
+
+The current Rust differential checks the module namespace summary. Per-symbol
+and nested-scope coverage remains open. One witness is an enclosing parameter
+that a class body also assigns as a class attribute. On all four pinned CPython
+minors the class symbol is local, a nested method reads the outer cell, and the
+class code object lists the spelling in both `co_names` and `co_freevars`.
+The enclosing function's `co_cellvars` keeps the captured parameters in
+parameter order. The current Rust code metadata sorts cell names before code
+layout. Compare the emitted metadata with the oracle before using that order
+in the new frontend. [CPython code-object layout](https://github.com/python/cpython/blob/v3.15.2/Python/assemble.c#L453-L533)
+
+Complete the node-and-context census before writing the emitter. Read the current
+frontend for observable behavior the model may have missed. Preserve required
+effects, record each Molt fact or refusal with its authority, and pair every
+discarded artifact of the old implementation with a behavior witness. Use the
+existing `op_kinds.toml` authority for TIR operation kinds and effects. Keep one
+typed lowering dispatch over the reviewed rules.
+
+The public cutover makes the new translator the only source frontend. Delete
+the Python frontend, SimpleIR and its lift in the same change after migrating the
+consumers and qualifying the ordinary native and linked Wasm routes. A verified
+build-record hit still returns before compilation. A miss must use the Rust
+owner. A pre-cutover comparison can execute both implementations as a test.
 
 - **Specification by recorded behavior.** Syzygy (arXiv 2412.14234) translates C to safe Rust by
   translating code and tests together, guided by I/O, types and aliasing mined from running the
-  original. Each phase's move starts by recording the Python implementation's inputs and outputs
-  over the stdlib closure and the benchmark corpus as test vectors.
+  original. Existing frontend inputs and outputs provide diagnostic vectors over the stdlib closure
+  and benchmark corpus.
 - **Equivalence by cross-language differential testing.** FLOURINE (arXiv 2405.11514) checks I/O
   equivalence of a translation by differential fuzzing, with no existing tests needed; VERT
   (arXiv 2404.18852, ASE 2025) verifies an idiomatic candidate against a mechanically produced
