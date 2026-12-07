@@ -537,7 +537,11 @@ def test_runtime_receipt_platform_version_architecture_matrix(
 
 
 def test_platform_identity_makes_no_native_load_or_process_requests() -> None:
-    """Observe WMI at import time and native requests during identity selection."""
+    """No WMI load (HF-636) and no native request during identity selection.
+
+    On Linux, uuid imports platform, whose `import _wmi` fails without
+    loading anything; a loaded module is the defect, not the attempt.
+    """
 
     program = (
         "import json, sys\n"
@@ -546,8 +550,6 @@ def test_platform_identity_makes_no_native_load_or_process_requests() -> None:
         "requests = []\n"
         "observing = False\n"
         "def audit(event, args):\n"
-        "    if event == 'import' and args[0] == '_wmi':\n"
-        "        requests.append([event, args[0]])\n"
         "    if not observing:\n"
         "        return\n"
         "    if event == 'import':\n"
@@ -563,6 +565,8 @@ def test_platform_identity_makes_no_native_load_or_process_requests() -> None:
         "    runtime._platform_identity()\n"
         "finally:\n"
         "    observing = False\n"
+        "if '_wmi' in sys.modules:\n"
+        "    requests.append(['loaded', '_wmi'])\n"
         "print(json.dumps(requests))\n"
     )
     from molt.python_environment_identity import (
