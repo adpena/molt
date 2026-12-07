@@ -239,6 +239,13 @@ _REGISTRY_JSON = r"""{
       "retired": "2026-10-06"
     },
     {
+      "name": "MOLT_DISK_GUARD_LANE_GLOBS",
+      "note": "no Cargo target is selected by name: artifact records and their one collector own Cargo targets (molt.artifact_index)",
+      "rejected_by": [],
+      "replacement": "",
+      "retired": "2026-12-06"
+    },
+    {
       "name": "MOLT_DISK_GUARD_TTL_HOURS",
       "note": "",
       "rejected_by": [],
@@ -3391,16 +3398,6 @@ _REGISTRY_JSON = r"""{
       "output_neutral": false,
       "owner": "src/molt/disk_capacity.py",
       "summary": "Minimum free space in GiB the disk-capacity admission check requires on the artifact root; a positive finite decimal, any invalid value rejects admission with an error instead of falling back, default 25.",
-      "values": []
-    },
-    {
-      "audience": "developer",
-      "default": "codex-*,lane-*,sess-*",
-      "kind": "list",
-      "name": "MOLT_DISK_GUARD_LANE_GLOBS",
-      "output_neutral": false,
-      "owner": "tools/disk_guard.py",
-      "summary": "Comma-separated directory-name globs that identify hand-named per-lane Cargo targets directly under the artifact root's target/, which the disk guard may reclaim under disk pressure, oldest first; default codex-*,lane-*,sess-*.",
       "values": []
     },
     {

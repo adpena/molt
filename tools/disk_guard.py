@@ -39,9 +39,10 @@ DESIGN (deterministic + idempotent reclamation, separate from admission):
         - checkout state roots (``molt.checkout_state``), and pinned session
           targets ``<target>/sessions/<session>`` below a checkout target or
           ``<root>/target``; their last use decides when they retire;
-        - ``<root>/target/<lane-glob>``         (``codex-*`` / ``lane-*`` / ``sess-*``);
-        - Cargo-incremental quarantine dirs (``.molt_state/quarantine/...``);
-        - flat legacy ``<root>/cargo-target-*``.
+        - Cargo targets with a record in the artifact index
+          (``molt.artifact_index``): their owner is gone, or free space is
+          short and they are the least recently used;
+        - Cargo-incremental quarantine dirs (``.molt_state/quarantine/...``).
 
   * An ACTIVE directory is NEVER reclaimed. "Active" == modified within
     ``min_idle`` (a running build touches its target continuously), OR holds a
@@ -155,7 +156,6 @@ from molt.checkout_state import (  # noqa: E402
     is_session_target,
     is_evidence_index,
     evidence_index_path,
-    legacy_target_kind_of,
     newest_activity_mtime as _newest_activity_mtime,
     superseded_layout_paths,
     owner_is_absent,
@@ -163,9 +163,13 @@ from molt.checkout_state import (  # noqa: E402
     read_soft_retirement,
     retention_limits,
     session_target_dirs,
-    target_build_control_dirs,
     WalkIncomplete,
     WalkRotation,
+)
+from molt.artifact_index import (  # noqa: E402
+    build_lock_held,
+    region_locked,
+    target_lock_held,
 )
 from molt.file_deletion import delete_path  # noqa: E402
 from molt.memory_guard_paths import active_guard_marker_dirs_of  # noqa: E402
@@ -180,21 +184,19 @@ _GB = 1024**3
 # --- thresholds (env-overridable; deterministic defaults) -------------------
 DEFAULT_MIN_IDLE_MIN = 15.0  # never touch a dir modified within this
 DEFAULT_ENSURE_BUDGET_S = 20.0  # wall-clock ceiling on one ensure_free reclaim
-DEFAULT_LANE_GLOBS = ("codex-*", "lane-*", "sess-*")
 
 # Env keys. Reclamation policy is independent of process custody.
 ENV_MIN_IDLE = "MOLT_DISK_GUARD_MIN_IDLE_MIN"
-ENV_LANE_GLOBS = "MOLT_DISK_GUARD_LANE_GLOBS"
 
 # The reclaimable classes (`_is_reclaimable`). The retention policy of
 # `molt.checkout_state` judges the last-use classes by their last use, so
 # pressure reclaim spares them within its protection window.
+# Cargo targets themselves are not here: their artifact records and the one
+# collector own them (`molt.artifact_index`, HF-1047).
 CandidateKind = Literal[
     "checkout-state",
     "session-target",
-    "lane",
     "quarantine",
-    "cargo-target",
     "scratch",
     "toolchain-partition",
 ]
@@ -217,6 +219,7 @@ ReclaimOperation = Literal[
 ]
 ReclaimPhase = Literal[
     "setup",
+    "cargo-targets",
     "discovery",
     "planning",
     "retirement",
@@ -224,13 +227,10 @@ ReclaimPhase = Literal[
     "evidence",
     "retired-roots",
     "scratch",
+    "source-record-compaction",
 ]
 _LAST_USE_KINDS: frozenset[CandidateKind] = frozenset(
-    {"checkout-state", "session-target", "lane", "cargo-target"}
-)
-
-_LEGACY_TARGET_KINDS: frozenset[CandidateKind] = frozenset(
-    {"lane", "cargo-target", "quarantine"}
+    {"checkout-state", "session-target"}
 )
 
 
@@ -269,7 +269,6 @@ class GuardConfig:
     high_water_bytes: int
     target_bytes: int
     min_idle_s: float
-    lane_globs: tuple[str, ...]
 
     @classmethod
     def from_env(
@@ -292,16 +291,10 @@ class GuardConfig:
         )
         target_bytes = max(target, high_water_bytes)
         min_idle = _env_float(env, ENV_MIN_IDLE, DEFAULT_MIN_IDLE_MIN) * 60.0
-        raw_globs = str(env.get(ENV_LANE_GLOBS, "")).strip()
-        globs = (
-            tuple(g.strip() for g in raw_globs.split(",") if g.strip())
-            or DEFAULT_LANE_GLOBS
-        )
         return cls(
             high_water_bytes=high_water_bytes,
             target_bytes=target_bytes,
             min_idle_s=min_idle,
-            lane_globs=globs,
         )
 
 
@@ -638,9 +631,7 @@ def _toolchain_partition_idle_s(root: Path, limits: RetentionLimits) -> float:
     return TOOLCHAIN_PARTITION_IDLE_S
 
 
-def _is_reclaimable(
-    path: Path, root: Path, lane_globs: Sequence[str]
-) -> CandidateKind | None:
+def _is_reclaimable(path: Path, root: Path) -> CandidateKind | None:
     """Classify ``path`` as reclaimable, returning its kind, or None if not.
 
     This is the ALLOW-list authority: a path is reclaimable ONLY if it is one of
@@ -678,7 +669,7 @@ def _is_reclaimable(
         and _TOOLCHAIN_PARTITION.fullmatch(parts[-1]) is not None
     ):
         return "toolchain-partition"
-    return legacy_target_kind_of(rp, root, lane_globs)
+    return None
 
 
 def _target_root(owner_root: Path) -> Path:
@@ -686,7 +677,7 @@ def _target_root(owner_root: Path) -> Path:
     return owner_root / "target"
 
 
-def assert_safe_to_delete(path: Path, root: Path, lane_globs: Sequence[str]) -> None:
+def assert_safe_to_delete(path: Path, root: Path) -> None:
     """Raise unless ``path`` is provably a reclaimable artifact dir under root.
 
     The choke point for automatic and whole-root retirement. It fails CLOSED: any
@@ -701,7 +692,7 @@ def assert_safe_to_delete(path: Path, root: Path, lane_globs: Sequence[str]) -> 
         raise ValueError(f"disk_guard: refuse to delete outside root: {rp}")
     if len(rp.parts) <= len(root.parts):
         raise ValueError(f"disk_guard: refuse to delete at/above root depth: {rp}")
-    if _is_reclaimable(rp, root, lane_globs) is None:
+    if _is_reclaimable(rp, root) is None:
         raise ValueError(f"disk_guard: {rp} is not in the reclaimable allow-set")
 
 
@@ -733,11 +724,7 @@ def _retire_candidate(
         if not exclusive:
             return False, None, "state-in-use"
         try:
-            assert_safe_to_delete(
-                candidate.path,
-                owner_root,
-                config.lane_globs,
-            )
+            assert_safe_to_delete(candidate.path, owner_root)
         except ValueError as error:
             return False, str(error), None
         guards = _guard_protection(scope_roots)
@@ -748,7 +735,7 @@ def _retire_candidate(
                 if candidate.kind in _LAST_USE_KINDS
                 else _newest_activity_mtime(candidate.path)
             ),
-            lock_held=_root_lock_held(candidate.path, scope_roots),
+            lock_held=target_lock_held(candidate.path, scope_roots),
             guard_active=guards.protects(candidate.path, owner_root),
         )
         if current.guard_active:
@@ -761,109 +748,6 @@ def _retire_candidate(
 
 
 # --- I/O helpers (stat / lock probe / size) ---------------------------------
-
-
-# Locks a live user holds under a reclaimable root. Cargo locks each profile
-# directory (`<target>/debug/.cargo-lock`, `<target>/<triple>/<profile>/...`),
-# not the target root, and a pinned session builds below its checkout target;
-# build control holds its build, diff and daemon-suite owner locks.
-# RuntimeCargoPlan pins intermediates under .molt-toolchains/<digest>.
-# Supported Cargo releases hold .cargo-lock or .cargo-build-lock there; a
-# check can hold its intermediate lock without a final-output exclusive lock.
-_LOCK_PATTERNS = (
-    ".cargo-lock",
-    "*/.cargo-lock",
-    "*/*/.cargo-lock",
-    "sessions/*/*/.cargo-lock",
-    "sessions/*/*/*/.cargo-lock",
-    ".molt-toolchains/*/*/.cargo-lock",
-    ".molt-toolchains/*/*/*/.cargo-lock",
-    "sessions/*/.molt-toolchains/*/*/.cargo-lock",
-    "sessions/*/.molt-toolchains/*/*/*/.cargo-lock",
-    ".cargo-build-lock",
-    "*/.cargo-build-lock",
-    "*/*/.cargo-build-lock",
-    "sessions/*/*/.cargo-build-lock",
-    "sessions/*/*/*/.cargo-build-lock",
-    ".molt-toolchains/*/*/.cargo-build-lock",
-    ".molt-toolchains/*/*/*/.cargo-build-lock",
-    "sessions/*/.molt-toolchains/*/*/.cargo-build-lock",
-    "sessions/*/.molt-toolchains/*/*/*/.cargo-build-lock",
-    "diff_run.lock",
-    "build_locks/*.lock",
-    "backend_daemon/suite-leases/*/owner.lock",
-    "backend_daemon/suite-leases/v3/*/owner.lock",
-)
-
-
-def _lock_held(path: Path) -> bool:
-    """True if a process now HOLDS a build lock under ``path``.
-
-    We probe by attempting a NON-BLOCKING lock ourselves; if the OS says the
-    region is already locked, a live user owns the dir. This reads a lock -- it
-    never touches any process. Absent/unlocked/unprobeable -> False (the idle
-    gate and last use remain the primary liveness signal).
-    """
-    for pattern in _LOCK_PATTERNS:
-        for lock in path.glob(pattern):
-            if lock.is_file() and not lock.is_symlink() and _region_locked(lock):
-                return True
-    return False
-
-
-def _root_lock_held(path: Path, scope_roots: Sequence[Path]) -> bool:
-    """True if a live user holds a lock under ``path`` or in its build control.
-
-    A Cargo target's builds also lock the build control that it and each of
-    its pinned sessions own, which lives outside the target.
-    """
-    return _lock_held(path) or any(
-        _lock_held(control) for control in target_build_control_dirs(path, scope_roots)
-    )
-
-
-def _region_locked(lock: Path) -> bool:
-    if not lock.is_file() or lock.is_symlink():
-        return False
-    try:
-        handle = open(lock, "rb")
-    except OSError:
-        return True  # Unreadable custody cannot authorize retirement.
-    try:
-        if os.name == "nt":
-            import msvcrt
-
-            try:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                return True  # already locked by a live build
-            else:
-                # We got it -> nobody held it. Release immediately.
-                try:
-                    handle.seek(0)
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
-                return False
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                return True
-            else:
-                try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
-                return False
-    finally:
-        try:
-            handle.close()
-        except OSError:
-            pass
 
 
 def _dir_size(path: Path, deadline: float) -> int:
@@ -1090,7 +974,7 @@ def discover_candidates(
             return
         if pressure_device is not None and _device_of(path) != pressure_device:
             return
-        if _is_reclaimable(path, owner_root, config.lane_globs) is None:
+        if _is_reclaimable(path, owner_root) is None:
             return
         seen.add(norm)
         size = -1
@@ -1112,9 +996,9 @@ def discover_candidates(
         )
         if reason is None:
             candidate.lock_held = (
-                _lock_held(path)
+                build_lock_held(path)
                 if kind == "toolchain-partition"
-                else _root_lock_held(path, scan_roots)
+                else target_lock_held(path, scan_roots)
             )
         candidates.append(candidate)
 
@@ -1124,13 +1008,6 @@ def discover_candidates(
         # pinned session targets, evicted by last use under pressure
         for child in session_target_dirs(owner_root):
             add(child, "session-target", owner_root)
-        # per-lane target dirs under target/
-        for child in _iter_dir(_target_root(owner_root)):
-            if (
-                child.is_dir()
-                and _is_reclaimable(child, owner_root, config.lane_globs) == "lane"
-            ):
-                add(child, "lane", owner_root)
         targets = _cargo_target_roots(owner_root)
         # cargo-incremental quarantine dirs
         for qdir in _iter_quarantine_dirs(targets):
@@ -1142,10 +1019,6 @@ def discover_candidates(
         for target in targets:
             for partition in stale_toolchain_partitions(target, now=now, idle_s=0.0):
                 add(partition, "toolchain-partition", owner_root)
-        # flat legacy cargo-target-*
-        for child in _iter_dir(owner_root):
-            if child.is_dir() and child.name.startswith("cargo-target-"):
-                add(child, "cargo-target", owner_root)
         # checkout state roots, evicted by last use under pressure
         for child in _checkout_state_dirs(owner_root):
             add(child, "checkout-state", owner_root)
@@ -1169,6 +1042,8 @@ def _checkout_state_dirs(root: Path) -> list[Path]:
     for container in checkout_state_containers(root):
         if container == root / SCRATCH_DIRNAME:
             continue  # The scratch collector owns this inventory, once.
+        if container == root.joinpath(*CHECKOUT_STATE_CONTAINERS["cargo-target"]):
+            continue  # Artifact records own Cargo targets (HF-1047).
         try:
             with os.scandir(container) as entries:
                 children = [
@@ -1189,24 +1064,15 @@ def _checkout_state_dirs(root: Path) -> list[Path]:
 def _cargo_target_roots(root: Path) -> list[Path]:
     """Every Cargo target directory under the artifact root.
 
-    The shared target and its direct children (legacy lane targets), each
-    checkout target in its managed container (`molt.checkout_state` owns that
-    layout), and each pinned session target below either. Linked targets are
-    excluded: their bytes belong to another root.
+    The root's own shared target, each target the artifact index records or
+    would adopt (`molt.artifact_index.cargo_targets`), and each pinned session
+    target below them. Linked targets are excluded: their bytes belong to
+    another root.
     """
-    target = _target_root(root)
-    checkouts = root.joinpath(*CHECKOUT_STATE_CONTAINERS["cargo-target"])
-    roots = [
-        target,
-        *(p for p in _iter_dir(target) if p.is_dir() and not p.is_symlink()),
-        *(
-            p
-            for p in _iter_dir(checkouts)
-            if not p.is_symlink() and checkout_state_kind_of(p, root) == "cargo-target"
-        ),
-        *session_target_dirs(root),
-    ]
-    return list(dict.fromkeys(roots))
+    from molt.artifact_index import cargo_targets
+
+    roots = [_target_root(root), *cargo_targets(root), *session_target_dirs(root)]
+    return list(dict.fromkeys(p for p in roots if not p.is_symlink()))
 
 
 def _iter_quarantine_dirs(targets: Iterable[Path]) -> list[Path]:
@@ -1428,6 +1294,20 @@ def ensure_free(
         except (OSError, ValueError) as error:
             result.errors.append(f"{walks.record}: {error}")
     result.phase_elapsed_s["retired-roots"] = _elapsed_since(phase_started)
+    phase_started = time.monotonic()
+    if not apply or free_fn() < target:
+        _collect_cargo_targets(
+            result,
+            owner_root=resolved_root,
+            scope_roots=scope_roots,
+            env=env,
+            apply=apply,
+            roots=(pressure_root,),
+            required_free_bytes=target,
+            free_bytes_fn=free_fn,
+            now=now,
+        )
+    result.phase_elapsed_s["cargo-targets"] = _elapsed_since(phase_started)
     free_now = free_fn() if apply else free_before
     if free_now >= target or time.monotonic() >= deadline:
         result.free_after = free_now
@@ -1553,6 +1433,87 @@ def ensure_free(
     return result
 
 
+def cargo_target_keeper(
+    scope_roots: Sequence[Path], env: Mapping[str, str], *, owner_root: Path
+) -> Callable[[Path, Path | None], bool]:
+    """The collector's ``protected`` predicate: a protected path (the current
+    ``CARGO_TARGET_DIR`` and session) or a live guard keeps a target.
+
+    Guards are read again for each decision: the collector asks under the
+    record's exclusive lock, so a guard that started after planning still
+    keeps its coordinate. The record's lease is the target's owner.
+    """
+    protected = _protected_paths(scope_roots, env)
+
+    def keeps(path: Path, lease: Path | None) -> bool:
+        holder = next(
+            (root for root in scope_roots if path.is_relative_to(root)), owner_root
+        )
+        return _is_protected(path, protected) or _guard_protection(
+            scope_roots
+        ).protects(path, holder, recorded_owner=lease)
+
+    return keeps
+
+
+def _collect_cargo_targets(
+    result: ReclaimResult,
+    *,
+    owner_root: Path,
+    scope_roots: Sequence[Path],
+    env: Mapping[str, str],
+    apply: bool,
+    roots: Sequence[Path] | None = None,
+    required_free_bytes: int | None = None,
+    free_bytes_fn: Callable[[], int] | None = None,
+    retired_lease: Path | None = None,
+    now: float | None = None,
+) -> set[Path]:
+    """Run the one Cargo-target collector (`molt.artifact_index`) and report
+    each decision in ``result``; return the targets it retired.
+
+    `cargo_target_keeper` decides which targets live users keep.
+    """
+    from molt.artifact_index import CollectMode, KeepReason, collect_cargo_targets
+
+    keeps = cargo_target_keeper(scope_roots, env, owner_root=owner_root)
+    report = collect_cargo_targets(
+        scope_roots if roots is None else roots,
+        mode=CollectMode.APPLY if apply else CollectMode.DRY_RUN,
+        required_free_bytes=required_free_bytes,
+        retired_lease=retired_lease,
+        measure_free=(
+            None if free_bytes_fn is None else (lambda _path: free_bytes_fn())
+        ),
+        protected=keeps,
+        now=now,
+        delete=lambda path, root: _timed_delete(path, owning_root=root, result=result),
+    )
+    retired: set[Path] = set()
+    for decision in report.decisions:
+        row = decision.row()
+        entry = {
+            "path": row["path"],
+            "kind": "cargo-target",
+            "reason": row["reason"],
+            "est_bytes": row["bytes"],
+            "lease": row["lease"],
+            "last_use": row["last_use"],
+        }
+        if decision.retire is not None:
+            retired.add(decision.record.path)
+            result.reclaimed.append(entry)
+        elif decision.error is not None:
+            result.errors.append(f"{row['path']}: {decision.error}")
+        elif decision.keep is not KeepReason.NOT_NEEDED:
+            result.skipped.append(entry)
+    if report.blocking is not None:
+        result.errors.append(
+            f"cargo-target reclaim stopped short; blocked by {report.blocking.row()}"
+        )
+    return retired
+
+
 def gc(
     *,
     root: str | os.PathLike[str] | None = None,
@@ -1643,6 +1604,18 @@ def gc(
             result.errors.append(f"{walks.record}: {error}")
     result.phase_elapsed_s["scratch"] = _elapsed_since(phase_started)
     phase_started = time.monotonic()
+    # Cargo targets first: build control whose target retires here becomes
+    # orphaned for the retention pass that follows.
+    retired_targets = _collect_cargo_targets(
+        result,
+        owner_root=resolved_root,
+        scope_roots=scope_roots,
+        env=env,
+        apply=apply,
+        now=now,
+    )
+    result.phase_elapsed_s["cargo-targets"] = _elapsed_since(phase_started)
+    phase_started = time.monotonic()
     candidates = [
         cand
         for owner_root in scope_roots
@@ -1664,7 +1637,7 @@ def gc(
                 {"path": str(cand.path), "kind": cand.kind, "reason": "active-guard"}
             )
     result.phase_elapsed_s["planning"] = _elapsed_since(phase_started)
-    collected_norms: set[str] = set()
+    collected_norms: set[str] = {_norm(path) for path in retired_targets}
 
     def reclaim(planned: list[Candidate]) -> None:
         for cand in planned:
@@ -1830,7 +1803,7 @@ def _scratch_inventory(path: Path, deadline: float) -> _ScratchInventory:
                         ".cargo-build-lock",
                         "lock",
                     }:
-                        locked |= _region_locked(child)
+                        locked |= region_locked(child)
                 elif not stat.S_ISLNK(metadata.st_mode):
                     # Sockets/devices have a different lifetime protocol.
                     locked = True
@@ -1905,7 +1878,7 @@ def _collect_scratch(
                     result.custody = protection.report()
                 return None, "active-guard"
             if not recheck and any(
-                _region_locked(lock) for lock in checkout_state_lock_paths(path)
+                region_locked(lock) for lock in checkout_state_lock_paths(path)
             ):
                 return None, "state-in-use"
             # Constant work: even an immediate-child listing can be huge.
@@ -1937,7 +1910,7 @@ def _collect_scratch(
             if (
                 inventory.lock_held
                 or inventory.guards
-                or _root_lock_held(path, scope_roots)
+                or target_lock_held(path, scope_roots)
             ):
                 return size, "lock-or-guard-held"
             if (
@@ -1956,7 +1929,7 @@ def _collect_scratch(
                     if not exclusive:
                         kept = "state-in-use"
                     else:
-                        assert_safe_to_delete(path, root, ())
+                        assert_safe_to_delete(path, root)
                         size, kept = observe(recheck=True)
                         if kept is None:
                             ok, error = _timed_delete(
@@ -2122,19 +2095,19 @@ def _collect_retired_roots(
                 )
                 or _is_protected(retirement.path, protected)
                 or _is_protected(retirement.original, protected)
-                or _root_lock_held(retirement.path, scope_roots)
-                or _root_lock_held(retirement.original, scope_roots)
+                or target_lock_held(retirement.path, scope_roots)
+                or target_lock_held(retirement.original, scope_roots)
                 or (
                     not state_lock_owned
                     and any(
-                        _region_locked(lock)
+                        region_locked(lock)
                         for lock in checkout_state_lock_paths(retirement.original)
                     )
                 )
                 or (
                     retirement.reason == "integration-receipt"
                     and not integration_lock_owned
-                    and _region_locked(Path(retirement.owner) / "molt-integrate.lock")
+                    and region_locked(Path(retirement.owner) / "molt-integrate.lock")
                 )
             )
             return "lock-or-protection" if held else None
@@ -2386,7 +2359,7 @@ def _collect_evidence(
         directories = git_directories(root)
         assert directories is not None
         common = directories[1]
-        if _region_locked(common / "molt-integrate.lock"):
+        if region_locked(common / "molt-integrate.lock"):
             continue
         for container in (
             common / "molt-integrate" / "receipts",
@@ -2536,27 +2509,22 @@ def _collect_evidence(
 
 
 def _superseded_layout_roots(
-    owner_root: Path, config: GuardConfig
+    owner_root: Path,
 ) -> list[tuple[Path, Literal["cargo-target", "build-control"]]]:
     """The live roots of ``owner_root`` that can hold a superseded layout.
 
-    Every Cargo target the guard knows (checkout targets, pinned session
-    targets, legacy lane and flat targets) and every build control.
+    Every Cargo target the artifact index knows, every pinned session target
+    and every build control.
     """
-    roots: list[tuple[Path, Literal["cargo-target", "build-control"]]] = []
-    for child in _checkout_state_dirs(owner_root):
-        kind = checkout_state_kind_of(child, owner_root)
-        if kind == "build-control":
-            roots.append((child, "build-control"))
-        elif kind == "cargo-target":
-            roots.append((child, "cargo-target"))
+    from molt.artifact_index import cargo_targets
+
+    roots: list[tuple[Path, Literal["cargo-target", "build-control"]]] = [
+        (child, "build-control")
+        for child in _checkout_state_dirs(owner_root)
+        if checkout_state_kind_of(child, owner_root) == "build-control"
+    ]
+    roots.extend((child, "cargo-target") for child in cargo_targets(owner_root))
     roots.extend((child, "cargo-target") for child in session_target_dirs(owner_root))
-    for parent in (owner_root, _target_root(owner_root)):
-        for child in _iter_dir(parent):
-            if child.is_dir() and _is_reclaimable(
-                child, owner_root, config.lane_globs
-            ) in {"lane", "cargo-target"}:
-                roots.append((child, "cargo-target"))
     return roots
 
 
@@ -2565,7 +2533,6 @@ def assert_safe_to_retire_layout(
     root: Path,
     owner_root: Path,
     kind: Literal["cargo-target", "build-control"],
-    lane_globs: Sequence[str],
 ) -> None:
     """Raise unless ``path`` is a superseded layout entry of an allow-set root.
 
@@ -2576,7 +2543,13 @@ def assert_safe_to_retire_layout(
     owner_root = Path(owner_root).resolve()
     root = Path(root).resolve()
     rp = Path(path).resolve()
-    if _is_reclaimable(root, owner_root, lane_globs) is None:
+    from molt.artifact_index import is_cargo_target
+
+    if not (
+        is_cargo_target(root, owner_root)
+        if kind == "cargo-target" and not is_session_target(root, owner_root)
+        else _is_reclaimable(root, owner_root) is not None
+    ):
         raise ValueError(f"disk_guard: {root} is not in the reclaimable allow-set")
     if root not in rp.parents:
         raise ValueError(f"disk_guard: refuse a layout entry outside its root: {rp}")
@@ -2606,7 +2579,7 @@ def _retire_superseded_layouts(
     root, which every managed build holds shared for its whole run. An old
     build that runs later misses and rebuilds; it never reads a partial entry.
     """
-    for root, kind in _superseded_layout_roots(owner_root, config):
+    for root, kind in _superseded_layout_roots(owner_root):
         if _norm(root) in retired or not root.is_dir():
             continue
 
@@ -2623,7 +2596,7 @@ def _retire_superseded_layouts(
         if guards.protects(root, owner_root):
             result.skipped.append({"path": str(root), "reason": "active-guard"})
             continue
-        if _root_lock_held(root, scope_roots):
+        if target_lock_held(root, scope_roots):
             result.skipped.append({"path": str(root), "reason": "lock-held"})
             continue
         if not apply:
@@ -2635,9 +2608,16 @@ def _retire_superseded_layouts(
                 for path in candidates
             )
             continue
+        from molt.artifact_index import exclusive_artifact_use
         from molt.checkout_state import checkout_state_retirement
 
-        with checkout_state_retirement(root) as exclusive:
+        # One lock authority per root: a Cargo target's record lock, which
+        # its launches hold shared, or build control's checkout-state lock.
+        with (
+            exclusive_artifact_use(root)
+            if kind == "cargo-target"
+            else checkout_state_retirement(root)
+        ) as exclusive:
             if not exclusive:
                 result.skipped.append({"path": str(root), "reason": "state-in-use"})
                 continue
@@ -2654,9 +2634,7 @@ def _retire_superseded_layouts(
                     )
                     continue
                 try:
-                    assert_safe_to_retire_layout(
-                        path, root, owner_root, kind, config.lane_globs
-                    )
+                    assert_safe_to_retire_layout(path, root, owner_root, kind)
                 except ValueError as error:
                     result.errors.append(str(error))
                     continue
@@ -2941,16 +2919,6 @@ def _retention_candidates(
         roots.extend(
             (child, "session-target") for child in session_target_dirs(owner_root)
         )
-        # Keep one layout/glob authority for both pressure and timed retention.
-        for parent in (owner_root, _target_root(owner_root)):
-            try:
-                children = tuple(parent.iterdir())
-            except OSError:
-                continue
-            for child in children:
-                kind = _is_reclaimable(child, owner_root, config.lane_globs)
-                if kind in _LEGACY_TARGET_KINDS and child.is_dir():
-                    roots.append((child, kind))
     guards = _guard_protection(scope_roots) if guards is None else guards
     candidates = [
         Candidate(
@@ -2958,7 +2926,7 @@ def _retention_candidates(
             kind=kind,
             guard_active=guards.protects(child, owner_root),
             mtime=checkout_state_last_use(child),
-            lock_held=_root_lock_held(child, scope_roots),
+            lock_held=target_lock_held(child, scope_roots),
             owner_root=owner_root,
         )
         for child, kind in roots
@@ -2978,7 +2946,7 @@ def _retention_candidates(
                         kind="toolchain-partition",
                         guard_active=guards.protects(partition, owner_root),
                         mtime=used,
-                        lock_held=_lock_held(partition),
+                        lock_held=build_lock_held(partition),
                         owner_root=owner_root,
                     )
                 )
@@ -2994,7 +2962,7 @@ def _retention_candidates(
                         kind="quarantine",
                         guard_active=guards.protects(quarantine, owner_root),
                         mtime=mtime,
-                        lock_held=_root_lock_held(quarantine, scope_roots),
+                        lock_held=target_lock_held(quarantine, scope_roots),
                         owner_root=owner_root,
                     )
                 )
@@ -3048,7 +3016,16 @@ def reclaim_checkout_state(
     result.phase_elapsed_s["discovery"] = _elapsed_since(phase_started)
     phase_started = time.monotonic()
     component = checkout_component(checkout)
-    retired_targets: set[Path] = set()
+    # The checkout's Cargo targets go first, through their artifact records:
+    # its build control then follows a retired target.
+    retired_targets = _collect_cargo_targets(
+        result,
+        owner_root=resolved_root,
+        scope_roots=scope_roots,
+        env=env,
+        apply=apply,
+        retired_lease=checkout,
+    )
     for owner_root, children in roots_by_owner.items():
         # Build control follows its target, so the targets go first.
         for child in children:
@@ -3079,7 +3056,7 @@ def reclaim_checkout_state(
                 path=child.resolve(),
                 kind="checkout-state",
                 mtime=checkout_state_last_use(child),
-                lock_held=_root_lock_held(child, scope_roots),
+                lock_held=target_lock_held(child, scope_roots),
                 owner_root=owner_root,
                 guard_active=guards.protects(child, owner_root),
             )
@@ -3087,7 +3064,7 @@ def reclaim_checkout_state(
             if not allowed:
                 result.skipped.append({"path": str(candidate.path), "reason": reason})
                 continue
-            assert_safe_to_delete(candidate.path, owner_root, cfg.lane_globs)
+            assert_safe_to_delete(candidate.path, owner_root)
             if apply:
 
                 def still_retired(current: Candidate, current_now: float) -> str | None:
@@ -3220,8 +3197,8 @@ def selftest() -> list[tuple[str, bool]]:
         Path("/x/target/sessions/live"), "session-target", mtime=now - 5, size=9 * _GB
     )
     locked = Candidate(
-        Path("/x/target/codex-held"),
-        "lane",
+        Path("/x/target/sessions/held-build"),
+        "session-target",
         mtime=now - 10_000,
         size=9 * _GB,
         lock_held=True,
@@ -3318,8 +3295,8 @@ def selftest() -> list[tuple[str, bool]]:
 
     # 7) a nonterminal memory guard is stronger than age or free-space pressure.
     guarded = Candidate(
-        Path("/x/target/codex-guarded"),
-        "lane",
+        Path("/x/target/sessions/guarded"),
+        "session-target",
         mtime=now - 100_000,
         size=100 * _GB,
         guard_active=True,
@@ -3631,7 +3608,7 @@ def retire_cargo_incremental(
     with checkout_state_retirement(session) as exclusive, ExitStack() as stack:
         if not exclusive:
             raise ValueError("incremental session has a live managed reader")
-        if _root_lock_held(session, (root,)):
+        if target_lock_held(session, (root,)):
             raise ValueError("incremental session has a live build-control/Cargo owner")
         handles = []
         # Cargo Layout::new locks intermediate build state, then final output.

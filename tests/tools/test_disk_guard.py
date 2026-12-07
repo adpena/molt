@@ -84,6 +84,15 @@ def _make_dir(path: Path, *, size_bytes: int, age_s: float, now: float) -> int:
     return size_bytes
 
 
+def _make_cargo_target(path: Path, *, size_bytes: int, age_s: float, now: float) -> int:
+    """`_make_dir`, marked as Cargo marks every target it creates (HF-1047)."""
+    path.mkdir(parents=True, exist_ok=True)
+    marker = path / "CACHEDIR.TAG"
+    marker.write_bytes(b"\0")
+    os.utime(marker, (now - age_s, now - age_s))
+    return _make_dir(path, size_bytes=size_bytes, age_s=age_s, now=now)
+
+
 def _historical_retirement(root, owning_root, *, reason, owner, kind, now=None):
     """An independent persisted-v2 fixture; no current producer may write it."""
     import hashlib
@@ -152,7 +161,6 @@ def _cfg(**over) -> dg.GuardConfig:
         high_water_bytes=25 * _GB,
         target_bytes=40 * _GB,
         min_idle_s=15 * 60.0,
-        lane_globs=dg.DEFAULT_LANE_GLOBS,
     )
     base.update(over)
     return dg.GuardConfig(**base)
@@ -356,7 +364,7 @@ def test_explicit_active_target_nested_in_candidate_protects_parent(tmp_path):
     now = 2_000_000.0
     lane = tmp_path / "target" / "codex-active-parent"
     nested_target = lane / "nested-cargo-target"
-    _make_dir(lane, size_bytes=100 * _GB, age_s=100_000, now=now)
+    _make_cargo_target(lane, size_bytes=100 * _GB, age_s=100_000, now=now)
     nested_target.mkdir()
     os.utime(nested_target, (now - 100_000, now - 100_000))
     os.utime(lane, (now - 100_000, now - 100_000))
@@ -573,78 +581,6 @@ def test_ensure_free_reclaims_across_registered_worktrees_only(tmp_path):
     assert linked.resolve() in {Path(path) for path in result.scope_roots}
 
 
-@pytest.mark.parametrize("operation", ["pressure", "gc"])
-@pytest.mark.parametrize("marker_starts", ["before-selection", "after-selection"])
-def test_unresolved_guard_protects_its_worktree_but_terminal_marker_does_not(
-    tmp_path, monkeypatch, operation, marker_starts
-):
-    _, main, linked = _registered_worktree_scope(tmp_path)
-    now = 20_000_000.0
-    main_session = main / "target" / "sessions" / "main-old"
-    # Existing worktree marker protection stays on legacy lane targets. Managed
-    # sessions instead have their precise shared-use and last-use policy.
-    linked_session = linked / "target" / "codex-linked-active"
-    sized = {
-        main_session: _make_dir(
-            main_session, size_bytes=5 * _GB, age_s=40 * DAY, now=now
-        ),
-        linked_session: _make_dir(
-            linked_session, size_bytes=100 * _GB, age_s=40 * DAY, now=now
-        ),
-    }
-    markers = linked / "tmp" / "memory_guard" / "active"
-    markers.mkdir(parents=True)
-    if marker_starts == "before-selection":
-        _guard_marker(markers, 1, "child_running")
-    else:
-        original = dg._retire_candidate
-        started = False
-
-        def start_marker(candidate, *args, **kwargs):
-            nonlocal started
-            if candidate.path == linked_session and not started:
-                started = True
-                assert not candidate.guard_active
-                _guard_marker(markers, 1, "child_running")
-            return original(candidate, *args, **kwargs)
-
-        monkeypatch.setattr(dg, "_retire_candidate", start_marker)
-
-    def collect():
-        if operation == "gc":
-            return dg.gc(
-                root=main, config=_cfg(), now_fn=lambda: now, env={}, log=False
-            )
-        return dg.ensure_free(
-            root=main,
-            config=_cfg(),
-            free_bytes_fn=_SimulatedVolume(1 * _GB, sized),
-            now_fn=lambda: now,
-            env={},
-            log=False,
-        )
-
-    result = collect()
-    assert not main_session.exists()
-    assert linked_session.exists()
-    if operation == "pressure" and marker_starts == "before-selection":
-        reasons = {Path(item["path"]): item["reason"] for item in result.skipped}
-        assert reasons[linked_session.resolve()] == "active-guard"
-        (custody,) = result.custody
-        assert custody["active_dir"] == str(markers)
-        assert custody["blocking_records"] == 1
-        assert str(markers / f"guard-1-{1:032x}.json") in custody["examples"][0]
-        assert "tools/memory_guard_custody.py --active-dir" in custody["next_step"]
-        assert result.to_dict()["custody"] == result.custody
-    _guard_marker(markers, 1, "completed")
-    result = collect()
-    assert not linked_session.exists()
-    assert {Path(item["path"]) for item in result.reclaimed} == {
-        linked_session.resolve()
-    }
-    assert result.custody == []
-
-
 def test_terminal_parent_watched_pid_cannot_retire_nested_marker(tmp_path):
     markers = tmp_path / "tmp" / "memory_guard" / "active"
     markers.mkdir(parents=True)
@@ -697,6 +633,10 @@ def test_guard_coordinates_keep_only_the_commands_checkout_and_session(
     a_roots, b_roots = _checkout_state(ext, a), _checkout_state(ext, b)
     cs.stamp_checkout_state(a, env)
     cs.stamp_checkout_state(b, env)
+    # A live lease is never retired (HF-1047): both checkouts are gone, so
+    # only the guard decides which Cargo target stays.
+    a.rmdir()
+    b.rmdir()
     active, active_control = _session(ext, a, "active")
     idle, idle_control = _session(ext, a, "idle")
     b_session, _ = _session(ext, b, "idle")
@@ -831,6 +771,9 @@ def test_guard_coordinate_is_rechecked_under_retirement_lock(
             other, _ = _session(ext, b, "selected")
         else:
             kept, other = a_roots["cargo-target"], b_roots["cargo-target"]
+            # Only a removed owner retires a Cargo target outside a shortfall.
+            a.rmdir()
+            b.rmdir()
     now = 2_000_000_000.0
     if kind == "session-target":
         # The fake clock must keep enclosing checkout targets current, so
@@ -868,6 +811,19 @@ def test_guard_coordinate_is_rechecked_under_retirement_lock(
                 yield exclusive
 
         monkeypatch.setattr(cs, "checkout_state_retirement", lock_then_launch)
+    elif kind == "checkout-state":
+        from molt import artifact_index
+
+        retire_target = artifact_index._retire
+
+        def launch_then_retire_target(
+            candidate: artifact_index._Candidate, *args: object, **kwargs: object
+        ) -> tuple[artifact_index.Decision, int]:
+            if candidate.record.path == kept:
+                start_marker()
+            return retire_target(candidate, *args, **kwargs)
+
+        monkeypatch.setattr(artifact_index, "_retire", launch_then_retire_target)
     else:
         retire = dg._retire_candidate
 
@@ -893,7 +849,7 @@ def test_guard_coordinate_does_not_keep_idle_legacy_targets_in_its_own_checkout(
     active = tmp_path / "target/codex-active"
     idle = tmp_path / "target/codex-idle"
     for target in (active, idle):
-        _make_dir(target, size_bytes=4096, age_s=40 * DAY, now=now)
+        _make_cargo_target(target, size_bytes=4096, age_s=40 * DAY, now=now)
     markers = tmp_path / "tmp/memory_guard/active"
     markers.mkdir(parents=True)
     _guard_marker(
@@ -914,7 +870,10 @@ def test_guard_coordinate_does_not_keep_idle_legacy_targets_in_its_own_checkout(
             log=False,
         )
     assert active.is_dir()
-    assert not idle.exists(), "a named legacy target must not keep its idle sibling"
+    # An unleased target retires only under a shortfall (HF-1047).
+    assert idle.exists() == (operation == "gc"), (
+        "a named target must not keep its idle sibling"
+    )
 
 
 @pytest.mark.parametrize("session", [False, True])
@@ -1048,10 +1007,13 @@ def test_lock_held_dir_never_reclaimed(tmp_path, profile, lock_name):
     d = tmp_path / "target" / "codex-building"
     d.mkdir(parents=True)
     (d / "artifact.bin").write_bytes(b"\0" * 4096)
+    (d / "CACHEDIR.TAG").write_bytes(b"\0")  # Cargo's marker, never the name.
     lock_path = d / profile / lock_name
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.write_bytes(b"\0")
-    _last_used([d], 100_000, now)  # The held lock is the only live signal.
+    # The held lock is the only live signal: the whole tree is old.
+    for path in (d, *d.rglob("*")):
+        os.utime(path, (now - 100_000, now - 100_000))
 
     handle = open(lock_path, "a+b")
     got_lock = False
@@ -1073,7 +1035,7 @@ def test_lock_held_dir_never_reclaimed(tmp_path, profile, lock_name):
             pytest.skip("could not establish a held lock on this platform")
 
         # The guard's probe must observe the held lock.
-        assert dg._lock_held(d) is True
+        assert dg.build_lock_held(d) is True
         vol = _SimulatedVolume(start_free=1 * _GB, sized={d: 100 * _GB})
         result = dg.ensure_free(
             root=str(tmp_path),
@@ -1099,7 +1061,7 @@ def test_lock_held_dir_never_reclaimed(tmp_path, profile, lock_name):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         finally:
             handle.close()
-    assert dg._lock_held(d) is False
+    assert dg.build_lock_held(d) is False
     released = dg.ensure_free(
         root=str(tmp_path),
         config=_cfg(),
@@ -1224,7 +1186,7 @@ def test_assert_safe_refuses_shared_target_dirs(tmp_path):
         root,  # the root itself
     ):
         with pytest.raises(ValueError):
-            dg.assert_safe_to_delete(shared, root, dg.DEFAULT_LANE_GLOBS)
+            dg.assert_safe_to_delete(shared, root)
 
 
 def test_assert_safe_allows_reclaimable(tmp_path):
@@ -1234,8 +1196,10 @@ def test_assert_safe_allows_reclaimable(tmp_path):
     lane.mkdir(parents=True)
     sess.mkdir(parents=True)
     # Must not raise.
-    dg.assert_safe_to_delete(lane, root, dg.DEFAULT_LANE_GLOBS)
-    dg.assert_safe_to_delete(sess, root, dg.DEFAULT_LANE_GLOBS)
+    dg.assert_safe_to_delete(sess, root)
+    # A name glob no longer selects a Cargo target; its artifact record does.
+    with pytest.raises(ValueError):
+        dg.assert_safe_to_delete(lane, root)
 
 
 # --- 6. gate-liveness canary -------------------------------------------------
@@ -1335,6 +1299,8 @@ def _checkout_state(ext: Path, checkout: Path) -> dict[str, Path]:
     for root in roots.values():
         root.mkdir(parents=True)
         (root / "payload.bin").write_bytes(b"\0" * 64)
+    # Cargo marks every target it creates; the collector finds targets by it.
+    (roots["cargo-target"] / "CACHEDIR.TAG").write_bytes(b"\0")
     return roots
 
 
@@ -1350,8 +1316,14 @@ def _last_used(roots, seconds_ago: float, now: float) -> None:
     """Age ordinary fixture-owned roots and their direct activity entries."""
     from molt import checkout_state
 
+    from molt import artifact_index
+
     stamp = now - seconds_ago
     for root in roots:
+        # A Cargo target's last use is its artifact record's (HF-1047).
+        located = artifact_index.indexed_target(root)
+        if located is not None and located[0] == Path(os.path.abspath(root)):
+            artifact_index.touch_artifact(located[0], root=located[1], at=stamp)
         metadata = checkout_state._state_metadata_root(root)
         paths = [*root.iterdir(), root]
         if metadata != root and metadata.is_dir():
@@ -1373,7 +1345,7 @@ def _resolved(roots) -> set[str]:
 
 
 def test_producers_place_checkout_state_where_the_guard_looks(tmp_path):
-    from molt import checkout_state
+    from molt import artifact_index, checkout_state
 
     ext, projects, env = _checkout_family(tmp_path)
     checkout = projects / "alpha"
@@ -1384,7 +1356,11 @@ def test_producers_place_checkout_state_where_the_guard_looks(tmp_path):
         for state in checkout_state.checkout_state_roots(checkout, env)
     }
     assert found == {kind: path.resolve() for kind, path in roots.items()}
-    assert {p.resolve() for p in dg._checkout_state_dirs(ext)} == set(found.values())
+    # The Cargo target is the artifact collector's, found by Cargo's marker.
+    assert {p.resolve() for p in dg._checkout_state_dirs(ext)} == (
+        set(found.values()) - {found["cargo-target"]}
+    )
+    assert found["cargo-target"] in artifact_index.cargo_targets(ext)
     for kind, path in found.items():
         assert checkout_state.checkout_state_kind_of(path, ext.resolve()) == kind
 
@@ -1416,7 +1392,10 @@ def test_a_removed_checkouts_state_retires_after_the_protection_window(tmp_path)
     result = _gc(ext, env, now)
 
     assert _reclaimed(result) == _resolved(gone_roots.values())
-    assert {row["kind"] for row in result.reclaimed} == {"checkout-state"}
+    assert {row["kind"] for row in result.reclaimed} == {
+        "checkout-state",
+        "cargo-target",
+    }
     kept = (*recent_roots.values(), *live_roots.values(), *unrecorded.values())
     assert all(path.is_dir() for path in kept)
     assert _gc(ext, env, now).reclaimed == []
@@ -1470,11 +1449,17 @@ def test_any_checkout_state_retires_once_unused_past_the_max_age(tmp_path):
 
     result = _gc(ext, env, now)
 
+    def aged(roots: Mapping[str, Path]) -> list[Path]:
+        # Age never retires a Cargo target: only a removed owner or a
+        # measured shortfall does (HF-1047).
+        return [path for kind, path in roots.items() if kind != "cargo-target"]
+
     # The owner of `old` still exists: an unused cache retires anyway.
-    assert _reclaimed(result) == _resolved([*old_roots.values(), *legacy.values()])
+    assert _reclaimed(result) == _resolved([*aged(old_roots), *aged(legacy)])
     assert all(path.is_dir() for path in young_roots.values())
+    assert old_roots["cargo-target"].is_dir() and legacy["cargo-target"].is_dir()
     shorter = {**env, checkout_state.MAX_AGE_ENV: "28"}
-    assert _reclaimed(_gc(ext, shorter, now)) == _resolved(young_roots.values())
+    assert _reclaimed(_gc(ext, shorter, now)) == _resolved(aged(young_roots))
 
 
 @pytest.mark.parametrize(
@@ -1548,9 +1533,15 @@ def test_a_use_rewrites_the_stamp_at_most_once_per_resolution(tmp_path):
     session.mkdir(parents=True)
     stamp.unlink()
     checkout_state.record_checkout_target_use(session, checkout=tmp_path / "x")
-    assert stamp.is_file(), "a pinned session's use marks its checkout target"
-    assert (session / checkout_state.LAST_USE_STAMP).is_file(), "and the session"
-    # The root's name is not checkout x's component: no record binds it to x.
+    assert (session / checkout_state.LAST_USE_STAMP).is_file(), "the session"
+    # The root's name is not checkout x's component: x's use records and
+    # binds nothing (only the owner's use creates the artifact record).
+    from molt import artifact_index
+
+    assert (
+        artifact_index.read_records(artifact_index.index_for(tmp_path / "artifacts"))
+        == ()
+    )
     assert not (root / checkout_state.OWNER_RECORD).exists()
 
 
@@ -1583,8 +1574,9 @@ def test_a_root_without_exact_owner_proof_waits_for_the_max_age(tmp_path, case):
     roots = _checkout_state(ext, gone)
     checkout_state.stamp_checkout_state(gone, env)
     # A pytest cache and a Cargo target are both named by the component, so
-    # only the kind binding refuses a record of the other kind.
-    target = roots["pytest-cache" if case == "kind" else "cargo-target"]
+    # only the kind binding refuses a record of the other kind. A Cargo
+    # target's owner is its artifact record's lease, never this record.
+    target = roots["pytest-cache"]
     record = target / checkout_state.OWNER_RECORD
     if case == "component":
         # A real, absent checkout whose component is not this root's name.
@@ -1602,7 +1594,7 @@ def test_a_root_without_exact_owner_proof_waits_for_the_max_age(tmp_path, case):
         other_roots = _checkout_state(ext, other)
         checkout_state.stamp_checkout_state(other, env)
         record.write_bytes(
-            (other_roots["cargo-target"] / checkout_state.OWNER_RECORD).read_bytes()
+            (other_roots["pytest-cache"] / checkout_state.OWNER_RECORD).read_bytes()
         )
         other.rmdir()
     if case != "owner-present":
@@ -1648,7 +1640,7 @@ def test_foreign_and_symlinked_entries_are_never_checkout_state(tmp_path):
     now = time.time()
     _last_used([roots["cargo-target"], *foreign], 60 * DAY, now)
     for path in foreign:
-        assert dg._is_reclaimable(path, ext, dg.DEFAULT_LANE_GLOBS) is None
+        assert dg._is_reclaimable(path, ext) is None
     assert _gc(ext, env, now).reclaimed == []
     assert (roots["cargo-target"] / "payload.bin").is_file()
     assert all(path.is_dir() for path in foreign)
@@ -1724,8 +1716,8 @@ def test_stale_toolchain_partitions_retire_and_the_newest_stays(tmp_path: Path) 
     not_a_partition = partitions / "notes"
     _make_dir(not_a_partition, size_bytes=_GB, age_s=30 * DAY, now=now)
 
-    assert dg._is_reclaimable(old, ext, dg.DEFAULT_LANE_GLOBS) == "toolchain-partition"
-    assert dg._is_reclaimable(not_a_partition, ext, dg.DEFAULT_LANE_GLOBS) is None
+    assert dg._is_reclaimable(old, ext) == "toolchain-partition"
+    assert dg._is_reclaimable(not_a_partition, ext) is None
     assert set(dg.stale_toolchain_partitions(target, now=now)) == {old}
     reclaimed = _reclaimed(_gc(ext, env, now))
     assert old.resolve() in {Path(path) for path in reclaimed}
@@ -1858,8 +1850,8 @@ def test_daily_pressure_uses_hot_free_space_and_keeps_cross_volume_custody(
     unrelated = artifact / "target" / "lane-other-volume"
     now = time.time()
     for target in (idle, held):
-        _make_dir(target, size_bytes=64, age_s=3 * HOUR, now=now)
-    _make_dir(unrelated, size_bytes=64, age_s=4 * HOUR, now=now)
+        _make_cargo_target(target, size_bytes=64, age_s=3 * HOUR, now=now)
+    _make_cargo_target(unrelated, size_bytes=64, age_s=4 * HOUR, now=now)
 
     markers = active_guard_marker_dirs_of(artifact)[0]
     markers.mkdir(parents=True, exist_ok=True)
@@ -1944,9 +1936,14 @@ def test_pressure_evicts_checkout_state_by_last_use_outside_the_window(tmp_path)
     for name, age in ages.items():
         checkout = projects / name
         checkout.mkdir()
+        # Never stamped, so unleased: only a shortfall's LRU retires these.
         roots[name] = _checkout_state(ext, checkout)["cargo-target"]
-        checkout_state.stamp_checkout_state(checkout, env)
+    leased = projects / "leased"
+    leased.mkdir()
+    leased_target = _checkout_state(ext, leased)["cargo-target"]
+    checkout_state.stamp_checkout_state(leased, env)
     now = time.time()
+    _last_used([leased_target], 30 * DAY, now)
     for name, age in ages.items():
         _last_used([roots[name]], age, now)
     # The capacity feed reports enough headroom after the oldest retirement.
@@ -1964,6 +1961,7 @@ def test_pressure_evicts_checkout_state_by_last_use_outside_the_window(tmp_path)
     )
     assert _reclaimed(again) == {str(roots["older"].resolve())}
     assert roots["recent"].is_dir(), "a root used within the window survives pressure"
+    assert leased_target.is_dir(), "a live lease is never retired"
 
 
 def test_retirement_reclaims_only_its_checkouts_state_at_once(tmp_path, monkeypatch):
@@ -2768,7 +2766,11 @@ def test_the_daily_collection_also_relieves_disk_pressure(tmp_path, monkeypatch)
     gc_result, environments, pressure = dg.collect(root=ext, env=pressed)
     assert environments.reclaimed == []
     assert gc_result.reclaimed == []
-    assert _reclaimed(pressure) == _resolved(idle_roots.values())
+    # A live lease is never retired, even under pressure (HF-1047).
+    assert _reclaimed(pressure) == _resolved(
+        path for kind, path in idle_roots.items() if kind != "cargo-target"
+    )
+    assert idle_roots["cargo-target"].is_dir()
     assert all(path.is_dir() for path in fresh_roots.values())
 
 
@@ -2838,10 +2840,10 @@ def test_a_held_lock_below_a_root_keeps_it(tmp_path, kind, lock):
         _last_used([root / "sessions" / "shard-7"], 60 * DAY, now)
     with open(held, "a+b") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert dg._lock_held(root)
+        assert dg.build_lock_held(root)
         assert str(root.resolve()) not in _reclaimed(_gc(ext, env, now))
         assert root.is_dir()
-    assert not dg._lock_held(root)
+    assert not dg.build_lock_held(root)
     assert str(root.resolve()) in _reclaimed(_gc(ext, env, now))
 
 
@@ -2936,9 +2938,7 @@ def test_producers_place_session_targets_where_the_guard_looks(tmp_path):
     assert checkout_state.session_target_dirs(checkout) == [clone]
     for path, root in [*((path, ext) for path in shared), (clone, checkout)]:
         assert checkout_state.is_session_target(path, root)
-        assert dg._is_reclaimable(path, root, dg.DEFAULT_LANE_GLOBS) == (
-            "session-target"
-        )
+        assert dg._is_reclaimable(path, root) == ("session-target")
     holder = shared[0].parent.parent
     foreign = [
         holder / "sessions" / "a.b",
@@ -2951,9 +2951,7 @@ def test_producers_place_session_targets_where_the_guard_looks(tmp_path):
     (holder / "sessions" / "linked").symlink_to(shared[1], target_is_directory=True)
     for path in (*foreign, holder, holder / "sessions"):
         assert not checkout_state.is_session_target(path, ext)
-        assert dg._is_reclaimable(path, ext, dg.DEFAULT_LANE_GLOBS) != (
-            "session-target"
-        )
+        assert dg._is_reclaimable(path, ext) != ("session-target")
     after = {path.resolve() for path in checkout_state.session_target_dirs(ext)}
     assert after == found
 
@@ -3078,13 +3076,13 @@ def test_pressure_evicts_session_targets_by_last_use_outside_the_window(
     # Every session is inside its idle limit, so the GC keeps them all.
     assert _gc(ext, env, now).reclaimed == []
     probed: set[Path] = set()
-    root_lock_held = dg._root_lock_held
+    root_lock_held = dg.target_lock_held
 
     def observe_lock_probe(path: Path, scope_roots: Sequence[Path]) -> bool:
         probed.add(path)
         return root_lock_held(path, scope_roots)
 
-    monkeypatch.setattr(dg, "_root_lock_held", observe_lock_probe)
+    monkeypatch.setattr(dg, "target_lock_held", observe_lock_probe)
     volume = _SimulatedVolume(
         start_free=1 * _GB, sized={targets["older"]: 50 * _GB, targets["old"]: 50 * _GB}
     )
@@ -3094,7 +3092,8 @@ def test_pressure_evicts_session_targets_by_last_use_outside_the_window(
             root=ext, config=_cfg(), env=env, free_bytes_fn=volume, now_fn=lambda: now
         )
 
-    assert _reclaimed(evict()) == {str(targets["older"].resolve())}
+    first = evict()
+    assert _reclaimed(first) == {str(targets["older"].resolve())}
     assert targets["older"] in probed
     assert roots["cargo-target"] not in probed
     assert targets["recent"] not in probed
@@ -3368,73 +3367,38 @@ def test_managed_shared_use_retains_idle_root_through_actual_operation(
     assert any(path == chosen or path in chosen.parents for path in reclaimed)
 
 
-@pytest.mark.parametrize("operation", ["gc", "pressure"])
-@pytest.mark.parametrize(
-    "relative,globs",
-    [
-        ("target/lane-quiet", ("lane-*",)),
-        ("target/custom-quiet", ("custom-*",)),
-        ("cargo-target-quiet", ("lane-*",)),
-    ],
-)
-def test_explicit_legacy_target_lifetime_and_timed_retention(
-    tmp_path, relative, globs, operation
-):
-    import subprocess
-    import time
-    from molt import checkout_state
-    from molt.process_spawn import ProcessStateUse
-
+@pytest.mark.parametrize("name", ["lane-quiet", "custom-quiet"])
+def test_a_hand_named_target_retires_only_on_a_measured_shortfall(
+    tmp_path: Path, name: str
+) -> None:
+    """Adoption finds a hand-named target by Cargo's marker, never its name;
+    without a lease only a shortfall retires it (HF-1047)."""
     ext, _projects, collector_env = _checkout_family(tmp_path)
-    selected = ext / relative
-    foreign = ext / "target" / "unselected-foreign"
+    selected = ext / "target" / name
+    foreign = ext / "target" / "unmarked-foreign"
     protected = ext / "target" / "debug"
     for path in (selected, foreign, protected):
         path.mkdir(parents=True, exist_ok=True)
         (path / "artifact").write_bytes(b"preserved")
-    cfg = _cfg(lane_globs=globs)
-    # The command does not know the independent collector's custom glob policy.
-    command_env = {
-        **os.environ,
-        "CARGO_TARGET_DIR": str(selected),
-        "MOLT_EXT_ROOT": str(ext),
-    }
-    command_env.pop(dg.ENV_LANE_GLOBS, None)
+    (selected / "CACHEDIR.TAG").write_text(
+        "Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8"
+    )
+    import time
 
-    def collect(now):
-        if operation == "gc":
-            return dg.gc(
-                root=ext, env=collector_env, config=cfg, now_fn=lambda: now, log=False
-            )
-        return dg.ensure_free(
-            root=ext,
-            env=collector_env,
-            config=cfg,
-            now_fn=lambda: now,
-            free_bytes_fn=lambda: 1,
-            log=False,
-        )
-
-    command = [sys.executable, "-I", "-S", "-c", "import sys;sys.stdin.buffer.read(1)"]
-    with ProcessStateUse(ROOT, command_env, ROOT, command) as owner:
-        with subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-        ) as child:
-            owner.process = child
-            assert child.poll() is None
-            now = time.time()
-            _last_used([selected, foreign, protected], 40 * DAY, now)
-            assert str(selected.resolve()) not in _reclaimed(collect(now))
-            assert selected.is_dir()
-            child.communicate(b"x", timeout=10)
-            assert child.returncode == 0
-    assert not (selected / checkout_state.OWNER_RECORD).exists()
-    # Completion refreshes use; exclusive admission must see that fresh fact.
-    assert str(selected.resolve()) not in _reclaimed(collect(time.time()))
     now = time.time()
     _last_used([selected, foreign, protected], 40 * DAY, now)
-    assert str(selected.resolve()) in _reclaimed(collect(now))
+
+    assert _reclaimed(_gc(ext, collector_env, now)) == set()
+    assert selected.is_dir()
+    result = dg.ensure_free(
+        root=ext,
+        env=collector_env,
+        config=_cfg(),
+        now_fn=lambda: now,
+        free_bytes_fn=lambda: 1,
+        log=False,
+    )
+    assert str(selected.resolve()) in _reclaimed(result)
     assert not selected.exists()
     assert (foreign / "artifact").read_bytes() == b"preserved"
     assert (protected / "artifact").read_bytes() == b"preserved"
@@ -3493,7 +3457,9 @@ def test_gc_revalidates_live_use_after_policy_selection(tmp_path, monkeypatch, n
         candidates = original(*args, **kwargs)
         if candidates and not kwargs.get("build_control") and not planned:
             planned = True
-            assert any(c.path == parent and not c.lock_held for c in candidates)
+            # The live checkout's target is never a candidate; its idle
+            # session is (HF-1047).
+            assert any(c.path == child and not c.lock_held for c in candidates)
             if new_use == "stamp":
                 checkout_state.record_checkout_state_use(child, now=now)
             else:
@@ -3525,6 +3491,7 @@ def test_retirement_finishes_before_later_user_recreates_root(tmp_path):
     source.mkdir()
     child, control = _session(ext, source, "later-user")
     parent = child.parent.parent
+    source.rmdir()  # Only a removed owner retires a leased target.
     now = time.time()
     _last_used([child, parent, control], 40 * DAY, now)
     assert str(parent.resolve()) in _reclaimed(_gc(ext, env, now))
@@ -3571,7 +3538,7 @@ def test_managed_case_alias_use_contends_before_root_materialization(tmp_path):
     "relative,retained",
     [
         ("target/custom-scope", True),
-        ("cargo-target-scope", True),
+        ("cargo-target-scope", False),  # The flat legacy layout is retired.
         ("target/.molt_state", False),
         ("target/debug", False),
         ("target/checkouts", False),
@@ -3601,7 +3568,7 @@ def test_structural_use_scope_never_adopts_an_owner_or_deletion_permission(
     assert not (selected / checkout_state.OWNER_RECORD).exists()
     assert (selected / "payload").read_bytes() == b"caller data"
     if not retained:
-        assert dg._is_reclaimable(selected, tmp_path, ("*",)) is None
+        assert dg._is_reclaimable(selected, tmp_path) is None
 
 
 @pytest.fixture
@@ -4143,18 +4110,14 @@ def test_only_the_frozen_layout_names_pass_the_layout_choke_point(tmp_path):
         if root != target:
             root = next(p for p in path.parents if p.parent.name == "build-control")
         kind = "cargo-target" if root == target else "build-control"
-        dg.assert_safe_to_retire_layout(path, root, owner, kind, dg.DEFAULT_LANE_GLOBS)
+        dg.assert_safe_to_retire_layout(path, root, owner, kind)
     # The last kept entry is a replaced one used within the window: its name
     # passes, and only the idle rule keeps it.
     for path in keep[:-1]:
         with pytest.raises(ValueError):
-            dg.assert_safe_to_retire_layout(
-                path, target, owner, "cargo-target", dg.DEFAULT_LANE_GLOBS
-            )
+            dg.assert_safe_to_retire_layout(path, target, owner, "cargo-target")
     with pytest.raises(ValueError, match="allow-set"):
-        dg.assert_safe_to_retire_layout(
-            retire[0], target.parent, owner, "cargo-target", dg.DEFAULT_LANE_GLOBS
-        )
+        dg.assert_safe_to_retire_layout(retire[0], target.parent, owner, "cargo-target")
 
 
 def test_a_miscomputed_layout_entry_never_deletes_outside_its_root(
@@ -4283,6 +4246,7 @@ def test_pressure_result_attributes_independent_phase_and_delete_time(
     assert result.phase_elapsed_s == {
         "setup": 0.0,
         "retired-roots": 0.0,
+        "cargo-targets": 0.0,
         "discovery": 2.0,
         "planning": 3.0,
         "retirement": 7.0,
@@ -4338,8 +4302,13 @@ def test_all_retirement_consumers_measure_actual_deletions(
     assert _reclaimed(result) == _resolved(expected)
     assert result.deletion_elapsed_s == {str(path.resolve()): 2.0 for path in expected}
     assert result.elapsed_s == 2.0 * len(expected)
-    phase = "superseded-layouts" if operation == "superseded-layouts" else "retirement"
-    assert result.phase_elapsed_s[phase] == result.elapsed_s
+    # Cargo targets retire in their own phase, through the artifact collector.
+    phases = (
+        ("superseded-layouts",)
+        if operation == "superseded-layouts"
+        else ("cargo-targets", "retirement")
+    )
+    assert sum(result.phase_elapsed_s.get(p, 0.0) for p in phases) == result.elapsed_s
     assert result.operation == (
         "gc" if operation == "superseded-layouts" else operation
     )
@@ -5799,7 +5768,7 @@ def test_scratch_rules_have_independent_mutation_oracles(tmp_path, monkeypatch, 
     elif rule == "control-container":
         patch(cs, "scratch_control_names", lambda: frozenset())
     elif rule == "lock":
-        patch(dg, "_region_locked", lambda *_: False)
+        patch(dg, "region_locked", lambda *_: False)
     elif rule == "guard":
         patch(dg, "_guard_protection", lambda *_: dg._GuardProtection())
     elif rule == "protected-path":
@@ -5897,7 +5866,7 @@ def test_hot_budget_counts_targets_and_frees_the_excess(
     hot = tmp_path / "home" / "hot"
     hot.mkdir(parents=True)
     idle = hot / "target" / "lane-idle"
-    _make_dir(idle, size_bytes=1 << 20, age_s=3 * HOUR, now=time.time())
+    _make_cargo_target(idle, size_bytes=1 << 20, age_s=3 * HOUR, now=time.time())
     used = dg.hot_root_allocated_bytes(hot)
     assert used > 0
     (artifact / default_paths.HOT_STATE_RECORD).write_text(

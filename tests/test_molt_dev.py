@@ -2660,11 +2660,14 @@ def _shared_checkout_state(ext: Path, checkout: Path) -> tuple[Path, Path]:
     """A checkout's Cargo target and the Python environment every checkout
     shares under the same artifact root (not checkout state)."""
     from molt import dx
+    from molt.checkout_state import record_checkout_target_use
 
     target = dx.cargo_target_dir_for_artifact_root(ext, None, source_root=checkout)
     shared = ext / "python-environments" / f"3.12.16-dev-{'a' * 16}"
     target.mkdir(parents=True)
+    (target / "CACHEDIR.TAG").write_bytes(b"\0")  # Cargo's target marker.
     (target / "payload.bin").write_bytes(b"\0" * 64)
+    record_checkout_target_use(target, checkout=checkout)  # The build's use.
     shared.mkdir(parents=True, exist_ok=True)
     (shared / "pyvenv.cfg").write_text("home = /x\n", encoding="utf-8")
     return target, shared

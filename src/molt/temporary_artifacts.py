@@ -231,6 +231,21 @@ def scratch_roots(repo_root: Path, environ: Mapping[str, str]) -> tuple[Path, ..
     return (root,) if alternate is None else (root, resolve_owned_path(alternate))
 
 
+def outermost_lease_target(path: Path) -> Path | None:
+    """The outermost guard lease target at or above ``path``, or None.
+
+    A lease target holds the receipt its parent guard wrote
+    (``acquire_guard_scratch``). A nested guard whose environment points into
+    a test's storage allocates inside the outer lease, so the outermost
+    receipt bounds the storage of the whole guarded process tree.
+    """
+    found: Path | None = None
+    for directory in (path, *path.parents):
+        if (directory / _TARGET_RECEIPT).is_file():
+            found = directory
+    return found
+
+
 def bound_scratch_roots(
     repo_root: Path, environ: Mapping[str, str]
 ) -> tuple[Path, ...]:

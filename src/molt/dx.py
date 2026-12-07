@@ -31,8 +31,6 @@ from molt.durable_file_identity import (
     upgrade_legacy,
 )
 from molt.disk_capacity import (
-    CapacityVolume,
-    DiskCapacityError,
     capacity_bytes_from_gib,
     probe_capacity,
 )
@@ -739,31 +737,27 @@ def cargo_target_dir_for_artifact_root(
     the same stable checkout identity used by uv environments. Reusable
     development targets benefit from the hot volume's compiler cache. Pinned
     graphs and shared gate campaigns use the artifact volume. When
-    selecting for a build environment, a hot volume below its reserve can
-    use the same checkout coordinate on the artifact volume. Inventory omits
-    the environment to address the default regardless of current capacity.
+    selecting for a build environment, an existing target stays where it is;
+    a new one takes the hot coordinate, or the same checkout coordinate on
+    the artifact volume when the hot volume could not admit it even after
+    its reclaim (``disk_capacity.place_cargo_target``, a dry run). Selection
+    writes, deletes and refuses nothing: the Cargo launch admits capacity and
+    applies the reclaim (HF-1047).
+    Inventory omits the environment to address the default regardless of
+    current capacity.
     """
     artifact = artifact_root.expanduser().resolve()
     source = source_root.expanduser().resolve()
     reusable = placement is CargoTargetPlacement.DEVELOPMENT and not session_id
     target = _checkout_cargo_target(artifact, source, reusable=reusable)
-    if env is not None and (
-        placement is CargoTargetPlacement.ARTIFACT
-        or (reusable and not target.is_relative_to(artifact))
-    ):
-        from molt.disk_capacity import require_build_capacity
+    if env is not None and reusable and not target.is_relative_to(artifact):
+        from molt.disk_capacity import place_cargo_target
 
-        try:
-            require_build_capacity((target,), env=env, artifact_root=artifact)
-        except DiskCapacityError as error:
-            if (
-                placement is CargoTargetPlacement.ARTIFACT
-                or (shortfall := error.shortfall()) is None
-                or shortfall.volume is not CapacityVolume.HOT
-            ):
-                raise
-            target = _checkout_cargo_target(artifact, source, reusable=False)
-            require_build_capacity((target,), env=env, artifact_root=artifact)
+        target = place_cargo_target(
+            (target, _checkout_cargo_target(artifact, source, reusable=False)),
+            env=env,
+            artifact_root=artifact,
+        )
     return session_scoped_target_dir(target, session_id)
 
 
@@ -1648,6 +1642,35 @@ def reclaimable_artifact_root(
         view, relative_to=relative_to, use=ArtifactRootUse.RECLAIM
     )
     return None if selection is None else selection.root
+
+
+def reclaimable_artifact_roots(
+    env: Mapping[str, str] | None = None, *, relative_to: Path
+) -> tuple[Path, ...]:
+    """Every existing artifact root a collector visits, with its hot mirror.
+
+    The explicit or bound root, and each ``MOLT_EXTERNAL_ARTIFACT_ROOTS``
+    entry: a root the environment still names stays visible after the family
+    binding moves elsewhere (HF-1047). It creates nothing.
+    """
+    from molt.default_paths import hot_state
+
+    view = os.environ if env is None else env
+    bound = reclaimable_artifact_root(view, relative_to=relative_to)
+    raw = view.get(EXTERNAL_ARTIFACT_ROOTS_ENV, "")
+    named = [
+        expand_user_path(text.strip(), environment=view)
+        for text in raw.split(os.pathsep)
+        if text.strip()
+    ]
+    roots: list[Path] = []
+    for path in (*(() if bound is None else (bound,)), *named):
+        if not path.is_absolute() or not path.is_dir():
+            continue
+        roots.append(path.resolve())
+        if (hot := hot_state(path)) is not None and hot.root.is_dir():
+            roots.append(hot.root.resolve())
+    return tuple(dict.fromkeys(roots))
 
 
 def _configured_artifact_selection(
@@ -2682,7 +2705,6 @@ class RunContext:
         create_dirs: bool = True,
         force_default_keys: Collection[str] = (),
         admit_toolchain_root: bool = True,
-        admit_cargo_target: bool = True,
         cargo_target_placement: CargoTargetPlacement = CargoTargetPlacement.DEVELOPMENT,
     ) -> ProcessEnvironment:
         env = ProcessEnvironmentBuilder(os.environ if base is None else base)
@@ -2768,7 +2790,7 @@ class RunContext:
                     ext_root,
                     target_session_id,
                     source_root=self.root,
-                    env=env if admit_cargo_target else None,
+                    env=env,
                     placement=cargo_target_placement,
                 )
             )

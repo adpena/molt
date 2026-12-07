@@ -375,7 +375,10 @@ def test_canonical_env_stamps_shared_checkout_state_with_its_owner(
     env = context.canonical_env(base, create_dirs=True)
     target = Path(env["CARGO_TARGET_DIR"])
     owner = checkout_state.CheckoutOwner(repo_root.resolve(), "cargo-target")
-    assert checkout_state.read_checkout_owner(target) == owner
+    # A checkout target's owner is its artifact record's lease (HF-1047).
+    assert (
+        checkout_state.bound_checkout_owner(target, Path(env["MOLT_EXT_ROOT"])) == owner
+    )
     assert "UV_PROJECT_ENVIRONMENT" not in env
     shared = shared_environment(tmp_path, repo_root, Path(env["MOLT_EXT_ROOT"]))
     image_env = {
@@ -2752,7 +2755,12 @@ def test_capsule_selected_session_records_only_its_canonical_checkout_state(
         == source.resolve()
     )
     assert (selected / checkout_state.LAST_USE_STAMP).is_file()
-    assert (selected.parent.parent / checkout_state.LAST_USE_STAMP).is_file()
+    # The enclosing checkout target's use lives in its artifact record.
+    from molt import artifact_index
+
+    assert artifact_index.recorded_lease(selected.parent.parent, ext) == (
+        source.resolve()
+    )
     assert not (ext / "target" / ".disk_guard" / "registry.jsonl").exists(), (
         "managed sessions have no second TTL owner"
     )

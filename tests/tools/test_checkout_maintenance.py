@@ -467,6 +467,7 @@ def test_real_dispatch_returns_before_collection_and_survives_lane_removal(
     retired = dx.cargo_target_dir_for_artifact_root(artifacts, None, source_root=owner)
     retired.mkdir(parents=True)
     (retired / "payload").write_text("owned fixture bytes", encoding="utf-8")
+    (retired / "CACHEDIR.TAG").write_bytes(b"\0")  # Cargo's target marker.
     checkout_state.record_checkout_owner(retired, owner=owner, kind="cargo-target")
     owner.rmdir()
     metadata = checkout_state._state_metadata_root(retired)

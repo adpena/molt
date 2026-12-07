@@ -613,17 +613,29 @@ def require_cargo_build_capacity(
     """
 
     from molt.artifact_index import hold_artifact_use
-    from molt.dx import configured_artifact_root
+    from molt.dx import checkout_cargo_target_roots, configured_artifact_root
 
     outputs = cargo_output_paths(command, cwd=cwd, env=env)
+    lease = _leasing_checkout(outputs[0], cwd)
     # Hold the target's record for this process before admission can reclaim:
     # the collector never retires a target a launched job still uses.
-    hold_artifact_use(outputs[0], lease=_leasing_checkout(outputs[0], cwd))
+    hold_artifact_use(outputs[0], lease=lease)
+    artifact = configured_artifact_root(env, relative_to=cwd)
+    target = (
+        outputs[0].parent.parent if outputs[0].parent.name == "sessions" else outputs[0]
+    )
     return require_build_capacity(
         outputs,
         env=env,
-        artifact_root=configured_artifact_root(env, relative_to=cwd),
+        artifact_root=artifact,
         measure_free_bytes=measure_free_bytes,
+        placement=()
+        if lease is None or artifact is None
+        else tuple(
+            root
+            for root in checkout_cargo_target_roots(artifact, source_root=lease)
+            if root != target
+        ),
     )
 
 

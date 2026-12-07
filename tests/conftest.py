@@ -207,11 +207,13 @@ def _storage_roots_inside_basetemp(
     """In-process storage collection fails a test that reaches a real root.
 
     Every disk_guard collection resolves its roots through `resolve_root` and
-    `reclaim_roots`, and every artifact record is published through
+    `reclaim_roots`; every artifact record is published through
     `molt.artifact_index._write_record`. A root outside pytest's base
     directory is a host artifact volume; the test fails before anything
-    writes or retires there. The harness checkout's own target is the one
-    exception: host-tool admission (`_host_syntax_facts_producer`) and the
+    writes there. The collector itself refuses APPLY outside the pytest
+    tree's temporary storage, in this process and in its children
+    (`artifact_index.apply_refusal`). The harness checkout's own target is the
+    one exception: host-tool admission (`_host_syntax_facts_producer`) and the
     guarded commands the harness runs use it, and record it leased to this
     checkout as the checkout's own builds do.
     """

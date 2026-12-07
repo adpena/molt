@@ -615,17 +615,217 @@ def require_build_capacity(
     env: Mapping[str, str] | None = None,
     artifact_root: Path | None = None,
     measure_free_bytes: FreeSpaceMeasurement | None = None,
+    placement: Iterable[Path] = (),
 ) -> DiskCapacityReceipt:
-    """Require capacity on each output volume, preserving raw hot headroom."""
+    """Require capacity on each output volume, preserving raw hot headroom.
 
-    return _require_capacity(
+    The one build admission (HF-1047, ``admit_build_capacity``). A refusal
+    also names each other root in ``placement`` (the roots a new target of
+    the same checkout could take, in the namer's order) with that root's
+    projected admission after a reclaim: free bytes and the leases that
+    block it. Only the refused root is reclaimed; the others are dry runs.
+    """
+    result = admit_build_capacity(
         paths,
-        required_bytes=minimum_headroom_bytes(env),
-        purpose="build",
-        remedy=_BUILD_REMEDY,
+        env=env,
+        artifact_root=artifact_root,
         measure_free_bytes=measure_free_bytes,
-        roots=_capacity_roots(env, artifact_root),
     )
+    if isinstance(result, DiskCapacityReceipt):
+        return result
+    others = [
+        diagnostic
+        for root in placement
+        if (
+            diagnostic := _projected_admission(
+                root,
+                env=env,
+                artifact_root=artifact_root,
+                measure_free_bytes=measure_free_bytes,
+                diagnose=True,
+            )
+        )
+        is not None
+    ]
+    raise result.annotated("placement", others) if others else result
+
+
+def admit_build_capacity(
+    paths: Iterable[Path],
+    *,
+    env: Mapping[str, str] | None = None,
+    artifact_root: Path | None = None,
+    measure_free_bytes: FreeSpaceMeasurement | None = None,
+) -> DiskCapacityReceipt | DiskCapacityError:
+    """Measure; on a shortfall reclaim that root, then measure again.
+
+    A measured shortfall on a Molt-owned root first retires Cargo targets
+    there (``molt.artifact_index``); only the second measurement refuses. The
+    refusal carries the reclaim's outcome: free bytes and each kept target
+    with its lease and size. It returns the rejection; it never raises one.
+    """
+    outputs = tuple(paths)
+    error = build_capacity_shortfall(
+        outputs,
+        env=env,
+        artifact_root=artifact_root,
+        measure_free_bytes=measure_free_bytes,
+    )
+    if isinstance(error, DiskCapacityReceipt):
+        return error
+    request = _reclaim_request(error, env)
+    if request is None:
+        return error
+    shortfall, required = request
+    from molt.artifact_index import (
+        CollectionRefused,
+        CollectMode,
+        collect_cargo_targets,
+    )
+
+    try:
+        report = collect_cargo_targets(
+            (shortfall.pressure_root,),
+            mode=CollectMode.APPLY,
+            required_free_bytes=required,
+            measure_free=measure_free_bytes,
+        )
+    except CollectionRefused as refused:
+        return error.annotated("artifact_reclaim", {"refused": str(refused)})
+    second = build_capacity_shortfall(
+        outputs,
+        env=env,
+        artifact_root=artifact_root,
+        measure_free_bytes=measure_free_bytes,
+    )
+    if isinstance(second, DiskCapacityReceipt):
+        return second
+    return second.annotated(
+        "artifact_reclaim", {"root": str(shortfall.pressure_root), **report.refusal()}
+    )
+
+
+def _reclaim_request(
+    error: DiskCapacityError, env: Mapping[str, str] | None
+) -> tuple[CapacityShortfall, int] | None:
+    """The root a reclaim may restore for ``error``, and the free bytes it asks."""
+    shortfall = error.shortfall()
+    if shortfall is None:
+        return None
+    hot = None if error.roots is None else error.roots.hot
+    return shortfall, max(
+        shortfall.required_bytes,
+        reclaim_target_bytes(
+            env, hot=hot if shortfall.volume is CapacityVolume.HOT else None
+        ),
+    )
+
+
+def _projected_admission(
+    root: Path,
+    *,
+    env: Mapping[str, str] | None,
+    artifact_root: Path | None,
+    measure_free_bytes: FreeSpaceMeasurement | None,
+    diagnose: bool,
+) -> dict[str, object] | None:
+    """None when ``root`` admits a build now or after its reclaim, else why.
+
+    The reclaim is the collector's DRY_RUN: it writes and deletes nothing.
+    The refusal is the measured rejection; with ``diagnose`` it adds the dry
+    run's kept targets, each with its lease and size. Sizing walks every
+    kept target (12 s for 86 GiB on MoltHot), so placement never asks.
+    """
+    error = build_capacity_shortfall(
+        (root,),
+        env=env,
+        artifact_root=artifact_root,
+        measure_free_bytes=measure_free_bytes,
+    )
+    if isinstance(error, DiskCapacityReceipt):
+        return None
+    request = _reclaim_request(error, env)
+    if request is None:
+        return error.diagnostic
+    shortfall, required = request
+    from molt.artifact_index import CollectMode, collect_cargo_targets
+
+    report = collect_cargo_targets(
+        (shortfall.pressure_root,),
+        mode=CollectMode.DRY_RUN,
+        required_free_bytes=required,
+        measure_free=measure_free_bytes,
+    )
+    if all(
+        (probe.available_bytes or 0) + report.retired_bytes >= probe.required_bytes
+        for probe in error.rejected
+    ):
+        return None
+    if not diagnose:
+        return error.diagnostic
+    return {
+        **error.diagnostic,
+        "artifact_reclaim": {"root": str(shortfall.pressure_root), **report.refusal()},
+    }
+
+
+def place_cargo_target(
+    candidates: tuple[Path, ...],
+    *,
+    env: Mapping[str, str],
+    artifact_root: Path,
+    measure_free_bytes: FreeSpaceMeasurement | None = None,
+) -> Path:
+    """The one placement of a checkout's Cargo target, in the namer's order.
+
+    An existing target stays where it is. A new one takes the first candidate
+    that admits it now, or would admit it once the collector reclaims that
+    root (a DRY_RUN of ``admit_build_capacity``'s reclaim). Placement writes
+    and deletes nothing: the Cargo launch's admission applies the reclaim,
+    on the root chosen here. When none would admit it takes the first; its
+    launch then refuses and names every root. Placement never refuses.
+    """
+    for candidate in candidates:
+        if os.path.lexists(candidate):
+            return candidate
+    for candidate in candidates:
+        if (
+            _projected_admission(
+                candidate,
+                env=env,
+                artifact_root=artifact_root,
+                measure_free_bytes=measure_free_bytes,
+                diagnose=False,
+            )
+            is None
+        ):
+            return candidate
+    return candidates[0]
+
+
+def build_capacity_shortfall(
+    paths: Iterable[Path],
+    *,
+    env: Mapping[str, str] | None = None,
+    artifact_root: Path | None = None,
+    measure_free_bytes: FreeSpaceMeasurement | None = None,
+) -> DiskCapacityReceipt | DiskCapacityError:
+    """The one build-capacity predicate: the receipt, or the rejection.
+
+    It measures and returns; it never reclaims or raises. Placement (the
+    Cargo target namer) and admission both read it.
+    """
+    try:
+        return _require_capacity(
+            paths,
+            required_bytes=minimum_headroom_bytes(env),
+            purpose="build",
+            remedy=_BUILD_REMEDY,
+            measure_free_bytes=measure_free_bytes,
+            roots=_capacity_roots(env, artifact_root),
+        )
+    except DiskCapacityError as error:
+        return error
 
 
 def require_scratch_capacity(

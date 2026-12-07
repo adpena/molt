@@ -212,12 +212,6 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
         "the oracle needs the detached child to leave the launcher's session, which a descendant-closing guard forbids; the launcher has a 10 s timeout and the child exits by its own 15 s deadline after the finally-written release",
     ),
     AllowedRawSubprocessUse(
-        "tests/tools/test_disk_guard.py",
-        "test_explicit_legacy_target_lifetime_and_timed_retention",
-        "Popen",
-        "independent no-Cargo child oracle holds the real ProcessStateUse; stdin rendezvous and finite wait prove closure before retirement",
-    ),
-    AllowedRawSubprocessUse(
         "tests/tools/test_proof_queue.py",
         "test_proof_queue_detached_use_survives_startup_and_failed_observation.launch",
         "Popen",

@@ -1,21 +1,29 @@
-"""Typed artifact records and their index (storage_authority.md, HF-1047).
+"""Artifact records and their one collector (storage_authority.md, HF-1047).
 
-Every Cargo target under an artifact root has one record in an index on the
-target's own volume. The record holds identity only: kind, the path relative
-to the index anchor, and the leasing checkout. Its file mtime is the last
-use, which only producers move.
+Every Cargo target Molt builds into, or finds under an artifact root, has one
+record in an index on the target's own volume. The record holds identity
+only: kind, the path relative to the index anchor, and the leasing checkout.
+Its file mtime is the last use, which only producers move (I4).
 
-One lock per record, derived from the record key, serializes use against
-retirement. Lock files are never removed: unlinking a held lock would let a
-second holder lock a fresh inode.
+One lock per record serializes use against retirement. Every canonical Cargo
+admission holds it shared until its process exits; the collector takes it
+exclusive and keeps it through the deletion of the target and its record
+(I3). Lock files are never removed: unlinking a held lock would let a second
+holder lock a fresh inode.
+
+The collector retires for two reasons: the leased checkout is gone, or a
+measured shortfall needs the least recently used unleased targets. A record
+whose target is already gone (a ghost) goes first, at zero bytes. A live
+lease is never retired. No name glob selects a target (I6).
 
 Invariants:
   I1. Only this module reads or writes ``target/.molt-artifacts``.
-  I2. The anchor depends only on the root's path.
-  I3. A record is published once, exclusively, under its own lock. Every
-      use holds that lock shared; retirement must take it exclusive.
-  I4. Candidates come from records and Cargo's own marker files, never names.
-  I5. Only producers move last use: each use touches it at start and end.
+  I2. The anchor depends only on the root's path, device and ownership.
+  I3. Retirement happens only under the record's exclusive lock.
+  I4. Only producers move last use; the collector never does.
+  I5. Nothing here calls a refusing capacity admission.
+  I6. Candidates come from records and Cargo's own marker files, never names.
+  I7. DRY_RUN and APPLY share one decision; DRY_RUN writes nothing.
 """
 
 from __future__ import annotations
@@ -25,11 +33,13 @@ import hashlib
 import os
 import re
 import stat
+import sys
 import threading
 import time
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal, NewType
 
@@ -45,6 +55,42 @@ ArtifactKey = NewType("ArtifactKey", str)
 # Cargo writes one of these into every target directory it creates; profile
 # directories inside a target carry neither.
 CARGO_TARGET_MARKERS = (".rustc_info.json", "CACHEDIR.TAG")
+# Last-use stamps resolve to the hour elsewhere; two hours covers the gap
+# between an admission and Cargo's first write (checkout_state.PROTECTION_WINDOW_S).
+PROTECTION_WINDOW_S = 2 * 3600.0
+# An LRU retirement must raise measured free space by at least this share of
+# its size, or the pass stops: below it the volume does not return the space.
+_MIN_RETIREMENT_GAIN = 0.1
+
+# Deletes a target below its root: (deleted, error). Callers that time each
+# deletion pass their own; the default is `molt.file_deletion.delete_path`.
+Deleter = Callable[[Path, Path], tuple[bool, str | None]]
+
+
+class RetireReason(Enum):
+    GHOST = "ghost"
+    OWNER_GONE = "owner-gone"
+    LRU_SHORTFALL = "lru-shortfall"
+
+
+class KeepReason(Enum):
+    RECORD_HELD = "record-held"
+    BUILD_LOCK_HELD = "lock-held"
+    PROTECTED = "protected"
+    RECENT_USE = "recent-use"
+    LIVE_LEASE = "live-lease"
+    OTHER_DEVICE = "other-device"
+    NOT_NEEDED = "not-needed"
+    DELETE_FAILED = "delete-failed"
+
+
+# A kept target that never stood between an admission and its bytes.
+_UNBLOCKING = frozenset({None, KeepReason.NOT_NEEDED, KeepReason.OTHER_DEVICE})
+
+
+class CollectMode(Enum):
+    DRY_RUN = "dry-run"
+    APPLY = "apply"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +126,69 @@ class ArtifactRecord:
         return self.index.anchor.joinpath(*self.relative.parts)
 
 
+@dataclass(frozen=True, slots=True)
+class Decision:
+    record: ArtifactRecord
+    last_use: float
+    size_bytes: int
+    retire: RetireReason | None
+    keep: KeepReason | None
+    adopted: bool
+    error: str | None = None
+
+    def row(self) -> dict[str, object]:
+        return {
+            "action": "retire" if self.retire is not None else "keep",
+            "reason": (self.retire or self.keep or KeepReason.NOT_NEEDED).value,
+            "bytes": self.size_bytes,
+            "last_use": self.last_use,
+            "lease": None if self.record.lease is None else str(self.record.lease),
+            "adopted": self.adopted,
+            "path": str(self.record.path),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CollectionReport:
+    mode: CollectMode
+    decisions: tuple[Decision, ...]
+    free_before: int
+    free_after: int
+    blocking: Decision | None
+    # Record files that name no target coordinate; left in place, reported.
+    invalid_records: tuple[Path, ...] = ()
+    # The retirement after which the LRU pass stopped because the measured
+    # free space barely moved (APFS snapshots, clone-shared blocks).
+    stall: Mapping[str, object] | None = None
+
+    @property
+    def retired_bytes(self) -> int:
+        return sum(d.size_bytes for d in self.decisions if d.retire is not None)
+
+    def outcome(self) -> dict[str, object]:
+        return {
+            "mode": self.mode.value,
+            "retired": sum(1 for d in self.decisions if d.retire is not None),
+            "retired_bytes": self.retired_bytes,
+            "free_before": self.free_before,
+            "free_after": self.free_after,
+            "blocking": None if self.blocking is None else self.blocking.row(),
+            "invalid_records": [str(path) for path in self.invalid_records],
+            "stall": None if self.stall is None else dict(self.stall),
+        }
+
+    def refusal(self) -> dict[str, object]:
+        """The outcome for a refused admission: free bytes, what retired, and
+        each kept target with its lease and size. Sizes of kept targets are
+        walked here, only when an admission refuses."""
+        held = [
+            {**d.row(), "bytes": d.size_bytes or allocated_bytes(d.record.path)}
+            for d in self.decisions
+            if d.retire is None and d.keep not in _UNBLOCKING
+        ]
+        return {**self.outcome(), "kept": held}
+
+
 def artifact_key(kind: ArtifactKind, relative: PurePosixPath) -> ArtifactKey:
     digest = hashlib.sha256(f"{kind}\0{relative.as_posix()}".encode()).hexdigest()
     return ArtifactKey(digest[:32])
@@ -106,6 +215,43 @@ def is_record_lock_file(path: Path) -> bool:
     return stat.S_ISREG(found.st_mode) and found.st_size == 0
 
 
+def _real_spelling(path: Path) -> Path:
+    """The on-disk spelling of existing ``path``.
+
+    Links resolve, and on a case-insensitive volume each name takes the
+    spelling its directory stores, so one target has one record key however
+    a caller spells it. Darwin's ``realpath`` keeps the caller's case;
+    ``F_GETPATH`` returns the kernel's name. Elsewhere ``realpath`` does both.
+    """
+    if sys.platform == "darwin":
+        import fcntl
+
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            raw = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+        finally:
+            os.close(descriptor)
+        return Path(os.fsdecode(raw.rstrip(b"\0")))
+    return Path(os.path.realpath(path))
+
+
+def _canonical_path(path: Path) -> Path:
+    """``path`` with its existing part in its on-disk spelling; the missing
+    tail (a target not yet created) keeps the caller's names."""
+    current = Path(os.path.abspath(path))
+    missing: list[str] = []
+    while not os.path.lexists(current):
+        if current.parent == current:
+            return Path(os.path.abspath(path))
+        missing.append(current.name)
+        current = current.parent
+    try:
+        real = _real_spelling(current)
+    except OSError:
+        real = current
+    return real.joinpath(*reversed(missing))
+
+
 def index_for(root: Path) -> ArtifactIndex | None:
     """The index of artifact root ``root``, kept inside that root (I2).
 
@@ -115,7 +261,7 @@ def index_for(root: Path) -> ArtifactIndex | None:
     inside a checkout belongs to that checkout.
     """
     try:
-        resolved = root.resolve(strict=True)
+        resolved = _real_spelling(root)
     except OSError:
         return None
     if not resolved.is_dir() or (resolved / ".git").exists():
@@ -130,8 +276,9 @@ def indexed_target(path: Path) -> tuple[Path, Path] | None:
     The coordinates are the managed container ``<root>/target/checkouts/<n>``
     (``custody_layout.storage_rule("cargo-target")``) and a hand-chosen
     ``<root>/target/<n>``. A session target ``<t>/sessions/<s>`` uses ``t``.
+    Both come back in their on-disk spelling (``_canonical_path``).
     """
-    resolved = Path(os.path.abspath(path))
+    resolved = _canonical_path(path)
     if resolved.parent.name == "sessions":
         resolved = resolved.parent.parent
     if resolved.name.startswith(".") or resolved.name in {"checkouts", "sessions"}:
@@ -147,10 +294,35 @@ def indexed_target(path: Path) -> tuple[Path, Path] | None:
 def _relative(index: ArtifactIndex, target: Path) -> PurePosixPath | None:
     try:
         return PurePosixPath(
-            Path(os.path.abspath(target)).relative_to(index.anchor).as_posix()
+            _canonical_path(target).relative_to(index.anchor).as_posix()
         )
     except ValueError:
         return None
+
+
+def _located_relative(index: ArtifactIndex, target: Path) -> PurePosixPath:
+    """The relative path of a target ``indexed_target`` located under the
+    index's root. Both use the on-disk spelling, so a miss means the root
+    moved under the caller: hold nothing silently, fail."""
+    relative = _relative(index, target)
+    if relative is None:
+        raise RuntimeError(
+            f"Cargo target {target} lies outside its artifact index {index.anchor}"
+        )
+    return relative
+
+
+def _valid_relative(relative: PurePosixPath) -> bool:
+    """Whether ``relative`` names a Cargo target coordinate below an index
+    anchor: ``target/checkouts/<n>`` or ``target/<n>`` (``indexed_target``)."""
+    parts = relative.parts
+    if len(parts) == 3 and parts[:2] == ("target", "checkouts"):
+        leaf = parts[2]
+    elif len(parts) == 2 and parts[0] == "target":
+        leaf = parts[1]
+    else:
+        return False
+    return not leaf.startswith(".") and leaf not in {"checkouts", "sessions"}
 
 
 @contextmanager
@@ -260,7 +432,7 @@ def artifact_use(paths: Iterable[Path]) -> Generator[tuple[_FileLockHandle, ...]
 
     ``molt.checkout_state.checkout_state_use`` enters this for every root a
     command, build or child process uses, so the collector's exclusive lock
-    fails while the use lasts (I3). Use is touched at start and at end (I5).
+    fails while the use lasts (I3). Use is touched at start and at end (I4).
     It yields the held handles, so an exec handoff transfers them with the
     use's other locks.
     """
@@ -270,9 +442,9 @@ def artifact_use(paths: Iterable[Path]) -> Generator[tuple[_FileLockHandle, ...]
         if located is None:
             continue
         index = index_for(located[1])
-        relative = None if index is None else _relative(index, located[0])
-        if index is None or relative is None:
+        if index is None:
             continue
+        relative = _located_relative(index, located[0])
         held[(index.anchor, artifact_key("cargo-target", relative))] = (
             index,
             located[0],
@@ -292,6 +464,26 @@ def artifact_use(paths: Iterable[Path]) -> Generator[tuple[_FileLockHandle, ...]
         finally:
             for _, target, root in held.values():
                 touch_artifact(target, root=root)
+
+
+@contextmanager
+def exclusive_artifact_use(path: Path) -> Generator[bool]:
+    """Hold the record lock of the Cargo target ``path`` names exclusively.
+
+    Yields True while no use holds it: every canonical launch and every
+    checkout-state use of the target or of a pinned session inside it holds
+    it shared (I3). This is the one lock for work inside a target, such as
+    retiring a superseded layout; False when a use holds it or ``path`` is
+    no indexed target.
+    """
+    located = indexed_target(path)
+    index = None if located is None else index_for(located[1])
+    if located is None or index is None:
+        yield False
+        return
+    key = artifact_key("cargo-target", _located_relative(index, located[0]))
+    with _record_lock(index, key, shared=False, wait=False) as handle:
+        yield handle is not None
 
 
 _HELD: dict[tuple[Path, ArtifactKey], tuple[_FileLockHandle, Path, Path]] = {}
@@ -326,9 +518,9 @@ def hold_artifact_use(cargo_target: Path, *, lease: Path | None) -> None:
         return
     target, root = located
     index = index_for(root)
-    relative = None if index is None else _relative(index, target)
-    if index is None or relative is None:
+    if index is None:
         return
+    relative = _located_relative(index, target)
     key = artifact_key("cargo-target", relative)
     with _HELD_GUARD:
         if (index.anchor, key) not in _HELD:
@@ -362,8 +554,7 @@ def _read_record(index: ArtifactIndex, path: Path) -> ArtifactRecord | None:
         value["schema"] != INDEX_SCHEMA
         or value["kind"] != "cargo-target"
         or not isinstance(relative, str)
-        or PurePosixPath(relative).is_absolute()
-        or ".." in PurePosixPath(relative).parts
+        or not _valid_relative(PurePosixPath(relative))
         or not (lease is None or (isinstance(lease, str) and Path(lease).is_absolute()))
     ):
         return None
@@ -394,12 +585,43 @@ def recorded_lease(target: Path, root: Path) -> Path | None:
 
 def read_records(index: ArtifactIndex) -> tuple[ArtifactRecord, ...]:
     """Every valid record of ``index``; a malformed file is left in place."""
+    return _scan_records(index)[0]
+
+
+def _scan_records(
+    index: ArtifactIndex,
+) -> tuple[tuple[ArtifactRecord, ...], tuple[Path, ...]]:
+    """The valid records and the record files that are not valid.
+
+    A record is valid only if it names a target coordinate below the anchor
+    (``_valid_relative``): a corrupt or foreign file never names the target
+    container, the index or another root. Invalid files stay in place and
+    are reported; nothing retires because of them.
+    """
     try:
         entries = sorted((index.directory / "records").glob("*.json"))
     except OSError:
-        return ()
-    records = (_read_record(index, path) for path in entries)
-    return tuple(record for record in records if record is not None)
+        return (), ()
+    valid: list[ArtifactRecord] = []
+    invalid: list[Path] = []
+    for path in entries:
+        record = _read_record(index, path)
+        if record is None:
+            invalid.append(path)
+        else:
+            valid.append(record)
+    return tuple(valid), tuple(invalid)
+
+
+def _last_activity(record: ArtifactRecord) -> float:
+    """Last use of a recorded target: its record or its own activity, newer.
+
+    A read only; the collector never writes last use (I4).
+    """
+    used = _last_use(record)
+    if os.path.lexists(record.path):
+        used = max(used, _observed_activity(record.path))
+    return used
 
 
 def _last_use(record: ArtifactRecord) -> float:
@@ -446,7 +668,7 @@ def cargo_targets(root: Path) -> tuple[Path, ...]:
 
 def is_cargo_target(path: Path, root: Path) -> bool:
     """Whether ``path`` is one of ``root``'s Cargo targets (not a session)."""
-    return indexed_target(path) == (Path(os.path.abspath(path)), root) and (
+    return indexed_target(path) == (_canonical_path(path), root) and (
         _is_cargo_target(path)
         or (
             (index := index_for(root)) is not None
@@ -454,3 +676,533 @@ def is_cargo_target(path: Path, root: Path) -> bool:
             and index.record_path(artifact_key("cargo-target", relative)).is_file()
         )
     )
+
+
+def _adopted_lease(target: Path) -> Path | None:
+    from molt.checkout_state import read_checkout_owner
+
+    owner = read_checkout_owner(target)
+    return owner.path if owner is not None and owner.kind == "cargo-target" else None
+
+
+def _observed_activity(target: Path) -> float:
+    from molt.checkout_state import LAST_USE_STAMP, newest_activity_mtime
+
+    newest = newest_activity_mtime(target)
+    for session in _directories(target / "sessions"):
+        newest = max(newest, newest_activity_mtime(session))
+    try:
+        newest = max(newest, (target / LAST_USE_STAMP).stat().st_mtime)
+    except OSError:
+        pass
+    return newest
+
+
+def _directories(parent: Path) -> list[Path]:
+    try:
+        return [p for p in parent.iterdir() if p.is_dir() and not p.is_symlink()]
+    except OSError:
+        return []
+
+
+def _lock_file_held(lock: Path) -> bool:
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    try:
+        handle = _try_acquire_file_lock(lock, create=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # Unreadable custody cannot authorize retirement.
+    if handle is None:
+        return True
+    _release_file_lock(handle)
+    return False
+
+
+# Locks a live user holds under a reclaimable root. Cargo locks each profile
+# directory (`<target>/debug/.cargo-lock`, `<target>/<triple>/<profile>/...`),
+# not the target root, and a pinned session builds below its checkout target;
+# build control holds its build, diff and daemon-suite owner locks.
+# RuntimeCargoPlan pins intermediates under .molt-toolchains/<digest>.
+# Supported Cargo releases hold .cargo-lock or .cargo-build-lock there; a
+# check can hold its intermediate lock without a final-output exclusive lock.
+BUILD_LOCK_PATTERNS = (
+    ".cargo-lock",
+    "*/.cargo-lock",
+    "*/*/.cargo-lock",
+    "sessions/*/*/.cargo-lock",
+    "sessions/*/*/*/.cargo-lock",
+    ".molt-toolchains/*/*/.cargo-lock",
+    ".molt-toolchains/*/*/*/.cargo-lock",
+    "sessions/*/.molt-toolchains/*/*/.cargo-lock",
+    "sessions/*/.molt-toolchains/*/*/*/.cargo-lock",
+    ".cargo-build-lock",
+    "*/.cargo-build-lock",
+    "*/*/.cargo-build-lock",
+    "sessions/*/*/.cargo-build-lock",
+    "sessions/*/*/*/.cargo-build-lock",
+    ".molt-toolchains/*/*/.cargo-build-lock",
+    ".molt-toolchains/*/*/*/.cargo-build-lock",
+    "sessions/*/.molt-toolchains/*/*/.cargo-build-lock",
+    "sessions/*/.molt-toolchains/*/*/*/.cargo-build-lock",
+    "diff_run.lock",
+    "build_locks/*.lock",
+    "backend_daemon/suite-leases/*/owner.lock",
+    "backend_daemon/suite-leases/v3/*/owner.lock",
+)
+
+
+def build_lock_held(path: Path) -> bool:
+    """True if a process now HOLDS a build lock under ``path``.
+
+    We probe by attempting a NON-BLOCKING lock ourselves; if the OS says the
+    region is already locked, a live user owns the dir. This reads a lock -- it
+    never touches any process. Absent/unlocked/unprobeable -> False (the idle
+    gate and last use remain the primary liveness signal).
+    """
+    for pattern in BUILD_LOCK_PATTERNS:
+        for lock in path.glob(pattern):
+            if lock.is_file() and not lock.is_symlink() and region_locked(lock):
+                return True
+    return False
+
+
+def _hold_build_locks(stack: ExitStack, path: Path, roots: Iterable[Path]) -> bool:
+    """Take every build lock under ``path`` and its build control exclusively,
+    held by ``stack``; False (holding nothing more) when a live user has one.
+
+    Cargo locks with ``flock``/``LockFileEx``, the primitive
+    ``molt.file_locks`` uses, so holding the lock blocks a Cargo that starts
+    later until the lock is released.
+    """
+    from molt.checkout_state import target_build_control_dirs
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    places = (path, *target_build_control_dirs(path, tuple(roots)))
+    for place in places:
+        for pattern in BUILD_LOCK_PATTERNS:
+            for lock in place.glob(pattern):
+                if not lock.is_file() or lock.is_symlink():
+                    continue
+                try:
+                    handle = _try_acquire_file_lock(lock, create=False)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return False  # Unreadable custody cannot authorize retirement.
+                if handle is None:
+                    return False
+                stack.callback(_release_file_lock, handle)
+    return True
+
+
+def target_lock_held(path: Path, roots: Iterable[Path]) -> bool:
+    """True if a live user holds a lock under ``path`` or in its build control.
+
+    A Cargo target's builds also lock the build control that it and each of
+    its pinned sessions own, which lives outside the target, under each of
+    ``roots``.
+    """
+    from molt.checkout_state import target_build_control_dirs
+
+    return build_lock_held(path) or any(
+        build_lock_held(control)
+        for control in target_build_control_dirs(path, tuple(roots))
+    )
+
+
+def region_locked(lock: Path) -> bool:
+    if not lock.is_file() or lock.is_symlink():
+        return False
+    try:
+        handle = open(lock, "rb")
+    except OSError:
+        return True  # Unreadable custody cannot authorize retirement.
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True  # already locked by a live build
+            else:
+                # We got it -> nobody held it. Release immediately.
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+                return False
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            else:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                return False
+    finally:
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def allocated_bytes(root: Path) -> int:
+    """Allocated bytes, without following links or traversing other volumes.
+
+    Read each entry once. Windows needs lstat for the volume identity that
+    DirEntry.stat omits.
+    """
+    from molt.file_publication import metadata_is_link_like
+    from molt.path_custody import directory_walk_path
+
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return 0
+    device = info.st_dev
+    total = getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
+    if not stat.S_ISDIR(info.st_mode) or metadata_is_link_like(info):
+        return total
+    stack = [os.fspath(directory_walk_path(root, info))]
+    while stack:
+        with os.scandir(stack.pop()) as entries:
+            for entry in entries:
+                info = (
+                    os.lstat(entry.path)
+                    if os.name == "nt"
+                    else entry.stat(follow_symlinks=False)
+                )
+                if info.st_dev != device:
+                    continue
+                total += getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
+                if stat.S_ISDIR(info.st_mode) and not metadata_is_link_like(info):
+                    stack.append(entry.path)
+    return total
+
+
+@dataclass(slots=True)
+class _Candidate:
+    record: ArtifactRecord
+    root: Path
+    last_use: float
+    adopted: bool
+    reason: RetireReason
+
+
+def _owner_gone(lease: Path, root: Path) -> bool:
+    from molt.checkout_state import CheckoutOwner, owner_is_absent
+
+    return owner_is_absent(CheckoutOwner(lease, "cargo-target"), root)
+
+
+class CollectionRefused(RuntimeError):
+    """The collector refused to retire on a root it must not touch."""
+
+
+def apply_refusal(
+    roots: Iterable[Path], environ: Mapping[str, str] | None = None
+) -> str | None:
+    """Why APPLY must not run on ``roots`` in this process, or None.
+
+    A process in a pytest tree retires only inside a guard scratch lease: a
+    directory that holds the receipt its parent guard wrote
+    (``temporary_artifacts.outermost_lease_target``). Every test's temporary
+    storage is one; a host artifact root never is. The tree is known from
+    this process's environment (``molt.dx._running_under_pytest``) or from
+    the kernel's copy of an ancestor's initial environment
+    (``process_model.ancestor_environments``), which a child cannot drop: a
+    child started with a scrubbed environment is still in the tree. No
+    environment variable names an allowed root (2026-12-06: a test child
+    adopted 39 targets on a real volume).
+    """
+    from molt.dx import _running_under_pytest
+    from molt.process_model import ancestor_environments
+    from molt.temporary_artifacts import outermost_lease_target
+
+    view = os.environ if environ is None else environ
+    if not _running_under_pytest(view) and not any(
+        _running_under_pytest(ancestor) for ancestor in ancestor_environments()
+    ):
+        return None
+    for root in roots:
+        if outermost_lease_target(_canonical_path(Path(root))) is None:
+            return (
+                f"artifact collector APPLY refused on {root}: this process is "
+                "in a pytest tree and the root lies outside every guard scratch "
+                "lease"
+            )
+    return None
+
+
+def collect_cargo_targets(
+    roots: Iterable[Path],
+    *,
+    mode: CollectMode,
+    required_free_bytes: int | None = None,
+    retired_lease: Path | None = None,
+    measure_free: Callable[[Path], int] | None = None,
+    protected: Callable[[Path, Path | None], bool] | None = None,
+    now: float | None = None,
+    delete: Deleter | None = None,
+) -> CollectionReport:
+    """Retire ghosts and orphans, then the least recently used unleased
+    targets until ``required_free_bytes`` is free on each index's volume.
+
+    Requires: no caller waits on a build admission (I5).
+    Ensures: DRY_RUN writes and deletes nothing; adoption there is virtual.
+    APPLY deletes only decided targets, each under its exclusive record lock,
+    the target first and its record after. Free space is measured again after
+    each retirement; the LRU pass stops once it reaches the requirement.
+    Raises: ``CollectionRefused`` when APPLY runs in a pytest process tree on
+    a root outside that tree's temporary storage (``apply_refusal``); nothing
+    for one record's failure, which is a decision row.
+    """
+    roots = tuple(roots)
+    if mode is CollectMode.APPLY and (refusal := apply_refusal(roots)) is not None:
+        raise CollectionRefused(refusal)
+    moment = time.time() if now is None else now
+    if measure_free is None:
+        from molt.disk_capacity import _default_measure_free_bytes
+
+        measure_free = _default_measure_free_bytes
+    measure = measure_free
+    # One index per anchor; the anchor is the root in its on-disk spelling,
+    # and every record and adoption below is judged against it.
+    indexes: dict[Path, ArtifactIndex] = {}
+    for root in roots:
+        index = index_for(root)
+        if index is not None:
+            indexes.setdefault(index.anchor, index)
+    decisions: list[Decision] = []
+    free_before = free_after = 0
+    blocking: Decision | None = None
+    invalid: list[Path] = []
+    stall: Mapping[str, object] | None = None
+    for index in indexes.values():
+        root = index.anchor
+        records: list[tuple[ArtifactRecord, Path, float, bool]] = []
+        for target in _unrecorded_targets(root, index):
+            relative = _relative(index, target)
+            if relative is None:
+                continue
+            lease, used = _adopted_lease(target), _observed_activity(target)
+            record = (
+                record_artifact(target, root=root, lease=lease, used_at=used)
+                if mode is CollectMode.APPLY
+                else ArtifactRecord(index, "cargo-target", relative, lease)
+            )
+            if record is not None:
+                records.append((record, root, used, True))
+        adopted_keys = {record.key for record, *_ in records}
+        valid, rejected = _scan_records(index)
+        invalid.extend(rejected)
+        for record in valid:
+            if record.key not in adopted_keys:
+                # Producers touch the record; a raw cargo, rust-analyzer or an
+                # agent's own launch touches only the target. Both count.
+                records.append((record, root, _last_activity(record), False))
+        try:
+            index_device = index.directory.stat().st_dev
+        except OSError:
+            index_device = index.anchor.stat().st_dev
+        free = measure(index.anchor)
+        free_before += free
+        orphans: list[_Candidate] = []
+        lru: list[_Candidate] = []
+        for record, root, used, adopted in records:
+            target = record.path
+            try:
+                device = target.lstat().st_dev
+            except FileNotFoundError:
+                orphans.append(
+                    _Candidate(record, root, used, adopted, RetireReason.GHOST)
+                )
+                continue
+            except OSError:
+                device = -1
+            if device != index_device:
+                decisions.append(
+                    Decision(record, used, 0, None, KeepReason.OTHER_DEVICE, adopted)
+                )
+                continue
+            idle = moment - used
+            lease = record.lease
+            if lease is not None and (
+                lease == retired_lease
+                or (idle >= PROTECTION_WINDOW_S and _owner_gone(lease, root))
+            ):
+                orphans.append(
+                    _Candidate(record, root, used, adopted, RetireReason.OWNER_GONE)
+                )
+            elif idle < PROTECTION_WINDOW_S:
+                decisions.append(
+                    Decision(record, used, 0, None, KeepReason.RECENT_USE, adopted)
+                )
+            elif lease is not None:
+                # A live lease is never retired; only its owner's removal is.
+                decisions.append(
+                    Decision(record, used, 0, None, KeepReason.LIVE_LEASE, adopted)
+                )
+            else:
+                lru.append(
+                    _Candidate(record, root, used, adopted, RetireReason.LRU_SHORTFALL)
+                )
+        for candidate in orphans:
+            decision, free = _retire(candidate, mode, measure, free, protected, delete)
+            decisions.append(decision)
+        lru.sort(key=lambda c: c.last_use)
+        for candidate in lru:
+            if (
+                stall is not None
+                or required_free_bytes is None
+                or (free >= required_free_bytes)
+            ):
+                decisions.append(
+                    Decision(
+                        candidate.record,
+                        candidate.last_use,
+                        0,
+                        None,
+                        KeepReason.NOT_NEEDED,
+                        candidate.adopted,
+                    )
+                )
+                continue
+            before = free
+            decision, free = _retire(candidate, mode, measure, free, protected, delete)
+            decisions.append(decision)
+            if decision.retire is None and blocking is None:
+                blocking = decision
+            # A retirement that frees far less than its size (snapshots or
+            # clone-shared blocks hold the space) would otherwise drain
+            # every idle target for nothing: stop and report the numbers.
+            if (
+                decision.retire is not None
+                and decision.size_bytes > 0
+                and free - before < decision.size_bytes * _MIN_RETIREMENT_GAIN
+            ):
+                stall = {
+                    "path": str(decision.record.path),
+                    "bytes": decision.size_bytes,
+                    "measured_gain": free - before,
+                    "free": free,
+                    "required": required_free_bytes,
+                }
+        if (
+            required_free_bytes is not None
+            and free < required_free_bytes
+            and blocking is None
+        ):
+            blocking = next(
+                (d for d in reversed(decisions) if d.keep is KeepReason.LIVE_LEASE),
+                None,
+            )
+        free_after += free
+    return CollectionReport(
+        mode,
+        tuple(decisions),
+        free_before,
+        free_after,
+        blocking,
+        tuple(invalid),
+        stall,
+    )
+
+
+def _retire(
+    candidate: _Candidate,
+    mode: CollectMode,
+    measure: Callable[[Path], int],
+    free: int,
+    protected: Callable[[Path, Path | None], bool] | None,
+    delete: Deleter | None,
+) -> tuple[Decision, int]:
+    """Decide and (in APPLY) retire one candidate under its exclusive lock."""
+    if delete is None:
+        from molt.file_deletion import delete_path
+
+        def delete(path: Path, root: Path) -> tuple[bool, str | None]:
+            return delete_path(path, owning_root=root)
+
+    record, target = candidate.record, candidate.record.path
+
+    def keep(
+        reason: KeepReason, size: int = 0, error: str | None = None
+    ) -> tuple[Decision, int]:
+        return (
+            Decision(
+                record,
+                candidate.last_use,
+                size,
+                None,
+                reason,
+                candidate.adopted,
+                error,
+            ),
+            free,
+        )
+
+    if mode is CollectMode.DRY_RUN:
+        # Probe only: a dry run creates no lock file and takes no lock.
+        if _lock_file_held(record.index.lock_path(record.key)):
+            return keep(KeepReason.RECORD_HELD)
+        exists = os.path.lexists(target)
+        if exists and target_lock_held(target, (candidate.root,)):
+            return keep(KeepReason.BUILD_LOCK_HELD)
+        if exists and protected is not None and protected(target, record.lease):
+            return keep(KeepReason.PROTECTED)
+        size = allocated_bytes(target) if exists else 0
+        return (
+            Decision(
+                record,
+                candidate.last_use,
+                size,
+                candidate.reason,
+                None,
+                candidate.adopted,
+            ),
+            free + size,
+        )
+    with _record_lock(record.index, record.key, shared=False, wait=False) as handle:
+        if handle is None:
+            return keep(KeepReason.RECORD_HELD)
+        if _last_activity(record) > candidate.last_use:
+            return keep(KeepReason.RECENT_USE)
+        exists = os.path.lexists(target)
+        with ExitStack() as build_locks:
+            # Hold every build lock the target and its build control carry
+            # through the deletion: a canonical launch waits on the record
+            # lock, and a raw cargo that starts now waits on its own lock.
+            if exists and not _hold_build_locks(build_locks, target, (candidate.root,)):
+                return keep(KeepReason.BUILD_LOCK_HELD)
+            if exists and protected is not None and protected(target, record.lease):
+                return keep(KeepReason.PROTECTED)
+            size = allocated_bytes(target) if exists else 0
+            if exists:
+                ok, error = delete(target, candidate.root)
+                if not ok:
+                    return keep(
+                        KeepReason.DELETE_FAILED, size, error or "delete failed"
+                    )
+        record.index.record_path(record.key).unlink(missing_ok=True)
+        return (
+            Decision(
+                record,
+                candidate.last_use,
+                size,
+                candidate.reason,
+                None,
+                candidate.adopted,
+            ),
+            measure(record.index.anchor),
+        )

@@ -645,7 +645,8 @@ the storage settings are streamlined, standardized and typed.
   - kache's own collector.
 
   They find candidates by path globs (`lane-*`, `codex-*`, `sess-*`,
-  `cargo-target-*`) or by records kept under one root. Rebinding the artifact
+  `cargo-target-*`; the Cargo-target globs retired on 2026-12-06, see
+  "Cargo-target collector" below) or by records kept under one root. Rebinding the artifact
   root to `/Volumes/VertigoDataTier/MoltRoot` hid every farm run recorded under
   the former root. `retire_terminal_runs` then had nothing to retire, and
   molt-gate refused every build for disk.
@@ -711,3 +712,167 @@ Prior art (recalled, not re-surveyed):
    retire.
 4. The farm runs the same collector on its own volume. The Mac-side record
    dependence is deleted.
+
+## Cargo-target collector (HF-1047 slices 2 and 3, 2026-12-06)
+
+Slices 2 and 3 are built for one kind, Cargo targets. Slice 1 (typed
+settings) and slice 4 (the farm) stay open. Code: `src/molt/artifact_index.py`.
+
+**Record and index.**
+
+- The index of artifact root `R` is `R/target/.molt-artifacts/v1/`, with
+  `records/` and `locks/`. It lives on the targets' own volume, inside the
+  Cargo-target container. A Git checkout has no index.
+- A reader ignores an index at the old location, `R/.molt-artifacts`. Only
+  `R/target/.molt-artifacts/v1` is read; the integrator removes the stray
+  files.
+- A record holds identity only: kind (`cargo-target`), the path relative to
+  the index anchor, and the leasing checkout or none. The record file's
+  mtime is the last use. Size lives only in the collector's decision.
+- The key is the first 32 hex digits of `sha256(kind NUL relative)`.
+  Publication is exclusive (`write_exact(exclusive=True)`, an atomic
+  exclusive rename), so one target has one record.
+- Paths take their on-disk spelling before a key is derived: links resolve,
+  and on a case-insensitive volume each name takes its stored case
+  (`F_GETPATH` on Darwin, `realpath` elsewhere). A located target that does
+  not lie under its index raises; nothing holds or stamps silently.
+- A record is valid only if its path is `target/checkouts/<n>` or
+  `target/<n>`. Any other record file stays in place, is reported as
+  `invalid_records`, and retires nothing.
+- Adoption records every unrecorded target that carries Cargo's marker
+  (`CACHEDIR.TAG` or `.rustc_info.json`), hand-named ones included, at its
+  observed activity. A managed target takes the lease its owner record
+  names; a hand-named one has none.
+
+**One lock per record.** Every use holds the record's lock shared:
+`checkout_state_use` for each target, session or build control it uses, and
+`hold_artifact_use` in the Cargo launch admission until the process exits.
+The collector takes it exclusive, without waiting, and keeps it through the
+deletion of the target and then the record. Work inside a target, such as
+retiring a superseded layout, takes the same lock exclusive
+(`exclusive_artifact_use`). Lock files are never removed.
+
+**Last use.** Producers touch the record at the start and end of each use.
+The collector reads last use as the newer of the record's mtime and the
+target's own activity (`_observed_activity`: the target and its immediate
+children, sessions and the last-use stamp). A raw `cargo`, rust-analyzer or
+an agent's own launch writes only into the target; the read counts it. The
+collector never writes last use.
+
+**Two reasons.** The collector retires a target only when:
+
+1. its leased checkout is gone (`owner-gone`), after the 2-hour protection
+   window, or at once on that checkout's explicit retirement; or
+2. a measured shortfall needs space, and the target is the least recently
+   used unleased one idle past the window (`lru-shortfall`).
+
+A record whose target is absent (a ghost) retires first, at zero bytes. A
+live lease is never retired; a target on another device than its index is
+kept. A checkout is gone only if its path is absent and its parent directory
+is present and not empty: an empty parent can be the stale mount point of an
+unmounted volume. Inside the artifact root the existing rule applies.
+
+**Deletion races.** Under the record's exclusive lock, the collector rereads
+last use, then takes every Cargo build lock under the target and its build
+control exclusively (`.cargo-lock`, `.cargo-build-lock`, build control's
+locks), holding them through the deletion. A canonical launch waits on the
+record lock; a raw Cargo that starts waits on its own build lock (Cargo uses
+`flock`/`LockFileEx`, the primitive `molt.file_locks` uses). A held lock keeps
+the target. A raw Cargo that creates a new profile directory during the
+deletion is not covered; the activity read and the 2-hour window make that
+case one of a target idle for two hours. On Windows an open lock handle can
+make deletion fail; the target is then kept (`delete-failed`). That cell is
+unverified.
+
+**Space that does not come back.** After each LRU retirement the collector
+measures free space again. If the gain is below 10 % of the retired size
+(APFS snapshots, clone-shared blocks), the pass stops and reports `stall`
+with the path, size, measured gain, free bytes and requirement.
+
+**One admission.** `disk_capacity.require_build_capacity` measures,
+reclaims the short root through the collector (APPLY), then measures again.
+A refusal carries `artifact_reclaim`: free bytes before and after, what
+retired, and each kept target with its reason, lease and size. It also
+carries `placement`: the projected admission of every other root the
+checkout's target could take. Only the refusal walks kept-target sizes
+(12 s for 86 GiB on MoltHot).
+
+**Placement.** The namer (`dx.cargo_target_dir_for_artifact_root`, reached
+from every `canonical_env` caller) uses the same predicate and writes,
+deletes and refuses nothing:
+
+- an existing target stays where it is;
+- a new one takes the hot-mirror coordinate if that root admits it now, or
+  would after a reclaim (a collector DRY_RUN);
+- else the same checkout coordinate on the bound artifact root, by the same
+  test;
+- else the hot coordinate, whose launch then refuses and names every root.
+
+There is no placement across artifact roots. The Cargo launch applies the
+reclaim on the root chosen here.
+
+**`MOLT_EXTERNAL_ARTIFACT_ROOTS`: syntax and order.**
+
+- Syntax: a list of directories joined by `os.pathsep` (`:` on macOS and
+  Linux, `;` on Windows). Each entry is stripped; empty entries are skipped;
+  `~` expands; duplicates collapse. A relative entry resolves against the
+  checkout. Unset or empty means the checkout family's custody root.
+- Precedence: `MOLT_EXT_ROOT` wins; then the family's durable binding record;
+  then this list, read only when `MOLT_PREFER_EXTERNAL_ARTIFACTS` or
+  `MOLT_REQUIRE_EXTERNAL_ARTIFACTS` asks for an external root.
+- Order: the first healthy entry is the artifact root. Healthy means: not
+  inside the checkout, `MOLT_EXTERNAL_MIN_FREE_GB` (default 20 GiB) free, and
+  writable. Later entries are fallbacks for a whole artifact root, never for
+  one target.
+- Collectors (`disk_guard`, `storage trim`) visit the bound root and every
+  listed root that exists, each with its hot mirror, so a root the list still
+  names keeps its targets visible after the binding moves.
+
+**What a hot shortfall does under each order.** The hot mirror belongs to the
+selected artifact root (its `hot-state.v1.json`). Both current mirrors,
+MoltBuild's `8f35…` and Vertigo's `a72add…`, live on the MoltHot volume,
+each with its own index.
+
+- `/Volumes/MoltBuild/Molt:/Volumes/VertigoDataTier/MoltRoot`: MoltBuild is
+  the root. A new target first tries `MoltHot/…/8f35…`; the reclaim sees only
+  that index's targets. If MoltHot still cannot admit it, the target goes to
+  `MoltBuild/Molt/target/checkouts/<n>`. It never goes to Vertigo.
+- `/Volumes/VertigoDataTier/MoltRoot:/Volumes/MoltBuild/Molt`: Vertigo is the
+  root. A new target first tries `MoltHot/…/a72add…`, then
+  `VertigoDataTier/MoltRoot/target/checkouts/<n>`.
+- Either way, the other mirror's targets on the same MoltHot volume are not
+  reclaimed for this placement, though they hold the same free space. Only a
+  collector pass over the other root reclaims them.
+- The second entry matters only if the first is unhealthy (below 20 GiB free,
+  unwritable or absent). Then every target of the family moves with it.
+- The owner's shell profile exports `/Volumes/MoltBuild/Molt` alone.
+
+Measured 2026-12-06 (DRY RUN, reclaim target 40 GiB):
+
+- MoltBuild: 213.8 GiB free. Would retire three owner-gone targets
+  (slot-04 71.57, slot-08 37.09, slot-07 27.88 GiB). Keeps 8 live leases
+  (196.43 GiB), one recent target (72.50 GiB) and 27 idle unleased targets not
+  needed (262.44 GiB).
+- MoltHot `8f35…`: 34.0 GiB free; 2 live leases (13.58 GiB); nothing to retire.
+- MoltHot `a72add…`: 31.7 GiB free; 6 recent targets (85.82 GiB).
+- Vertigo: 528.7 GiB free; 11 recent targets (353.93 GiB); 2 live leases.
+- With MoltHot simulated at 24 GiB free, both hot roots refuse a new target.
+  Each names its leases and sizes. The target goes to the artifact root,
+  which admits it.
+
+**Tests and custody.** A process in a pytest tree cannot APPLY the collector
+outside a guard scratch lease (`apply_refusal`). It knows it is in the tree
+from its own environment or from the kernel's copy of an ancestor's initial
+environment, so a child with a scrubbed environment is still refused. An
+exported `PYTEST_DEBUG_TEMPROOT` names no allowed root. Ancestor environments
+come from `KERN_PROCARGS2` on Darwin and `/proc` on Linux; on Windows only
+the process's own environment counts (unverified cell). `tests/conftest.py`
+also fails a test whose process writes a record outside its base directory,
+except the harness checkout's own target.
+
+**Retired by this change.** The `lane` and flat `cargo-target-*` candidate
+kinds, the disk guard's lane-glob variable, the `lane_globs` parameter of
+`assert_safe_to_delete`, the namer's `admit_cargo_target` parameter, and
+checkout targets in the checkout-state candidate set. `gc`, `ensure_free`
+(with `collect`, `collect_due` and the hot budget pass), checkout retirement
+and `storage trim` reach Cargo targets only through the collector.

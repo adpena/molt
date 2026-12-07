@@ -1281,10 +1281,6 @@ def gate_environment(
             env,
             create_dirs=create_dirs,
             force_default_keys=("TMPDIR", "TMP", "TEMP"),
-            # Placement only: admit_selected_output_capacity admits this
-            # target before the first gate and reclaims a short root first.
-            # Admitting here would refuse before that boundary (HF-1047).
-            admit_cargo_target=False,
             cargo_target_placement=(
                 CargoTargetPlacement.ARTIFACT
                 if writes_shared_cargo_target

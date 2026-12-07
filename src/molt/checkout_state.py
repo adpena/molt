@@ -351,23 +351,6 @@ def target_use_artifact_root(root: Path) -> Path | None:
         return None
     if os.path.normcase(root.parent.name) == "target":
         return root.parent.parent
-    if os.path.normcase(root.name).startswith("cargo-target-"):
-        return root.parent
-    return None
-
-
-def legacy_target_kind_of(
-    root: Path, artifact: Path, lane_globs: Iterable[str]
-) -> Literal["lane", "cargo-target"] | None:
-    """The existing legacy deletion layouts, with caller-owned glob policy."""
-    import fnmatch
-
-    if target_use_artifact_root(root) != artifact:
-        return None
-    if os.path.normcase(root.name).startswith("cargo-target-"):
-        return "cargo-target"
-    if any(fnmatch.fnmatchcase(root.name, pattern) for pattern in lane_globs):
-        return "lane"
     return None
 
 
@@ -644,8 +627,8 @@ def checkout_state_use(
             )
             stack.callback(_release_file_lock, handle)
             handles.append(handle)
-        # A Cargo target's use also holds its artifact record (HF-1047). A
-        # use of a session or of build control holds the target it serves.
+        # A Cargo target's retirement lock is its artifact record's (HF-1047).
+        # A use of a session or of build control pins the target it serves.
         from .artifact_index import artifact_use
 
         handles.extend(
@@ -1206,12 +1189,21 @@ def stamp_checkout_state(
             source_root=source_root,
         )
     )
-    if target_use_artifact_root(selected) is not None:
-        record_checkout_target_use(selected, checkout=source_root)
+    # The selected target, explicit or not, records its use; a checkout's
+    # Cargo target takes an artifact record, never an owner record (HF-1047).
+    record_checkout_target_use(selected, checkout=source_root)
+    from .artifact_index import indexed_target
+
+    located = indexed_target(selected)
+    recorded = None if located is None else located[0]
     stamped: list[CheckoutStateRoot] = []
     for root in checkout_state_roots(
         source_root, environment, selected_target=selected
     ):
+        if root.kind == "cargo-target" and root.path.parent.name != "sessions":
+            if recorded is not None and root.path == recorded:
+                stamped.append(root)
+            continue
         with checkout_state_use(((root.path, CheckoutOwner(root.owner, root.kind)),)):
             stamped.append(root)
     return tuple(stamped)
@@ -1423,52 +1415,39 @@ def checkout_state_last_use(root: Path) -> float:
 
 
 def record_checkout_target_use(target: Path, *, checkout: Path) -> None:
-    """Mark Cargo target ``target`` of ``checkout`` used, and bind its owner.
+    """Mark Cargo target ``target`` of ``checkout`` used.
 
-    A pinned session's target (``<target>/sessions/<session>``) is a root of
-    its own: its use stamps it, then the target that holds it. Only a checkout
-    target (``target/checkouts/<component>``) takes an owner record; any
-    other target is not checkout state. The common case costs one ``stat``
-    per stamp and one for the owner record.
-
-    The enclosing Cargo target under an artifact root also has an artifact
-    record (``molt.artifact_index``). The owner's use (the target carries the
-    checkout's component name) creates it, leased to ``checkout``; any use
-    touches an existing record's last use. Using another project's target,
-    such as an explicit ``CARGO_TARGET_DIR``, creates no record; neither does
-    a Cargo launch into it (``hold_artifact_use``). The collector adopts a
-    target nobody recorded.
+    A Cargo target under an artifact root (``target/checkouts/<component>``
+    or ``target/<name>``) has an artifact record (``molt.artifact_index``).
+    The owner's use (the target carries the checkout's component name)
+    creates it, leased to ``checkout``; any use touches an existing record's
+    last use. Using another project's target, such as an explicit
+    ``CARGO_TARGET_DIR``, creates no record; neither does a Cargo launch into
+    it (``hold_artifact_use``). The collector adopts a target nobody recorded.
+    A pinned session's target (``<target>/sessions/<session>``) keeps its own
+    last-use stamp and, below a checkout target, its owner record: session
+    retirement is checkout state. It touches the record of the target that
+    holds it.
     """
-    targets = [target]
-    # Explicit structural targets retain their use without adopting an owner.
-    if target_use_artifact_root(target) is not None:
-        with checkout_state_use(((target, None),)):
-            pass
-    if os.path.normcase(target.parent.name) == "sessions":
-        # Main's local session layout has no checkout owner, but its use and
-        # retirement still share the same managed lifetime lock.
-        if os.path.normcase(target.parent.parent.name) == "target":
-            with checkout_state_use(((target, None),)):
-                pass
-        targets.append(target.parent.parent)
-    for root in targets:
-        if (
-            os.path.normcase(root.parent.name) == "checkouts"
-            and os.path.normcase(root.parent.parent.name) == "target"
-        ) or (
-            os.path.normcase(root.parent.name) == "sessions"
-            and os.path.normcase(root.parent.parent.parent.name) == "checkouts"
-            and os.path.normcase(root.parent.parent.parent.parent.name) == "target"
-        ):
-            with checkout_state_use(((root, CheckoutOwner(checkout, "cargo-target")),)):
-                pass
     from .artifact_index import indexed_target, record_artifact, touch_artifact
     from .dx import checkout_component
 
     located = indexed_target(target)
+    session = os.path.normcase(target.parent.name) == "sessions"
+    session_owner = (
+        CheckoutOwner(checkout, "cargo-target")
+        if session
+        and located is not None
+        and os.path.normcase(located[0].parent.name) == "checkouts"
+        else None
+    )
+    # Explicit structural targets and pinned sessions keep their own stamp.
+    if session or target_use_artifact_root(target) is not None:
+        with checkout_state_use(((target, session_owner),)):
+            pass
     if located is None:
         return
-    enclosing, artifact_root = located
+    enclosing, root = located
     lease = (
         checkout.expanduser().resolve()
         if os.path.normcase(enclosing.parent.name) == "checkouts"
@@ -1477,8 +1456,8 @@ def record_checkout_target_use(target: Path, *, checkout: Path) -> None:
     )
     now = time.time()
     if lease is not None:
-        record_artifact(enclosing, root=artifact_root, lease=lease, used_at=now)
-    touch_artifact(enclosing, root=artifact_root, at=now)
+        record_artifact(enclosing, root=root, lease=lease, used_at=now)
+    touch_artifact(enclosing, root=root, at=now)
 
 
 def bound_project_build_state_root(
@@ -2196,7 +2175,7 @@ def checkout_state_decision(
         idle = now - checkout_state_last_use(root)
         return "session-idle" if idle >= limits.session_idle_s else None
     kind = checkout_state_kind_of(root, artifact_root)
-    if kind is None and target_use_artifact_root(root) != artifact_root:
+    if kind is None:
         return None
     idle = now - (checkout_state_last_use(root) if last_use is None else last_use)
     if idle < PROTECTION_WINDOW_S:
@@ -2444,6 +2423,18 @@ def bound_checkout_owner(root: Path, artifact_root: Path) -> CheckoutOwner | Non
         parts = root.relative_to(artifact_root).parts
     except ValueError:
         return None
+    if (
+        len(parts) == 3
+        and checkout_state_kind_at(parts) == "cargo-target"
+        and parts[:2] == ("target", "checkouts")
+    ):
+        # A checkout's Cargo target: its artifact record's lease (HF-1047).
+        from .artifact_index import recorded_lease
+
+        lease = recorded_lease(root, artifact_root)
+        if lease is None or not _binds("cargo-target", root, lease):
+            return None
+        return CheckoutOwner(lease, "cargo-target")
     owner = read_checkout_owner(root)
     if (
         owner is None

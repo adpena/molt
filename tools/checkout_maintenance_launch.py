@@ -145,7 +145,6 @@ def _schedule(
             captured = RunContext(common_dir.parent).canonical_env(
                 captured,
                 create_dirs=False,
-                admit_cargo_target=not pressure_only,
                 admit_toolchain_root=not pressure_only,
             )
         published = require_git_object_id(

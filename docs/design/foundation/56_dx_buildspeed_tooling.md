@@ -844,17 +844,17 @@ then retain that resolved environment for the command. They may pin
 `MOLT_SESSION_ID` when isolation is intentional; they do not assemble a target
 path themselves. A command using an explicitly selected managed session still
 records its owner and last use. Arbitrary caller-selected targets outside the
-managed layout retain their caller's lifetime/custody, as do owned temporary
-release/differential output roots. The disk guard's existing legacy allow-set
-(`target/<configured lane glob>` and top-level `cargo-target-*`) remains explicit:
-those targets now take the same last-use stamp and retire under the existing
-30-day max-age limit, or under pressure outside the protection window. They
-have no checkout owner, so retirement cannot guess which checkout owns them.
-Every selected direct `target/<component>` and top-level `cargo-target-*` holds
-its exact external lifetime lock independently of the command's glob policy;
-a collector with different globs therefore cannot race that use. Structural
-lock admission grants no deletion permission: the one disk-guard allow-set and
-hard denylist still protect foreign paths and shared output names.
+managed layout keep their caller's lifetime and custody, as do owned temporary
+release and differential output roots. Since 2026-12-06 every Cargo target
+under an artifact root, a hand-named `target/<component>` included, has one
+artifact record (`molt.artifact_index`; `docs/design/storage_authority.md`,
+"Cargo-target collector"). No name glob and no age limit selects a target.
+A target without a checkout lease retires only under a measured shortfall,
+least recently used first; a leased target retires only when its checkout is
+gone. The record lock is the one lock that every use of a target and its
+retirement share, whatever path spelling a caller uses. Structural lock
+admission grants no deletion permission: the hard denylist still protects
+foreign paths and shared output names.
 Shared toolchains, compilation caches and retained proof evidence have their
 own existing owners and are not checkout-state roots.
 
@@ -883,17 +883,15 @@ requires exclusive admission and revalidates path identity, owner and policy
 before deletion. Stamp refresh remains hourly and does not replace this lifetime
 hold. Independent shared readers coexist; retirement cannot pass a live reader.
 
-The exact structural use envelope also covers caller-selected direct
-`target/<component>` and top-level `cargo-target-*`, even outside the current
-collector's configured root. This is deliberate: an independently authorized
-collector must see the same exact target lock. Shared/protected output names
-use the one hard denylist and receive no stamp or lifetime metadata; ordinary
-outside-layout paths remain untouched. Admission costs one finite external
-lock per selected root/dependency and an hourly stamp check, independent of
-artifact bytes or sibling count. Structural use never adopts checkout ownership
-or expands a collector's deletion allow-set. For an explicit top-level
-`$HOME/cargo-target-x`, the stable interlock directory is `$HOME/target/.disk_guard`;
-only its finite metadata is created, never ownership of that target.
+The exact structural use envelope also covers a caller-selected direct
+`target/<component>`, even outside the current collector's configured root,
+so an independently authorized collector sees the same lock: the target's
+artifact record lock, held shared for the use. Shared and protected output
+names use the one hard denylist and receive no stamp, record or lifetime
+metadata; ordinary outside-layout paths remain untouched. Admission costs one
+finite external lock per selected root or dependency and an hourly stamp
+check, independent of artifact bytes or sibling count. Structural use never
+adopts checkout ownership or expands a collector's deletion allow-set.
 
 POSIX exec transfers these finite reader descriptors to the actual command.
 Inheriting descendants conservatively retain state, including a long-lived
@@ -941,9 +939,10 @@ This policy replaced an append-only registry of lane targets in
 registration measured nothing about use, and nothing registered a session
 target pinned under pytest: on 2026-10-21 none of the 14 session targets under
 the integrator Mac's `~/Molt/target/checkouts` was in the registry. Its
-completion reclaim duplicated worktree retirement. Hand-named targets under
-`target/` (`MOLT_DISK_GUARD_LANE_GLOBS`) and flat `cargo-target-*` directories
-carry no stamp, so they are reclaimed only under disk pressure.
+completion reclaim duplicated worktree retirement. Since 2026-12-06 every
+Cargo target under an artifact root, hand-named ones included, has an artifact
+record (`molt.artifact_index`, `docs/design/storage_authority.md`); no name
+glob selects a target.
 
 ### 2.7 Process-lifetime records cross no durability barrier (HF-382)
 

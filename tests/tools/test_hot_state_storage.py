@@ -456,8 +456,8 @@ def test_landing_pins_shared_gates_to_one_artifact_volume_target(
 
     monkeypatch.delenv("CARGO_TARGET_DIR")
     artifact_free = 10 << 30
-    # Placement only: admit_selected_output_capacity admits this target and
-    # reclaims the short artifact root before refusing (HF-1047).
+    # Placement only: the Cargo launch admits this target and reclaims the
+    # short artifact root before refusing (HF-1047).
     exhausted = molt_dev.gate_environment(
         source, session_id="exhausted", create_dirs=False, gates=(gate,)
     )
@@ -465,6 +465,8 @@ def test_landing_pins_shared_gates_to_one_artifact_volume_target(
     read_only = molt_dev.gate_environment(
         source, session_id="inspect-exhausted", create_dirs=False
     )
+    # Neither volume admits a new target even after its reclaim, so placement
+    # keeps the preferred hot coordinate; the launch refuses (HF-1047).
     assert read_only["CARGO_TARGET_DIR"] == str(nominal)
     assert reclaim_calls == []
 
@@ -546,7 +548,8 @@ def test_hot_outputs_require_raw_home_headroom(
     assert external["available_bytes"] == floor
     assert internal["available_bytes"] == floor - 1
     assert internal["required_bytes"] == floor
-    assert estimates == [artifact]
+    # Build admission measures again after it reclaims (HF-1047).
+    assert estimates == [artifact] * (2 if operation == "build" else 1)
     assert all(not path.exists() for path in outputs)
 
     physical_free[hot] = floor

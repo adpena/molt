@@ -20,6 +20,7 @@ import time
 import tempfile
 from typing import Literal, cast
 
+from molt.artifact_index import allocated_bytes
 from molt.checkout_state import (
     checkout_state_last_use,
     checkout_state_retirement,
@@ -47,8 +48,7 @@ from molt.file_locks import (
     _try_acquire_file_lock,
 )
 from molt.file_deletion import delete_path
-from molt.file_publication import metadata_is_link_like, resolve_owned_path
-from molt.path_custody import directory_walk_path
+from molt.file_publication import resolve_owned_path
 from tools.driver_errors import DriverError
 
 # Controller retention: the newest CONTROLLER_KEEP controllers stay; an older one
@@ -57,39 +57,6 @@ _CONTROLLER_RETENTION = storage_rule("controllers").retention
 assert isinstance(_CONTROLLER_RETENTION, Regenerable)
 CONTROLLER_KEEP = _CONTROLLER_RETENTION.keep_recent
 CONTROLLER_IDLE_S = _CONTROLLER_RETENTION.max_idle_s
-
-
-def allocated_bytes(root: Path) -> int:
-    """Allocated bytes, without following links or traversing other volumes.
-
-    Read each entry once. Windows needs lstat for the volume identity that
-    DirEntry.stat omits.
-    """
-    try:
-        info = root.lstat()
-    except FileNotFoundError:
-        return 0
-    device = info.st_dev
-    total = getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
-    if not stat.S_ISDIR(info.st_mode) or metadata_is_link_like(info):
-        return total
-    stack = [os.fspath(directory_walk_path(root, info))]
-    while stack:
-        with os.scandir(stack.pop()) as entries:
-            for entry in entries:
-                info = (
-                    os.lstat(entry.path)
-                    if os.name == "nt"
-                    else entry.stat(follow_symlinks=False)
-                )
-                if info.st_dev != device:
-                    raise ValueError(
-                        f"storage inventory crossed a volume: {entry.path}"
-                    )
-                total += getattr(info, "st_blocks", (info.st_size + 511) // 512) * 512
-                if stat.S_ISDIR(info.st_mode) and not metadata_is_link_like(info):
-                    stack.append(entry.path)
-    return total
 
 
 def indexed_payload(path: Path) -> bool:
@@ -163,7 +130,8 @@ def harvest_lane_payload(
     Recovery indices remain in source and the surviving common Git directory.
     """
     from tools.coordination_records import task_artifacts_dir
-    from tools.disk_guard import _guard_protection, _scratch_inventory, _region_locked
+    from molt.artifact_index import region_locked
+    from tools.disk_guard import _guard_protection, _scratch_inventory
     from molt.exact_json import write_exact
 
     directories = git_directories(repo)
@@ -209,7 +177,7 @@ def harvest_lane_payload(
                 ".cargo-lock",
                 ".cargo-build-lock",
             }:
-                if leaf_link or source.stat().st_size or _region_locked(source):
+                if leaf_link or source.stat().st_size or region_locked(source):
                     raise DriverError(
                         f"payload lock needs custody reconciliation: {source}"
                     )
@@ -633,6 +601,7 @@ def trim(
                     "errors": sweep["errors"],
                 }
             )
+    result.extend(_collect_cargo_targets(repo, environment, apply=apply))
     # Repository preimages have one Git custody owner. Historical user-cache
     # and host-temp preimages require the operator's explicit inventory scope;
     # a test/SDK checkout never takes custody of the account's global history.
@@ -646,6 +615,46 @@ def trim(
         )
     )
     return result
+
+
+def _collect_cargo_targets(
+    repo: Path, environment: Mapping[str, str], *, apply: bool
+) -> list[dict[str, object]]:
+    """The one Cargo-target collector over every root the environment names
+    (`molt.artifact_index`, HF-1047): ghosts and targets whose leased
+    checkout is gone. A space shortfall reclaims through build admission."""
+    from molt.artifact_index import CollectMode, collect_cargo_targets
+    from molt.dx import reclaimable_artifact_roots
+    from tools.disk_guard import cargo_target_keeper
+
+    roots = reclaimable_artifact_roots(environment, relative_to=repo)
+    report = collect_cargo_targets(
+        roots,
+        mode=CollectMode.APPLY if apply else CollectMode.DRY_RUN,
+        protected=(
+            cargo_target_keeper(roots, environment, owner_root=roots[0])
+            if roots
+            else None
+        ),
+    )
+    rows: list[dict[str, object]] = []
+    for decision in report.decisions:
+        row = decision.row()
+        retired = decision.retire is not None
+        rows.append(
+            {
+                "class": "cargo-target",
+                "path": row["path"],
+                "bytes": row["bytes"],
+                "last_use": row["last_use"],
+                "lease": row["lease"],
+                "reason": row["reason"],
+                "action": (
+                    ("retired" if apply else "retirable") if retired else "keep"
+                ),
+            }
+        )
+    return rows
 
 
 def retire_regenerable(
@@ -932,7 +941,8 @@ def _legacy_activity(path: Path, *, read_access: bool = True) -> tuple[float, bo
     directory atime does not, since an inventory itself reads directories.
     Native locks, nonterminal guards and special files keep the whole root.
     """
-    from tools.disk_guard import _scratch_inventory, _region_locked
+    from molt.artifact_index import region_locked
+    from tools.disk_guard import _scratch_inventory
 
     if path.is_dir():
         observed = _scratch_inventory(path, time.monotonic() + 60)
@@ -962,7 +972,7 @@ def _legacy_activity(path: Path, *, read_access: bool = True) -> tuple[float, bo
                 ".cargo-lock",
                 ".cargo-build-lock",
             }:
-                held |= _region_locked(child)
+                held |= region_locked(child)
         elif not (stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
             held = True
     return newest, held
