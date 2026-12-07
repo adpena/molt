@@ -373,7 +373,7 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
                 static_cells: row.static_cells,
             })
             .collect(),
-        partition_release_observers: None,
+        partition_release_scan: None,
     };
     registry.validate()?;
     Ok(registry)

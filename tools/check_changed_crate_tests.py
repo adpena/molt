@@ -29,6 +29,9 @@ section 9.4.2):
   config/release_acceptance_matrix.toml) runs in no presubmit cell, as proof-plan
   validation requires of every static command; it is reported unverified and
   the schedule runs it;
+* presubmit tests only the members a changed path lies in; reverse
+  dependencies and members reached through root Cargo or toolchain inputs
+  are deferred to postsubmit, named in `unverified` (`presubmit_reach`);
 * presubmit (HF-1047): a cell built in a profile whose root is `release`
   is deferred to postsubmit (`Deferral.RELEASE_PROFILE`), and a dev cell
   whose every (package, target) another kept cell runs with at least its
@@ -946,18 +949,16 @@ def host_triple() -> str:
 
 
 def presubmit_reach(workspace: Workspace, paths: Sequence[str], whole: Reach) -> Reach:
-    """The part of a whole-workspace reach presubmit tests: the members a
-    path lies in and their reverse dependencies. Members reached only through
-    root Cargo or toolchain inputs are left to postsubmit, which runs every
-    crate's lib; changed-clippy still compiles every crate and its tests."""
-    touched = {
+    """The part of a reach presubmit tests: the members a changed path lies
+    in. Reverse dependencies and members reached only through root Cargo or
+    toolchain inputs are left to postsubmit, which runs every reached crate's
+    lib; changed-clippy still compiles every crate and its tests."""
+    touched = frozenset(
         owner[1]
         for path in paths
         if (owner := workspace.owner_of(path)) is not None and owner[0] is Owner.MEMBER
-    }
-    return Reach(
-        workspace.reverse_closure(touched), False, whole.toolchain, whole.projects
     )
+    return Reach(touched, False, whole.toolchain, whole.projects)
 
 
 def selection_for(base: str, *, mode: LandingModeName, root: Path = ROOT) -> Selection:
@@ -966,7 +967,7 @@ def selection_for(base: str, *, mode: LandingModeName, root: Path = ROOT) -> Sel
     workspace = Workspace.load(root)
     reach = dependency_reach(workspace, paths, base_reader(base))
     deferred: frozenset[str] = frozenset()
-    if mode == "presubmit" and reach.whole_workspace:
+    if mode == "presubmit":
         narrowed = presubmit_reach(workspace, paths, reach)
         deferred = reach.packages - narrowed.packages
         reach = narrowed
@@ -990,8 +991,9 @@ def selection_for(base: str, *, mode: LandingModeName, root: Path = ROOT) -> Sel
         selection,
         unverified=(
             *selection.unverified,
-            f"{len(deferred)} members reached only through root Cargo or "
-            "toolchain inputs: presubmit defers their lib tests to postsubmit",
+            f"{len(deferred)} members reached only as dependents or through "
+            "root Cargo or toolchain inputs: presubmit defers their lib tests "
+            "to postsubmit: " + ", ".join(sorted(deferred)),
         ),
     )
 

@@ -76,6 +76,14 @@ pub(crate) fn check_class_symbols<'a>(
 }
 
 /// The class of a stable allocation, shared by SSA lift and type refinement.
+///
+/// This is the one place an exact `TirType::Class` is minted. Release
+/// observability judges a class quiet from its fields alone: the IR carries
+/// no per-class finalizer fact, so an exact instance of a class whose MRO
+/// defines `__del__` would let a holder's release look quiet. Today the
+/// frontend never builds such a class inline (`classes.py`,
+/// `_class_constructor_refusal`). Until the class stamp carries that fact,
+/// a finalizer class reaching this point stops the build.
 pub fn stable_allocation_class(attrs: &crate::tir::ops::AttrDict) -> Option<ClassId> {
     use crate::tir::ops::AttrValue;
     match (
@@ -83,6 +91,11 @@ pub fn stable_allocation_class(attrs: &crate::tir::ops::AttrDict) -> Option<Clas
         attrs.get("class_definition"),
     ) {
         (Some(AttrValue::Bool(true)), Some(AttrValue::Str(symbol))) => {
+            assert!(
+                !matches!(attrs.get("defines_del"), Some(AttrValue::Bool(true))),
+                "exact allocation of {symbol}, whose MRO defines __del__: release \
+                 observability has no per-class finalizer fact to refuse it"
+            );
             Some(ClassId::of_definition(symbol))
         }
         _ => None,

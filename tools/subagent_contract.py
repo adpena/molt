@@ -223,8 +223,9 @@ WHOLE_CRATE_TESTS = (
     "feature cell the proof plan declares for it: `python -B tools/check_changed_crate_tests.py "
     "--base origin/main --mode presubmit` computes and runs them, and the handoff precheck runs "
     "it too. A focused test filter is not this proof, and a declared crate that runs 0 tests "
-    "fails. Members reached only through root Cargo or toolchain inputs are deferred to "
-    "postsubmit, which runs every crate (`--mode postsubmit`); say so in the report."
+    "fails. Presubmit runs the touched crates only; dependents and members reached only "
+    "through root Cargo or toolchain inputs are deferred to postsubmit, which runs every "
+    "reached crate (`--mode postsubmit`); say so in the report."
 )
 
 # --- Registry (consumed by the anti-rot gate + the tests) ----------------------------------

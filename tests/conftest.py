@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import contextlib
 import os
 import sys
 import uuid
@@ -15,6 +16,7 @@ import pytest
 from tools.import_file import bind_repository_imports, require_repository_identity
 
 if TYPE_CHECKING:
+    from molt.cli import syntax_facts
     from molt.llvm_toolchain import WasiSdkInstallation
     from tests.integration_driver_fixture import GitFixture
     from tests.runtime_build_identity_helper import RuntimeFixtureRoot
@@ -284,7 +286,7 @@ def _host_syntax_facts_producer() -> Iterator[None]:
             build_state_layout.control_state_dir,
         ),
     )
-    admitted: list[syntax_facts.SyntaxFactsProducer] = []
+    admitted = _HOST_SYNTAX_FACTS
 
     def host_admitted() -> syntax_facts.SyntaxFactsProducer:
         if admitted:
@@ -364,6 +366,21 @@ def no_ambient_guard_caps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # The session's environment once its run context is in place (pytest_configure).
 _SESSION_ENVIRONMENT: dict[str, str] = {}
+_HOST_SYNTAX_FACTS: list["syntax_facts.SyntaxFactsProducer"] = []
+
+
+def _admit_host_syntax_facts() -> None:
+    """Admit the default producer before any test or fixture runs.
+
+    A test that fakes the guarded process runner or the deleter must not
+    decide admission's toolchain probes, and a fixture's reads count as inputs
+    of every test that uses it. A host with no producer yet reports that in
+    the first test that needs one.
+    """
+    from molt.cli import syntax_facts
+
+    with contextlib.suppress(syntax_facts.SyntaxFactsError):
+        _HOST_SYNTAX_FACTS.append(syntax_facts._default_producer())
 
 
 def _run_context_env_keys() -> tuple[str, ...]:
@@ -1180,6 +1197,8 @@ def pytest_sessionstart(session) -> None:  # type: ignore[no-untyped-def]
             scope = daemon_suite_scope(project_root=ROOT, environ=os.environ)
             scope.__enter__()
             setattr(session.config, _PYTEST_DAEMON_SCOPE_ATTR, scope)
+        else:
+            _admit_host_syntax_facts()
         return
     from tools import harness_memory_guard
     from molt.pytest_memory_guard_bootstrap import outer_guard_summary_dir
@@ -1193,6 +1212,7 @@ def pytest_sessionstart(session) -> None:  # type: ignore[no-untyped-def]
     )
     setattr(session.config, _PYTEST_SENTINEL_ATTR, sentinel)
     sentinel.__enter__()
+    _admit_host_syntax_facts()
 
 
 @pytest.hookimpl(trylast=True)

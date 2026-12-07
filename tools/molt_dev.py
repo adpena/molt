@@ -1000,7 +1000,7 @@ def _gate_runtime(
     receipt_kind: str = "gates",
     mode: LandingMode = LandingMode.PRESUBMIT,
     cancelled: Callable[[], bool] = lambda: False,
-    cancel_reason: CancelReason = CancelReason.PENDING_LANDING,
+    cancel_reason: CancelReason | None = None,
     deferred: tuple[Deferred, ...] = (),
 ) -> GateRuntime:
     from tools.proof_plan import load_toolchain_policies

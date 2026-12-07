@@ -67,6 +67,7 @@ from molt.custody_layout import (  # noqa: E402
     landing_sandbox_name,
     lane_slot_index,
     parse_worktree_porcelain,
+    postsubmit_sandbox_name,
 )
 from molt.dx import canonical_molt_root  # noqa: E402
 from tools import lane_maturity  # noqa: E402
@@ -237,16 +238,23 @@ def _slot_path(wt: WorktreeRegistration, slots_root: Path | None) -> bool:
 
 
 def _sandbox_names(worktrees: list[WorktreeRegistration]) -> frozenset[str]:
-    """The queue-owned sandbox names: the landing sandbox and the instruction
-    signal's sandbox (its sibling). The queue owns both worktrees, on the
-    current volume or a replaced one; storage migration retires a replaced one."""
+    """The queue-owned sandbox names: the landing sandbox and its siblings,
+    postsubmit's and the instruction signal's. The queue owns all three
+    worktrees, on the current volume or a replaced one; storage migration
+    retires a replaced one."""
     if not worktrees:
         return frozenset()
     directories = git_directories(worktrees[0].path)
     if directories is None:
         return frozenset()
     common = directories[1]
-    return frozenset({landing_sandbox_name(common), instruction_sandbox_name(common)})
+    return frozenset(
+        {
+            landing_sandbox_name(common),
+            postsubmit_sandbox_name(common),
+            instruction_sandbox_name(common),
+        }
+    )
 
 
 def _idle_instruction_sandbox(

@@ -1451,23 +1451,110 @@ def red_test_gate(tests: Sequence[str]) -> SelectedGate:
     )
 
 
-def uncovered_red_tests(
-    red: Sequence[str], gates: Sequence[SelectedGate]
-) -> tuple[str, ...]:
-    """The tests a red main failed that none of ``gates`` covers in precheck.
+class FailureKind(StrEnum):
+    """What a red main failed."""
+
+    TEST = "test"  # a pytest node id
+    GATE = "gate"  # a gate that failed without naming a failing test
+
+
+@dataclass(frozen=True, slots=True)
+class MainFailure:
+    """One failure of a postsubmit run: what the next landing must run and
+    pass (stop the line) and what the culprit probe reproduces."""
+
+    kind: FailureKind
+    # TEST: the node id. GATE: the gate's display form.
+    name: str
+    # GATE only: the failed gate as postsubmit ran it (bound command).
+    gate: SelectedGate | None = None
+
+    def __post_init__(self) -> None:
+        if (self.kind is FailureKind.GATE) != (self.gate is not None):
+            raise ValueError(f"a {self.kind} failure carries a gate only if GATE")
+
+    def record(self) -> dict[str, object]:
+        if self.gate is None:
+            return {"kind": self.kind.value, "name": self.name}
+        command = self.gate.command
+        return {
+            "kind": self.kind.value,
+            "name": self.name,
+            "command": command if isinstance(command, str) else list(command),
+            "toolchains": list(self.gate.toolchains),
+        }
+
+    @classmethod
+    def load(cls, record: Mapping[str, object]) -> MainFailure:
+        kind = FailureKind(record["kind"])
+        if kind is FailureKind.TEST:
+            return cls(kind, str(record["name"]))
+        command = record["command"]
+        toolchains = record["toolchains"]
+        if not isinstance(command, (str, list)) or not isinstance(toolchains, list):
+            raise ValueError(f"gate failure record: {record!r}")
+        return failed_gate(
+            SelectedGate(
+                command if isinstance(command, str) else tuple(map(str, command)),
+                tuple(map(str, toolchains)),
+            )
+        )
+
+
+def failed_gate(gate: SelectedGate) -> MainFailure:
+    """A failed gate as a red main's obligation: a landing reruns it in its
+    try run."""
+    command = gate.command
+    name = command if isinstance(command, str) else shlex.join(command)
+    return MainFailure(
+        FailureKind.GATE,
+        name,
+        SelectedGate(command, gate.toolchains, try_run=True),
+    )
+
+
+def main_failures(
+    tests: Sequence[str],
+    gates: Sequence[SelectedGate],
+    *,
+    runs_pytest: Callable[[SelectedGate], bool],
+) -> tuple[MainFailure, ...]:
+    """A postsubmit run's failures: each failing test its JUnit names, then
+    each failed gate. A failed pytest gate is its failing tests; it is named
+    itself only when the run names no failing test (a collection error or a
+    crash before any report)."""
+    return (
+        *(MainFailure(FailureKind.TEST, test) for test in tests),
+        *(failed_gate(gate) for gate in gates if not (tests and runs_pytest(gate))),
+    )
+
+
+def uncovered_red_failures(
+    red: Sequence[MainFailure], gates: Sequence[SelectedGate]
+) -> tuple[MainFailure, ...]:
+    """The failures of a red main that none of ``gates`` covers in precheck.
 
     A precheck gate covers a test when its command names the test's node or
-    its file. A postsubmit-only gate cannot satisfy the publication check.
+    its file, and a failed gate when it is that gate. A postsubmit-only gate
+    cannot satisfy the publication check.
     """
+    precheck = [gate for gate in gates if gate.precheck]
     ran = {
         argument
-        for gate in gates
-        if gate.precheck and isinstance(gate.command, tuple)
+        for gate in precheck
+        if isinstance(gate.command, tuple)
         for argument in gate.command
         if isinstance(argument, str) and argument.startswith("tests/")
     }
+    commands = {gate.command for gate in precheck}
     return tuple(
-        test for test in red if test not in ran and test.partition("::")[0] not in ran
+        failure
+        for failure in red
+        if (
+            failure.name not in ran and failure.name.partition("::")[0] not in ran
+            if failure.gate is None
+            else failure.gate.command not in commands
+        )
     )
 
 
@@ -1588,20 +1675,25 @@ def select_landing_gates(
         if programs:
             gates.append(changed_differential_gate(programs, mode))
     if mode is LandingMode.PRESUBMIT and upstream is not None:
-        # A red main's failing tests that the precheck misses run here; a
-        # test whose file this landing deletes is fixed by the deletion.
+        # A red main's failures that the precheck misses run here: its
+        # failing tests as one pytest gate, each failed gate as itself. A test
+        # whose file this landing deletes is fixed by the deletion.
         from tools.molt_dev_queue import main_red_failures, queue_paths
 
-        red = [
-            test
-            for test in uncovered_red_tests(main_red_failures(queue_paths(repo)), gates)
-            if git._run(
-                ["cat-file", "-e", f"{commit}:{test.partition('::')[0]}"], check=False
+        red = uncovered_red_failures(main_red_failures(queue_paths(repo)), gates)
+        tests = [
+            failure.name
+            for failure in red
+            if failure.gate is None
+            and git._run(
+                ["cat-file", "-e", f"{commit}:{failure.name.partition('::')[0]}"],
+                check=False,
             ).returncode
             == 0
         ]
-        if red:
-            gates.append(red_test_gate(red))
+        if tests:
+            gates.append(red_test_gate(tests))
+        gates.extend(failure.gate for failure in red if failure.gate is not None)
 
     try:
         gates = [

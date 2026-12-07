@@ -82,7 +82,7 @@ fn prepare_native_application_recording<'a>(
         // what they can observe of releases while this holds both (design 79,
         // fact 1).
         if let Some(registry) = request.module_registry.as_mut() {
-            registry.partition_release_observers = Some(prepared.release_observers.clone());
+            registry.partition_release_scan = Some(prepared.release_scan.clone());
         }
         module_context = Some(prepared.module_context.clone());
         let stdlib_count = prepared.stdlib_funcs.len();

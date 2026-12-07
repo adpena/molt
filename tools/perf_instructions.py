@@ -48,6 +48,7 @@ ROOT = _REPO_ROOT
 from tools import bench, harness_memory_guard  # noqa: E402
 from tools.bench_evidence import (  # noqa: E402
     AdmittedBenchmarkWorkload,
+    BenchmarkWorkloadRecord,
     admit_benchmark_workload,
     workloads_comparable,
 )
@@ -1927,11 +1928,26 @@ def measure_compile(out: Path) -> list[dict[str, Any]]:
         source, project_root=ROOT, run_args=[], molt_args=[]
     ) as admitted:
         identity = admitted.record
-    stem = "compile_" + source.stem.removeprefix("bench_")
+    receipts = {
+        path: json.loads(
+            _compile_receipt(source, edited, out, path).read_text(encoding="utf-8")
+        )
+        for path in CompilePath
+    }
+    return compile_axes(
+        "compile_" + source.stem.removeprefix("bench_"), identity, receipts
+    )
+
+
+def compile_axes(
+    stem: str,
+    identity: BenchmarkWorkloadRecord,
+    receipts: Mapping[CompilePath, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """The axes of dx_build_timer's receipts: run 1 is kept as `first` (it may
+    rebuild the host's shared caches); runs 2..N are the samples."""
     axes = []
-    for path in CompilePath:
-        receipt = _compile_receipt(source, edited, out, path)
-        payload = json.loads(receipt.read_text(encoding="utf-8"))
+    for path, payload in receipts.items():
         phases = payload["results"]["molt-build-native"]["phases"]
         if path is CompilePath.IN_PROCESS:
             program, measured = stem, (Phase.COLD, Phase.WARM, Phase.EDIT)
@@ -1944,9 +1960,7 @@ def measure_compile(out: Path) -> list[dict[str, Any]]:
             if len(rows) != COMPILE_RUNS or any(
                 row["returncode"] != 0 or row.get(unit) is None for row in rows
             ):
-                raise RuntimeError(
-                    f"compile cells: incomplete {path} {phase} phase in {receipt}"
-                )
+                raise RuntimeError(f"compile cells: incomplete {path} {phase} phase")
             rows.sort(key=lambda row: row["run"])
             first, counted = rows[0], rows[1:]
             axes.append(
