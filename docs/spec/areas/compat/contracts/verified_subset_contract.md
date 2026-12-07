@@ -39,9 +39,12 @@ actual runtime semantics and safety contracts.
 
 The current required matrix is the cross-product of:
 
-- every admitted target-language version (3.12, 3.13, 3.14 and 3.15;
-  `src/molt/target_python_policy.py`), each with an exact pinned
-  reference-CPython micro version;
+- the required target-language version, 3.15, with its exact pinned
+  reference-CPython micro version (`src/molt/target_python_policy.py`).
+  3.12, 3.13 and 3.14 stay admitted there and are deferred by owner decision
+  (2026-12-07): their cells are not required and block nothing until they are
+  re-admitted to this matrix. Version-dependent behaviour keeps reading the
+  one typed target-version fact, so they can return;
 - every Windows, macOS, and Linux architecture in the release-target authority;
 - the Cranelift and LLVM backends, native and wasm32 (WASM compiles through LLVM's wasm32 target);
 - `dev` and `release` guest build profiles;
@@ -66,8 +69,8 @@ useful secondary goal. Preserve bounded regression references and historical
 receipt provenance, but v1.0 does not require a matrix covering every historical
 patch. Primary latest-patch qualification takes priority.
 
-Python 3.15 is admitted, is the default target and is required before the v1.0
-release. Admission is not qualification: its semantic and ABI migration and
+Python 3.15 is the default target and the only target-language version
+required for the v1.0 release. Admission is not qualification: its semantic and ABI migration and
 complete release-matrix qualification remain open under V1-35 in the
 [release ledger](../../../../agent/V1_HANDOFF_FINDINGS.md#open-release-requirements).
 The current executable matrix above must not be interpreted as completing that

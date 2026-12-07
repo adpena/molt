@@ -260,7 +260,7 @@ that shows the design is wrong rescopes the lane; do not patch around it.
 5. **Concurrency and determinism.** Races and check-then-use windows, lock order,
    re-entrancy, idempotence, parallel test workers, free-threaded execution; no host
    time, randomness, iteration order or host fact leaks into a result.
-6. **CPython semantics.** Target cells 3.12-3.15; empty, huge, negative, bigint,
+6. **CPython semantics.** Target cell 3.15 (3.12-3.14 deferred); empty, huge, negative, bigint,
    Unicode, subclass, user-hook and finalizer inputs; exception type, message and
    order, with the CPython source cited.
 7. **Platforms.** macOS, Linux, Windows and WASM: paths, case, permissions, file

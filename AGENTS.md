@@ -100,7 +100,7 @@ by distance to them.
   formal model. One source generates rustc/`ty`-enforced closed types:
   `docs/design/foundation/typed_identity_state_machines.md`. Runtime entries, callees, globals,
   attributes and representations travel as typed IDs, slots, offsets or guarded code addresses;
-  strings serve reflection/messages. Spelled-identity sites only decrease. Apply “Typed facts at the
+  strings serve reflection/messages. Spelled-identity sites only decrease; new Rust adds none. Apply “Typed facts at the
   gate” in `docs/design/presubmit_test_strategy.md` to signatures and fact representation.
   Admit source, toolchain, environment and invocation facts once at the boundary; pass typed facts
   through preparation, execution and reporting. Defer probes, acquisition and materialization until
