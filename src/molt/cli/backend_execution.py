@@ -46,6 +46,7 @@ from molt.backend_executable_names import (
 from molt.build_state_layout import build_state_root
 from molt.compiler_distribution import installed_compiler
 from molt.dx import (
+    _storage_projection,
     backend_ir_lease_dir,
     checkout_cargo_target_roots,
     configured_artifact_root,
@@ -494,7 +495,11 @@ def _backend_daemon_socket_path(
         tempfile.gettempdir(),
         session_id=_molt_session_id(),
     )
-    socket_path.parent.mkdir(parents=True, exist_ok=True)
+    # The default directory shortens to /tmp/molt-backend-daemon when the
+    # temporary directory is too long for a Unix socket: a typed placement.
+    _storage_projection("backend-sockets", socket_path.parent).mkdir(
+        parents=True, exist_ok=True
+    )
     return socket_path
 
 

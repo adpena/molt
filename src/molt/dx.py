@@ -2267,18 +2267,21 @@ def storage_write_check(
         )
     from molt.default_paths import hot_state
 
-    if (hot := hot_state(artifact)) is not None:
-        # HF-942: the hot root mirrors the artifact root's relative paths, so
-        # each artifact claim holds at the same relative path below it.
-        claims.extend(
-            StorageWriteClaim(
-                claim.kind,
-                hot.root.joinpath(*claim.path.relative_to(artifact).parts),
-                claim.exact,
+    # HF-942: a hot root mirrors its artifact root's relative paths, so each
+    # claim holds at the same relative path below it. A root selected outside
+    # the artifact root (an explicit MOLT_CACHE) keeps its hot state beside
+    # it: `default_paths.hot_path(root.parent, root.name, ...)`.
+    for claim in tuple(claims):
+        under = claim.path == artifact or artifact in claim.path.parents
+        owner = artifact if under else claim.path.parent
+        if (under or not claim.exact) and (hot := hot_state(owner)) is not None:
+            claims.append(
+                StorageWriteClaim(
+                    claim.kind,
+                    hot.root.joinpath(*claim.path.relative_to(owner).parts),
+                    claim.exact,
+                )
             )
-            for claim in tuple(claims)
-            if claim.path == artifact or artifact in claim.path.parents
-        )
     check = _StorageWriteCheck(
         [
             StorageWriteClaim(claim.kind, claim.path.resolve(strict=False), claim.exact)

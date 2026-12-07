@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import contextlib
+import functools
 import os
 import sys
 import tempfile
@@ -96,15 +97,30 @@ def _warm_target_index_claim(environ: Mapping[str, str]) -> tuple:
 
 def _current_test_record_claims() -> tuple:
     """The current-test record, admitted now on the host guard root: a
-    serial session would otherwise first admit and create it in a test."""
+    serial session would otherwise first admit and create it in a test. A
+    child of the session reads the outer guard's marker under its lock."""
     from molt.dx import StorageWriteClaim
-    from molt.pytest_memory_guard_bootstrap import install_pytest_current_test_file_env
+    from molt.pytest_memory_guard_bootstrap import (
+        ACTIVE_GUARD_MARKER_ENV,
+        install_pytest_current_test_file_env,
+    )
 
     path = install_pytest_current_test_file_env()
+    marker = os.environ.get(ACTIVE_GUARD_MARKER_ENV, "").strip()
     return (
         StorageWriteClaim("temporary", path, exact=True),
         StorageWriteClaim("temporary", path.parent, exact=True),
         StorageWriteClaim("temporary", path.with_name(f"{path.name}.d")),
+        *(
+            ()
+            if not marker
+            else (
+                StorageWriteClaim("temporary", Path(marker).parent, exact=True),
+                StorageWriteClaim(
+                    "temporary", Path(marker).with_suffix(".lock"), exact=True
+                ),
+            )
+        ),
     )
 
 
@@ -440,11 +456,24 @@ def developer_host_context(
     (``XDG_CACHE_HOME``, or ``LOCALAPPDATA`` on Windows) instead of writing
     into the developer's real home cache (HF-562). ``HOME`` stays, because
     Cargo, rustup and uv find their installations through it.
+
+    The developer host binds this checkout's family to a root in the session
+    lease, so its defaults (artifact root, target, compile cache) never
+    resolve to the real host's root (storage_authority.md, "Tests and
+    custody"). `unbound_checkout_family` keeps the family unbound instead.
     """
     for key in _run_context_env_keys():
         monkeypatch.delenv(key, raising=False)
     cache_base = "LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME"
     monkeypatch.setenv(cache_base, str(tmp_path_factory.mktemp("user-cache")))
+    from molt import dx
+
+    if hasattr(dx.artifact_root_binding_path, "__wrapped__"):
+        return  # `unbound_checkout_family` already chose this family's binding.
+    host = tmp_path_factory.mktemp("developer-host")
+    if _bind_checkout_family(monkeypatch, host / "molt" / dx.ARTIFACT_BINDING_NAME):
+        (host / "artifacts").mkdir()
+        dx.set_artifact_root_binding(ROOT, host / "artifacts")
 
 
 @pytest.fixture
@@ -457,18 +486,32 @@ def unbound_checkout_family(monkeypatch: pytest.MonkeyPatch) -> None:
     stops seeing the binding: a child process still reads it from disk, so a
     test whose children resolve roots runs them on an unbound scratch clone.
     """
+    _bind_checkout_family(monkeypatch, None)
+
+
+def _bind_checkout_family(monkeypatch: pytest.MonkeyPatch, record: Path | None) -> bool:
+    """Read this checkout family's binding from ``record`` in this process
+    (None: unbound). Returns False for a checkout without a family."""
     from molt import custody_layout, dx
 
     real_state = custody_layout.checkout_family_state_root(ROOT)
     if real_state is None:
-        return
-    original = dx.artifact_root_binding_path
+        return False
+    original = getattr(
+        dx.artifact_root_binding_path, "__wrapped__", dx.artifact_root_binding_path
+    )
 
     def binding_path(repo_root: Path, *, common_dir: Path | None = None) -> Path | None:
         path = original(repo_root, common_dir=common_dir)
-        return None if path is not None and path.parent == real_state else path
+        return record if path is not None and path.parent == real_state else path
 
-    monkeypatch.setattr(dx, "artifact_root_binding_path", binding_path)
+    # `__wrapped__` names the real selector, so a later fixture replaces this one.
+    monkeypatch.setattr(
+        dx,
+        "artifact_root_binding_path",
+        functools.update_wrapper(binding_path, original),
+    )
+    return True
 
 
 @pytest.fixture
@@ -876,8 +919,8 @@ def test_guard_custody_roots(
     pytest_memory_guard_bootstrap.install_pytest_current_test_file_env()
     roots = GuardCustodyRoots(
         state_root=tmp_path_factory.mktemp("gc", numbered=False) / "memory_guard",
-        host_state_root=memory_guard_state_root(ROOT, os.environ),
-        host_scratch_roots=temporary_artifacts.scratch_roots(ROOT, os.environ),
+        host_state_root=memory_guard_state_root(ROOT, _HOST_ENVIRONMENT),
+        host_scratch_roots=temporary_artifacts.scratch_roots(ROOT, _HOST_ENVIRONMENT),
     )
     previous = os.environ.get(STATE_ROOT_ENV)
     os.environ[STATE_ROOT_ENV] = str(roots.state_root)

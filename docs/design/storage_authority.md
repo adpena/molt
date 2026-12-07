@@ -896,8 +896,22 @@ lease over a binding outside it, and no other override; a binding inside the
 lease is a test's own and holds (HF-1063). The session's write check claims
 the guard lease (xdist workers share the controller's root and session
 locks), the current-test record its bootstrap admitted on the host guard
-root with its directory, and the warm target's artifact index, nothing else
-on the host volume.
+root with its directory, the outer guard's marker lock, which a session
+child takes to read the marker, and the warm target's artifact index,
+nothing else on the host volume. Two warm caches stay on the host, as the target does:
+the gate's explicit `MOLT_CACHE`, with its hot-state mirror beside it
+(`default_paths.hot_path(root.parent, root.name, ...)`, which the write
+check mirrors for every root a claim names), and the backend daemon's
+socket directory, which shortens to `/tmp/molt-backend-daemon` when the
+session's temporary directory is too long for a Unix socket and is a typed
+`backend-sockets` placement. A test under `developer_host_context` resolves
+a developer host's defaults inside the session lease, never the real host
+root: the fixture binds the checkout family, in its process, to a root
+under pytest's base directory. Its children read the real binding, so a
+test whose children resolve roots runs them on a scratch clone, as under
+`unbound_checkout_family`. The session's own guard roots
+(`test_guard_custody_roots`) come from the host environment the session
+started with, never the rebound one.
 
 **Retired by this change.** The `lane` and flat `cargo-target-*` candidate
 kinds, the disk guard's lane-glob variable, the `lane_globs` parameter of
