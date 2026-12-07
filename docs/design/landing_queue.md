@@ -891,10 +891,12 @@ rust-test-changed` (`precheck = true`, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
 {integration_upstream_commit} --mode {landing_mode}`). It runs in `land --fast`,
 the canonical precheck and the queue batch (`presubmit`) and in postsubmit
-(`postsubmit`). Presubmit tests the members a changed path lies in and their
-reverse dependencies, and defers members reached only through root Cargo or
-toolchain inputs to postsubmit, which runs every reached crate; changed-clippy
-still compiles every crate and its tests in presubmit. A whole-workspace run
+(`postsubmit`). Presubmit tests only the members a changed path lies in, and
+defers their reverse dependencies and members reached only through root Cargo
+or toolchain inputs to postsubmit, which runs every reached crate;
+changed-clippy still compiles every crate and its tests in presubmit. The
+defect this lets through to postsubmit: a change to crate A that compiles but
+breaks a test of a dependent crate B (owner-approved, gate yield, 2026-12-07). A whole-workspace run
 (30-47 min under load) lost three fast landings in a row to a moving main
 (HF-986, 2026-11-29).
 
@@ -1125,8 +1127,10 @@ and `lane start` provisions it for every later lane.
 > --no-fail-fast`, in each cell the proof plan declares for it: `python -B
 > tools/check_changed_crate_tests.py --base origin/main --mode presubmit`
 > computes and runs them, and the handoff precheck runs it too. A focused
-> test filter is not this proof. Members reached only through root Cargo or
-> toolchain inputs are deferred to postsubmit; say so in the report.
+> test filter is not this proof. Presubmit runs the touched crates only;
+> dependents and members reached only through root Cargo or toolchain inputs
+> are deferred to postsubmit, which runs every reached crate; say so in the
+> report.
 
 `check_subagent_contract.py` requires it with key phrase
 `--lib --no-fail-fast`; `MECHANIZES` anchors it to M05.

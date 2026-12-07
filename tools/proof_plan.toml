@@ -6315,10 +6315,12 @@ gates = [
 # it queues and `land --fast` before it pushes (docs/design/landing_queue.md,
 # section 9).
 # The consumer gate runs it before each commit (`commit = true`, HF-937).
-# Presubmit (`--mode presubmit`) defers members reached only through root
-# Cargo or toolchain inputs to postsubmit, which runs every reached crate:
-# a whole-workspace run (30-47 min under load) lost three fast landings in a
-# row to a moving main (HF-986). changed-clippy still compiles every crate.
+# Presubmit (`--mode presubmit`) tests only the members a changed path lies
+# in; it defers their reverse dependencies and members reached only through
+# root Cargo or toolchain inputs to postsubmit, which runs every reached
+# crate: a whole-workspace run (30-47 min under load) lost three fast
+# landings in a row to a moving main (HF-986). changed-clippy still compiles
+# every crate.
 # Presubmit also defers release-profile cells and drops a dev cell another
 # kept cell fully covers (same build, at least its features and libtest
 # selection); each deferred cell is named in the output and postsubmit runs
