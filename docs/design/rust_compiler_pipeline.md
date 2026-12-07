@@ -970,6 +970,83 @@ owner. A pre-cutover comparison can execute both implementations as a test.
   per-module results computed from source and dependency summaries. The Rust code is written to
   that structure; the vectors, not the Python shape, decide equivalence.
 
+### The lowering model in Rust
+
+`runtime/molt-ir/src/tir/lowering_model` holds the rows above as closed Rust types. The emitter
+reads them and holds no lowering rule of its own. molt-ir takes no dependency on molt-discovery;
+the emitter crate owns `node_kind(&tree::Node)` and the symbol-table mirrors, each one exhaustive
+match. rustc is the coverage check: every table is an exhaustive `match` or a const-asserted
+slice, so a new node kind, op meaning, region or exit fails to compile until it has a row.
+
+| Family | Rows | Check |
+|---|---|---|
+| Node rules (`nodes::rules`) | 202 rules over 73 node kinds: 149 lowering, 53 refusal | exhaustive match; const assert that every kind has a rule |
+| Op meanings (`LoweringOp`) | 158; 150 map to an existing `OpCode` (with an `OpKind` origin where the carrier is `Copy`), 8 are `Emit::Missing` | const assert that every origin agrees with `kind_to_opcode_table` |
+| Refusals (`RefusalKind`) | 64: 58 errors, 6 warnings, with CPython-exact text per minor | messages checked against 3.12.16, 3.13.18, 3.14.10 and 3.15.2 |
+| Regions (`region_exit`) | 13 regions x 7 exits = 91 cells over 29 actions | total tuple match |
+| Binding (`binding_route`) | 7 storage routes over the symbol table's scope, block, context and class view | total match |
+
+Rows dropped as accidents of the Python frontend, with the reason:
+
+- 212 frontend refusal sites: lowering gaps (93 unsupported operand values, 23 call targets,
+  the rest similar). A gap is a readiness failure, never a refusal row. The 64 refusal rows come
+  from CPython; contract 0216's clauses are runtime `TypeError`s, so none is a compile-time row.
+- 168 name-keyed cases (100 test `molt_main`): identity is typed, so the module role comes from
+  the admitted module identity, not its spelling.
+- Four parallel region stacks (loops, handlers, finally, with): one region stack and one table.
+- About 253 frontend op spellings fold to 158 meanings; one frontend spelling per alias is gone.
+
+The eight `Emit::Missing` meanings (`UnpackStar`, `MatchSequenceTest`, `MatchMappingTest`,
+`MatchKeys`, `MatchClass`, `TemplateBuild`, `TypeAliasNew`, `TypeParamNew`) each become one
+late-TIR primitive in `op_kinds.toml` that every backend lowers, ordered by a census of CPython's
+pinned Lib and SQLGlot. 2026-12-07 census, sites/files, pinned 3.15.2 Lib (1,100 parsed files) then
+SQLGlot (184): `UnpackStar` 34/17, 17/10; `MatchClass` 74/5, 0; `TypeAliasNew` 23/6, 0;
+`MatchMappingTest` and `MatchKeys` 18/1, 0; `MatchSequenceTest` 7/1, 0; `TypeParamNew` 6/2, 0;
+`TemplateBuild` 3/3, 0. `UnpackStar` goes first: the widest spread and the only SQLGlot use.
+
+### Facts born in the front half
+
+The tree and symbol table hold some facts only at emit time. The emitter records them in typed
+side tables keyed by op or value id; the fact engine proves or widens them. Rule-placed facts are
+`BornFact` through `Step::Attach`; the builder gives every op its ordinal (emission order within
+its function), its innermost region and minted `FunctionId`/`ClassId` (keyed by symbol-table block).
+HF-1070: `FunctionId` is a dense index renumbered on reorder, so beside it the builder mints a
+`FunctionKey` (module path, qualified name, occurrence) at `Defer`, and a `CallSiteKey` (function
+key, pre-order ordinal of the call, decorator or class build in the function's own tree) at
+`CallSchedule`, `ApplyDecorators` and `ClassBuild`; both types live in `lowering_model`.
+
+| Mechanism | Fact needed | Held at emit? | Hook | Answer |
+|---|---|---|---|---|
+| Direct method calls, receiver cones (HF-847, HF-825) | exact class at allocation; typed `FunctionId` at lookup | identities of each `def`/`class` and a module's binding sites per name: yes; other modules' writers and a receiver's class: no | builder mints ids at `Defer`; `Bind(Name)` of a definition records name to id in the module summary | ids born here; exact class and cones born later (fact engine) |
+| Profile-guided specialization | stable call-site identity | yes | `CallSiteKey`, source-derived, never op order | born here (HF-1070) |
+| Container element types (the "unknown element type" refusal) | element type on the container value | literal displays only | `Attach(ElementSeed)` on list, set, tuple and dict loads | seed here; computed elements born later |
+| Compact containers, storage strategies | representation per allocation site | allocation site only | op ordinal is the site id | born later (representation plan); physical choice stays out of the front half |
+| In-place reuse | ownership at last use | no (needs SSA liveness) | `Discard`, `Unbind` fix release order only | born later (drop insertion) |
+| Stack maps for frames and exceptions | safepoints with handler and region; live values | region path: yes; live set: no | builder records innermost region at each op; `Enter`/`Leave`/`Suspend` | region path born here; live set born later |
+| Multi-value return (V6) | `ReturnShape::Tuple { arity }` | per `return` only | `Attach(ReturnSeed)` on `Return` | seed here; shape born later (all returns and callers) |
+| Per-class finalizer (HF-1065) | class or a base defines `__del__` | own body: yes; bases: no | `Attach(OwnFinalizer)` on `ClassDef` | own born here; MRO join born later |
+| Generator-expression layout (HF-1067) | frame layout as static data | yes: locals, cells, suspension points, owned iterators | `Attach(ActivationLayout)` after `Defer` of a body | born here; HF-1067's lane owns the runtime consumer |
+| Image-heap constants | literal and pure-body marks | literals: yes; purity: no | `Const*` ops; `Attach(ImageLiteral)` on constant tuples | literals born here; pure bodies born later (effects) |
+
+Rule 1 (HF-1068): the emitter writes no string-keyed attr. Every payload is a typed field or a typed side
+table keyed by op or value id. Debt, which only shrinks (HF-1068's first evidence): the SSA lift
+writes 34 keys backends read
+(literal `value`/`f_value`/`s_value`/`bytes`; `name`/`method` on nine opcodes; `task_kind`, `task_closure_size`, `container_type`,
+`builtin_name`, `runtime_symbol`, `runtime_candidate`, `class_definition`, four `native_callable_*`,
+`stable_instance_class`, `exact_method`, `super_owners`, `exact_field_slots`, `release_plan`,
+`runtime_requirement_bits`, `passes_execution_context`, `defines_del`, `bound_local`, `await_slot`,
+`frame_slot_release`, `lazy_handler_level`, `_type_hint`, `exception_source`, `exception_edge`,
+`frame_location`, `async_work_poll`); `origin`, `runtime` and `callee` are already typed. The
+SimpleIR keys (`_simple_out`, `_simple_result_N`, `_var`, `_simple_var_operand`) die with SimpleIR.
+Rule 2 (HF-1068): the emitter builds IR only through a builder (create block, append op, add block
+argument, attach fact), never by constructing `TirOp` or `TirBlock`, so the storage can become an
+arena or a Cranelift-style data-flow graph later.
+Purity: each rule row is a function of (node, its module's symbol table, tables), plus the settled
+import provider for `Import` rows and the module slot table for global routes, both per-module
+inputs. Ids are keyed by symbol-table block, never by a global counter; constants intern in a
+per-module merge after parallel per-function emission. One exception: `ClassNamespaceLayout` reads
+the methods' `self.<name>` stores, so it is a per-class summary, not per-function.
+
 ## Each migration closes debt
 
 A phase's move is the moment its debt is cheapest to pay. Before a phase's Rust implementation lands,

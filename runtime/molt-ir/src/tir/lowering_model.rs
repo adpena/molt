@@ -23,6 +23,8 @@
 //! rustc proves the projection complete. molt-ir takes no dependency on
 //! molt-discovery.
 //!
+//! Facts the emitter births ([`BornFact`]) attach through [`Step::Attach`].
+//!
 //! Semantic oracle: the pinned CPython `Python/codegen.c` (3.13+) and
 //! `Python/compile.c` (3.12) for each target minor
 //! (`config/cpython_regrtest_sources.toml`), and `Python/symtable.c` for
@@ -589,6 +591,69 @@ pub enum Step {
     Discard,
     /// Raise a compile-time refusal; a warning continues with the next step.
     Refuse(RefusalKind),
+    /// Record a fact on the pending value when the node holds its evidence;
+    /// without the evidence the step does nothing.
+    Attach(BornFact),
+}
+
+/// The stable identity of a function, minted beside its dense
+/// [`crate::FunctionId`] (HF-1070). The dense id is an index renumbered on
+/// reorder; this key survives edits elsewhere and keys profiles and caches.
+/// The builder mints it at [`Step::Defer`] from the symbol-table block.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FunctionKey {
+    /// The admitted module path (`pkg.mod`).
+    pub module: Box<str>,
+    /// The block's `__qualname__` (`C.f.<locals>.g`, `<lambda>`, `<genexpr>`).
+    pub qualname: Box<str>,
+    /// Source-order index among the module's blocks with this qualname, so
+    /// conditional redefinitions and sibling lambdas stay distinct.
+    pub occurrence: u32,
+}
+
+/// The stable identity of a call site (HF-1070): its function's key and a
+/// source-derived ordinal, never op order after optimization. The builder
+/// mints it at [`Plan::CallSchedule`], [`Step::ApplyDecorators`] (one per
+/// decorator) and [`Plan::ClassBuild`]; `ordinal` is the site's pre-order
+/// index among those sites in the function's own tree (nested bodies
+/// excluded).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CallSiteKey {
+    pub function: FunctionKey,
+    pub ordinal: u32,
+}
+
+/// A fact the emitter births from the tree and symbol table and records in a
+/// typed side table keyed by op or value id, never in a string-keyed attr.
+/// Facts every op gets (op ordinal, innermost region, minted function and
+/// class ids) come from the builder, not from a rule; these need a node's
+/// shape. Each is a seed: the fact engine proves or widens it.
+/// Design: `docs/design/rust_compiler_pipeline.md`, "Facts born in the
+/// front half".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BornFact {
+    /// Evidence: every element is a literal constant or such a tuple. The
+    /// display is an immutable literal for the image heap (CPython folds it
+    /// to one constant).
+    ImageLiteral,
+    /// Evidence: every element is a literal of one exact builtin type. The
+    /// container's element type is that type until a store widens it.
+    ElementSeed,
+    /// Evidence: the returned value is a tuple display without `Starred`.
+    /// Seeds `ReturnShape::Tuple { arity }` (`79_virtual_objects.md`).
+    ReturnSeed,
+    /// Evidence: the class block binds `__del__` itself (HF-1065). The fact
+    /// engine joins it over the MRO.
+    OwnFinalizer,
+    /// Evidence: the class block's symbol table lists the names its body
+    /// binds, in first-binding order, and the `self.<name>` stores of its
+    /// methods. Seeds the namespace and instance slot layout; writers outside
+    /// the class are a fact-engine join.
+    ClassNamespaceLayout,
+    /// Evidence: the deferred body is a generator, coroutine or generator
+    /// expression. Its frame layout (locals, cells, suspension points, live
+    /// iterators) is static data emitted once (HF-1067).
+    ActivationLayout,
 }
 
 /// How a node's operator field selects a [`LoweringOp`].

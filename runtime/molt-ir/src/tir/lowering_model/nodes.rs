@@ -10,6 +10,7 @@
 //! `Python/codegen.c` (3.13+), `compiler_*` with the same suffix in
 //! `Python/compile.c` (3.12), `symtable_*` in `Python/symtable.c`.
 
+use super::BornFact as Fact;
 use super::Exit as X;
 use super::ops::LoweringOp as Op;
 use super::refusals::RefusalKind as R;
@@ -55,9 +56,9 @@ const PATTERN: Key = Key::role(Role::Pattern);
 const PART: Key = Key::role(Role::Structural);
 
 use Step::{
-    ApplyDecorators, Bind, Cfg as C, Clauses, Collect, Defer, Discard, Each, Enter, Eval, EvalIn,
-    Exit, Inner, Leave, LeaveEntered, Load, LoadSpecial, MakeFunction, Op as O, Plan as P, Refuse,
-    Suite, Suspend, Unbind,
+    ApplyDecorators, Attach, Bind, Cfg as C, Clauses, Collect, Defer, Discard, Each, Enter, Eval,
+    EvalIn, Exit, Inner, Leave, LeaveEntered, Load, LoadSpecial, MakeFunction, Op as O, Plan as P,
+    Refuse, Suite, Suspend, Unbind,
 };
 
 const fn refuse(key: Key, shape: &'static [S], steps: &'static [Step]) -> NodeRule {
@@ -91,6 +92,7 @@ const FUNCTION_DEF: &[NodeRule] = &[
             Each(F::DecoratorList, Role::Load),
             EvalIn(F::Args, Role::Structural),
             Defer(Deferral::TypeParams),
+            Attach(Fact::ActivationLayout),
             ApplyDecorators,
             Bind(Ident::Name),
         ],
@@ -104,6 +106,7 @@ const FUNCTION_DEF: &[NodeRule] = &[
             EvalIn(F::Args, Role::Structural),
             P(Plan::Annotations),
             Defer(Deferral::FunctionBody),
+            Attach(Fact::ActivationLayout),
             MakeFunction,
             ApplyDecorators,
             Bind(Ident::Name),
@@ -119,6 +122,8 @@ const CLASS_DEF: &[NodeRule] = &[
         &[
             Each(F::DecoratorList, Role::Load),
             Defer(Deferral::TypeParams),
+            Attach(Fact::OwnFinalizer),
+            Attach(Fact::ClassNamespaceLayout),
             ApplyDecorators,
             Bind(Ident::Name),
         ],
@@ -131,6 +136,8 @@ const CLASS_DEF: &[NodeRule] = &[
             Each(F::DecoratorList, Role::Load),
             P(Plan::ClassBuild),
             Defer(Deferral::ClassBody),
+            Attach(Fact::OwnFinalizer),
+            Attach(Fact::ClassNamespaceLayout),
             MakeFunction,
             P(Plan::CallSchedule),
             ApplyDecorators,
@@ -146,6 +153,7 @@ const LAMBDA: &[NodeRule] = &[rule(
     &[
         EvalIn(F::Args, Role::Structural),
         Defer(Deferral::LambdaBody),
+        Attach(Fact::ActivationLayout),
         MakeFunction,
     ],
     "codegen_lambda",
@@ -232,7 +240,7 @@ const RETURN: &[NodeRule] = &[
     rule(
         STMT,
         &[],
-        &[Eval(F::Value), Exit(X::Return)],
+        &[Eval(F::Value), Attach(Fact::ReturnSeed), Exit(X::Return)],
         "codegen_return",
     ),
 ];
@@ -1029,7 +1037,12 @@ const IF_EXP: &[NodeRule] = &[rule(
     "codegen_ifexp",
 )];
 
-const DICT: &[NodeRule] = &[rule(LOAD, &[], &[P(Plan::DictDisplay)], "codegen_dict")];
+const DICT: &[NodeRule] = &[rule(
+    LOAD,
+    &[],
+    &[P(Plan::DictDisplay), Attach(Fact::ElementSeed)],
+    "codegen_dict",
+)];
 
 const SET: &[NodeRule] = &[
     rule(
@@ -1048,7 +1061,11 @@ const SET: &[NodeRule] = &[
     rule(
         LOAD,
         &[],
-        &[Each(F::Elts, Role::Load), O(Op::SetBuild)],
+        &[
+            Each(F::Elts, Role::Load),
+            O(Op::SetBuild),
+            Attach(Fact::ElementSeed),
+        ],
         "starunpack_helper",
     ),
 ];
@@ -1088,7 +1105,11 @@ const LIST: &[NodeRule] = &[
     rule(
         LOAD,
         &[],
-        &[Each(F::Elts, Role::Load), O(Op::ListBuild)],
+        &[
+            Each(F::Elts, Role::Load),
+            O(Op::ListBuild),
+            Attach(Fact::ElementSeed),
+        ],
         "starunpack_helper",
     ),
 ];
@@ -1129,7 +1150,12 @@ const TUPLE: &[NodeRule] = &[
     rule(
         LOAD,
         &[],
-        &[Each(F::Elts, Role::Load), O(Op::TupleBuild)],
+        &[
+            Each(F::Elts, Role::Load),
+            O(Op::TupleBuild),
+            Attach(Fact::ImageLiteral),
+            Attach(Fact::ElementSeed),
+        ],
         "starunpack_helper",
     ),
 ];
@@ -1293,6 +1319,7 @@ const GENERATOR_EXP: &[NodeRule] = &[
         &[
             P(Plan::Comprehension),
             Defer(Deferral::GeneratorBody),
+            Attach(Fact::ActivationLayout),
             MakeFunction,
             O(Op::Call),
         ],
