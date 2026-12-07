@@ -837,6 +837,77 @@ evaluation and effect witness and the source context in which it applies.
 | `Call` dispatch interleaves spelling matches, argument assembly, receiver checks and several emitters. | Evaluate the callee and operands in source order and bind the resulting values to parameter slots. A proven builtin or callable identity can select specialized TIR. Admit a live binder or a source-located refusal according to the verified contract. |
 | Separate try, handler, exception and loop stacks require consumers to recover the same nesting again. | Give each active region one typed entry. Return, break, continue and raise carry their pending exit through the same unwind rules. Suspension preserves the live regions and the completion or exception to restore on resume. |
 
+### Lowering rule families
+
+The model is indexed by the discriminant of `Node`, its operand role and its
+target. Definition ownership, lexical storage and active regions provide the
+remaining context. Structural child nodes participate in their parent's rule.
+The rows below establish the order and effects the typed emitter must preserve.
+They name existing TIR primitives where the correspondence is known. Consult
+the opcode table for the effect and ownership of a primitive. Check the exact
+node, context and target against the corresponding behavior witness before
+marking its emitter ready.
+
+| Syntax | Context or evaluation rule | TIR and observable obligations |
+|---|---|---|
+| `Module` | Run the selected module initializer in the admitted module identity. | Register the initial namespace and preserve statement and import execution order. A deferred dependency or unused definition can affect publication without executing here. |
+| `FunctionDef`, `Lambda`, `Arguments`, `Arg` | Evaluate decorators and definition-time operands in the enclosing scope. Bind defaults, cells, type parameters and annotations at their version-specific points. | Create the callable with its code layout and captured values. Apply decorators in reverse order before binding the visible name. A generator, coroutine or async generator enters its body when activated. |
+| `ClassDef`, `Keyword` | Evaluate decorators, bases and class keywords. Resolve bases and prepare the mapping before executing the class body. | Preserve custom namespace reads and writes, metaclass and descriptor callbacks, implicit class cells and definition order. Apply decorators before publication. A static class layout requires proof of its prerequisites. |
+| `TypeAlias`, `TypeVar`, `ParamSpec`, `TypeVarTuple` | Use the target's annotation scopes and evaluation phases. | Create type-parameter and alias identities, defer the appropriate bound, default or value, and preserve class namespace visibility. The scope of the type parameter differs from its definition-time expression scope. |
+| `Name`, `Global`, `Nonlocal` | Resolve the load, store or deletion through the admitted lexical owner. Declarations affect compilation. | Use an SSA local, closure slot, module binding or namespace access as required. Preserve unbound-local, unbound-cell and name errors and the relevant fallback lookup. |
+| `Attribute`, `Subscript`, `Slice` | Evaluate the receiver and index or slice operands once in their owning context. | Use `LoadAttr`/`StoreAttr`/`DelAttr` or `Index`/`StoreIndex`/`DelIndex` and `BuildSlice` where applicable. Preserve descriptor, item and index callbacks and their errors. |
+| `Assign`, `NamedExpr`, `Delete`, `AnnAssign` | Evaluate an assigned value before its target. Visit chained targets and deletions in order. Use the target's annotation policy for namespace annotations and the annotation-only target form. | Bind through the target's storage operation. A named expression returns the value it binds. An annotation can contribute a binding or metadata even when it has no runtime expression. |
+| `AugAssign` | Evaluate the destination and load its value before the right operand. Keep the evaluated destination until writeback. | Use the in-place operator's fallback and write back to the original destination. The operator and store can independently raise or invoke callbacks. |
+| `List`, `Tuple`, `Starred` | The load role builds a display, the target role unpacks, and the argument role follows the call plan. | Use the display builder or `UnpackSequence` and the appropriate starred unpacking. Preserve iterable acquisition, iteration, arity errors, and the stores completed before a nested target fails. |
+| `Dict`, `Set` | Evaluate and insert or expand items at the target compiler's batching boundaries. A dict pair evaluates key then value. | Use `BuildDict` or `BuildSet` and their update forms. Preserve when hash, equality and mapping callbacks run, including grouped displays where expression evaluation precedes insertion. |
+| `Constant` | Admit the exact Python literal for the target, preserving source decoding and literal identity rules. | Use the matching constant operation or established literal representation. Keep surrogate code points, bytes, large integers and floating-point bits distinct. |
+| `BinOp`, `UnaryOp` | Evaluate operands in order, then apply the typed operator. | Preserve reflected and in-place slot priority where applicable, result representation and runtime errors. Narrow dispatch or operand representation only under proved premises. |
+| `Compare`, `BoolOp`, `IfExp` | Evaluate each comparison operand once and short circuit comparison and Boolean chains. Evaluate just the chosen conditional expression. | Use branches and value joins. A truth test may call Python or raise. Retain the short-circuit operand or comparison result and use a Boolean only where the context requires one. |
+| `JoinedStr`, `FormattedValue`, `TemplateStr`, `Interpolation` | Evaluate holes and format specifications in the target's order. Keep template expressions and conversions in the template's representation. | Format string fields at construction. Preserve interpolation metadata and deferred formatting in template values. Admit target-specific syntax before emission. |
+| `Call`, `Keyword`, `Starred` | Evaluate the callee first. Evaluate positional operands before keyword operands, even when a keyword is spelled before a starred operand. Expansion work follows the call shape. | Select `DirectCall` or a proved method form only when the identity, effects and argument binding agree. Otherwise use the admitted dynamic binder, preserving argument materialization, errors and ownership. [Call argument binding](../spec/areas/compat/contracts/call_argument_binding_contract.md) |
+| `Import`, `ImportFrom`, `Alias` | Read the settled provider for the site. Execute the initializer and from-list operations for each request in source order. | Use the admitted module import and publication operations. Preserve cyclic partial initialization, missing-parent and from-list errors, star reads and alias stores. A provider answer does not execute the import. |
+| `ListComp`, `SetComp`, `DictComp`, `GeneratorExp`, `Comprehension` | Enter the outer iterable from the enclosing owner. Evaluate the inner clauses and filters in iteration order, with independent target bindings. Generator construction acquires the outer iterator before deferring the body. | Use `GetIter` and `IterNext` or the async equivalents. Restore inline target storage on exit, retain genuine target captures, and preserve the order of dict key and value evaluation. |
+| `If`, `For`, `While`, `Break`, `Continue` | Follow the chosen branch or loop edge. Exhaustion or a false loop test enters the loop's `else`. Break leaves it. | Use an explicit branch or conditional branch and the appropriate iteration protocol. Lower abrupt edges through the active regions. Async iteration only treats the selected next operation's stop exception as exhaustion. |
+| `With`, `WithItem` | Acquire each manager and its exit method, enter, then bind its target. Previously entered items remain live through acquisition of the next one. | Reuse admitted context-manager calls and exceptional edges. Run exits in reverse, using the active exception or normal-exit arguments. An async enter or exit can suspend. |
+| `Try`, `ExceptHandler`, `Raise` | Dispatch failures from the protected body. Run the else suite only after normal completion. Keep matching, handler lifetime and finally cleanup distinct. | Route raised and reraised exceptions with cause, context and traceback. Keep exception-group matching and recombination distinct from ordinary handlers. Run pending exits through the region table. |
+| `Match`, `MatchCase`, `MatchValue`, `MatchSingleton`, `MatchSequence`, `MatchMapping`, `MatchClass`, `MatchStar`, `MatchAs`, `MatchOr` | Evaluate the subject once. Match cases and alternatives in order and evaluate the guard with the selected bindings in place. | Keep type admission, ordered extraction, equality and guard effects explicit. A wildcard can avoid extraction only when the target protocol permits it. Preserve binding behavior after guard failure and continue to the next case. |
+| `Await`, `Yield`, `YieldFrom`, `Return` | Apply the activation kind's suspension or return rule. Carry values and exception state across resume, delegation and cleanup. | Use the existing state and yield operations and `StateDispatch`. A return or raise routes through active cleanup before completing the activation. |
+| `Assert`, `Expr`, `Pass` | Assert evaluates its message only on a failing test when enabled. An expression statement evaluates and discards its result. Pass takes no action. | Preserve truth callbacks and failures, discarded-result effects and observable retirement. |
+
+Four pinned CPython executions distinguish two call forms. In
+`f(k=keyword(), *items())`, the callback order is `items`, `keyword`, then
+iteration. With an ordinary positional operand before the star, iteration
+precedes `keyword`. The same executions show a small dict display evaluating
+both key/value pairs before calling their hashes. These cases rule out a model
+that evaluates and materializes each operand in one step.
+
+### Region transitions
+
+A pending completion carries its value or exception identity and its typed
+destination. A scope-exiting completion and a suspension have separate
+transitions. Observe normal and exceptional edges even if the optimizer can
+prove one of them unreachable in a given program.
+
+| Region | On ordinary completion | On abrupt edge or resume |
+|---|---|---|
+| Loop | Finishing an iteration goes to the next test or item. Finishing the iterator or failing the test leaves through the loop's else suite. | Continue unwinds intervening cleanup back to its loop. Break unwinds out of that loop through its exit, skipping else. Release an owned iterator on each applicable exit. |
+| Protected body and handlers | A normal protected exit enters else. A handled exception installs the handler's exception state and clears its target on exit. | A protected failure tries handlers in order. Failure in a matcher, handler or else suite leaves the handler search. Restore the prior caught exception. In `except*`, split and recombine subgroups and reject forbidden exits at compiler admission. |
+| Finally | Enter cleanup with the pending completion. Falling through reinstates it. | A new return, loop exit or exception can replace it. A cleanup suspension preserves the pending completion, active exception and resume destination. |
+| Context manager | Run a captured exit method with the normal-exit arguments. | Pass the current raised exception on an exceptional exit. Its return can suppress that exception. A new failure replaces the pending exit with the required exception context. An ordinary return, break or continue stays pending across cleanup. |
+| Generator, coroutine or async generator | Resume at the recorded state and route completion according to the activation kind. | Distinguish sent values, thrown exceptions and close. Forward the applicable operations to a delegate, preserve the live cleanup state and apply stop-exception translation at the proper boundary. |
+
+All four pinned CPython targets also preserve a return value when a nested
+finally suite yields before an outer finally runs. The witness observes the
+initial return expression, the yielded cleanup value, the outer cleanup on
+resume and the return payload in `StopIteration.value`. Exercise the same
+transition with a replacement completion and an injected exception before
+qualifying the region emitter.
+
+Syntax admission errors, 0216 restrictions, and admitted behavior whose
+implementation is still missing are distinct outcomes. Keep source locations
+and reuse existing diagnostics. Never turn a callback failure or a catchable
+binding error into a compile-time restriction.
+
 The public cutover makes the new translator the only source frontend. Delete
 the Python frontend, SimpleIR and its lift in the same change after migrating the
 consumers and qualifying the ordinary native and linked Wasm routes. A verified
