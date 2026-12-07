@@ -113,9 +113,10 @@ inventory scan record, keyed by the scan producer and the inventory purpose.
   records only as the premise and the context module sets. (The earlier
   carve-out kept it keyed because it feeds `direct_call_modules`; that field is
   now in the context payload, and a test proves the digest moves with it.)
-- `cli/module_stdlib_policy.py` reads
-  `docs/spec/areas/compat/surfaces/stdlib/stdlib_surface_matrix.md`; the
-  parsed allowlist is a context field.
+- `cli/module_stdlib_policy.py` selects the pinned target's frozen and
+  bootstrap roots. `cli/module_resolution.py` uses the same target to look up
+  SDK shims for C modules. The protected names are a context field, and the
+  import topology records the searched SDK entries, including misses.
 - Toolchain identity, Rust, LLVM and WASI toolchains, Cargo policy, build
   output layout, installed-runtime and readiness checks refuse or locate; they
   pass no value into a record.
