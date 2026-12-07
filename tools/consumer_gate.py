@@ -8,7 +8,9 @@ no importer trace selects), then traces the change with
 prints cohort counts (use ``--verbose`` for the file lists), runs the importer
 test files with this checkout's interpreter, and records a receipt
 for the exact tree the commit would produce: ``HEAD`` plus the working-tree
-bytes of ``PATHS``, which is what ``git commit --only -- PATHS`` commits.
+bytes of ``PATHS``, which is what ``git commit --only -- PATHS`` commits. A
+failed run records a failure receipt naming what failed; it proves nothing,
+and ``tools/gate_yield.py`` counts it as the gate's pre-commit catch.
 
 ``check -- PATHS`` refuses (exit 1) unless a passing receipt exists for that
 tree; it reads no test and runs nothing. A change that touches only generator
@@ -122,6 +124,51 @@ def receipt_path(root: Path, tree: str) -> Path:
     return common / "molt" / "consumer-receipts" / f"{tree}.json"
 
 
+def junit_path(root: Path, tree: str) -> Path:
+    """The importer run's JUnit report, in the integration evidence store
+    (storage authority: durable gate receipts and streams), so the tests the
+    gate executed stay readable beside the landings' own; the receipt names
+    it."""
+    from molt.dx import storage_path
+
+    return (
+        storage_path(root, "integration-receipts", os.environ)
+        / f"{tree}.consumer.d"
+        / "junit.xml"
+    )
+
+
+def passing_receipt(root: Path, tree: str) -> dict | None:
+    """The receipt of a passing run over ``tree``, or None. A failed run
+    leaves a receipt too (``status = "failure"``), so ``tools/gate_yield.py``
+    counts the defects the gate caught before a commit; it proves nothing."""
+    try:
+        payload = json.loads(receipt_path(root, tree).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema") != SCHEMA
+        or payload.get("tree") != tree
+        or payload.get("status") != "success"
+    ):
+        return None
+    return payload
+
+
+def _write_receipt(root: Path, tree: str, payload: dict) -> Path:
+    from molt.file_publication import PublicationDurability, atomic_write_bytes
+
+    path = receipt_path(root, tree)
+    atomic_write_bytes(
+        path,
+        (json.dumps(payload, indent=1) + "\n").encode("utf-8"),
+        durability=PublicationDurability.RECONSTRUCTIBLE,
+        purpose="consumer-receipt",
+    )
+    return path
+
+
 def proven_gates(
     root: Path, tree: str, *, exact: bool = False
 ) -> Callable[[SelectedGate], bool] | None:
@@ -140,11 +187,8 @@ def proven_gates(
     queue's batch, the landing's last run, asks for it. The lane precheck
     does not, because the batch runs after it.
     """
-    try:
-        payload = json.loads(receipt_path(root, tree).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if payload.get("schema") != SCHEMA or payload.get("tree") != tree:
+    payload = passing_receipt(root, tree)
+    if payload is None:
         return None
     if exact and payload.get("exact") is not True:
         return None
@@ -450,24 +494,45 @@ def run(
     exact = checkout_matches(root, tree)
     changed = changed_paths(root, tree, base=base)
     statics = static_gates(root, tree, base=base)
+
+    report: Path | None = None
+
+    def refuse(message: str, **failed: list[str]) -> int:
+        # The failure receipt names what failed; it proves nothing.
+        path = _write_receipt(
+            root,
+            tree,
+            {
+                "schema": SCHEMA,
+                "tree": tree,
+                "base": base,
+                "changed": changed,
+                "status": "failure",
+                **failed,
+                "junit": str(report)
+                if report is not None and report.is_file()
+                else None,
+            },
+        )
+        print(f"{message}; failure receipt {path}", file=sys.stderr)
+        return 1
+
     print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
     failed = run_static_gates(root, statics)
     if failed:
-        print(
-            "consumer-gate: static gates failed; no receipt:\n"
+        return refuse(
+            "consumer-gate: static gates failed:\n"
             + "\n".join(f"  {command}" for command in failed),
-            file=sys.stderr,
+            failed_static_gates=failed,
         )
-        return 1
     commits = commit_gates(root, tree, base=base)
     failed = run_static_gates(root, commits, label="commit gate", fail_fast=True)
     if failed:
-        print(
-            "consumer-gate: commit gates failed; no receipt:\n"
+        return refuse(
+            "consumer-gate: commit gates failed:\n"
             + "\n".join(f"  {command}" for command in failed),
-            file=sys.stderr,
+            failed_commit_gates=failed,
         )
-        return 1
     # A changed module selects the tests that reach the definitions it
     # changes, not every test below a conftest that uses one of its functions.
     readers = load_graph(root).direct_readers(
@@ -536,6 +601,7 @@ def run(
                 flush=True,
             )
         preexisting: list[str] = []
+        still_failing: list[str] = []
         if failed and report.is_file():
             # Only the failures rerun here: alone (load or flake), then on base
             # (main's own defects), as the local path does.
@@ -549,11 +615,10 @@ def run(
                 )
                 failed = preexisting != still_failing
         if failed:
-            print(
-                f"consumer-gate: importer tests failed on {farm}; no receipt",
-                file=sys.stderr,
+            return refuse(
+                f"consumer-gate: importer tests failed on {farm}",
+                failed_tests=[t for t in still_failing if t not in preexisting],
             )
-            return 1
         refused = [
             name
             for name, seconds in slow_cases
@@ -609,7 +674,8 @@ def run(
                     f"{admission.grant.memory_bytes / 1024**3:.1f} GiB; running {workers}",
                     flush=True,
                 )
-            report = Path(tempfile.mkdtemp(prefix="consumer-gate-")) / "junit.xml"
+            report = junit_path(root, tree)
+            report.parent.mkdir(parents=True, exist_ok=True)
             importer_argv = [*argv, f"--junitxml={report}"]
             if verbose:
                 print("consumer-gate: " + shlex.join(importer_argv), flush=True)
@@ -624,13 +690,12 @@ def run(
                     != 0
                 )
             except subprocess.TimeoutExpired:
-                print(
+                return refuse(
                     f"consumer-gate: importer tests ran past {IMPORTER_RUN_TIMEOUT_S} s "
                     "and were stopped (a hang: the faulthandler stacks above name "
-                    "the test); no receipt",
-                    file=sys.stderr,
+                    "the test)",
+                    failed_tests=[],
                 )
-                return 1
             slow_cases = _slow_cases(report)
             for name, seconds in slow_cases:
                 print(
@@ -640,6 +705,7 @@ def run(
                     flush=True,
                 )
             preexisting: list[str] = []
+            still_failing: list[str] = []
             if failed:
                 flaky_reruns, still_failing = _rerun_failures_alone(root, report, env)
                 failed = flaky_reruns is None
@@ -647,8 +713,10 @@ def run(
                     preexisting = _failures_on_base(root, base, still_failing, env)
                     failed = preexisting != still_failing
         if failed:
-            print("consumer-gate: importer tests failed; no receipt", file=sys.stderr)
-            return 1
+            return refuse(
+                "consumer-gate: importer tests failed",
+                failed_tests=[t for t in still_failing if t not in preexisting],
+            )
         refused = _slow_alone(
             root,
             [
@@ -670,14 +738,12 @@ def run(
         print("consumer-gate: the change moved while its tests ran", file=sys.stderr)
         return 1
     exact = exact and checkout_matches(root, tree)
-    from molt.file_publication import PublicationDurability, atomic_write_bytes
-
-    path = receipt_path(root, tree)
     payload = {
         "schema": SCHEMA,
         "tree": tree,
         "base": base,
         "changed": changed,
+        "status": "success",
         "static_gates": statics,
         # The lib tests a Rust change reaches (`commit = true`, HF-937).
         "commit_gates": commits,
@@ -702,13 +768,9 @@ def run(
         # The tests saw only the tree's files; the queue's batch reuses only
         # such a receipt (proven_gates(exact=True)).
         "exact": exact,
+        "junit": str(report) if report is not None and report.is_file() else None,
     }
-    atomic_write_bytes(
-        path,
-        (json.dumps(payload, indent=1) + "\n").encode("utf-8"),
-        durability=PublicationDurability.RECONSTRUCTIBLE,
-        purpose="consumer-receipt",
-    )
+    path = _write_receipt(root, tree, payload)
     print(f"consumer-gate: receipt {path}")
     return 0
 
@@ -874,7 +936,7 @@ def _rerun_failures_alone(
     if not ids or len(ids) > RERUN_LIMIT:
         return None, []
     print(f"consumer-gate: rerunning {len(ids)} failed test(s) alone once", flush=True)
-    alone = report.with_name("alone.junit.xml")
+    alone = report.with_suffix(".alone.xml")
     rerun = [sys.executable, "-m", "pytest", "-q", *ids, f"--junitxml={alone}"]
     try:
         passed = (
@@ -965,16 +1027,7 @@ def check(root: Path, paths: list[str]) -> int:
     changed = changed_paths(root, tree)
     if not _needs_receipt(root, changed):
         return 0
-    path = receipt_path(root, tree)
-    try:
-        receipt = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        receipt = None
-    if (
-        isinstance(receipt, dict)
-        and receipt.get("schema") == SCHEMA
-        and (receipt.get("tree") == tree)
-    ):
+    if passing_receipt(root, tree) is not None:
         return 0
     shown = " ".join(paths) if paths else "<paths>"
     print(

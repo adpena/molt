@@ -142,14 +142,25 @@ def test_run_writes_a_receipt_that_check_accepts_until_the_change_moves(
     assert consumer_gate.check(repo, ["lib.py"]) == 1
 
 
-def test_a_failing_importer_test_leaves_no_receipt(repo, monkeypatch):
+def test_a_failing_importer_test_records_its_catch_and_proves_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # tools/gate_yield.py counts what the gate caught before a commit; a
+    # failure receipt must never pass the pre-commit check or prove a gate.
     _graph(monkeypatch, ("tests/test_lib.py",))
     (repo / "tests/test_lib.py").write_text(
         "def test_value():\n    assert False\n", encoding="utf-8"
     )
     paths = ["tests/test_lib.py"]
     assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
+    tree = consumer_gate.commit_tree(repo, paths)
+    receipt = json.loads(
+        consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
+    )
+    assert receipt["status"] == "failure"
+    assert receipt["failed_tests"] == ["tests/test_lib.py::test_value"]
     assert consumer_gate.check(repo, paths) == 1
+    assert consumer_gate.proven_gates(repo, tree) is None
 
 
 def test_an_unmarked_slow_importer_test_is_named_and_recorded(

@@ -38,7 +38,10 @@ linked module that a 30-line program pulls in.
    exact tree (its static commands and its importer cohorts under `--skip-slow`;
    `consumer_gate.proven_gates`) is skipped by the `land` precheck. The queue's batch skips
    it too when the receipt is `exact`: the consumer gate's checkout held only that tree's
-   files. Landing-built, Cargo and slow tests still run in the batch. A rebase onto a moved
+   files. A failed consumer run leaves a `status = "failure"` receipt that names the failed
+   gates and tests and proves nothing; each run keeps its importer JUnit under the
+   integration evidence store (`<tree>.consumer.d/junit.xml`), so its executed tests are
+   counted like a landing's. Landing-built, Cargo and slow tests still run in the batch. A rebase onto a moved
    main is a new tree, so every gate runs again. Clippy and the lib tests a Rust change reaches
    (`commit = true` rules: `rust-clippy-changed`, `rust-test-changed`, `runtime-lib`) also run in the consumer gate
    before the commit and in the `land` try run, and its receipt proves them the same way

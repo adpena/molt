@@ -9089,6 +9089,7 @@ def test_land_fast_carries_only_exact_consumer_statics(
             {
                 "schema": consumer_gate.SCHEMA,
                 "tree": tree,
+                "status": "success",
                 "exact": exact,
                 "static_gates": [static],
                 "importers": [],
