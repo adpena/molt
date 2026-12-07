@@ -245,8 +245,13 @@ live while it holds its ticket's lock, which the operating system drops when
 it dies, so an abandoned ticket never blocks the queue; the first waiter to
 find one unlocked removes it. A polling lock alone admitted whoever polled
 first: on 2026-11-14 a try run that had waited 21 minutes longer lost the
-slot to a newer one. The operating system releases every lock when its
-holder dies.
+slot to a newer one. A try run queues ahead of other development work
+(`HostWorkClass.TRY_RUN`): a ticket's name starts with its class rank, so
+the queue admits by rank, then arrival, and postsubmit and consumer gates
+yield to a waiting landing between their batches, never mid-gate. On
+2026-12-07 a landing's try run waited 568 s for postsubmit and two consumer
+gates, and one 27-file gate took 562.7 s beside them against 72.5 s in
+postsubmit. The operating system releases every lock when its holder dies.
 
 The development class shares by capacity, not by count. A job that declares
 its demand (`HostWorkDemand`: pytest workers and each worker's declared
@@ -263,7 +268,7 @@ importer test file and never less than half the host (one file can hold
 thousands of tests): two gates of up to 9 files run together on this 18-CPU
 host, a 13-file gate holds 13 CPUs, and a 942-file gate asks for all 18 and
 waits for the class. Work that declares no
-demand (a try run, postsubmit, a receipt rerun) waits until no grant is live
+demand (a consumer gate given explicit pytest arguments) waits until no grant is live
 and holds the class lock for its body, as the one slot did. A dead holder's
 grant is unlocked, and the first reader removes it. On 2026-11-15 the one
 slot let a 13-file gate hold the class for 69 minutes while 110- and 191-file

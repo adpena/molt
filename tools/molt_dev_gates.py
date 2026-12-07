@@ -1060,6 +1060,8 @@ def _run_heavy_batches(
             work=(
                 host_capacity.HostWorkClass.INTEGRATION
                 if demand is None
+                else host_capacity.HostWorkClass.TRY_RUN
+                if try_run
                 else host_capacity.HostWorkClass.DEVELOPMENT
             ),
             say=runtime.say,

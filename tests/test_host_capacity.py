@@ -643,6 +643,22 @@ def test_an_abandoned_ticket_never_blocks_the_queue(tmp_path: Path) -> None:
     assert not abandoned.exists()
 
 
+def test_a_try_run_queues_ahead_of_earlier_development_work(tmp_path: Path) -> None:
+    """2026-12-07: a landing's try run waited 568 s behind postsubmit."""
+    queue = tmp_path / "development.queue"
+    development = host_capacity.HostWorkClass.DEVELOPMENT.queue_rank
+    earlier, earlier_handle = host_capacity._take_ticket(queue, development)
+    try_run, try_handle = host_capacity._take_ticket(
+        queue, host_capacity.HostWorkClass.TRY_RUN.queue_rank
+    )
+    try:
+        assert host_capacity._first_in_line(queue, try_run)
+        assert not host_capacity._first_in_line(queue, earlier)
+    finally:
+        host_capacity._drop_ticket(try_run, try_handle)
+        host_capacity._drop_ticket(earlier, earlier_handle)
+
+
 _GIB_BYTES = 1024**3
 _BUDGET = host_capacity.HostWorkBudget(cpus=18, memory_bytes=100 * _GIB_BYTES)
 

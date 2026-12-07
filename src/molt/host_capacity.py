@@ -644,8 +644,16 @@ class HostWorkClass(StrEnum):
 
     # A landing batch: it tests main plus queued lanes, then publishes.
     INTEGRATION = "integration"
-    # Work on one lane or on landed main: consumer gates, try runs, postsubmit.
+    # A landing's try run: development work that queues ahead of the rest, so
+    # postsubmit and consumer gates yield to a waiting landing between batches.
+    TRY_RUN = "try-run"
+    # Work on one lane or on landed main: consumer gates, postsubmit.
     DEVELOPMENT = "development"
+
+    @property
+    def queue_rank(self) -> int:
+        """The ticket-name prefix: a queue admits by (rank, arrival)."""
+        return 0 if self is HostWorkClass.TRY_RUN else 1
 
 
 _HEAVY_LOCK = "heavy.lock"
@@ -820,15 +828,15 @@ def _holder(lock: Path) -> str:
         return "an unrecorded holder"
 
 
-def _take_ticket(queue: Path) -> tuple[Path, BinaryIO]:
+def _take_ticket(queue: Path, rank: int) -> tuple[Path, BinaryIO]:
     """Join the slot's queue: a ticket file this process holds locked.
 
-    The name orders tickets by arrival. The ticket appears under its final
+    The name orders tickets by class rank, then arrival. The ticket appears under its final
     name only once locked (POSIX rename), so no waiter reads a newborn ticket
     as abandoned.
     """
     queue.mkdir(parents=True, exist_ok=True)
-    name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(4)}"
+    name = f"{rank}-{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(4)}"
     ticket = queue / f"{name}.ticket"
     if os.name == "nt":
         handle = open(ticket, "a+b")  # noqa: SIM115 - held while queued
@@ -961,6 +969,7 @@ def _acquire_share(
     budget: HostWorkBudget | None,
     say: Callable[[str], None],
     clock: Callable[[], float],
+    rank: int,
 ) -> tuple[HostWorkGrant, tuple[Path, BinaryIO]]:
     """Acquire a fitting grant under the development-class lock.
 
@@ -971,7 +980,7 @@ def _acquire_share(
     other admission out, as the one slot did.
     """
     queue = lock.with_suffix(".queue")
-    ticket, ticket_handle = _take_ticket(queue)
+    ticket, ticket_handle = _take_ticket(queue, rank)
     try:
         started = reported = clock()
         first = True
@@ -1015,7 +1024,11 @@ def _acquire_share(
 
 
 def _acquire(
-    lock: Path, label: str, say: Callable[[str], None], clock: Callable[[], float]
+    lock: Path,
+    label: str,
+    say: Callable[[str], None],
+    clock: Callable[[], float],
+    rank: int,
 ) -> BinaryIO:
     """Block until this process holds ``lock``; report the holder while waiting.
 
@@ -1026,7 +1039,7 @@ def _acquire(
     """
     handle = open(lock, "a+b")  # noqa: SIM115 - the caller owns its lifetime
     queue = lock.with_suffix(".queue")
-    ticket, ticket_handle = _take_ticket(queue)
+    ticket, ticket_handle = _take_ticket(queue, rank)
     try:
         started = reported = clock()
         first = True
@@ -1102,15 +1115,18 @@ def host_work_slot(
     share: tuple[Path, BinaryIO] | None = None
     grant: HostWorkGrant | None = None
     try:
+        rank = work.queue_rank
         if integration:
-            held.append((landing_lock, _acquire(landing_lock, label, say, clock)))
+            held.append((landing_lock, _acquire(landing_lock, label, say, clock, rank)))
         if integration or demand is None:
-            held.append((heavy, _acquire(heavy, label, say, clock)))
+            held.append((heavy, _acquire(heavy, label, say, clock, rank)))
             # The whole class: no share may stay live beside it.
             while not integration and _live_grants(heavy):
                 time.sleep(_POLL_SECONDS)
         else:
-            grant, share = _acquire_share(heavy, label, demand, budget, say, clock)
+            grant, share = _acquire_share(
+                heavy, label, demand, budget, say, clock, rank
+            )
         _HELD_SLOTS.add(slot)
         yield HostWorkAdmission(clock() - started, grant)
     finally:

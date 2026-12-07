@@ -4500,15 +4500,14 @@ def test_development_gate_groups_release_their_host_share(
     )
     molt_dev_gates.run_selected_gates([heavy, small], runtime, [], host_limit=lambda: 4)
     if mode != "presubmit":
+        work = (
+            host_capacity.HostWorkClass.TRY_RUN
+            if mode == "try-run"
+            else host_capacity.HostWorkClass.DEVELOPMENT
+        )
         assert requests == [
-            (
-                host_capacity.HostWorkClass.DEVELOPMENT,
-                host_capacity.HostWorkDemand(1, 3 << 30, 1),
-            ),
-            (
-                host_capacity.HostWorkClass.DEVELOPMENT,
-                host_capacity.HostWorkDemand(3, 1 << 30, 1),
-            ),
+            (work, host_capacity.HostWorkDemand(1, 3 << 30, 1)),
+            (work, host_capacity.HostWorkDemand(3, 1 << 30, 1)),
         ]
         assert admissions == [
             ("admit", 3 << 30),
