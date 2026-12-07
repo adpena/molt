@@ -327,6 +327,43 @@ def _run_controller(
     return result.returncode
 
 
+def main_controller_plan_error(repo: Path, main: str) -> str | None:
+    """Why main's pinned controller cannot parse ``repo``'s plan, or None.
+
+    A landing parses the candidate plan with main's controller, so new policy
+    syntax lands only after a controller that reads it (2026-12-07: Stack B
+    failed at once, "gate manifest `always` must be a list of str").
+    """
+    from tools.molt_dev_common import _run_fast_captured_command
+
+    common_dir = _driver()._git_common_directory(repo)
+    if common_dir is None:
+        raise DriverError("cannot resolve the Git common directory")
+    controller = pinned_controller(repo, common_dir, main)
+    with controller_source.controller_source_use(controller):
+        read = _run_fast_captured_command(
+            [
+                str(venv_python(controller.root / ENVIRONMENT_NAME)),
+                "-I",
+                "-B",
+                "-c",
+                "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                "from tools.molt_dev_policy import GateConfig; "
+                "GateConfig.load(Path(sys.argv[2]))",
+                str(controller.root),
+                str(repo / "tools/proof_plan.toml"),
+            ]
+        )
+    if read.returncode == 0:
+        return None
+    lines = read.stderr.strip().splitlines()
+    detail = lines[-1] if lines else f"exit {read.returncode}"
+    return (
+        f"main's controller {controller.key} cannot read this plan ({detail}); "
+        "land the reading code first, or land with --candidate-controller"
+    )
+
+
 def _driver() -> ModuleType:
     """The canonical driver; imported late because it imports this module."""
     from tools import molt_dev

@@ -517,6 +517,12 @@ def run(
         print(f"{message}; failure receipt {path}", file=sys.stderr)
         return 1
 
+    if "tools/proof_plan.toml" in changed:
+        from tools.molt_dev_controller import main_controller_plan_error
+
+        main = _git(root, "rev-parse", "--verify", "origin/main^{commit}")
+        if error := main_controller_plan_error(root, main):
+            return refuse(f"consumer-gate: {error}", failed_static_gates=[error])
     print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
     failed = run_static_gates(root, statics)
     if failed:
