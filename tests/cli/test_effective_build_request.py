@@ -591,7 +591,9 @@ def test_conflicts_reject_before_any_build(flags, config):
         )
 
 
-def test_build_request_resolves_entry_flags_and_config(monkeypatch, tmp_path):
+def test_build_request_resolves_entry_flags_and_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(
         selection,
         "_load_molt_config",
