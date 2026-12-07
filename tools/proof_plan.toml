@@ -524,16 +524,16 @@ always = [
 
 # Mechanical repairs the read-only gates above ask for. `land` applies them in
 # the lane before its precheck and commits what they change as its own commit;
-# `fix` applies them to a checkout. Generators run only where the change since
-# the merge base reaches their inputs or outputs (tools/generators.py).
-repair_toolchains = ["python", "rustfmt", "generators"]
+# `fix` applies them to a checkout. Generators are not a landing repair: the
+# write cost about 94 s a landing and `generators.py check` caught nothing in
+# 258 runs (gate_yield, 2026-12-07), so the check runs at postsubmit only.
+repair_toolchains = ["python", "rustfmt"]
 repair = [
   "python tools/encoding_gate.py --fix",
   "python -m ruff format .",
   # A merge can join Rust lines rustfmt then refuses (2026-11-30: the
   # allocation landing halted on a joined import list).
   "python tools/check_rustfmt.py --changed --base {integration_upstream_commit} --write",
-  "python tools/generators.py write --changed-since {integration_upstream_commit}",
 ]
 
 receipt_schema = "molt.proof-receipt.v4"

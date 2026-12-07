@@ -5,11 +5,11 @@ once; one failing lane holds the runner for its whole gate run. ``land``
 therefore does two things in the lane first.
 
 1. **Repair.** The lane's own proof plan declares the mechanical repairs its
-   read-only gates ask for (``repair``: encoding pins, formatting, generators
-   the change reaches). ``repair_landing`` applies them against the merge base
-   and commits what they change as one commit, so a stale projection never
-   costs a precheck or a batch. Repairs have no deadline: they sit outside
-   the try-run budget (a full generator write took 16-25 s, 2026-11-02).
+   read-only gates ask for (``repair``: encoding pins and formatting).
+   ``repair_landing`` applies them against the merge base and commits what
+   they change as one commit. Repairs have no deadline: they sit outside the
+   try-run budget. Generators are not a repair (``tools/generators.py check``
+   runs at postsubmit).
 2. **Precheck.** ``precheck_landing`` runs the static gates (toolchains within
    ``PRECHECK_TOOLCHAINS``, not a pytest session) and the try run: the
    dependency graph's test cohorts (changed tests and their direct readers) and
@@ -140,24 +140,15 @@ class RepairScopeRefusal(RepairRefusal):
     def __init__(self, paths: tuple[str, ...]) -> None:
         super().__init__(
             "the checkout changed paths outside the lane's diff since its merge "
-            "base and the generator manifest's declared outputs (another writer, "
-            "or a generator output family the manifest does not list); nothing "
-            "was committed:\n" + "\n".join(f"      {path}" for path in paths)
+            "base (another writer); nothing was committed:\n" + "\n".join(f"      {path}" for path in paths)
         )
         self.paths = paths
 
 
 def _repair_scope(git, head: str, base: str) -> frozenset[str]:
-    """Paths a repair may write: the lane's own diff and declared outputs."""
-    import tomllib
-
+    """Paths a repair may write: the lane's own diff."""
     lane = git._run(["diff", "--name-only", "-z", "--no-renames", base, head]).stdout
-    manifest = git._run(["show", f"{head}:tools/generator_manifest.toml"], check=False)
-    outputs: set[str] = set()
-    if manifest.returncode == 0:
-        for row in tomllib.loads(manifest.stdout).get("generator", ()):
-            outputs.update(str(path) for path in row.get("outputs", ()))
-    return frozenset(path for path in lane.split("\0") if path) | outputs
+    return frozenset(path for path in lane.split("\0") if path)
 
 
 def _pending_request(git, repo: Path):
