@@ -12948,7 +12948,8 @@ def test_integrate_cli_starts_without_ambient_pythonpath(tmp_path):
         f"runpy.run_path({str(SCRIPT_PATH)!r}, run_name='__main__')"
     )
     result = _run_fast_captured_command(
-        [sys.executable, "-E", "-S", "-c", bootstrap],
+        # -E drops PYTHONDONTWRITEBYTECODE; -B keeps bytecode out of src/.
+        [sys.executable, "-B", "-E", "-S", "-c", bootstrap],
         cwd=tmp_path,
         env=ProcessEnvironment(env),
     )
