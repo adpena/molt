@@ -157,7 +157,7 @@ fn specialize_function(
     // and a seed repr_by_value so run_pipeline starts with the caller's proof.
     // The pipeline's unboxing pass, SCCP, BCE then propagate from this seed.
     for (i, &repr) in repr_key.iter().enumerate() {
-        if let Some(param_val) = clone.blocks[&clone.entry_block].args.get(i) {
+        if let Some(param_val) = clone.block(clone.entry_block).args.get(i) {
             inject_repr_seed(&mut clone, param_val.id, repr);
         }
     }

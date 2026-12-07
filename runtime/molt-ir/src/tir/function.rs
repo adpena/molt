@@ -58,7 +58,7 @@ pub struct TirFunction {
     /// Return type of this function.
     pub return_type: TirType,
     /// All basic blocks, keyed by BlockId.
-    pub blocks: HashMap<BlockId, TirBlock>,
+    pub(crate) blocks: HashMap<BlockId, TirBlock>,
     /// The entry block of this function.
     pub entry_block: BlockId,
     /// Counter for allocating fresh ValueIds.

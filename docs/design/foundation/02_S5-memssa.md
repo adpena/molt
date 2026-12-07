@@ -320,7 +320,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     // Phase 1: existing single-block DSE (unchanged)
     let alias = am.get::<AliasAnalysis>(func).clone();
     let mut total_removed = 0usize;
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         total_removed += run_block(block, &alias);
     }
 

@@ -414,7 +414,7 @@ fn pgo_annotate_noop_without_profile_data() {
     assert_eq!(stats.ops_added, 0);
     assert_eq!(stats.values_changed, 0);
     // No CondBranch terminator has a pgo_weight attr
-    for block in func.blocks.values() {
+    for block in func.blocks() {
         if let Terminator::CondBranch { .. } = &block.terminator {
             // no pgo_weight in block attrs
         }
