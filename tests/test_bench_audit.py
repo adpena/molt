@@ -7,6 +7,7 @@ import sys
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -37,13 +38,9 @@ def test_audit_uses_one_isolated_baseline_and_observed_child_time(
         resolutions.append(kwargs)
         return baseline
 
-    run_guarded = audit.harness_memory_guard.guarded_completed_process
-
     def launch(
         command: list[str], **kwargs: object
     ) -> audit.harness_memory_guard.GuardedCompletedProcess:
-        if kwargs.get("prefix") != "MOLT_BENCH":
-            return run_guarded(command, **kwargs)
         commands.append(tuple(command))
         env = kwargs["env"]
         assert isinstance(env, ProcessEnvironment)
@@ -64,7 +61,9 @@ def test_audit_uses_one_isolated_baseline_and_observed_child_time(
         )
 
     monkeypatch.setattr(audit, "resolve_benchmark_python", resolve)
-    monkeypatch.setattr(audit.harness_memory_guard, "guarded_completed_process", launch)
+    measurement_guard = Mock(wraps=bench.harness_memory_guard)
+    measurement_guard.guarded_completed_process.side_effect = launch
+    monkeypatch.setattr(bench, "harness_memory_guard", measurement_guard)
     monkeypatch.setattr(
         audit,
         "prepare_molt_binary",
@@ -264,7 +263,9 @@ def test_audit_speedup_requires_exact_output_from_every_sample(
         )
 
     monkeypatch.setattr(audit, "resolve_benchmark_python", lambda **_: baseline)
-    monkeypatch.setattr(audit.harness_memory_guard, "guarded_completed_process", launch)
+    measurement_guard = Mock(wraps=bench.harness_memory_guard)
+    measurement_guard.guarded_completed_process.side_effect = launch
+    monkeypatch.setattr(bench, "harness_memory_guard", measurement_guard)
     monkeypatch.setattr(audit, "prepare_molt_binary", build)
     monkeypatch.setattr(audit, "shutil", SimpleNamespace(which=lambda _: None))
     results = audit.audit_benchmarks([str(source)], samples=2)
