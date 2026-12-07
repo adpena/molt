@@ -5,6 +5,11 @@ artifact — do not condense. -->
 
 # 69A — Benchmark Corpus Research Catalog (Appendix A of doc 69)
 
+> **Status: intent, not corpus.** A suite listed here is not registered, runnable or
+> measured. A workload is runnable only with an execution row in
+> `bench/corpus/registry.toml`; the order of application drivers is
+> [doc 69's driver ladder](69_benchmark_corpus_union_and_dynamic_calibration.md#application-driver-ladder).
+
 > Seeds the canonical-benchmark registry `R` (`bench/corpus/registry.toml`) and the suite
 > adapters `S1–S6` of [doc 69](69_benchmark_corpus_union_and_dynamic_calibration.md). Each
 > suite is given as: origin/license/acquisition (for source-custody pinning) → benchmark

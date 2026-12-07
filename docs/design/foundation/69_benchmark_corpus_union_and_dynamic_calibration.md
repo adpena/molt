@@ -163,7 +163,9 @@ The implementation currently falls short of this document's proposed union:
   components and internally generated application proxies. The corpus catalog
   now also supplies explicit HTML5lib and SQLGlot application recipes through
   `tools/benchmark_applications.py`. Other catalog rows remain intent, not
-  runnable, supported or measured coverage.
+  runnable, supported or measured coverage. The
+  [69A catalog](69A_benchmark_corpus_catalog.md) is research intent, not the
+  corpus.
 - `bench/friends/manifest.toml` has explicit deferred Molt lanes, including
   pyperformance. Reference-only execution cannot qualify those lanes. Full/group
   pyperformance commands fail when a selected workload errors; explicit runner
@@ -215,9 +217,56 @@ Missing implementation inside the verified subset remains engineering debt.
 A Flask application remains blocked until its server, request trace, database
 and response/state oracle are qualified.
 
+### Application driver ladder
+
+This ladder is the authority for which applications drive compiler work and in
+what order (owner decisions, 2026-12-06). The flagship witnesses of
+[HF-784](../../agent/V1_HANDOFF_FINDINGS.md) take their order from it. Each rung
+adds one named capability. A rung is runnable only when its driver has an
+execution row: a `[benchmark.execution]` table in `bench/corpus/registry.toml`,
+read by `tools/benchmark_applications.py`. Parity and measurement stay separate
+states, as above.
+
+| Rung | Drivers | Capability the rung adds | Runnable now |
+| --- | --- | --- | --- |
+| 1 | pyperformance pure-Python set | Whole programs over the core language and builtins | Friend lane only (`bench/friends/manifest.toml`); no execution row |
+| 2 | SQLGlot; mypy as candidate (69A, interpreter/compiler workloads) | A large pure-Python package: deep recursion, megamorphic dispatch, allocation | SQLGlot yes; mypy no (`mypy_self_check` has no execution row) |
+| 3 | stdlib CLI tools: `tomllib`, `json`, `argparse`, `re` | CPython's own stdlib source compiled as the program, with real files and arguments | No |
+| 4 | sans-IO network: h11 and the stdlib HTTP server | Sockets, the HTTP protocol state machine and the server loop | No |
+| 5 | small C extensions: markupsafe speedups, one JSON extension | Source-built extensions through the C-API | No |
+| 6 | stock NumPy, then pandas | Large upstream extensions and data custody | No |
+| 7 | Django, then Flask | A full web framework with templates, routing and a database | No |
+
+Admission rule. A candidate joins a rung only after a census of its `exec`,
+`compile` and computed-import sites. A site is staged (fixed source supplied
+at build time), static (a literal the compiler can resolve) or dynamic.
+Record the counts here. Census counts so far:
+
+| Corpus | exec/compile sites | Staged | Static | Dynamic | Computed imports |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPython Lib | 119 | 12 | 6 | 75 | 23 |
+| Flask stack | 20 | 5 | - | - | - |
+| SQLGlot | 8 | 0 | - | - | - |
+| Django | 47 | 0 | - | - | 27 |
+
+A dash means the census has not split that class yet.
+
+- Flask is the last rung, not a gate. Werkzeug compiles and runs generated code
+  per route. That is a dynamic site under
+  [contract 0216](../../spec/areas/compat/contracts/dynamic_execution_policy_contract.md).
+  Jinja templates compile ahead of time (the static template witness below);
+  scope does not grow past the verified subset for this rung.
+- html5lib (the first application tranche) reaches `exec` through `six`. Its
+  diagnostic stays, with no score.
+- Unverified candidates, with no census and no execution row: tomli,
+  packaging, sqlparse, mistune, Pygments, h2, wsproto, ujson or orjson, and
+  regex.
+
 ### P0 delivery workloads
 
-The first production application is the existing SQLGlot workload. Require an
+These are rungs 2, 6 and 7 of the [ladder](#application-driver-ladder); the
+ladder owns their order. The first production application is the existing
+SQLGlot workload. Require an
 installed native and Wasm build with pinned dependencies and independent output,
 ordinary cold and edited compilation, useful refusal diagnostics, and installed
 artifact upgrade and recovery. The Python Developers Survey identifies NumPy and
