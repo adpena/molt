@@ -80,11 +80,17 @@ class FirstLaunchCheck(StrEnum):
     NONE = "none"
 
 
-def host_first_launch_check() -> FirstLaunchCheck:
-    match sys.platform:
-        case "darwin":
+def host_first_launch_check(os_name: str | None = None) -> FirstLaunchCheck:
+    """The check of the OS that executes the gates: ``os_name`` names an
+    inventory host's OS (tools/cross_hosts.toml); None names this host."""
+    if os_name is None:
+        from molt.native_target import resolve_native_target_spec
+
+        os_name = resolve_native_target_spec(None).os
+    match os_name:
+        case "macos":
             return FirstLaunchCheck.SYSPOLICY
-        case "win32":
+        case "windows":
             return FirstLaunchCheck.DEFENDER
         case _:
             return FirstLaunchCheck.NONE
@@ -535,8 +541,15 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         _warn(health)
     session_id = os.environ.get("MOLT_SESSION_ID", "devtool")
     if not args.dry_run:
+        # The host that executes the try run decides. Gates that stay here
+        # under a farm host (this host's cells, farm deferrals) probe before
+        # they start (molt_dev_precheck); static gates launch no new executable.
+        from tools.trunk_landing import gate_host, host_os
+
+        farm_host = None if args.keep_going else gate_host(repo)
         refuse_first_launch_stall(
-            host_first_launch_check(), Path(sys.executable).resolve()
+            host_first_launch_check(farm_host and host_os(repo, farm_host)),
+            Path(sys.executable).resolve(),
         )
     # The last complete receipt of this run: a later attempt reruns only the
     # try-run gates main's move since its base can affect.

@@ -641,6 +641,16 @@ def precheck_landing(
             # Gates whose toolchains the farm could not admit run here.
             trial = [*trial, *(remote[o] for o in run.deferred)]
         if trial:
+            import sys
+
+            from tools.molt_dev_land_fast import (
+                host_first_launch_check,
+                refuse_first_launch_stall,
+            )
+
+            refuse_first_launch_stall(
+                host_first_launch_check(), Path(sys.executable).resolve()
+            )
             _say(
                 f"    {len(trial)} gate(s) bound to this host's cells run here: "
                 + ", ".join(display(gate.command) for gate in trial)
