@@ -266,12 +266,15 @@ pub(crate) unsafe fn rows<'a>(block: *mut DictKeys) -> &'a mut [DictEntry] {
     unsafe { std::slice::from_raw_parts_mut(rows_ptr(block), (*block).extent) }
 }
 
-/// Append one row into admitted capacity; returns its row index.
+/// Append one row into admitted capacity; returns its row index. Every
+/// caller admits the row first (insertion through `usable`, a rebuild
+/// through its `usable >= live` assert, a copy through a block of the
+/// source's size), so the bound is checked in debug builds only.
 #[inline(always)]
 pub(crate) unsafe fn push_row(block: *mut DictKeys, entry: DictEntry) -> usize {
     unsafe {
         let row = (*block).extent;
-        assert!(
+        debug_assert!(
             row < row_capacity((*block).slots),
             "dict row within capacity"
         );
