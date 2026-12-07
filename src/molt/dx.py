@@ -2229,6 +2229,13 @@ def storage_write_check(
             for path in (control, *control.parents)
             if path != Path(path.anchor)
         )
+    # The containment tests below compare real paths: /var and /private/var,
+    # or a symlinked root, name one directory.
+    artifact = artifact.resolve(strict=False)
+    claims = [
+        StorageWriteClaim(claim.kind, claim.path.resolve(strict=False), claim.exact)
+        for claim in claims
+    ]
     for claim in tuple(claims):
         claims.extend(
             StorageWriteClaim(claim.kind, parent, exact=True)
