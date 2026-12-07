@@ -16,6 +16,9 @@ use crate::tir::dominators::{
     exception_edge_binds_handler_arguments, exception_label_to_block, exception_transfer_target,
 };
 use crate::tir::function::TirFunction;
+use crate::tir::op_kinds_generated::{
+    GeneratorFusionIterUseRole, opcode_generator_fusion_iter_use_role_table,
+};
 use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::spliced_frame::{finish_op, publish_if_observed};
@@ -372,6 +375,16 @@ fn delete_frame_creation_ops(
         }
     }
     caller.value_types.insert(candidate.iter_val, TirType::I64);
+    // (b') Delete the loop exit's release of the iterator (role ExitRelease):
+    //      the elided frame has no object, and its promoted slots are SSA
+    //      values that drop insertion releases on their own.
+    for block in caller.blocks.values_mut() {
+        block.ops.retain(|op| {
+            !(opcode_generator_fusion_iter_use_role_table(op.opcode)
+                == GeneratorFusionIterUseRole::ExitRelease
+                && op.operands.as_slice() == [candidate.iter_val])
+        });
+    }
     // (c) Prepend the parameter-slot bindings at the TOP of the cloned
     //     preheader, so they dominate every promoted read.
     if !preheader_init_ops.is_empty()

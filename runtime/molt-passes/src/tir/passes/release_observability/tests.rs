@@ -284,3 +284,74 @@ fn a_parameter_every_edge_of_which_passes_a_quiet_instance_or_none_is_quiet() {
     assert!(quiet.contains(&joined));
     assert!(!quiet.contains(&mixed), "one edge passes an unknown value");
 }
+
+/// Body `f`, then extern rows named `externs`.
+fn rows(externs: [&str; 2]) -> Vec<FunctionIR> {
+    let row = |name: &str, is_extern| FunctionIR {
+        name: name.into(),
+        is_extern,
+        ..FunctionIR::default()
+    };
+    vec![
+        row("f", false),
+        row(externs[0], true),
+        row(externs[1], true),
+    ]
+}
+
+/// `f`'s module with extern rows `py.stdlib.join` and `ext.provider`; the
+/// scan covers the rows in `covered`.
+fn partitioned(
+    covered: &[usize],
+    observers: PartitionReleaseObservers,
+) -> (TirModule, ModuleRegistryIR) {
+    let mut module = module_with(|_| {});
+    let rows = rows(["py.stdlib.join", "ext.provider"]);
+    module.table = molt_ir::FunctionTable::of(&rows);
+    let mut set = molt_ir::FunctionSet::default();
+    for &index in covered {
+        set.insert(molt_ir::FunctionId::from_index(index));
+    }
+    let registry = ModuleRegistryIR {
+        partition_release_scan: Some(PartitionReleaseScan::new(observers, set, &rows)),
+        ..ModuleRegistryIR::default()
+    };
+    (module, registry)
+}
+
+#[test]
+fn the_partition_scan_covers_only_the_extern_rows_that_declare_its_bodies() {
+    let refusal = |covered: &[usize], observers| {
+        let (module, registry) = partitioned(covered, observers);
+        analyze(&module, Some(&registry)).every_class
+    };
+    assert_eq!(
+        refusal(&[1, 2], PartitionReleaseObservers::Unobserved),
+        None
+    );
+    assert_eq!(
+        refusal(&[1], PartitionReleaseObservers::Unobserved),
+        Some(ReleaseRefusal::ExternFunction {
+            symbol: "ext.provider".into()
+        })
+    );
+    let observer = || PartitionReleaseObservers::Named {
+        function: "py.weakref.finalize".into(),
+        runtime: RuntimeFn::SysGetrefcount,
+    };
+    assert_eq!(
+        refusal(&[1, 2], observer()),
+        Some(ReleaseRefusal::Observer {
+            function: "py.weakref.finalize".into(),
+            runtime: RuntimeFn::SysGetrefcount,
+        })
+    );
+}
+
+#[test]
+#[should_panic(expected = "covered rows moved since the split")]
+fn a_table_reordered_after_the_split_fails_loud() {
+    let (mut module, registry) = partitioned(&[1], PartitionReleaseObservers::Unobserved);
+    module.table = molt_ir::FunctionTable::of(&rows(["ext.provider", "py.stdlib.join"]));
+    analyze(&module, Some(&registry));
+}

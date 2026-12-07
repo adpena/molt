@@ -35,6 +35,7 @@ fn only_candidate(poll: &TirFunction, caller: &TirFunction) -> FusionCandidate {
     )]);
     next_fusion_candidate(&module.functions[1], &polls, &Default::default())
         .expect("fixture must expose one fusion candidate")
+        .expect("fixture's iterator uses must all have accepting roles")
 }
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
@@ -1204,6 +1205,50 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
     assert_eq!(stats.frames_elided, 0);
+    assert_eq!(
+        stats.refused_polls,
+        vec![(
+            "counter_poll".to_string(),
+            PollRefusal::IteratorUse(OpCode::Is)
+        )],
+        "an unaccepted iterator use is a recorded refusal, never a silent skip"
+    );
+}
+
+#[test]
+fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
+    // The frontend releases the loop's iterator at exit (HF-492, CPython's
+    // END_FOR). The role ExitRelease accepts that DecRef; the splice deletes
+    // it, because the elided frame has no object to release.
+    let mut caller = consumer();
+    let it = caller
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .find(|op| op.opcode == OpCode::Is)
+        .unwrap()
+        .operands[0];
+    let exit = caller
+        .blocks
+        .values_mut()
+        .find(|block| matches!(block.terminator, Terminator::Return { .. }))
+        .unwrap();
+    exit.ops.push(op(OpCode::DecRef, vec![it], vec![]));
+    let mut module = TirModule::decode_spelled("m", vec![counter_poll(), caller]);
+    let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
+    let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+    assert_eq!(
+        stats.frames_elided, 1,
+        "refusals: {:?}",
+        stats.refused_polls
+    );
+    let releases = module.functions[1]
+        .blocks
+        .values()
+        .flat_map(|block| &block.ops)
+        .filter(|op| op.opcode == OpCode::DecRef && op.operands == [it])
+        .count();
+    assert_eq!(releases, 0);
 }
 
 #[test]

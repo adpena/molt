@@ -2070,6 +2070,7 @@ def _validate_generator_fusion_iter_use_roles(data: dict, opcodes: set[str]) -> 
     expected_opcode_by_role = {
         "next_use": "IterNextUnboxed",
         "none_guard": "Is",
+        "exit_release": "DecRef",
     }
     for row in rows:
         if not isinstance(row, dict):

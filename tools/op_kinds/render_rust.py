@@ -2026,7 +2026,7 @@ def _render_generator_fusion_iter_use_role(opcodes: list[dict], data: dict) -> s
     }
     lines = [
         "/// Generator-fusion iterator-use scanner role by opcode. This table owns\n",
-        "/// only IterNext/Is role membership; generator_fusion.rs owns operand\n",
+        "/// only IterNext/Is/DecRef role membership; generator_fusion owns operand\n",
         "/// position and terminator-use checks.\n",
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
         "pub enum GeneratorFusionIterUseRole {\n",

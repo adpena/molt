@@ -14,9 +14,13 @@
 //! reference, and any global lifetime observer, makes every class observable.
 //! Code the module cannot see may name any entry: an extern row makes every
 //! class observable, and so does a module whose initializer has no body here,
-//! unless the backend scanned the functions it compiles outside this module
-//! (`ModuleRegistryIR::partition_release_observers`, [`partition_observers`])
-//! before the partition split off. Each refusal names the site that caused it.
+//! unless the backend scanned the shared stdlib document compiled outside
+//! this module (`ModuleRegistryIR::partition_release_scan`,
+//! [`partition_observers`]) before the partition split off. The scan
+//! quantifies over every body of that document, which is closed under static
+//! callees, so it covers each extern row that declares one of its bodies; an
+//! extern row it does not cover still refuses. Each refusal names the site
+//! that caused it.
 //!
 //! Releasing an instance also releases what its fields hold. The type flow's
 //! field facts (design 78, 3.3) give the exact type of every value each field
@@ -32,7 +36,9 @@ use crate::tir::op_kinds_generated::ProofKind;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::function_table::FunctionRowKind;
 use molt_ir::runtime_fn_generated::{RuntimeFn, RuntimeReleaseObserver};
-use molt_ir::{ClassId, FunctionIR, ModuleRegistryIR, PartitionReleaseObservers};
+use molt_ir::{
+    ClassId, FunctionIR, ModuleRegistryIR, PartitionReleaseObservers, PartitionReleaseScan,
+};
 
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::ops::{AttrValue, FreshContainer, OpCode, TirOp};
@@ -123,9 +129,9 @@ fn value_classes(func: &TirFunction) -> HashMap<ValueId, ClassId> {
     classes
 }
 
-/// What the functions compiled outside the application module can observe:
-/// the first one that names a release-observer entry, or none. An operand's
-/// class is not known here, so any observer counts.
+/// What the shared stdlib document can observe, over all its bodies: the
+/// first one that names a release-observer entry, or none. An operand's class
+/// is not known here, so any observer counts.
 pub fn partition_observers(functions: &[FunctionIR]) -> PartitionReleaseObservers {
     for function in functions {
         for op in &function.ops {
@@ -146,22 +152,35 @@ pub fn partition_observers(functions: &[FunctionIR]) -> PartitionReleaseObserver
 /// module registry, when the build has one.
 pub fn analyze(module: &TirModule, registry: Option<&ModuleRegistryIR>) -> ReleaseObservability {
     let mut facts = ReleaseObservability::default();
+    let scan = registry.and_then(|registry| registry.partition_release_scan.as_ref());
+    if let Some(scan) = scan {
+        scan.verify(&module.table);
+    }
+    // An observer anywhere in the partition reaches every class: name it,
+    // not the extern rows that call into it. Its linker symbol names it here
+    // because a function ID of the stdlib document means nothing in this one.
+    if let Some(PartitionReleaseScan {
+        observers: PartitionReleaseObservers::Named { function, runtime },
+        ..
+    }) = scan
+    {
+        facts.refuse_all(ReleaseRefusal::Observer {
+            function: function.clone(),
+            runtime: *runtime,
+        });
+    }
     for id in module.table.ids() {
-        if module.table.kind(id) == FunctionRowKind::Extern {
+        if module.table.kind(id) == FunctionRowKind::Extern
+            && !scan.is_some_and(|scan| scan.covered.contains(id))
+        {
             facts.refuse_all(ReleaseRefusal::ExternFunction {
                 symbol: module.table.symbol(id).to_owned(),
             });
         }
     }
-    match registry.map(|registry| (registry, &registry.partition_release_observers)) {
-        Some((_, Some(PartitionReleaseObservers::Unobserved))) | None => {}
-        Some((_, Some(PartitionReleaseObservers::Named { function, runtime }))) => {
-            facts.refuse_all(ReleaseRefusal::Observer {
-                function: function.clone(),
-                runtime: *runtime,
-            });
-        }
-        Some((registry, None)) => {
+    match (registry, scan) {
+        (None, _) | (Some(_), Some(_)) => {}
+        (Some(registry), None) => {
             let bodies: HashSet<&str> = module.functions.iter().map(|f| f.name.as_str()).collect();
             for row in &registry.rows {
                 if let Some(init) = &row.init_symbol
@@ -314,7 +333,24 @@ pub fn run(
     }
     // A tuple or dict cannot be weakly referenced, so only a global
     // lifetime observer makes its release observable.
-    if facts.every_class.is_none() {
+    if let Some(refusal) = &facts.every_class {
+        let externs = module
+            .table
+            .ids()
+            .filter(|&id| module.table.kind(id) == FunctionRowKind::Extern)
+            .count();
+        let scan = match registry.map(|registry| &registry.partition_release_scan) {
+            None => "no registry",
+            Some(None) => "no partition scan",
+            Some(Some(scan)) => match scan.observers {
+                PartitionReleaseObservers::Unobserved => "partition scan: unobserved",
+                PartitionReleaseObservers::Named { .. } => "partition scan: observed",
+            },
+        };
+        outcome.refusals.push(format!(
+            "fresh tuples and dicts: {refusal} ({externs} extern row(s); {scan})"
+        ));
+    } else {
         for (&id, func) in module.ids.iter().zip(&mut module.functions) {
             let marked = mark_quiet_containers(func);
             outcome.marked += marked;

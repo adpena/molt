@@ -221,37 +221,149 @@ struct Plan {
     publication: PublicationPlan,
 }
 
+/// Why the pass leaves an allocation on the heap: the fact it lacks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EscapeRefusal {
+    /// No `ReleaseUnobservable` proof: release observability did not find
+    /// the release quiet (its module report names why).
+    NotQuiet,
+    AllocationShape,
+    NoFixedLayout,
+    Handlers,
+    OperandNamesWeb,
+    EscapeReadsTwoObjects,
+    StoreNotFresh,
+    LoadOutsideLayout,
+    EagerHomeStore,
+    StoreObjectUnknown,
+    LoadWordUnheld,
+    EdgeFieldsUnknown,
+    EdgeFieldNeverStored,
+    NothingToDefer,
+    ClassDoesNotDominate,
+    GuardInLoopBoundary,
+    TwoGuardsInBlock,
+    AccessAfterMaterialization,
+    /// An exception handler, which takes no block arguments, joins paths
+    /// where the object is materialized and paths where it is not.
+    ExceptionEdgeMerge {
+        handler: BlockId,
+    },
+    ReuseWritesTwoSlots,
+    EscapeObjectUnknown,
+    ReaderObjectUnknown,
+    ClassUndefined,
+    WriteObjectUnknown,
+}
+
+impl std::fmt::Display for EscapeRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotQuiet => "no ReleaseUnobservable proof: its release may run code",
+            Self::AllocationShape => "allocation shape",
+            Self::NoFixedLayout => "no fixed layout",
+            Self::Handlers => "the body has handlers: a materialization may sit in another region",
+            Self::OperandNamesWeb => "a constructor operand names the web",
+            Self::EscapeReadsTwoObjects => "an escape reads two objects of the web",
+            Self::StoreNotFresh => "a store into the object is not proven fresh",
+            Self::LoadOutsideLayout => "a load outside the layout",
+            Self::EagerHomeStore => "an eager home store keeps a view of the object",
+            Self::StoreObjectUnknown => "a store's object is not known here",
+            Self::LoadWordUnheld => "a load of a word the object may not hold",
+            Self::EdgeFieldsUnknown => "an edge passes an object whose fields are not known",
+            Self::EdgeFieldNeverStored => "an edge passes a field the object never stored",
+            Self::NothingToDefer => "every materialization already sits with the allocation",
+            Self::ClassDoesNotDominate => "the class does not dominate a materialization",
+            Self::GuardInLoopBoundary => "a guarded materialization sits in loop boundary metadata",
+            Self::TwoGuardsInBlock => "a block holds two guarded materializations",
+            Self::AccessAfterMaterialization => {
+                "a field access after the object may be materialized"
+            }
+            Self::ExceptionEdgeMerge { handler } => {
+                return write!(
+                    f,
+                    "an exception edge merges materialized paths at {handler:?}"
+                );
+            }
+            Self::ReuseWritesTwoSlots => {
+                "a web that reuses a materialization writes more than one slot"
+            }
+            Self::EscapeObjectUnknown => "an escape's object is not known here",
+            Self::ReaderObjectUnknown => "a reader's object is not known here",
+            Self::ClassUndefined => "the class has no definition",
+            Self::WriteObjectUnknown => "a write's object is not known here",
+        })
+    }
+}
+
+/// An allocation the pass declined, with the reason.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeclinedSite {
+    pub site: (BlockId, usize),
+    pub refusal: EscapeRefusal,
+}
+
 /// Virtualize every planned allocation of a quiet class whose uses are all
 /// virtualizable (module docs).
 pub fn run(func: &mut TirFunction) -> PassStats {
+    if !crate::tir::pass_manager::trace_func_enabled(&func.name) {
+        return run_recording(func).0;
+    }
+    // The rewrite moves ops, so read each site's kind before it runs.
+    let kind_at = |func: &TirFunction, (block, index): (BlockId, usize)| {
+        func.blocks[&block]
+            .ops
+            .get(index)
+            .map_or_else(String::new, |op| match op.origin {
+                Some(origin) => format!("{origin:?}"),
+                None => format!("{:?}", op.opcode),
+            })
+    };
+    let before = func.clone();
+    let (stats, declined) = run_recording(func);
+    for DeclinedSite { site, refusal } in declined {
+        let kind = kind_at(&before, site);
+        eprintln!(
+            "[TIR-PEA] {} {site:?} {kind}: refused: {refusal}",
+            func.name
+        );
+    }
+    stats
+}
+
+/// [`run`], returning each allocation left on the heap with the fact it
+/// lacks, in site order.
+pub fn run_recording(func: &mut TirFunction) -> (PassStats, Vec<DeclinedSite>) {
     let mut stats = PassStats {
         name: "partial_escape",
         ..Default::default()
     };
-    let mut refused: HashSet<(BlockId, usize)> = HashSet::default();
+    let mut refused: BTreeMap<(BlockId, usize), EscapeRefusal> = BTreeMap::new();
     // The objects this pass's own materializations make: each sits where an
     // escape or a write needs it, so it is never a candidate again.
     let mut made: HashSet<ValueId> = HashSet::default();
     loop {
         let candidates: Vec<(BlockId, usize)> = candidate_sites(func)
             .into_iter()
-            .filter(|(site, object)| !refused.contains(site) && !made.contains(object))
+            .filter(|(site, object)| !refused.contains_key(site) && !made.contains(object))
             .map(|(site, _)| site)
             .collect();
         let Some(plan) = candidates
             .into_iter()
             .find_map(|site| match plan(func, site) {
                 Ok(plan) => Some(plan),
-                Err(reason) => {
-                    if crate::tir::pass_manager::trace_func_enabled(&func.name) {
-                        eprintln!("[TIR-PEA] {} {site:?}: refused: {reason}", func.name);
-                    }
-                    refused.insert(site);
+                Err(refusal) => {
+                    refused.insert(site, refusal);
                     None
                 }
             })
         else {
-            return stats;
+            let unproven = unproven_sites(func).map(|site| (site, EscapeRefusal::NotQuiet));
+            refused.extend(unproven);
+            let declined = refused
+                .into_iter()
+                .map(|(site, refusal)| DeclinedSite { site, refusal });
+            return (stats, declined.collect());
         };
         let before: HashSet<ValueId> = candidate_sites(func)
             .into_iter()
@@ -267,6 +379,17 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         // Positions moved: plan again from the rewritten body.
         refused.clear();
     }
+}
+
+/// Allocations of a candidate's shape that lack the quiet-release proof.
+fn unproven_sites(func: &TirFunction) -> impl Iterator<Item = (BlockId, usize)> + '_ {
+    func.blocks.iter().flat_map(|(&bid, block)| {
+        block.ops.iter().enumerate().filter_map(move |(index, op)| {
+            let shaped = super::typed_slot_access::boxed_allocation_layout(op).is_some()
+                || op.fresh_container().is_some();
+            (shaped && !op.has_proof(ProofKind::ReleaseUnobservable)).then_some((bid, index))
+        })
+    })
 }
 
 /// Every candidate allocation (a quiet planned instance or fresh container)
@@ -291,13 +414,13 @@ fn candidate_sites(func: &TirFunction) -> Vec<((BlockId, usize), ValueId)> {
         .collect()
 }
 
-fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str> {
+fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, EscapeRefusal> {
     let allocation_op = &func.blocks[&site.0].ops[site.1];
     let layout = super::typed_slot_access::boxed_allocation_layout(allocation_op);
     let (root, kind) = match (layout, allocation_op.fresh_container()) {
         (Some(layout), _) => {
             let [class] = allocation_op.operands[..] else {
-                return Err("allocation shape");
+                return Err(EscapeRefusal::AllocationShape);
             };
             let kind = Kind::Instance {
                 class,
@@ -311,12 +434,12 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                 template: allocation_op.clone(),
             },
         ),
-        (None, None) => return Err("no fixed layout"),
+        (None, None) => return Err(EscapeRefusal::NoFixedLayout),
     };
     // A materialization may sit in another exception region than the
     // allocation; region facts per point are the next slice.
     if func.has_exception_handlers() {
-        return Err("the body has handlers: a materialization may sit in another region");
+        return Err(EscapeRefusal::Handlers);
     }
     let labels = crate::tir::dominators::exception_label_to_block(func);
     let object_of = super::value_identity::build_forwarding_map(
@@ -407,7 +530,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
     if let Kind::Constructor { template } = &kind
         && template.operands.iter().any(|&value| in_web(value))
     {
-        return Err("a constructor operand names the web");
+        return Err(EscapeRefusal::OperandNamesWeb);
     }
 
     // Classify every use of the web.
@@ -416,12 +539,12 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
     let mut offsets: BTreeSet<i64> = BTreeSet::new();
     // The one object root an escape reads.
     let escape_of =
-        |values: &mut dyn Iterator<Item = ValueId>| -> Result<Option<ValueId>, &'static str> {
+        |values: &mut dyn Iterator<Item = ValueId>| -> Result<Option<ValueId>, EscapeRefusal> {
             let mut root = None;
             for value in values.filter(|&value| in_web(value)) {
                 let object = object(value);
                 if root.is_some_and(|root| root != object) {
-                    return Err("an escape reads two objects of the web");
+                    return Err(EscapeRefusal::EscapeReadsTwoObjects);
                 }
                 root = Some(object);
             }
@@ -453,20 +576,20 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                     uses.insert((bid, index), Use::Store);
                     continue;
                 }
-                return Err("a store into the object is not proven fresh");
+                return Err(EscapeRefusal::StoreNotFresh);
             }
             if let Some((target, offset)) = op.plain_typed_slot_load() {
                 if !layout.is_some_and(|layout| layout.admits_field_offset(offset))
                     || !in_web(target)
                 {
-                    return Err("a load outside the layout");
+                    return Err(EscapeRefusal::LoadOutsideLayout);
                 }
                 uses.insert((bid, index), Use::Load);
                 continue;
             }
             if op.opcode == OpCode::Copy && op.origin == Some(OpKind::FrameHomeStore) {
                 if !op.results.is_empty() || op.operands.len() != 1 {
-                    return Err("an eager home store keeps a view of the object");
+                    return Err(EscapeRefusal::EagerHomeStore);
                 }
                 uses.insert((bid, index), Use::Materialize);
                 continue;
@@ -591,7 +714,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                         let (target, offset) = op.plain_typed_slot_store().expect("store");
                         let Some(fields) = state.get_mut(&object(target)) else {
                             if sweep == 1 {
-                                return Err("a store's object is not known here");
+                                return Err(EscapeRefusal::StoreObjectUnknown);
                             }
                             continue;
                         };
@@ -602,18 +725,18 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                             let fields = state
                                 .get(&escape_root[&(bid, index)])
                                 .cloned()
-                                .ok_or("an escape's object is not known here")?;
+                                .ok_or(EscapeRefusal::EscapeObjectUnknown)?;
                             fields_at.insert((bid, index), fields);
                         }
                     }
                     Some(Use::Load | Use::Materialize) => {
                         let fields = state.get(&object(op.operands[0])).cloned();
                         if sweep == 1 {
-                            let fields = fields.ok_or("a reader's object is not known here")?;
+                            let fields = fields.ok_or(EscapeRefusal::ReaderObjectUnknown)?;
                             if let Some((_, offset)) = op.plain_typed_slot_load()
                                 && !matches!(fields.get(&offset), Some(Field::Value(_)))
                             {
-                                return Err("a load of a word the object may not hold");
+                                return Err(EscapeRefusal::LoadWordUnheld);
                             }
                             fields_at.insert((bid, index), fields);
                         }
@@ -627,7 +750,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                     let fields = state
                         .get(root)
                         .cloned()
-                        .ok_or("an escape's object is not known here")?;
+                        .ok_or(EscapeRefusal::EscapeObjectUnknown)?;
                     fields_at.insert(end, fields);
                 }
                 let mut edge = 0;
@@ -653,7 +776,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                     edge += 1;
                 });
                 if unknown {
-                    return Err("an edge passes an object whose fields are not known");
+                    return Err(EscapeRefusal::EdgeFieldsUnknown);
                 }
             }
             exits.insert(bid, state);
@@ -675,7 +798,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                 .iter()
                 .any(|offset| fields.get(offset) == Some(&Field::Missing))
         {
-            return Err("an edge passes a field the object never stored");
+            return Err(EscapeRefusal::EdgeFieldNeverStored);
         }
     }
     // An allocation every materialization of which sits in its own block
@@ -689,7 +812,7 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
         && !uses.values().any(|use_| *use_ == Use::Load)
         && uses.values().any(&materializes)
     {
-        return Err("every materialization already sits with the allocation");
+        return Err(EscapeRefusal::NothingToDefer);
     }
     // An instance's class must be available at every materialization (a
     // constructor's operands are its fields, whose values the dataflow
@@ -705,14 +828,14 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
                     || block.ops.iter().any(|op| op.results.contains(&class)))
                 .then_some(bid)
             })
-            .ok_or("the class has no definition")?;
+            .ok_or(EscapeRefusal::ClassUndefined)?;
         for &(bid, _) in uses
             .iter()
             .filter(|(_, use_)| materializes(use_))
             .map(|(site, _)| site)
         {
             if bid != class_block && !doms.dominates(class_block, bid) {
-                return Err("the class does not dominate a materialization");
+                return Err(EscapeRefusal::ClassDoesNotDominate);
             }
         }
     }
@@ -757,10 +880,10 @@ fn plan(func: &TirFunction, site: (BlockId, usize)) -> Result<Plan, &'static str
             .get(&bid)
             .is_some_and(|role| *role != crate::tir::blocks::LoopRole::None)
         {
-            return Err("a guarded materialization sits in loop boundary metadata");
+            return Err(EscapeRefusal::GuardInLoopBoundary);
         }
         if !split_blocks.insert(bid) {
-            return Err("a block holds two guarded materializations");
+            return Err(EscapeRefusal::TwoGuardsInBlock);
         }
     }
     Ok(Plan {
@@ -791,7 +914,7 @@ fn publications(
     object: &dyn Fn(ValueId) -> ValueId,
     root: ValueId,
     edge_roots: &BTreeMap<(BlockId, usize, ValueId), Option<ValueId>>,
-) -> Result<PublicationPlan, &'static str> {
+) -> Result<PublicationPlan, EscapeRefusal> {
     let mut entry: HashMap<BlockId, Publications> = HashMap::default();
     let mut incoming: HashMap<BlockId, usize> = HashMap::default();
     let mut exception_targets: HashSet<BlockId> = HashSet::default();
@@ -842,7 +965,7 @@ fn publications(
             super::frame_location_placement::home_slot(&func.blocks[&bid].ops[index])
         })
         .collect();
-    let walk = |bid: BlockId, mut state: Publications| -> Result<Walk, &'static str> {
+    let walk = |bid: BlockId, mut state: Publications| -> Result<Walk, EscapeRefusal> {
         let block = &func.blocks[&bid];
         let mut sites = Vec::new();
         let mut out = Vec::new();
@@ -860,14 +983,12 @@ fn publications(
                 Some(Use::Store | Use::Load) => {
                     let target = op.operands[0];
                     if state.get(&object(target)) != Some(&Publication::Virtual) {
-                        return Err("a field access after the object may be materialized");
+                        return Err(EscapeRefusal::AccessAfterMaterialization);
                     }
                 }
                 Some(Use::Materialize) => {
                     let key = object(op.operands[0]);
-                    let before = *state
-                        .get(&key)
-                        .ok_or("a write's object is not known here")?;
+                    let before = *state.get(&key).ok_or(EscapeRefusal::WriteObjectUnknown)?;
                     sites.push(((bid, index), before));
                     for (other, publication) in state.iter_mut() {
                         if *other != key {
@@ -878,9 +999,7 @@ fn publications(
                 }
                 Some(Use::Escape) => {
                     let key = escape_root[&(bid, index)];
-                    let before = *state
-                        .get(&key)
-                        .ok_or("an escape's object is not known here")?;
+                    let before = *state.get(&key).ok_or(EscapeRefusal::EscapeObjectUnknown)?;
                     sites.push(((bid, index), before));
                     state.insert(key, before.escaped());
                 }
@@ -889,9 +1008,7 @@ fn publications(
         }
         let end = (bid, block.ops.len());
         if let Some(&key) = escape_root.get(&end) {
-            let before = *state
-                .get(&key)
-                .ok_or("an escape's object is not known here")?;
+            let before = *state.get(&key).ok_or(EscapeRefusal::EscapeObjectUnknown)?;
             sites.push((end, before));
             state.insert(key, before.escaped());
         }
@@ -932,7 +1049,7 @@ fn publications(
         for (&key, &publication) in state {
             if publication != Publication::Virtual && incoming.get(&bid).copied().unwrap_or(0) > 1 {
                 if exception_targets.contains(&bid) {
-                    return Err("an exception edge merges materialized paths");
+                    return Err(EscapeRefusal::ExceptionEdgeMerge { handler: bid });
                 }
                 params.insert((bid, key));
             }
@@ -946,7 +1063,7 @@ fn publications(
                 && *publication != Publication::Virtual
         })
     {
-        return Err("a web that reuses a materialization writes more than one slot");
+        return Err(EscapeRefusal::ReuseWritesTwoSlots);
     }
     Ok(PublicationPlan { at, params, entry })
 }

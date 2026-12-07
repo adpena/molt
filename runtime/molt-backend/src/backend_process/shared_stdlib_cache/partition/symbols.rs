@@ -7,6 +7,8 @@ use molt_ir::ir::{FunctionIrContractDigest, ResolvedFunctionIrContract};
 
 pub(crate) struct ReachableStdlibPartition {
     pub(crate) user_remaining: Vec<FunctionIR>,
+    /// `user_remaining`'s extern rows that declare a `stdlib_funcs` body.
+    pub(crate) covered: molt_ir::FunctionSet,
     pub(crate) stdlib_funcs: Vec<FunctionIR>,
     pub(crate) user_facts: Option<Vec<molt_backend::NativeSourceFunction>>,
     pub(crate) stdlib_contracts: Option<Vec<Option<FunctionIrContractDigest>>>,
@@ -70,7 +72,7 @@ pub(crate) fn prune_and_partition_recording(
     };
     let mut user_facts = Vec::new();
     let mut stdlib_contracts = Vec::new();
-    let (user_remaining, stdlib_funcs) =
+    let (user_remaining, stdlib_funcs, covered) =
         molt_backend::stdlib_modules::partition_user_owned_functions_with(
             ir,
             |function| is_user_owned_function(function, entry_module, stdlib_modules),
@@ -99,6 +101,7 @@ pub(crate) fn prune_and_partition_recording(
         .then_some(stdlib_contracts);
     ReachableStdlibPartition {
         user_remaining,
+        covered,
         stdlib_funcs,
         user_facts,
         stdlib_contracts,

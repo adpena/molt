@@ -91,21 +91,49 @@ pub const SIZE_CLASS_TABLE: [usize; SIZE_CLASSES] = [
     16384, 20480, 24576, 28672, 32768, 40960, 49152, 57344, 65536,
 ];
 
-/// Map an allocation size (in bytes) to a `u16` size-class index.
-///
-/// Returns 0 (oversized sentinel) when `size` exceeds the largest class.
-/// Otherwise returns the smallest class index whose value >= `size`.
-pub const fn size_class_for(size: usize) -> u16 {
-    // Linear scan is fine: the table has < 90 entries and this is called
-    // once per allocation, not on the hot refcount path.
-    let mut index = 1;
-    while index < SIZE_CLASSES {
-        if SIZE_CLASS_TABLE[index] >= size {
-            return index as u16;
+/// Classes up to this size are multiples of [`SMALL_GRANULE`]; the larger
+/// ones, up to the largest class, are multiples of [`LARGE_GRANULE`]. Both
+/// facts are asserted from [`SIZE_CLASS_TABLE`], the one authority.
+const SMALL_LIMIT: usize = 1024;
+const SMALL_GRANULE: usize = 8;
+const LARGE_GRANULE: usize = 128;
+const LARGEST_CLASS: usize = SIZE_CLASS_TABLE[SIZE_CLASSES - 1];
+
+/// `table[k]` is the smallest class index whose size is at least
+/// `k * granule`, for `k * granule <= limit`; derived from the table when
+/// this crate compiles.
+const fn granule_lookup<const N: usize>(granule: usize) -> [u8; N] {
+    let mut table = [0u8; N];
+    let mut class = 1;
+    let mut k = 0;
+    while k < N {
+        while SIZE_CLASS_TABLE[class] < k * granule {
+            class += 1;
         }
-        index += 1;
+        let size = SIZE_CLASS_TABLE[class];
+        assert!(size <= SMALL_LIMIT || size.is_multiple_of(LARGE_GRANULE));
+        assert!(size > SMALL_LIMIT || size.is_multiple_of(SMALL_GRANULE));
+        table[k] = class as u8;
+        k += 1;
     }
-    0 // oversized
+    table
+}
+
+const SMALL_CLASS: [u8; SMALL_LIMIT / SMALL_GRANULE + 1] = granule_lookup(SMALL_GRANULE);
+const LARGE_CLASS: [u8; LARGEST_CLASS / LARGE_GRANULE + 1] = granule_lookup(LARGE_GRANULE);
+
+/// Map an allocation size (in bytes) to a `u16` size-class index: the
+/// smallest class at least `size`, or 0 (the oversized sentinel) above the
+/// largest class. Every runtime allocation calls it, so it is one compare and
+/// one table load; a constant size folds.
+pub const fn size_class_for(size: usize) -> u16 {
+    if size <= SMALL_LIMIT {
+        SMALL_CLASS[size.div_ceil(SMALL_GRANULE)] as u16
+    } else if size <= LARGEST_CLASS {
+        LARGE_CLASS[size.div_ceil(LARGE_GRANULE)] as u16
+    } else {
+        0
+    }
 }
 
 /// The plan of a class whose instances are plain: `field_words` contiguous
