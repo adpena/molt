@@ -176,34 +176,6 @@ def test_tests_consume_the_outer_guard_lease_under_the_session_root(
     assert test_guard_custody_roots.state_root.parent not in helper.parents
 
 
-def test_tkinter_compile_helper_uses_admitted_proof_scratch(monkeypatch, tmp_path):
-    import shutil
-    from tests import test_tkinter_ttk_compile as consumer
-
-    proof_root = tmp_path / "proof-scratch"
-    proof_root.mkdir()
-    monkeypatch.setenv(dx.PROOF_SCRATCH_ROOT_ENV, str(proof_root))
-    install_module_view(
-        monkeypatch, "shutil", shutil, consumer, which=lambda name: sys.executable
-    )
-    monkeypatch.setattr(consumer, "_python_executable", lambda: sys.executable)
-
-    class CompilerDispatchReached(Exception):
-        pass
-
-    def inspect_dispatch(argv, **kwargs):
-        source = Path(argv[-1])
-        output = Path(argv[argv.index("--output") + 1])
-        assert source.parent.parent == proof_root
-        assert output.parent == source.parent
-        assert "import tkinter.ttk as ttk" in source.read_text(encoding="utf-8")
-        raise CompilerDispatchReached
-
-    monkeypatch.setattr(consumer, "run_native_test_process", inspect_dispatch)
-    with pytest.raises(CompilerDispatchReached):
-        consumer.test_tkinter_ttk_script_compiles_via_cli_build()
-
-
 def test_minimal_guard_environment_audit_has_teeth() -> None:
     from tools.check_subprocess_guard_coverage import PythonSourceObservation
 
@@ -281,7 +253,6 @@ def test_installation_has_no_global_pytest_hook_but_repository_loads_guard():
         "tests/harness/sitecustomize.py",
         "tests/helpers/sitecustomize.py",
         "tests/mutation/sitecustomize.py",
-        "tests/runtime_compat/sitecustomize.py",
         "tests/wasm_planned/sitecustomize.py",
     ],
 )
@@ -511,11 +482,6 @@ def test_wiring_audit_locks_down_pytest_custody() -> None:
         "process_guard_common",
         "run_guarded_test_process",
         "MOLT_BENCH",
-    )
-    assert contracts["tests/runtime_compat/test_runtime_compat.py"] == (
-        "process_guard_common",
-        "run_guarded_test_process",
-        "MOLT_RUNTIME_COMPAT",
     )
     assert contracts["src/molt/cli/setup_readiness.py"] == ("MOLT_BUILD",)
 

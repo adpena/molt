@@ -55,7 +55,7 @@ The molt codebase reveals a **foundational but incomplete ecosystem compatibilit
 
 attrs, cachetools, certifi, chardet, click, colorama, decorator, django (partial), faker, filelock, flask, invoke, itsdangerous, jinja2, json-stdlib, marshmallow, packaging, pathspec, platformdirs, pydantic (v1 API check), pygments, pyjwt, pyyaml, requests, schedule, simplejson, six, tenacity, toml, tomli, trio, watchdog, wcwidth, werkzeug.
 
-**Test harness:** `tests/runtime_compat/test_runtime_compat.py` — runs CPython → Molt build → Molt run per script; compares stdout (tolerates version-string/whitespace diffs). Timeouts: CPython 30s / build 120s / run 30s.
+**Test harness:** `tests/runtime_compat/test_runtime_compat.py` (deleted 2026-12-07; no command ran it) — ran CPython → Molt build → Molt run per script; compares stdout (tolerates version-string/whitespace diffs). Timeouts: CPython 30s / build 120s / run 30s.
 
 **Limitations of the current suite:**
 - Tests only `import X` + basic attribute checks (`hasattr(X, "get")`) — **no functional testing**

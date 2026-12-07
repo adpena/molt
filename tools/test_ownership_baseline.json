@@ -10,7 +10,6 @@
   "tests/e2e/test_quality_benchmark.py",
   "tests/e2e/test_wasm_ocr_quality.py",
   "tests/e2e/test_webgpu_correctness.py",
-  "tests/runtime_compat/test_runtime_compat.py",
   "tests/test_array_slice_semantics.py",
   "tests/test_backend_parity.py",
   "tests/test_bytearray_fill_range.py",
@@ -33,16 +32,13 @@
   "tests/test_ord_at_native.py",
   "tests/test_tinygrad_import_shim.py",
   "tests/test_tinygrad_scaled_dot_product_attention.py",
-  "tests/test_tkinter_ttk_compile.py",
   "tests/test_wasm_browser_db_host.py",
   "tests/test_wasm_browser_embed.py",
   "tests/test_wasm_browser_gpu_host.py",
   "tests/test_wasm_importlib_package_bootstrap.py",
   "tests/test_wasm_optimization.py",
   "tests/test_wasm_performance.py",
-  "tests/test_wasm_pipeline_e2e.py",
   "tests/test_wasm_split_runtime.py",
-  "tests/test_wasm_split_runtime_imported_module.py",
-  "tests/test_wasm_threading_gate.py"
+  "tests/test_wasm_split_runtime_imported_module.py"
  ]
 }

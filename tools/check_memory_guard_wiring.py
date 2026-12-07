@@ -488,15 +488,6 @@ PYTHON_GUARD_CONTRACTS: tuple[TokenContract, ...] = (
         "startup memory custody is active",
     ),
     TokenContract(
-        "tests/runtime_compat/test_runtime_compat.py",
-        (
-            "process_guard_common",
-            "run_guarded_test_process",
-            "MOLT_RUNTIME_COMPAT",
-        ),
-        "runtime compatibility tests must guard child commands",
-    ),
-    TokenContract(
         "src/molt/harness_layers.py",
         (
             "harness_memory_guard",

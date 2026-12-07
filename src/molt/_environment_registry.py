@@ -737,11 +737,6 @@ _REGISTRY_JSON = r"""{
       "summary": "Guard scope for `molt repl` child processes."
     },
     {
-      "name": "MOLT_RUNTIME_COMPAT",
-      "owner": "tools/check_memory_guard_wiring.py",
-      "summary": "Guard scope for the runtime-compat test suite."
-    },
-    {
       "name": "MOLT_RUNTIME_SAFETY",
       "owner": "tools/runtime_safety.py",
       "summary": "Guard scope for the runtime safety suite."

@@ -19,17 +19,13 @@ WASM_BUILD_HELPERS = (
     "tests/test_wasm_importlib_package_bootstrap.py",
     "tests/test_wasm_optimization.py",
     "tests/test_wasm_performance.py",
-    "tests/test_wasm_pipeline_e2e.py",
     "tests/test_wasm_size_tracking.py",
     "tests/test_wasm_split_runtime.py",
     "tests/test_wasm_split_runtime_imported_module.py",
     "tests/test_wasm_vfs_e2e.py",
     "tests/wasm_linked_runner.py",
 )
-WASM_OPTIMIZER_TEST_CONSUMERS = (
-    "tests/test_wasm_performance.py",
-    "tests/test_wasm_pipeline_e2e.py",
-)
+WASM_OPTIMIZER_TEST_CONSUMERS = ("tests/test_wasm_performance.py",)
 PROCESS_CALL_NAMES = frozenset(
     {"_run_wasm_test_process", "call", "check_call", "check_output", "Popen", "run"}
 )

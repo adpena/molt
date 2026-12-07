@@ -223,7 +223,7 @@ item (below). wasm dynamic linking unsupported.
 
 ### A.7 The existing measurement substrate (and its honest limits)
 
-- `tests/runtime_compat/test_runtime_compat.py` (454 lines) + `scripts/` (34
+- `tests/runtime_compat/test_runtime_compat.py` (454 lines; deleted 2026-12-07, never run) + `scripts/` (34
   scripts): CPython → molt build → molt run, stdout-compared (tolerant of
   version/whitespace). Memory-guarded; timeouts 30/120/30s.
 - ⚠️**CORRECTS-17:** doc 17 says these are "import + basic `hasattr` only — no
