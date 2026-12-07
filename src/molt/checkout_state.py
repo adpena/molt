@@ -644,6 +644,20 @@ def checkout_state_use(
             )
             stack.callback(_release_file_lock, handle)
             handles.append(handle)
+        # A Cargo target's use also holds its artifact record (HF-1047). A
+        # use of a session or of build control holds the target it serves.
+        from .artifact_index import artifact_use
+
+        handles.extend(
+            stack.enter_context(
+                artifact_use(
+                    owner.path
+                    if owner is not None and owner.kind == "build-control"
+                    else coordinate.root
+                    for coordinate, owner in selections
+                )
+            )
+        )
 
         def publish_use() -> None:
             for coordinate, owner in selections:
@@ -1416,6 +1430,11 @@ def record_checkout_target_use(target: Path, *, checkout: Path) -> None:
     target (``target/checkouts/<component>``) takes an owner record; any
     other target is not checkout state. The common case costs one ``stat``
     per stamp and one for the owner record.
+
+    The enclosing Cargo target under an artifact root also has an artifact
+    record (``molt.artifact_index``): the use creates it on first use, leased
+    to ``checkout`` when the target carries the checkout's component name,
+    and touches its last use.
     """
     targets = [target]
     # Explicit structural targets retain their use without adopting an owner.
@@ -1440,6 +1459,22 @@ def record_checkout_target_use(target: Path, *, checkout: Path) -> None:
         ):
             with checkout_state_use(((root, CheckoutOwner(checkout, "cargo-target")),)):
                 pass
+    from .artifact_index import indexed_target, record_artifact, touch_artifact
+    from .dx import checkout_component
+
+    located = indexed_target(target)
+    if located is None:
+        return
+    enclosing, artifact_root = located
+    lease = (
+        checkout.expanduser().resolve()
+        if os.path.normcase(enclosing.parent.name) == "checkouts"
+        and enclosing.name == checkout_component(checkout)
+        else None
+    )
+    now = time.time()
+    record_artifact(enclosing, root=artifact_root, lease=lease, used_at=now)
+    touch_artifact(enclosing, root=artifact_root, at=now)
 
 
 def bound_project_build_state_root(

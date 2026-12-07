@@ -6,7 +6,7 @@ import os
 import sys
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING
 
@@ -207,14 +207,21 @@ def _storage_roots_inside_basetemp(
     """In-process storage collection fails a test that reaches a real root.
 
     Every disk_guard collection resolves its roots through `resolve_root` and
-    `reclaim_roots`. A root outside pytest's base directory is a host artifact
-    volume; the test fails before any collector reads or writes it.
+    `reclaim_roots`, and every artifact record is published through
+    `molt.artifact_index._write_record`. A root outside pytest's base
+    directory is a host artifact volume; the test fails before anything
+    writes or retires there. The harness checkout's own target is the one
+    exception: host-tool admission (`_host_syntax_facts_producer`) and the
+    guarded commands the harness runs use it, and record it leased to this
+    checkout as the checkout's own builds do.
     """
+    from molt import artifact_index
     from molt.path_custody import host_path_is_within
     from tools import disk_guard
 
     base = tmp_path_factory.getbasetemp()
     resolve, reclaim = disk_guard.resolve_root, disk_guard.reclaim_roots
+    write_record = artifact_index._write_record
 
     def inside(paths: tuple[Path, ...]) -> tuple[Path, ...]:
         for path in paths:
@@ -227,6 +234,19 @@ def _storage_roots_inside_basetemp(
             disk_guard, "resolve_root", lambda *a, **k: inside((resolve(*a, **k),))[0]
         )
         patch.setattr(disk_guard, "reclaim_roots", lambda root: inside(reclaim(root)))
+
+        def guarded_write(
+            index: artifact_index.ArtifactIndex,
+            kind: artifact_index.ArtifactKind,
+            relative: PurePosixPath,
+            lease: Path | None,
+            used_at: float,
+        ) -> artifact_index.ArtifactRecord:
+            if lease is None or lease.resolve() != ROOT:
+                inside((index.anchor,))
+            return write_record(index, kind, relative, lease, used_at)
+
+        patch.setattr(artifact_index, "_write_record", guarded_write)
         yield
 
 

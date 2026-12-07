@@ -612,15 +612,42 @@ def require_cargo_build_capacity(
     refusal raises ``DiskCapacityError`` and no Cargo process starts.
     """
 
+    from molt.artifact_index import hold_artifact_use
     from molt.dx import configured_artifact_root
 
     outputs = cargo_output_paths(command, cwd=cwd, env=env)
+    # Hold the target's record for this process before admission can reclaim:
+    # the collector never retires a target a launched job still uses.
+    hold_artifact_use(outputs[0], lease=_leasing_checkout(outputs[0], cwd))
     return require_build_capacity(
         outputs,
         env=env,
         artifact_root=configured_artifact_root(env, relative_to=cwd),
         measure_free_bytes=measure_free_bytes,
     )
+
+
+def _leasing_checkout(target: Path, cwd: Path) -> Path | None:
+    """The checkout whose own target ``target`` is, as the namer names it.
+
+    The build runs inside a Git checkout; its target in the managed
+    container carries that checkout's component name. Any other target
+    (hand-chosen, or another checkout's) takes no lease.
+    """
+    from molt.dx import checkout_component
+
+    if target.parent.name == "sessions":
+        target = target.parent.parent
+    start = Path(os.path.abspath(cwd))
+    for directory in (start, *start.parents):
+        if (directory / ".git").exists():
+            return (
+                directory
+                if target.parent.name == "checkouts"
+                and target.name == checkout_component(directory)
+                else None
+            )
+    return None
 
 
 def admit_cargo_build(
