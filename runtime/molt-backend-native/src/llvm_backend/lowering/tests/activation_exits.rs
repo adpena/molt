@@ -80,54 +80,45 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
         vec![waiting],
         AttrDict::default(),
     ));
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(RESUME_STATE, poll, vec![])],
         default: poll,
         default_args: vec![],
     };
-    func.blocks.insert(
-        poll,
-        TirBlock {
-            id: poll,
-            args: vec![],
-            ops: poll_ops,
-            terminator: Terminator::CondBranch {
-                cond: waiting,
-                then_block: pending,
-                then_args: vec![],
-                else_block: ready,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: poll,
+        args: vec![],
+        ops: poll_ops,
+        terminator: Terminator::CondBranch {
+            cond: waiting,
+            then_block: pending,
+            then_args: vec![],
+            else_block: ready,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        pending,
-        TirBlock {
-            id: pending,
-            args: vec![],
-            ops: vec![
-                tir_op(OpCode::TaskWait, vec![future], vec![], AttrDict::default()),
-                tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
-            ],
-            terminator: Terminator::Return {
-                values: vec![polled],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: pending,
+        args: vec![],
+        ops: vec![
+            tir_op(OpCode::TaskWait, vec![future], vec![], AttrDict::default()),
+            tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
+        ],
+        terminator: Terminator::Return {
+            values: vec![polled],
         },
-    );
-    func.blocks.insert(
-        ready,
-        TirBlock {
-            id: ready,
-            args: vec![],
-            ops: vec![
-                tir_op(OpCode::StateSet, vec![], vec![], state_attr(RUNNING_STATE)),
-                tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
-            ],
-            terminator: Terminator::Return {
-                values: vec![polled],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: ready,
+        args: vec![],
+        ops: vec![
+            tir_op(OpCode::StateSet, vec![], vec![], state_attr(RUNNING_STATE)),
+            tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
+        ],
+        terminator: Terminator::Return {
+            values: vec![polled],
         },
-    );
+    });
     NormalizedWait {
         func,
         pending,
@@ -226,7 +217,7 @@ fn first_class_calls_use_only_their_canonical_runtime_row() {
             molt_ir::FunctionReturnAbi::Value,
         );
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(tir_op(
             OpCode::Call,
             vec![ValueId(0)],
@@ -327,39 +318,31 @@ fn drop_inserted_lowering_rejects_a_hidden_suspension() {
     let first = func.fresh_block();
     let resume = func.fresh_block();
     let none = func.fresh_value();
-    func.blocks
-        .get_mut(&func.entry_block)
-        .unwrap()
+    func.block_mut(func.entry_block)
         .ops
         .push(const_none_def(none));
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::StateDispatch {
+    func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(RESUME_STATE, resume, vec![])],
         default: first,
         default_args: vec![],
     };
-    func.blocks.insert(
-        first,
-        TirBlock {
-            id: first,
-            args: vec![],
-            ops: vec![tir_op(
-                OpCode::StateYield,
-                vec![none],
-                vec![],
-                state_attr(RESUME_STATE),
-            )],
-            terminator: Terminator::Unreachable,
-        },
-    );
-    func.blocks.insert(
-        resume,
-        TirBlock {
-            id: resume,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![none] },
-        },
-    );
+    func.insert_block(TirBlock {
+        id: first,
+        args: vec![],
+        ops: vec![tir_op(
+            OpCode::StateYield,
+            vec![none],
+            vec![],
+            state_attr(RESUME_STATE),
+        )],
+        terminator: Terminator::Unreachable,
+    });
+    func.insert_block(TirBlock {
+        id: resume,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![none] },
+    });
     let refusal = try_lower_tir_to_llvm(&func, &backend).expect_err("hidden suspension");
     assert!(
         refusal

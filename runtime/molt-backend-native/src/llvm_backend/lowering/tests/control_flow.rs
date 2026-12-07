@@ -18,31 +18,27 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
         func.execution_context = crate::ir::ExecutionContextPolicy::Local;
         let handler = func.fresh_block();
         func.label_id_map.insert(handler.0, 7);
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unwind,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unwind,
+        });
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![])
             .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(7))]));
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         if enters {
-            entry.ops.push(
-                check
-                    .clone()
-                    .with_origin(OpKind::TraceEnterSlot)
-                    .with_opcode(OpCode::Copy)
-                    .with_attrs(AttrDict::from_iter([
-                        ("s_value".into(), AttrValue::Str(func.name.clone())),
-                        ("value".into(), AttrValue::Int(0)),
-                    ])),
-            );
+            let trace_enter = check
+                .clone()
+                .with_origin(OpKind::TraceEnterSlot)
+                .with_opcode(OpCode::Copy)
+                .with_attrs(AttrDict::from_iter([
+                    ("s_value".into(), AttrValue::Str(func.name.clone())),
+                    ("value".into(), AttrValue::Int(0)),
+                ]));
+            func.block_mut(func.entry_block).ops.push(trace_enter);
         }
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(check);
         entry.terminator = Terminator::Return { values: vec![] };
         let function = lower_tir_to_llvm(&func, &backend);
@@ -77,12 +73,13 @@ fn local_frame_credit_is_guarded_on_early_normal_and_suspension_returns() {
     let entered = func.fresh_block();
     let normal = func.fresh_block();
     let suspension = func.fresh_block();
-    let args: Vec<_> = func.blocks[&func.entry_block]
+    let args: Vec<_> = func
+        .block(func.entry_block)
         .args
         .iter()
         .map(|arg| arg.id)
         .collect();
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
         cond: args[0],
         then_block: entered,
         then_args: vec![],
@@ -94,41 +91,35 @@ fn local_frame_credit_is_guarded_on_early_normal_and_suspension_returns() {
             .with_origin(kind)
             .with_attrs(attrs)
     };
-    func.blocks.insert(
-        entered,
-        TirBlock {
-            id: entered,
-            args: vec![],
-            ops: vec![marker(
-                OpKind::TraceEnterSlot,
-                AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str("frame_return_edges".into()),
-                )]),
-            )],
-            terminator: Terminator::CondBranch {
-                cond: args[1],
-                then_block: normal,
-                then_args: vec![],
-                else_block: suspension,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: entered,
+        args: vec![],
+        ops: vec![marker(
+            OpKind::TraceEnterSlot,
+            AttrDict::from_iter([(
+                "s_value".into(),
+                AttrValue::Str("frame_return_edges".into()),
+            )]),
+        )],
+        terminator: Terminator::CondBranch {
+            cond: args[1],
+            then_block: normal,
+            then_args: vec![],
+            else_block: suspension,
+            else_args: vec![],
         },
-    );
+    });
     for (id, ops) in [
         (early, vec![]),
         (normal, vec![marker(OpKind::TraceExit, AttrDict::default())]),
         (suspension, vec![]),
     ] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops,
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops,
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     let function = lower_tir_to_llvm(&func, &backend);
     backend.module.verify().unwrap();
@@ -201,7 +192,7 @@ fn path_local_try_markers_do_not_duplicate_explicit_exception_stack_state() {
             .with_origin(kind)
             .with_attrs(AttrDict::from_iter([]))
     };
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.extend([
         runtime(OpKind::ExceptionStackEnter, vec![], vec![previous_baseline]),
         runtime(OpKind::ExceptionPush, vec![], vec![]),
@@ -215,19 +206,16 @@ fn path_local_try_markers_do_not_duplicate_explicit_exception_stack_state() {
         else_args: vec![],
     };
     for id in [left, right] {
-        func.blocks.insert(
+        func.insert_block(TirBlock {
             id,
-            TirBlock {
-                id,
-                args: vec![],
-                ops: vec![
-                    marker(OpCode::TryEnd),
-                    runtime(OpKind::ExceptionPop, vec![], vec![]),
-                    runtime(OpKind::ExceptionStackExit, vec![previous_baseline], vec![]),
-                ],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+            args: vec![],
+            ops: vec![
+                marker(OpCode::TryEnd),
+                runtime(OpKind::ExceptionPop, vec![], vec![]),
+                runtime(OpKind::ExceptionStackExit, vec![previous_baseline], vec![]),
+            ],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     let llvm_fn = try_lower_tir_to_llvm(&func, &backend)
         .expect("alternative region closes must lower independently of block visitation order");
@@ -296,7 +284,7 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
             func.execution_context = crate::ir::ExecutionContextPolicy::Local;
             let result = func.fresh_value();
             let pending = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             let args: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
             entry.ops.push(
                 TirOp::new(OpCode::Copy, vec![], vec![])
@@ -584,7 +572,7 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
                 molt_ir::FunctionReturnAbi::Value,
             );
             let result = function.fresh_value();
-            let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+            let entry = function.block_mut(function.entry_block);
             let attrs = AttrDict::from_iter([
                 ("s_value".into(), AttrValue::Str(symbol.into())),
                 ("value".into(), AttrValue::Int(16)),
@@ -705,7 +693,7 @@ fn lower_const_and_return() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let v0 = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs({
@@ -741,7 +729,7 @@ fn lowers_exception_pop_then_dec_ref_from_shared_drop_shape() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let owned = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(owned));
     let mut exception_pop = TirOp::new(OpCode::Copy, vec![], vec![]);
     exception_pop.origin = Some(OpKind::ExceptionPop);
@@ -776,7 +764,7 @@ fn missing_value_id_is_fatal_lowering_error() {
         TirType::I64,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.terminator = Terminator::Return {
         values: vec![ValueId(99)],
     };
@@ -802,24 +790,21 @@ fn missing_phi_argument_is_fatal_lowering_error() {
     let join_id = func.fresh_block();
     let join_arg = func.fresh_value();
 
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+    func.block_mut(func.entry_block).terminator = Terminator::Branch {
         target: join_id,
         args: vec![],
     };
-    func.blocks.insert(
-        join_id,
-        TirBlock {
-            id: join_id,
-            args: vec![TirValue {
-                id: join_arg,
-                ty: TirType::I64,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![join_arg],
-            },
+    func.insert_block(TirBlock {
+        id: join_id,
+        args: vec![TirValue {
+            id: join_arg,
+            ty: TirType::I64,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![join_arg],
         },
-    );
+    });
 
     let err = match try_lower_tir_to_llvm(&func, &backend) {
         Ok(_) => panic!("malformed phi unexpectedly lowered successfully"),
@@ -844,38 +829,32 @@ fn unreachable_predecessor_does_not_feed_phi() {
     let live_value = func.fresh_value();
     let join_arg = func.fresh_value();
 
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(live_value));
     entry.terminator = Terminator::Branch {
         target: join_id,
         args: vec![live_value],
     };
-    func.blocks.insert(
-        join_id,
-        TirBlock {
-            id: join_id,
-            args: vec![TirValue {
-                id: join_arg,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Return {
-                values: vec![join_arg],
-            },
+    func.insert_block(TirBlock {
+        id: join_id,
+        args: vec![TirValue {
+            id: join_arg,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Return {
+            values: vec![join_arg],
         },
-    );
-    func.blocks.insert(
-        dead_id,
-        TirBlock {
-            id: dead_id,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: join_id,
-                args: vec![ValueId(999)],
-            },
+    });
+    func.insert_block(TirBlock {
+        id: dead_id,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: join_id,
+            args: vec![ValueId(999)],
         },
-    );
+    });
 
     try_lower_tir_to_llvm(&func, &backend)
         .expect("dead TIR predecessor must not contribute to LLVM phi incoming values");
@@ -907,7 +886,7 @@ fn check_exception_edge_feeds_handler_phi() {
         handler_attrs.insert("value".into(), AttrValue::Int(100));
 
         let module_id = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(module_id, 1));
         entry.ops.push(TirOp::new(
             OpCode::ModuleImportClosed,
@@ -925,31 +904,25 @@ fn check_exception_edge_feeds_handler_phi() {
             target: exit_id,
             args: vec![],
         };
-        func.blocks.insert(
-            exit_id,
-            TirBlock {
-                id: exit_id,
-                args: vec![],
-                ops: vec![const_none_def(exit_value)],
-                terminator: Terminator::Return {
-                    values: vec![exit_value],
-                },
+        func.insert_block(TirBlock {
+            id: exit_id,
+            args: vec![],
+            ops: vec![const_none_def(exit_value)],
+            terminator: Terminator::Return {
+                values: vec![exit_value],
             },
-        );
-        func.blocks.insert(
-            handler_id,
-            TirBlock {
-                id: handler_id,
-                args: vec![TirValue {
-                    id: handler_arg,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![handler_arg],
-                },
+        });
+        func.insert_block(TirBlock {
+            id: handler_id,
+            args: vec![TirValue {
+                id: handler_arg,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![handler_arg],
             },
-        );
+        });
         func.has_exception_handling = true;
         func.label_id_map.insert(handler_id.0, 100);
 
@@ -987,7 +960,7 @@ fn check_exception_requires_explicit_target_inside_and_outside_try() {
             let handler = function.fresh_block();
             function.label_id_map.insert(handler.0, 17);
             function.has_exception_handling = inside_try;
-            let entry = function.blocks.get_mut(&function.entry_block).unwrap();
+            let entry = function.block_mut(function.entry_block);
             if inside_try {
                 entry.ops.push(
                     TirOp::new(OpCode::TryStart, vec![], vec![])
@@ -1001,15 +974,12 @@ fn check_exception_requires_explicit_target_inside_and_outside_try() {
             }
             entry.ops.push(check);
             entry.terminator = Terminator::Return { values: vec![] };
-            function.blocks.insert(
-                handler,
-                TirBlock {
-                    id: handler,
-                    args: vec![],
-                    ops: vec![],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            function.insert_block(TirBlock {
+                id: handler,
+                args: vec![],
+                ops: vec![],
+                terminator: Terminator::Return { values: vec![] },
+            });
             let error = try_lower_tir_to_llvm(&function, &backend)
                 .expect_err("a surrounding handler cannot supply an omitted exceptional edge");
             assert!(

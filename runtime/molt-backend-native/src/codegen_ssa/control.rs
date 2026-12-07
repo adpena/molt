@@ -117,7 +117,8 @@ pub(crate) struct Edges<'a, B: CodegenBuilder> {
 impl<B: CodegenBuilder> Edges<'_, B> {
     /// The type `target`'s parameters hold: the plan's carrier for each.
     pub(crate) fn param_types(&self, target: BlockId) -> Vec<TirType> {
-        self.func.blocks[&target]
+        self.func
+            .block(target)
             .args
             .iter()
             .map(|param| self.plan.effective_value_type(param.id, &param.ty))
@@ -305,22 +306,19 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let target = func.fresh_block();
-        func.blocks.insert(
-            target,
-            TirBlock {
-                id: target,
-                args: params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, ty)| TirValue {
-                        id: ValueId(100 + i as u32),
-                        ty: ty.clone(),
-                    })
-                    .collect(),
-                ops: Vec::new(),
-                terminator: Terminator::Unreachable,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: target,
+            args: params
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| TirValue {
+                    id: ValueId(100 + i as u32),
+                    ty: ty.clone(),
+                })
+                .collect(),
+            ops: Vec::new(),
+            terminator: Terminator::Unreachable,
+        });
         (func, target)
     }
 
@@ -479,15 +477,12 @@ mod tests {
     fn a_conditional_branch_tests_its_condition_and_passes_each_edges_arguments() {
         let (mut func, then_block) = target_with(&[TirType::I64]);
         let else_block = func.fresh_block();
-        func.blocks.insert(
-            else_block,
-            TirBlock {
-                id: else_block,
-                args: Vec::new(),
-                ops: Vec::new(),
-                terminator: Terminator::Unreachable,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: else_block,
+            args: Vec::new(),
+            ops: Vec::new(),
+            terminator: Terminator::Unreachable,
+        });
         let plan = plan(&[(ValueId(100), Repr::RawI64Safe)]);
         let mut b = Interpreter::default();
         let (yes, no) = (b.block(), b.block());
@@ -655,9 +650,7 @@ mod tests {
                 } else {
                     Vec::new()
                 };
-                func.blocks.insert(
-                    id,
-                    crate::tir::blocks::TirBlock {
+                func.insert_block(crate::tir::blocks::TirBlock {
                         id,
                         args,
                         ops: Vec::new(),

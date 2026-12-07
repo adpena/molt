@@ -13,9 +13,9 @@ fn none_annotation_cannot_replace_a_borrowed_boxed_word() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let parameter = func.blocks[&func.entry_block].args[0].id;
+    let parameter = func.block(func.entry_block).args[0].id;
     let boxed = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(TirOp::new(OpCode::BoxVal, vec![parameter], vec![boxed]));
@@ -56,7 +56,7 @@ fn annotation_only_unbox_preserves_a_boxed_owner_and_its_refcounts() {
         );
         let result = func.fresh_value();
         func.value_types.insert(result, annotation);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(OpCode::UnboxVal, vec![ValueId(0)], vec![result]).with_attrs(
                 [("type".into(), AttrValue::Str(wire_type.into()))]
@@ -524,7 +524,7 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
         let handler_id = func.fresh_block();
         func.has_exception_handling = true;
         func.label_id_map.insert(handler_id.0, 17);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .extend([const_none_def(first), const_none_def(second)]);
@@ -544,17 +544,14 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
         entry.terminator = Terminator::Return {
             values: vec![if has_result { result_id } else { first }],
         };
-        func.blocks.insert(
-            handler_id,
-            TirBlock {
-                id: handler_id,
-                args: vec![],
-                ops: vec![const_none_def(handler_result)],
-                terminator: Terminator::Return {
-                    values: vec![handler_result],
-                },
+        func.insert_block(TirBlock {
+            id: handler_id,
+            args: vec![],
+            ops: vec![const_none_def(handler_result)],
+            terminator: Terminator::Return {
+                values: vec![handler_result],
             },
-        );
+        });
         let llvm_fn = try_lower_tir_to_llvm(&func, &backend)
             .expect("checked-name consumer must lower with its explicit exception successor");
         backend
@@ -864,7 +861,7 @@ fn binary_runtime_fallbacks_share_one_box_for_a_repeated_raw_operand() {
     );
     let raw = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry
         .ops
@@ -905,7 +902,7 @@ fn boolean_selection_owns_exactly_the_selected_operand() {
     );
     let raw = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let object = entry.args[0].id;
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry
@@ -976,7 +973,7 @@ fn not_in_releases_the_owned_membership_result() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let operands = entry.args.iter().map(|arg| arg.id).collect();
     entry
         .ops
@@ -1061,7 +1058,7 @@ fn lower_i64_comparison() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let v_result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Lt,
         vec![ValueId(0), ValueId(1)],
@@ -1107,7 +1104,7 @@ fn lower_box_i64() {
         );
         let v_boxed = func.fresh_value();
         let target = func.fresh_block();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         if transfer == "box" {
             entry
                 .ops
@@ -1124,20 +1121,17 @@ fn lower_box_i64() {
                 target,
                 args: vec![ValueId(0)],
             };
-            func.blocks.insert(
-                target,
-                TirBlock {
-                    id: target,
-                    args: vec![TirValue {
-                        id: v_boxed,
-                        ty: TirType::DynBox,
-                    }],
-                    ops: vec![],
-                    terminator: Terminator::Return {
-                        values: vec![v_boxed],
-                    },
+            func.insert_block(TirBlock {
+                id: target,
+                args: vec![TirValue {
+                    id: v_boxed,
+                    ty: TirType::DynBox,
+                }],
+                ops: vec![],
+                terminator: Terminator::Return {
+                    values: vec![v_boxed],
                 },
-            );
+            });
         }
 
         // `box(x)` emits the NaN-boxing arithmetic only when `x` is a RAW i64.
@@ -1226,7 +1220,7 @@ fn masked_shift_loop_phi_promoted_to_raw_i64_lane() {
         TirOp::new(opcode, vec![a, b], vec![r])
     };
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             mk_int(s_start, 1),
             mk_int(mask_c, (1i64 << 32) - 1),
@@ -1238,47 +1232,38 @@ fn masked_shift_loop_phi_promoted_to_raw_i64_lane() {
         };
     }
     // The phi is DECLARED DynBox (as type_refine leaves the masked accumulator).
-    func.blocks.insert(
-        header,
-        TirBlock {
-            id: header,
-            args: vec![TirValue {
-                id: s_phi,
-                ty: TirType::DynBox,
-            }],
-            ops: vec![],
-            terminator: Terminator::Branch {
-                target: body,
-                args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: header,
+        args: vec![TirValue {
+            id: s_phi,
+            ty: TirType::DynBox,
+        }],
+        ops: vec![],
+        terminator: Terminator::Branch {
+            target: body,
+            args: vec![],
         },
-    );
+    });
     func.loop_roles
         .insert(header, crate::tir::blocks::LoopRole::LoopHeader);
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops: vec![
-                mk_bin(OpCode::Shl, s_phi, one_c, shl),
-                mk_bin(OpCode::BitAnd, shl, mask_c, band),
-            ],
-            terminator: Terminator::Branch {
-                target: header,
-                args: vec![band],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops: vec![
+            mk_bin(OpCode::Shl, s_phi, one_c, shl),
+            mk_bin(OpCode::BitAnd, shl, mask_c, band),
+        ],
+        terminator: Terminator::Branch {
+            target: header,
+            args: vec![band],
         },
-    );
-    func.blocks.insert(
-        exit,
-        TirBlock {
-            id: exit,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: exit,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func.loop_roles
         .insert(exit, crate::tir::blocks::LoopRole::LoopEnd);
 
@@ -1342,11 +1327,7 @@ fn lower_codegen_partition_emits_real_llvm_noinline_attribute() {
             crate::tir::function::CODEGEN_PARTITION_ATTR.into(),
             AttrValue::Bool(partitioned),
         );
-        function
-            .blocks
-            .get_mut(&function.entry_block)
-            .unwrap()
-            .terminator = Terminator::Return { values: vec![] };
+        function.block_mut(function.entry_block).terminator = Terminator::Return { values: vec![] };
         let lowered = lower_tir_to_llvm(&function, &backend);
         let kind = Attribute::get_named_enum_kind_id("noinline");
         assert_ne!(kind, 0, "LLVM must expose its noinline attribute");
@@ -1371,7 +1352,7 @@ fn proven_none_boxing_aliases_and_refcounts_emit_no_transition() {
     );
     let none = func.fresh_value();
     let boxed = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(none));
     entry
         .ops

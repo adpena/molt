@@ -32,7 +32,7 @@ fn lower_native_call(abi: &str, symbol: &str, params: usize) -> String {
         ..OpRouting::EMPTY
     });
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(op);
     block.terminator = Terminator::Return {
         values: vec![result],

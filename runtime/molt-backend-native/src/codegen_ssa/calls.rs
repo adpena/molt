@@ -1124,28 +1124,27 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// word: one writable record per site, created with the image of the
     /// site's load (its attribute name). None when no load names the site.
     pub(crate) fn method_site_record(&self, b: &mut B, site: u32) -> Option<B::Word> {
-        let (name, lookup) = self
-            .func
-            .blocks
-            .values()
-            .flat_map(|block| &block.ops)
-            .find_map(|op| match op.name() {
-                Some(name) if op.method_site() == Some(site) => {
-                    let lookup = match opcode_method_lookup_rule_table(op.opcode) {
-                        MethodLookupRule::Own => MethodSiteLookup::Ordinary,
-                        // The compile-time name decides the typed identity
-                        // once; the record carries it, never the spelling.
-                        MethodLookupRule::Special => {
-                            MethodSiteLookup::Special(SpecialMethod::from_name(name)?)
-                        }
-                        MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => {
-                            return None;
-                        }
-                    };
-                    Some((name, lookup))
-                }
-                _ => None,
-            })?;
+        let (name, lookup) =
+            self.func
+                .blocks()
+                .flat_map(|block| &block.ops)
+                .find_map(|op| match op.name() {
+                    Some(name) if op.method_site() == Some(site) => {
+                        let lookup = match opcode_method_lookup_rule_table(op.opcode) {
+                            MethodLookupRule::Own => MethodSiteLookup::Ordinary,
+                            // The compile-time name decides the typed identity
+                            // once; the record carries it, never the spelling.
+                            MethodLookupRule::Special => {
+                                MethodSiteLookup::Special(SpecialMethod::from_name(name)?)
+                            }
+                            MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => {
+                                return None;
+                            }
+                        };
+                        Some((name, lookup))
+                    }
+                    _ => None,
+                })?;
         let mut image = vec![0u8; method_site_record_size(name.len())];
         write_method_site_record_image(name.as_bytes(), lookup, &mut image);
         let symbol = format!("__molt_method_site_{}_{site}", self.func.name);

@@ -384,7 +384,7 @@ impl JitCodeOwner {
         unresolved: &mut BTreeSet<String>,
     ) {
         use crate::tir::ops::{AttrValue, NATIVE_SYMBOL_ATTR, OpCode};
-        for op in body.blocks.values().flat_map(|block| &block.ops) {
+        for op in body.blocks().flat_map(|block| &block.ops) {
             if let Some(symbol) = crate::tir::call_targets::runtime_call_symbol(op)
                 && op.runtime.is_none()
             {

@@ -33,7 +33,7 @@ fn direct_runtime_calls_use_classified_boxed_abi() {
         );
         let raw = func.fresh_value();
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, 7));
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![raw; arity], vec![result])
@@ -95,7 +95,7 @@ fn direct_raw_runtime_calls_bind_words_without_owners() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::Call, vec![], vec![result])
             .with_origin(OpKind::Call)
@@ -145,7 +145,7 @@ fn direct_boxed_runtime_calls_preserve_void_result_contracts() {
             );
             let arg = func.fresh_value();
             let result = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(const_none_def(arg));
             entry.ops.push(
                 TirOp::new(
@@ -199,7 +199,7 @@ fn boxed_runtime_calls_require_selected_runtime_before_materialization() {
             let arg = func.fresh_value();
             let none = func.fresh_value();
             let result = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(const_int_def(arg, i64::MAX));
             entry.ops.push(const_none_def(none));
             entry.ops.push(
@@ -252,7 +252,7 @@ fn direct_runtime_calls_reject_unclassified_arity_and_internal_target() {
         );
         let arg = func.fresh_value();
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_none_def(arg));
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![arg; arity], vec![result])
@@ -287,7 +287,7 @@ fn boxed_runtime_calls_retire_unbound_owned_results() {
             molt_ir::FunctionReturnAbi::Value,
         );
         let arg = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_none_def(arg));
         entry.ops.push(
             TirOp::new(opcode, vec![arg], vec![])
@@ -357,7 +357,7 @@ fn boxed_runtime_calls_retire_temporary_integer_owners_separately_from_results()
                         .insert(arg, molt_ir::repr::Repr::RawI64Safe);
                     backend.function_repr_facts.insert(func.name.clone(), facts);
                 }
-                let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+                let entry = func.block_mut(func.entry_block);
                 entry.ops.push(const_int_def(arg, value));
                 entry.ops.push(const_none_def(none));
                 entry.ops.push(
@@ -462,14 +462,14 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
             );
             let input = func.fresh_value();
             let result = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(const_none_def(input));
             let kind = origin.unwrap_or(OpKind::CallBuiltin);
             let operands = if opcode == OpCode::CallLoadedMethod {
                 // CPython's CALL takes the pair its method load produced;
                 // the method-site pass stamps both with one site.
                 let pair = vec![func.fresh_value(), func.fresh_value()];
-                func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+                func.block_mut(func.entry_block).ops.push(
                     TirOp::new(OpCode::LoadMethod, vec![input], pair.clone())
                         .with_name("m")
                         .with_attrs(AttrDict::from_iter([(
@@ -492,7 +492,7 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
                 call.set_argument_custody(&[molt_ir::ParameterCustody::Transferred; 2]);
                 call.set_method_site(Some(0));
             }
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(call);
             entry.terminator = Terminator::Return {
                 values: vec![if bound { result } else { input }],
@@ -544,7 +544,7 @@ fn compiled_call_results_use_semantic_ownership_without_boxing_discarded_scalars
                 );
                 let input = func.fresh_value();
                 let result = func.fresh_value();
-                let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+                let entry = func.block_mut(func.entry_block);
                 entry.ops.push(const_none_def(input));
                 entry.ops.push(
                     TirOp::new(
@@ -630,7 +630,7 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
         let result = func.fresh_value();
         let attrs = AttrDict::default();
         let origin = preserved;
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(
             TirOp::new(opcode, vec![raw; width * 2], vec![result])
@@ -757,7 +757,7 @@ fn dictionary_full_pairs_materialize_once_before_the_constructor() {
     let first = func.fresh_value();
     let second = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(first, i64::MAX));
     entry.ops.push(const_int_def(second, i64::MIN));
     // {first: first, second: first}: the second entry's key is new, its value
@@ -823,7 +823,7 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
         );
         let raw = func.fresh_value();
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![raw], vec![result])
@@ -908,7 +908,7 @@ fn handwritten_container_owned_results_release_when_discarded() {
         );
         let fallback = func.fresh_value();
         let operands: Vec<_> = (0..operand_count).map(|_| func.fresh_value()).collect();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_none_def(fallback));
         for &operand in &operands {
             entry.ops.push(const_none_def(operand));
@@ -1016,7 +1016,7 @@ fn handwritten_container_owned_results_release_when_discarded() {
     );
     let fallback = func.fresh_value();
     let iterator = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(fallback));
     entry.ops.push(const_none_def(iterator));
     entry
@@ -1051,7 +1051,7 @@ fn proven_pair_step_is_one_call_with_two_word_loads() {
     );
     let iterator = func.fresh_value();
     let [first, second, done] = [func.fresh_value(), func.fresh_value(), func.fresh_value()];
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(iterator));
     entry.ops.push(TirOp::new(
         OpCode::IterNextUnpack2,
@@ -1103,7 +1103,7 @@ fn iterator_calls_box_and_retire_raw_inputs() {
         );
         let raw = func.fresh_value();
         let fallback = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(const_none_def(fallback));
         entry.ops.push(TirOp::new(opcode, vec![raw], vec![]));
@@ -1161,7 +1161,7 @@ fn iterator_calls_box_and_retire_raw_inputs() {
     );
     let raw = func.fresh_value();
     let fallback = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry.ops.push(const_none_def(fallback));
     entry
@@ -1225,7 +1225,7 @@ fn lower_call_guarded_uses_runtime_callable_dispatch_even_with_known_target() {
     let callable = func.fresh_value();
     let arg0 = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(callable), const_none_def(arg0)]);
@@ -1264,7 +1264,7 @@ fn a_closed_import_reads_its_ready_word_and_ensures_only_when_it_is_zero() {
     );
     let id = func.fresh_value();
     let imported = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(id, 3));
     entry.ops.push(TirOp::new(
         OpCode::ModuleImportClosed,
@@ -1306,7 +1306,7 @@ fn lower_direct_container_builders_box_raw_i64_elements() {
     let set = func.fresh_value();
     let dict = func.fresh_value();
     let ret = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, 2));
     entry
         .ops
@@ -1368,7 +1368,7 @@ fn lower_preserved_container_builders_use_declared_append_abis() {
     let set = func.fresh_value();
     let dict = func.fresh_value();
     let ret = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, 2));
     entry
         .ops
@@ -1439,7 +1439,7 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
         let text = func.fresh_value();
         let result = func.fresh_value();
         let body = func.fresh_block();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry
             .ops
@@ -1454,21 +1454,18 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
         let origin = preserved;
         // Construct outside the entry block: a range allocated where the sequence
         // is built would grow the stack on every loop iteration.
-        func.blocks.insert(
-            body,
-            TirBlock {
-                id: body,
-                args: vec![],
-                ops: vec![
-                    TirOp::new(opcode, vec![raw, text], vec![result])
-                        .with_origin(origin)
-                        .with_attrs(attrs),
-                ],
-                terminator: Terminator::Return {
-                    values: vec![result],
-                },
+        func.insert_block(TirBlock {
+            id: body,
+            args: vec![],
+            ops: vec![
+                TirOp::new(opcode, vec![raw, text], vec![result])
+                    .with_origin(origin)
+                    .with_attrs(attrs),
+            ],
+            terminator: Terminator::Return {
+                values: vec![result],
             },
-        );
+        });
         let llvm_fn = lower_tir_to_llvm(&func, &backend);
         backend
             .module
@@ -1542,7 +1539,7 @@ fn loaded_method_call_function(argc: usize) -> TirFunction {
     let pair = vec![func.fresh_value(), func.fresh_value()];
     let arguments: Vec<_> = (0..argc).map(|_| func.fresh_value()).collect();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(receiver));
     entry.ops.push(
         TirOp::new(OpCode::LoadMethod, vec![receiver], pair.clone())
@@ -1645,7 +1642,7 @@ fn method_receiver_prefix_guards_the_null_and_ends_only_the_original_credit() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let nothing = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let receiver = entry.args[1].id;
     entry.ops.push(TirOp::new(
         OpCode::CallargsPushMethodReceiver,
@@ -1724,7 +1721,7 @@ fn lower_class_def_boxes_raw_i64_attribute_values() {
     let attr_key = func.fresh_value();
     let attr_value = func.fresh_value();
     let class_obj = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::ConstStr, vec![], vec![name]).with_attrs({
             let mut attrs = AttrDict::default();

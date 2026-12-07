@@ -384,8 +384,7 @@ pub(crate) fn lower_prepared_tir_to_llvm<'ctx>(
     //    fallback for LLVM passes that inspect function attributes rather than
     //    per-instruction fast-math flags.
     let has_any_fast_math = func
-        .blocks
-        .values()
+        .blocks()
         .any(|blk| blk.ops.iter().any(|op| has_attr(op, "fast_math")));
     if has_any_fast_math {
         let attr = backend
@@ -573,7 +572,7 @@ mod tests;
 #[cfg(all(test, feature = "llvm"))]
 mod operation_shape_tests {
     use super::*;
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -602,7 +601,7 @@ mod operation_shape_tests {
             if let Some(value) = value {
                 attrs.insert("value".into(), AttrValue::Int(value));
             }
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
+            func.block_mut(func.entry_block).ops.push(
                 TirOp::new(OpCode::Copy, (0..operands).map(ValueId).collect(), vec![])
                     .with_origin(origin)
                     .with_attrs(attrs),

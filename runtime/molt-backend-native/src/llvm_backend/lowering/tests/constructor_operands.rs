@@ -131,7 +131,7 @@ fn function_with(
     } else {
         Vec::new()
     };
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.extend([
         const_int_def(first, FIRST_RAW),
         const_int_def(second, SECOND_RAW),
@@ -333,7 +333,7 @@ fn constructor_ranges_and_out_parameter_slots_are_static_entry_block_allocas() {
         .map(|_| func.fresh_value())
         .collect();
     let body = func.fresh_block();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.extend([
         const_int_def(first, FIRST_RAW),
         const_int_def(second, SECOND_RAW),
@@ -358,17 +358,14 @@ fn constructor_ranges_and_out_parameter_slots_are_static_entry_block_allocas() {
         TirOp::new(OpCode::Copy, vec![constructed[0]], vec![unpacked])
             .with_origin(OpKind::UnpackSequence),
     );
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![],
-            ops,
-            terminator: Terminator::Return {
-                values: vec![unpacked],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![],
+        ops,
+        terminator: Terminator::Return {
+            values: vec![unpacked],
         },
-    );
+    });
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
     backend
         .module
@@ -1945,7 +1942,8 @@ fn family_function_with_params(
         (TirType::None, molt_ir::FunctionReturnAbi::Void)
     };
     let mut func = TirFunction::new(name.into(), param_types, return_type, return_abi);
-    let params: Vec<ValueId> = func.blocks[&func.entry_block]
+    let params: Vec<ValueId> = func
+        .block(func.entry_block)
         .args
         .iter()
         .map(|arg| arg.id)
@@ -1969,7 +1967,7 @@ fn family_function_with_params(
         &params,
         results.clone(),
     ));
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.extend(body);
     entry.terminator = Terminator::Return { values: results };
     func
@@ -2128,25 +2126,22 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
             let handler = func.fresh_block();
             func.has_exception_handling = true;
             func.label_id_map.insert(handler.0, 51);
-            func.blocks.insert(
-                handler,
-                TirBlock {
-                    id: handler,
-                    args: vec![],
-                    ops: vec![
-                        family_op(
-                            OpCode::TryEnd,
-                            None,
-                            vec![],
-                            vec![],
-                            &[("value", AttrValue::Int(51))],
-                        ),
-                        home_call("fam_home_store_failed", vec![]),
-                        home_op(OpKind::FrameHomeClear, vec![], vec![]),
-                    ],
-                    terminator: Terminator::Return { values: vec![] },
-                },
-            );
+            func.insert_block(TirBlock {
+                id: handler,
+                args: vec![],
+                ops: vec![
+                    family_op(
+                        OpCode::TryEnd,
+                        None,
+                        vec![],
+                        vec![],
+                        &[("value", AttrValue::Int(51))],
+                    ),
+                    home_call("fam_home_store_failed", vec![]),
+                    home_op(OpKind::FrameHomeClear, vec![], vec![]),
+                ],
+                terminator: Terminator::Return { values: vec![] },
+            });
             let mut check = family_op(
                 OpCode::CheckException,
                 None,
@@ -2214,7 +2209,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
             continue;
         }
         let facts = crate::representation_plan::ProducerCarrierPlan::build(func);
-        for op in func.blocks.values().flat_map(|block| &block.ops) {
+        for op in func.blocks().flat_map(|block| &block.ops) {
             if matches!(op.origin, Some(OpKind::FrameHomeStore)) {
                 for &view in &op.results {
                     assert!(
@@ -2232,7 +2227,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
     // observation. Its checked sum and comparison control which zero-argument
     // provider runs, so passing a raw native ABI argument cannot mask boxing.
     let mut numeric = family_function("fam_home_numeric", false, |_, _, _| vec![]);
-    let wide = numeric.blocks[&numeric.entry_block].ops[0].results[0];
+    let wide = numeric.block(numeric.entry_block).ops[0].results[0];
     let view = numeric.fresh_value();
     let alias = numeric.fresh_value();
     let step = numeric.fresh_value();
@@ -2248,7 +2243,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
     let check_mask = numeric.fresh_block();
     let success = numeric.fresh_block();
     let failure = numeric.fresh_block();
-    let entry = numeric.blocks.get_mut(&numeric.entry_block).unwrap();
+    let entry = numeric.block_mut(numeric.entry_block);
     entry.ops.extend([
         home_op(OpKind::FrameHomeStore, vec![wide], vec![view]),
         family_op(OpCode::Copy, None, vec![view], vec![alias], &[]),
@@ -2271,79 +2266,67 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
         else_block: check_overflow,
         else_args: vec![],
     };
-    numeric.blocks.insert(
-        check_overflow,
-        TirBlock {
-            id: check_overflow,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::CondBranch {
-                cond: overflow,
-                then_block: failure,
-                then_args: vec![],
-                else_block: compare,
-                else_args: vec![],
-            },
+    numeric.insert_block(TirBlock {
+        id: check_overflow,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::CondBranch {
+            cond: overflow,
+            then_block: failure,
+            then_args: vec![],
+            else_block: compare,
+            else_args: vec![],
         },
-    );
-    numeric.blocks.insert(
-        compare,
-        TirBlock {
-            id: compare,
-            args: vec![],
-            ops: vec![family_op(
-                OpCode::Eq,
-                None,
-                vec![sum, expected],
-                vec![equal],
-                &[],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: equal,
-                then_block: check_mask,
-                then_args: vec![],
-                else_block: failure,
-                else_args: vec![],
-            },
+    });
+    numeric.insert_block(TirBlock {
+        id: compare,
+        args: vec![],
+        ops: vec![family_op(
+            OpCode::Eq,
+            None,
+            vec![sum, expected],
+            vec![equal],
+            &[],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: equal,
+            then_block: check_mask,
+            then_args: vec![],
+            else_block: failure,
+            else_args: vec![],
         },
-    );
-    numeric.blocks.insert(
-        check_mask,
-        TirBlock {
-            id: check_mask,
-            args: vec![],
-            ops: vec![family_op(
-                OpCode::Not,
-                None,
-                vec![masked],
-                vec![masked_is_zero],
-                &[],
-            )],
-            terminator: Terminator::CondBranch {
-                cond: masked_is_zero,
-                then_block: success,
-                then_args: vec![],
-                else_block: failure,
-                else_args: vec![],
-            },
+    });
+    numeric.insert_block(TirBlock {
+        id: check_mask,
+        args: vec![],
+        ops: vec![family_op(
+            OpCode::Not,
+            None,
+            vec![masked],
+            vec![masked_is_zero],
+            &[],
+        )],
+        terminator: Terminator::CondBranch {
+            cond: masked_is_zero,
+            then_block: success,
+            then_args: vec![],
+            else_block: failure,
+            else_args: vec![],
         },
-    );
+    });
     for (block, provider) in [
         (success, "fam_home_numeric_check"),
         (failure, "fam_home_numeric_failed"),
     ] {
-        numeric.blocks.insert(
-            block,
-            TirBlock {
-                id: block,
-                args: vec![],
-                ops: vec![
-                    home_call(provider, vec![]),
-                    home_op(OpKind::FrameHomeClear, vec![], vec![]),
-                ],
-                terminator: Terminator::Return { values: vec![] },
-            },
-        );
+        numeric.insert_block(TirBlock {
+            id: block,
+            args: vec![],
+            ops: vec![
+                home_call(provider, vec![]),
+                home_op(OpKind::FrameHomeClear, vec![], vec![]),
+            ],
+            terminator: Terminator::Return { values: vec![] },
+        });
     }
     let facts = crate::representation_plan::ProducerCarrierPlan::build(&numeric);
     for value in [wide, view, alias, sum, expected] {
@@ -2510,7 +2493,7 @@ fn adopted_call_loop() -> TirFunction {
     let again = func.fresh_value();
     let body = func.fresh_block();
     let done = func.fresh_block();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let calls = entry.ops.split_off(3);
     entry.ops.extend([
         family_op(
@@ -2532,33 +2515,27 @@ fn adopted_call_loop() -> TirFunction {
         target: body,
         args: vec![repeat],
     };
-    func.blocks.insert(
-        body,
-        TirBlock {
-            id: body,
-            args: vec![TirValue {
-                id: again,
-                ty: TirType::Bool,
-            }],
-            ops: calls,
-            terminator: Terminator::CondBranch {
-                cond: again,
-                then_block: body,
-                then_args: vec![stop],
-                else_block: done,
-                else_args: vec![],
-            },
+    func.insert_block(TirBlock {
+        id: body,
+        args: vec![TirValue {
+            id: again,
+            ty: TirType::Bool,
+        }],
+        ops: calls,
+        terminator: Terminator::CondBranch {
+            cond: again,
+            then_block: body,
+            then_args: vec![stop],
+            else_block: done,
+            else_args: vec![],
         },
-    );
-    func.blocks.insert(
-        done,
-        TirBlock {
-            id: done,
-            args: vec![],
-            ops: vec![],
-            terminator: Terminator::Return { values: vec![] },
-        },
-    );
+    });
+    func.insert_block(TirBlock {
+        id: done,
+        args: vec![],
+        ops: vec![],
+        terminator: Terminator::Return { values: vec![] },
+    });
     func
 }
 

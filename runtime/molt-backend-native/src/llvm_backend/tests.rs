@@ -63,9 +63,8 @@ fn llvm_object_admission_binds_the_lowered_body_pipeline_and_target() {
 fn refcount_cfg_is_deterministic_and_inlined_at_every_optimization_level() {
     use crate::tir::blocks::{Terminator, TirBlock};
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
-    use molt_ir::deterministic_hash::HashMap;
 
     let mut first_ir = None;
     for level in [
@@ -85,13 +84,13 @@ fn refcount_cfg_is_deterministic_and_inlined_at_every_optimization_level() {
                 TirType::None,
                 molt_ir::FunctionReturnAbi::Void,
             );
-            let condition = func.blocks[&func.entry_block].args[0].id;
-            let owner = func.blocks[&func.entry_block].args[1].id;
+            let condition = func.block(func.entry_block).args[0].id;
+            let owner = func.block(func.entry_block).args[1].id;
             let left = func.fresh_block();
             let right = func.fresh_block();
             let join = func.fresh_block();
             let rc = |opcode| TirOp::new(opcode, vec![owner], vec![]);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(rc(OpCode::IncRef));
             entry.terminator = Terminator::CondBranch {
                 cond: condition,
@@ -105,31 +104,28 @@ fn refcount_cfg_is_deterministic_and_inlined_at_every_optimization_level() {
                 (right, vec![rc(OpCode::DecRef), rc(OpCode::IncRef)]),
                 (join, vec![rc(OpCode::DecRef)]),
             ] {
-                func.blocks.insert(
+                func.insert_block(TirBlock {
                     id,
-                    TirBlock {
-                        id,
-                        args: vec![],
-                        ops: operations,
-                        terminator: if id == join {
-                            Terminator::Return { values: vec![] }
-                        } else {
-                            Terminator::Branch {
-                                target: join,
-                                args: vec![],
-                            }
-                        },
+                    args: vec![],
+                    ops: operations,
+                    terminator: if id == join {
+                        Terminator::Return { values: vec![] }
+                    } else {
+                        Terminator::Branch {
+                            target: join,
+                            args: vec![],
+                        }
                     },
-                );
+                });
             }
             // New hash seeds and reversed insertion order cannot change an
             // immutable constituent's bytes. No optimizer rewrites this graph.
-            let mut rows: Vec<_> = func.blocks.drain().collect();
-            rows.sort_by_key(|(id, _)| id.0);
+            let mut rows: Vec<_> = func.blocks().cloned().collect();
+            rows.sort_by_key(|block| block.id.0);
             if attempt % 2 == 0 {
                 rows.reverse();
             }
-            func.blocks = rows.into_iter().collect::<HashMap<_, _>>();
+            func.replace_blocks(rows);
             backend.function_repr_facts.insert(
                 func.name.clone(),
                 crate::representation_plan::ProducerCarrierPlan::build(&func),
@@ -172,7 +168,7 @@ fn refcount_cfg_is_deterministic_and_inlined_at_every_optimization_level() {
 #[test]
 fn refcount_sites_past_the_inline_budget_call_one_outlined_transition() {
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
     let ctx = Context::create();
@@ -183,9 +179,9 @@ fn refcount_sites_past_the_inline_budget_call_one_outlined_transition() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let owner = func.blocks[&func.entry_block].args[0].id;
+    let owner = func.block(func.entry_block).args[0].id;
     let sites = 600;
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     for _ in 0..sites {
         entry
             .ops

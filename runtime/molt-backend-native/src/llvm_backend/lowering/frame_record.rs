@@ -118,31 +118,6 @@ impl<'ctx> LlvmBackend<'ctx> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frame_probe_helpers_key_callable_admission() {
-        let reservation = FrameReservation::from_counts(2, 1).unwrap();
-        let admitted = FrameProbe::Entry(FrameReservation {
-            callable_admitted: true,
-            ..reservation
-        });
-        let checked = FrameProbe::Entry(reservation);
-        for [first, second] in [[admitted, checked], [checked, admitted]] {
-            let context = inkwell::context::Context::create();
-            let backend = LlvmBackend::new(&context, "frame_probe_admission");
-            let first_helper = backend.frame_probe_helper(first);
-            let second_helper = backend.frame_probe_helper(second);
-            assert_ne!(first_helper, second_helper);
-            assert_eq!(first_helper, backend.frame_probe_helper(first));
-            assert_eq!(second_helper, backend.frame_probe_helper(second));
-            backend.module.verify().unwrap();
-        }
-    }
-}
-
 impl<'ctx> frame::RecordPlacement for LlvmCodegen<'_, 'ctx> {
     fn push_frame(
         &mut self,
@@ -492,5 +467,30 @@ impl<'ctx> molt_codegen_abi::field_slot::FieldSlotBuilder for LlvmFrameBuilder<'
                 inkwell::AtomicOrdering::Monotonic,
             )
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_probe_helpers_key_callable_admission() {
+        let reservation = FrameReservation::from_counts(2, 1).unwrap();
+        let admitted = FrameProbe::Entry(FrameReservation {
+            callable_admitted: true,
+            ..reservation
+        });
+        let checked = FrameProbe::Entry(reservation);
+        for [first, second] in [[admitted, checked], [checked, admitted]] {
+            let context = inkwell::context::Context::create();
+            let backend = LlvmBackend::new(&context, "frame_probe_admission");
+            let first_helper = backend.frame_probe_helper(first);
+            let second_helper = backend.frame_probe_helper(second);
+            assert_ne!(first_helper, second_helper);
+            assert_eq!(first_helper, backend.frame_probe_helper(first));
+            assert_eq!(second_helper, backend.frame_probe_helper(second));
+            backend.module.verify().unwrap();
+        }
     }
 }

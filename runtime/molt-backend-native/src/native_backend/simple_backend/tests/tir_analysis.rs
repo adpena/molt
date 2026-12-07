@@ -631,8 +631,7 @@ fn terminal_call_retains_and_remaps_its_provider_after_source_calls_retire() {
     let callees = rows[0]
         .1
         .tir
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(|op| op.callee)
         .collect::<Vec<_>>();
@@ -674,8 +673,7 @@ fn externalized_calls_validate_the_terminal_arguments_after_source_retirement() 
             .collect::<Vec<_>>();
         let op = typed[0]
             .1
-            .blocks
-            .values_mut()
+            .blocks_mut()
             .flat_map(|block| &mut block.ops)
             .find(|op| op.callee.is_some())
             .unwrap();
@@ -874,8 +872,7 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
             let (_, body) = finalized.into_local_functions().next().unwrap();
             let literal = body
                 .tir
-                .blocks
-                .values()
+                .blocks()
                 .flat_map(|block| &block.ops)
                 .find(|op| {
                     op.opcode == crate::tir::ops::OpCode::ConstInt
@@ -909,9 +906,7 @@ fn rewritten_dump_can_show_a_final_only_operation() {
         molt_ir::FunctionReturnAbi::Void,
     );
     function
-        .blocks
-        .get_mut(&function.entry_block)
-        .unwrap()
+        .block_mut(function.entry_block)
         .ops
         .push(TirOp::new(OpCode::RecursionRelease, vec![], vec![]));
     let text = super::super::program_pipeline::rewritten_ir_text(&function);

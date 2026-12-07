@@ -28,7 +28,7 @@ pub(super) fn admit_runtime_entry(backend: &mut LlvmBackend<'_>, symbol: &str) {
 /// `call_internal` target is always a compiled function.
 fn with_typed_runtime_targets(func: &TirFunction) -> TirFunction {
     let mut func = func.clone();
-    for block in func.blocks.values_mut() {
+    for block in func.blocks_mut() {
         for op in &mut block.ops {
             if op.runtime.is_some() || op.origin == Some(OpKind::CallInternal) {
                 continue;
@@ -239,7 +239,7 @@ fn lowering_error_for_single_op(
     let operands: Vec<ValueId> = (0..operand_count).map(|_| func.fresh_value()).collect();
     let result = func.fresh_value();
     {
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         for &value in &operands {
             entry.ops.push(const_none_def(value));
         }
@@ -366,7 +366,7 @@ fn build_i64_add_func() -> (TirFunction, ValueId) {
         molt_ir::FunctionReturnAbi::Value,
     );
     let v_sum = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Add,
         vec![ValueId(0), ValueId(1)],
@@ -398,7 +398,7 @@ fn lower_preserved_kind_ir(
     );
     let operands: Vec<ValueId> = (0..n_operands).map(|_| func.fresh_value()).collect();
     let result = with_result.then(|| func.fresh_value());
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     for &o in &operands {
         entry.ops.push(const_none_def(o));
     }

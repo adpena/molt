@@ -14,7 +14,7 @@ fn boxed_or_retains_selected_operand_result() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Or,
         vec![ValueId(0), ValueId(1)],
@@ -117,7 +117,7 @@ fn iterator_ops_lower_to_real_runtime_exports() {
         );
         let operand = func.fresh_value();
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_none_def(operand));
         entry
             .ops

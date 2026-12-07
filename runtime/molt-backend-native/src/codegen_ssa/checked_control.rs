@@ -35,7 +35,7 @@ impl CheckedBranch {
         let mut candidates: HashMap<_, _> = order
             .iter()
             .filter_map(|&source| {
-                let block = &func.blocks[&source];
+                let block = func.block(source);
                 let op = block.ops.last()?;
                 let Terminator::CondBranch {
                     cond,
@@ -69,8 +69,7 @@ impl CheckedBranch {
                     && then_block != else_block
                     && *then_block != func.entry_block
                     && [then_block, else_block].into_iter().all(|target| {
-                        func.blocks
-                            .get(target)
+                        func.get_block(*target)
                             .is_some_and(|block| block.args.is_empty())
                     }))
                 .then_some((
@@ -95,7 +94,8 @@ impl CheckedBranch {
         // exception observer in the same block would bypass the load as well.
         candidates.retain(|source, (branch, _)| {
             predecessors[&branch.hit].as_slice() == [*source]
-                && func.blocks[source]
+                && func
+                    .block(*source)
                     .ops
                     .iter()
                     .all(|op| exception_transfer_target(op, exception_targets) != Some(branch.hit))
@@ -118,7 +118,7 @@ impl CheckedBranch {
             })
             .collect();
         for &reader in order {
-            let block = &func.blocks[&reader];
+            let block = func.block(reader);
             let mut check = |value, terminal| {
                 if let Some((source, scope)) = uses.get(&value) {
                     let allowed = match *scope {
@@ -169,7 +169,7 @@ mod tests {
         let miss = func.fresh_block();
         let raw = func.fresh_value();
         let flag = func.fresh_value();
-        let entry = func.blocks.get_mut(&source).unwrap();
+        let entry = func.block_mut(source);
         let inputs = entry.args.iter().map(|a| a.id).collect();
         entry.ops.push(TirOp::new(
             OpCode::TryBuffer2dLoadI64,
@@ -183,24 +183,18 @@ mod tests {
             else_block: miss,
             else_args: vec![],
         };
-        func.blocks.insert(
-            hit,
-            TirBlock {
-                id: hit,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![raw] },
-            },
-        );
-        func.blocks.insert(
-            miss,
-            TirBlock {
-                id: miss,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Unreachable,
-            },
-        );
+        func.insert_block(TirBlock {
+            id: hit,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![raw] },
+        });
+        func.insert_block(TirBlock {
+            id: miss,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Unreachable,
+        });
 
         let admitted = |func: &TirFunction| {
             let predecessors = std::cell::LazyCell::new(|| build_pred_map(func));
@@ -215,16 +209,16 @@ mod tests {
         assert!(admitted(&func));
 
         for value in [raw, flag] {
-            func.blocks.get_mut(&miss).unwrap().terminator = Terminator::Return {
+            func.block_mut(miss).terminator = Terminator::Return {
                 values: vec![value],
             };
             assert!(!admitted(&func));
         }
-        func.blocks.get_mut(&miss).unwrap().terminator = Terminator::Unreachable;
+        func.block_mut(miss).terminator = Terminator::Unreachable;
         let mut bypass = TirOp::new(OpCode::CheckException, vec![], vec![]);
         bypass.attrs.insert("value".into(), AttrValue::Int(42));
         func.label_id_map.insert(hit.0, 42);
-        func.blocks.get_mut(&source).unwrap().ops.insert(0, bypass);
+        func.block_mut(source).ops.insert(0, bypass);
         assert!(!admitted(&func));
     }
 }

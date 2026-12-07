@@ -20,17 +20,14 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
         let handler = body.fresh_block();
         body.label_id_map.insert(handler.0, 42);
         body.has_exception_handling = true;
-        body.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: Vec::new(),
-                ops: Vec::new(),
-                terminator: Terminator::Unwind,
-            },
-        );
+        body.insert_block(TirBlock {
+            id: handler,
+            args: Vec::new(),
+            ops: Vec::new(),
+            terminator: Terminator::Unwind,
+        });
         let result = body.fresh_value();
-        let entry = body.blocks.get_mut(&body.entry_block).unwrap();
+        let entry = body.block_mut(body.entry_block);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
         check.attrs.insert("value".into(), AttrValue::Int(42));
         entry.ops.push(check);
@@ -42,12 +39,7 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
     let (mut callee, _, result) = make_body("private");
     let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
     constant.attrs.insert("value".into(), AttrValue::Bool(true));
-    callee
-        .blocks
-        .get_mut(&callee.entry_block)
-        .unwrap()
-        .ops
-        .push(constant);
+    callee.block_mut(callee.entry_block).ops.push(constant);
     let provider = ProducerCarrierPlan::build(&callee);
     assert_eq!(provider.checked_return_type(&callee), Some(TirType::Bool));
     assert_ne!(provider.effective_return_type(&callee), TirType::Bool);
@@ -57,7 +49,7 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
     let mut call = TirOp::new(OpCode::Call, vec![], vec![result]);
     call.callee = Some(id);
     let entry = caller.entry_block;
-    caller.blocks.get_mut(&entry).unwrap().ops.insert(0, call);
+    caller.block_mut(entry).ops.insert(0, call);
     let plan = |body: &crate::tir::TirFunction| {
         let mut consumer = ProducerCarrierPlan::build(body);
         // Force the same carrier in the positive and exceptional-use cases,
@@ -72,7 +64,7 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
         )
     };
     assert_eq!(plan(&caller), BTreeMap::from([(id, TirType::Bool)]));
-    let mixed = caller.blocks.get_mut(&handler).unwrap();
+    let mixed = caller.block_mut(handler);
     mixed.terminator = Terminator::Return {
         values: vec![result],
     };
@@ -80,10 +72,10 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
         plan(&caller).is_empty(),
         "handler reads the physical result"
     );
-    caller.blocks.get_mut(&handler).unwrap().terminator = Terminator::Unwind;
+    caller.block_mut(handler).terminator = Terminator::Unwind;
     let mut address = TirOp::new(OpCode::CodeIs, vec![], vec![]);
     address.callee = Some(id);
-    caller.blocks.get_mut(&entry).unwrap().ops.push(address);
+    caller.block_mut(entry).ops.push(address);
     assert!(
         plan(&caller).is_empty(),
         "the entry's address escapes the call contract"

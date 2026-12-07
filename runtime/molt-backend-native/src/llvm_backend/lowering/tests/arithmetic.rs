@@ -74,7 +74,7 @@ fn f64_add_requires_exact_producers() {
         let operands = if exact {
             let left = func.fresh_value();
             let right = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             for (id, value) in [(left, 1.25), (right, 2.5)] {
                 entry.ops.push(
                     TirOp::new(OpCode::ConstFloat, vec![], vec![id]).with_attrs(
@@ -89,7 +89,7 @@ fn f64_add_requires_exact_producers() {
             vec![ValueId(0), ValueId(1)]
         };
         let sum = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(TirOp::new(OpCode::Add, operands, vec![sum]));
         entry.terminator = Terminator::Return { values: vec![sum] };
         let llvm_fn = lower_tir_to_llvm(&func, &backend);
@@ -113,7 +113,7 @@ fn lower_dynbox_add_calls_runtime() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let v_sum = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::new(
         OpCode::Add,
         vec![ValueId(0), ValueId(1)],
@@ -152,7 +152,7 @@ fn lower_conditional_branch() {
     let v_zero = func.fresh_value();
 
     // Entry: cond branch on param 0
-    func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::CondBranch {
+    func.block_mut(func.entry_block).terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: then_id,
         then_args: vec![],
@@ -161,42 +161,36 @@ fn lower_conditional_branch() {
     };
 
     // Then block: return 1
-    func.blocks.insert(
-        then_id,
-        TirBlock {
-            id: then_id,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![v_one]).with_attrs({
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), AttrValue::Int(1));
-                    m
-                }),
-            ],
-            terminator: Terminator::Return {
-                values: vec![v_one],
-            },
+    func.insert_block(TirBlock {
+        id: then_id,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![v_one]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("value".into(), AttrValue::Int(1));
+                m
+            }),
+        ],
+        terminator: Terminator::Return {
+            values: vec![v_one],
         },
-    );
+    });
 
     // Else block: return 0
-    func.blocks.insert(
-        else_id,
-        TirBlock {
-            id: else_id,
-            args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![v_zero]).with_attrs({
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), AttrValue::Int(0));
-                    m
-                }),
-            ],
-            terminator: Terminator::Return {
-                values: vec![v_zero],
-            },
+    func.insert_block(TirBlock {
+        id: else_id,
+        args: vec![],
+        ops: vec![
+            TirOp::new(OpCode::ConstInt, vec![], vec![v_zero]).with_attrs({
+                let mut m = AttrDict::default();
+                m.insert("value".into(), AttrValue::Int(0));
+                m
+            }),
+        ],
+        terminator: Terminator::Return {
+            values: vec![v_zero],
         },
-    );
+    });
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
     let ir = llvm_fn.print_to_string().to_string();
@@ -375,7 +369,7 @@ fn late_lowered_boxed_add_selects_the_inline_int_lane() {
     let sum = func.fresh_value();
     func.value_types.insert(sum, TirType::DynBox);
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(TirOp::new(
         OpCode::Add,
         vec![ValueId(0), ValueId(1)],
@@ -438,7 +432,7 @@ fn late_lowered_boxed_comparison_selects_a_signed_compare() {
     let less = func.fresh_value();
     func.value_types.insert(less, TirType::DynBox);
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block.ops.push(TirOp::new(
         OpCode::Lt,
         vec![ValueId(0), ValueId(1)],
@@ -492,7 +486,7 @@ fn late_lowered_truthiness_tests_bool_and_int_words_inline() {
     let truth = func.fresh_value();
     func.value_types.insert(truth, TirType::Bool);
     let entry = func.entry_block;
-    let block = func.blocks.get_mut(&entry).unwrap();
+    let block = func.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Bool, vec![ValueId(0)], vec![truth]));

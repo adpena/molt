@@ -4,7 +4,7 @@
 mod numeric_family_tests {
     use super::super::*;
     use crate::tir::blocks::Terminator;
-    use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -20,7 +20,7 @@ mod numeric_family_tests {
                 molt_ir::FunctionReturnAbi::Value,
             );
             let result = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(
                 TirOp::new(opcode, vec![ValueId(0), ValueId(1)], vec![result]).with_attrs(
                     AttrDict::from_iter([("fast_math".into(), AttrValue::Bool(true))]),

@@ -419,8 +419,7 @@ pub(super) fn dump_rewritten_tir_if_requested<'a>(
 pub(super) fn rewritten_ir_text(function: &crate::tir::TirFunction) -> String {
     use molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table;
     if function
-        .blocks
-        .values()
+        .blocks()
         .flat_map(|block| &block.ops)
         .any(|op| opcode_canonical_kind_table(op.opcode).is_none())
     {

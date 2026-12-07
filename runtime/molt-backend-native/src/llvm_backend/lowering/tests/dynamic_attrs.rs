@@ -26,7 +26,7 @@ fn guarded_fields_preserve_tagged_receivers_at_runtime_admission() {
             molt_ir::FunctionReturnAbi::Value,
         );
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(
                 if read {
@@ -83,7 +83,7 @@ fn typed_field_inline_access_checks_receiver_before_dereferencing() {
             molt_ir::FunctionReturnAbi::Value,
         );
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(
                 if is_load {
@@ -165,7 +165,7 @@ fn lower_dynamic_get_attr_name_uses_operand_name() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::LoadAttr, vec![ValueId(0), ValueId(1)], vec![result])
             .with_origin(OpKind::GetAttrName)
@@ -196,7 +196,7 @@ fn lower_generic_get_attr_trusts_runtime_owned_result() {
         .with_origin(OpKind::GetAttrGenericObj)
         .with_name("items");
     load.set_source_op_index(17);
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(load);
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -261,7 +261,7 @@ fn lower_generic_attribute_sites_follow_executable_order() {
         let mut inlined_access = access.clone();
         let inlined_result = func.fresh_value();
         inlined_access.results[0] = inlined_result;
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.extend([access, inlined_access]);
         entry.terminator = Terminator::Return {
             values: vec![inlined_result],
@@ -301,7 +301,7 @@ fn lower_dynamic_set_attr_name_uses_operand_name() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(
             OpCode::StoreAttr,
@@ -332,7 +332,7 @@ fn lower_dynamic_del_attr_name_uses_operand_name() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::DelAttr, vec![ValueId(0), ValueId(1)], vec![result])
             .with_origin(OpKind::DelAttrName)
@@ -365,7 +365,7 @@ fn lower_preserved_has_attr_name_calls_runtime() {
     let obj_bits = func.fresh_value();
     let name_bits = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(obj_bits), const_none_def(name_bits)]);
@@ -396,7 +396,7 @@ fn lower_call_method_uses_call_bind_ic_abi() {
     let callable = func.fresh_value();
     let arg0 = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(callable), const_none_def(arg0)]);
@@ -428,7 +428,7 @@ fn lower_call_bind_preserves_callargs_builder_abi() {
     let callable = func.fresh_value();
     let builder = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(callable), const_none_def(builder)]);
@@ -458,7 +458,7 @@ fn call_bind_with_a_boxed_callable_has_one_consumer_of_its_builder() {
     );
     let callable = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let builder = entry.args[0].id;
     entry.ops.push(const_int_def(callable, i64::MAX));
     entry.ops.push(

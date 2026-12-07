@@ -622,7 +622,7 @@ impl<'a> PreparedFunction<'a> {
                 .map(|error| format!("{}: {error}", func.name))
                 .collect::<Vec<_>>()
         })?;
-        if !func.blocks.contains_key(&func.entry_block) {
+        if !func.contains_block(func.entry_block) {
             return Err(vec![format!(
                 "{}: entry block {:?} is missing from TIR block map",
                 func.name, func.entry_block
@@ -707,7 +707,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
     let predecessors = std::cell::LazyCell::new(|| build_pred_map(func));
     let exceptional_entry = exception_targets.values().any(|&target| target == entry_id);
     let entry_has_predecessor = rpo.iter().any(|id| {
-        let block = &func.blocks[id];
+        let block = func.block(*id);
         block.terminator.has_successor(entry_id)
             || exceptional_entry
                 && block
@@ -717,7 +717,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
     });
 
     // The TIR entry first, then every other block by id.
-    let mut ids: Vec<BlockId> = func.blocks.keys().copied().collect();
+    let mut ids: Vec<BlockId> = func.block_ids().collect();
     ids.sort_by_key(|id| (*id != entry_id, id.0));
     let blocks: HashMap<BlockId, B::Block> = ids
         .iter()
@@ -735,7 +735,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
         if id == entry_id && !entry_has_predecessor {
             continue;
         }
-        for arg in &func.blocks[&id].args {
+        for arg in &func.block(id).args {
             let held = HeldCarrier::of(&plan.effective_value_type(arg.id, &arg.ty));
             let value = b.append_block_param(blocks[&id], control::carrier_kind(held));
             values.set_value(arg.id, value);
@@ -749,7 +749,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
             .push(format!("{}: {message}", func.name))
     };
     // The physical entry: each parameter in the TIR entry's carrier.
-    let entry_block = &func.blocks[&entry_id];
+    let entry_block = func.block(entry_id);
     let mut entry_args = Vec::new();
     for (index, arg) in entry_block.args.iter().enumerate() {
         let effective = plan.effective_value_type(arg.id, &arg.ty);
@@ -835,7 +835,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
         if id != entry_id || entry_has_predecessor {
             b.switch_to_block(blocks[&id]);
         }
-        let block = &func.blocks[&id];
+        let block = func.block(id);
         let mut at = Position {
             source: id,
             op_index: 0,
@@ -1073,7 +1073,7 @@ mod tests {
         call.origin = Some(molt_ir::OpKind::CallGuarded);
         call.callee = Some(molt_ir::FunctionId(0));
         call.set_proven_target(true);
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block.ops.push(call);
         block.terminator = Terminator::Return {
             values: vec![ValueId(0)],
@@ -1099,24 +1099,21 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let next = func.fresh_block();
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Branch {
+        func.block_mut(func.entry_block).terminator = Terminator::Branch {
             target: next,
             args: vec![ValueId(0)],
         };
         let arg = func.fresh_value();
         func.value_types.insert(arg, TirType::DynBox);
-        func.blocks.insert(
-            next,
-            TirBlock {
-                id: next,
-                args: vec![TirValue {
-                    id: arg,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![],
-                terminator: Terminator::Return { values: vec![arg] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: next,
+            args: vec![TirValue {
+                id: arg,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![],
+            terminator: Terminator::Return { values: vec![arg] },
+        });
         let run = walk(&func, &[OBJECT]);
         assert_eq!(run.fact, Ok(()));
         assert_eq!(run.results, [Value::Word(OBJECT)]);
@@ -1138,7 +1135,7 @@ mod tests {
         let stop = func.fresh_value();
         func.value_types.insert(carried, TirType::DynBox);
         func.value_types.insert(stop, TirType::Bool);
-        let block = func.blocks.get_mut(&entry).unwrap();
+        let block = func.block_mut(entry);
         block.args.push(TirValue {
             id: carried,
             ty: TirType::DynBox,
@@ -1150,29 +1147,23 @@ mod tests {
             else_block: finished,
             else_args: vec![],
         };
-        func.blocks.insert(
-            seed,
-            TirBlock {
-                id: seed,
-                args: vec![],
-                ops: vec![op(OpCode::ConstBool, &[], &[stop.0], Some(0))],
-                terminator: Terminator::Branch {
-                    target: entry,
-                    args: vec![stop, ValueId(1), ValueId(1)],
-                },
+        func.insert_block(TirBlock {
+            id: seed,
+            args: vec![],
+            ops: vec![op(OpCode::ConstBool, &[], &[stop.0], Some(0))],
+            terminator: Terminator::Branch {
+                target: entry,
+                args: vec![stop, ValueId(1), ValueId(1)],
             },
-        );
-        func.blocks.insert(
-            finished,
-            TirBlock {
-                id: finished,
-                args: vec![],
-                ops: vec![],
-                terminator: Terminator::Return {
-                    values: vec![carried],
-                },
+        });
+        func.insert_block(TirBlock {
+            id: finished,
+            args: vec![],
+            ops: vec![],
+            terminator: Terminator::Return {
+                values: vec![carried],
             },
-        );
+        });
         let yes = molt_codegen_abi::QNAN | molt_codegen_abi::TAG_BOOL | 1;
         let run = walk(&func, &[yes, OBJECT]);
         assert_eq!(run.fact, Ok(()));
@@ -1188,7 +1179,7 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         func.execution_context = crate::ir::ExecutionContextPolicy::Local;
-        func.blocks.get_mut(&func.entry_block).unwrap().terminator = Terminator::Return {
+        func.block_mut(func.entry_block).terminator = Terminator::Return {
             values: vec![ValueId(0)],
         };
         let run = walk(&func, &[OBJECT]);
@@ -1207,7 +1198,7 @@ mod tests {
         );
         let seven = func.fresh_value();
         func.value_types.insert(seven, TirType::I64);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(op(OpCode::ConstInt, &[], &[seven.0], Some(7)));
@@ -1237,7 +1228,7 @@ mod tests {
         );
         let iterator = func.fresh_value();
         func.value_types.insert(iterator, TirType::DynBox);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(op(OpCode::ScfYield, &[0], &[iterator.0], None));
@@ -1286,7 +1277,7 @@ mod tests {
         );
         func.execution_context = molt_ir::ir::ExecutionContextPolicy::Inherited;
         let result = func.fresh_value();
-        let block = func.blocks.get_mut(&func.entry_block).unwrap();
+        let block = func.block_mut(func.entry_block);
         block
             .ops
             .push(op(OpCode::FrameSetLocation, &[], &[], Some(13)));
@@ -1333,7 +1324,7 @@ mod tests {
         );
         let answer = func.fresh_value();
         func.value_types.insert(answer, TirType::Bool);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(op(opcode, &[], &[answer.0], None));
         entry.terminator = Terminator::Return {
             values: vec![answer],
@@ -1402,23 +1393,20 @@ mod tests {
         func.value_types.insert(none, TirType::None);
         let mut check = op(OpCode::CheckException, &[0], &[], Some(7));
         check.set_exception_edge_kind(ExceptionEdgeKind::Unwind);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(check);
         entry.terminator = Terminator::Return {
             values: vec![ValueId(0)],
         };
-        func.blocks.insert(
-            handler,
-            TirBlock {
-                id: handler,
-                args: vec![TirValue {
-                    id: caught,
-                    ty: TirType::DynBox,
-                }],
-                ops: vec![op(OpCode::ConstNone, &[], &[none.0], None)],
-                terminator: Terminator::Return { values: vec![none] },
-            },
-        );
+        func.insert_block(TirBlock {
+            id: handler,
+            args: vec![TirValue {
+                id: caught,
+                ty: TirType::DynBox,
+            }],
+            ops: vec![op(OpCode::ConstNone, &[], &[none.0], None)],
+            terminator: Terminator::Return { values: vec![none] },
+        });
         func.label_id_map.insert(handler.0, 7);
         func
     }
@@ -1459,17 +1447,17 @@ mod tests {
         func.value_types.insert(word, TirType::DynBox);
         let mut call = op(OpCode::Call, &[0, 0], &[word.0], None);
         call.callee = Some(molt_ir::FunctionId(0));
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops[0].bind_checked_invocation(word);
         entry.ops.insert(0, call);
         entry.terminator = Terminator::Return { values: vec![word] };
-        let handler = func.blocks.get_mut(&BlockId(1)).unwrap();
+        let handler = func.block_mut(BlockId(1));
         handler.terminator = Terminator::Return {
             values: vec![handler.args[0].id],
         };
 
         for kind in [ExceptionEdgeKind::Unwind, ExceptionEdgeKind::Origin] {
-            func.blocks.get_mut(&func.entry_block).unwrap().ops[1].set_exception_edge_kind(kind);
+            func.block_mut(func.entry_block).ops[1].set_exception_edge_kind(kind);
             for (raised, expected) in [
                 (false, compiled_result(symbol, &[OBJECT, OBJECT])),
                 (true, OBJECT),
@@ -1491,7 +1479,7 @@ mod tests {
         use molt_ir::runtime_fn_generated::RuntimeFn;
         use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
         let mut func = checked();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops[0].set_exception_edge_kind(ExceptionEdgeKind::Origin);
         // A function with no frame homes hands the capture none.
         let run = walk(&func, &[OBJECT]);
@@ -1517,7 +1505,7 @@ mod tests {
         use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
         let mut func = checked();
         func.execution_context = molt_ir::ir::ExecutionContextPolicy::Inherited;
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops[0].set_exception_edge_kind(ExceptionEdgeKind::Origin);
         entry.ops[0].set_frame_location(13);
         for (hint, raised, answer, location) in [(0, false, OBJECT, 57), (1, true, NONE, 13)] {
@@ -1552,7 +1540,7 @@ mod tests {
             func.value_types.insert(list, TirType::DynBox);
             let mut copy = op(OpCode::Copy, &[0], &[list.0], None);
             copy.origin = Some(kind);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry.ops.push(copy);
             entry.terminator = Terminator::Return { values: vec![list] };
             func
@@ -1679,7 +1667,7 @@ mod tests {
         use molt_ir::runtime_fn_generated::RuntimeFn;
         let mut func = checked();
         func.execution_context = molt_ir::ir::ExecutionContextPolicy::Inherited;
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         assert!(entry.ops[0].mark_async_work_poll());
         entry.ops[0].set_frame_location(21);
         // (work, hint, raised): the answer, the service calls, the location.
@@ -1731,7 +1719,7 @@ mod tests {
             let item = func.fresh_value();
             func.value_types.insert(iterator, TirType::DynBox);
             func.value_types.insert(item, TirType::DynBox);
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             entry
                 .ops
                 .push(op(OpCode::GetIter, &[0], &[iterator.0], None));
@@ -1764,7 +1752,7 @@ mod tests {
         for &result in &results {
             func.value_types.insert(result, TirType::DynBox);
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(op(
             OpCode::IterNextUnpack2,
             &[0],
@@ -1800,7 +1788,7 @@ mod tests {
         for &target in &targets {
             func.value_types.insert(target, TirType::DynBox);
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(op(
             OpCode::UnpackSequence,
             &[0],
@@ -1842,7 +1830,7 @@ mod tests {
         );
         let object_id = func.fresh_value();
         func.value_types.insert(object_id, TirType::DynBox);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         let mut new = op(OpCode::ObjectNewBound, &[0], &[object_id.0], None);
         new.set_routing(molt_ir::tir::op_routing::OpRouting {
             class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("Point")),
@@ -1871,7 +1859,7 @@ mod tests {
         );
         let admitted = func.fresh_value();
         func.value_types.insert(admitted, TirType::Bool);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         for &charge in charges {
             entry.ops.push(op(charge, &[], &[], None));
         }
@@ -1921,7 +1909,7 @@ mod tests {
         );
         let attr = func.fresh_value();
         func.value_types.insert(attr, TirType::DynBox);
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(op(OpCode::ModuleGetAttr, &[0, 1], &[attr.0], None));
@@ -1958,7 +1946,7 @@ mod tests {
         for id in [first, stored_none, second] {
             func.value_types.insert(id, TirType::DynBox);
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .push(op(OpCode::ClosureLoad, &[0], &[first.0], Some(8)));

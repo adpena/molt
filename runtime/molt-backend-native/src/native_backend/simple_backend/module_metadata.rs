@@ -45,7 +45,7 @@ pub(super) fn checked_private_returns<'a>(
         if candidates.is_empty() {
             break;
         }
-        for op in body.blocks.values().flat_map(|block| &block.ops) {
+        for op in body.blocks().flat_map(|block| &block.ops) {
             let Some(callee) = op.callee else { continue };
             let Some((ty, used)) = candidates.get_mut(&callee) else {
                 continue;
@@ -408,13 +408,9 @@ impl NativeFinalFunctions {
             .iter_mut()
             .filter_map(NativeFinalRow::materialized_mut)
         {
-            for op in body
-                .tir
-                .blocks
-                .values_mut()
-                .flat_map(|block| &mut block.ops)
-            {
-                molt_ir::function_table::remap_callee(&mut op.callee, map, &body.tir.name);
+            let (name, blocks) = body.tir.blocks_mut_with_name();
+            for op in blocks.flat_map(|block| &mut block.ops) {
+                molt_ir::function_table::remap_callee(&mut op.callee, map, name);
             }
         }
     }
@@ -430,7 +426,7 @@ impl NativeFinalFunctions {
         }
         let mut seen = BTreeSet::new();
         for body in self.rows.iter().filter_map(NativeFinalRow::materialized) {
-            for op in body.tir.blocks.values().flat_map(|block| &block.ops) {
+            for op in body.tir.blocks().flat_map(|block| &block.ops) {
                 let Some(id) = op.callee else { continue };
                 let Some((_, abi)) = bindings.get(&id) else {
                     continue;
@@ -471,7 +467,7 @@ impl NativeFinalFunctions {
     pub(super) fn validate_extern_calls(&self) -> Result<(), String> {
         use molt_ir::tir::call_targets::final_call_arguments;
         for body in self.bodies() {
-            for op in body.blocks.values().flat_map(|block| &block.ops) {
+            for op in body.blocks().flat_map(|block| &block.ops) {
                 let Some((callee, arguments)) = final_call_arguments(op) else {
                     continue;
                 };
@@ -508,8 +504,7 @@ impl NativeFinalFunctions {
                 if let Some(body) = self.rows[id.index()].materialized() {
                     for callee in body
                         .tir
-                        .blocks
-                        .values()
+                        .blocks()
                         .flat_map(|block| &block.ops)
                         .filter_map(|op| op.callee)
                     {

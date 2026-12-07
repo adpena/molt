@@ -82,7 +82,7 @@ impl FrameLayout {
     pub(crate) fn for_function(func: &TirFunction) -> Result<Self, String> {
         let mut entry = FrameEntry::Absent;
         let mut homes: Option<u64> = None;
-        for op in func.blocks.values().flat_map(|block| &block.ops) {
+        for op in func.blocks().flat_map(|block| &block.ops) {
             let kind = frame_dispatch_kind(op);
             match kind {
                 Some(OpKind::TraceEnterSlot) => {

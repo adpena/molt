@@ -20,7 +20,7 @@ fn runtime_call_shape_function(
     let fallback = func.fresh_value();
     let argument = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(fallback));
     entry.ops.push(if raw_argument {
         const_int_def(argument, i64::MAX)
@@ -64,7 +64,7 @@ fn named_builtin_llvm_lowering_never_drops_the_first_argument() {
         );
         let operands: Vec<_> = (0..operand_count).map(|_| func.fresh_value()).collect();
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         for &operand in &operands {
             entry.ops.push(const_none_def(operand));
         }
@@ -166,9 +166,7 @@ fn builtin_callable_function(symbol: &str, arity: i64, named: bool) -> TirFuncti
         false,
     );
     let operation = function
-        .blocks
-        .get_mut(&function.entry_block)
-        .unwrap()
+        .block_mut(function.entry_block)
         .ops
         .last_mut()
         .unwrap();
@@ -407,7 +405,7 @@ fn descriptor_constructors_share_boxed_admission_and_argument_materialization() 
         );
         let input = func.fresh_value();
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(input, 7));
         entry.ops.push(
             TirOp::new(OpCode::Copy, vec![input; arity], vec![result])
@@ -464,7 +462,7 @@ fn dedicated_runtime_results_preserve_borrowed_and_owned_custody() {
                 molt_ir::FunctionReturnAbi::Value,
             );
             let result = func.fresh_value();
-            let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+            let entry = func.block_mut(func.entry_block);
             let operand = entry.args[0].id;
             entry.ops.push(
                 TirOp::new(
@@ -729,7 +727,7 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
         if let Some(tag) = tag {
             attrs.insert("value".into(), AttrValue::Int(tag));
         }
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(
             TirOp::new(OpCode::Copy, vec![raw; arity], vec![result])
@@ -794,7 +792,7 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
     );
     let raw = func.fresh_value();
     let fallback = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry.ops.push(const_none_def(fallback));
     entry
@@ -1056,7 +1054,7 @@ fn stateful_locals_registration_preserves_mixed_abi() {
             is_extern: true,
             ..Default::default()
         });
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         let names = entry.args[0].id;
         let offsets = entry.args[1].id;
         let origin = Some(kind);
@@ -1120,7 +1118,7 @@ fn layout_guards_pass_the_class_statement_slot_and_a_tagged_receiver() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     let params: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
     let named = || molt_ir::tir::op_routing::OpRouting {
         class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("class:m:C")),
@@ -1190,7 +1188,7 @@ fn marked_finally_observer_loads_the_work_word_and_selects_the_passive_or_cold_p
         .with_origin(OpKind::ExceptionFinallyPendingObserver)
         .with_attrs(AttrDict::from_iter([]));
     observer.mark_async_work_poll();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(observer);
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -1277,13 +1275,12 @@ fn lower_preserved_repr_identity_ops_pass_operand_through() {
             molt_ir::FunctionReturnAbi::Value,
         );
         let src = func
-            .blocks
-            .get(&func.entry_block)
+            .get_block(func.entry_block)
             .and_then(|block| block.args.first())
             .map(|arg| arg.id)
             .expect("identity test function must have one entry argument");
         let result = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         let attrs = AttrDict::default();
         let origin = Some(kind);
         entry.ops.push(
@@ -1400,7 +1397,7 @@ fn lower_bare_copy_withoutorigin_passes_through() {
     );
     let src = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(src));
     entry
         .ops
@@ -1431,7 +1428,7 @@ fn lower_preserved_len_ignores_transport_container_type() {
     );
     let obj = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(obj));
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![obj], vec![result])
@@ -1464,7 +1461,7 @@ fn lower_preserved_len_uses_tir_tuple_fact() {
     );
     let obj = ValueId(0);
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![obj], vec![result])
             .with_origin(OpKind::Len)
@@ -1495,7 +1492,7 @@ fn custom_container_calls_retire_discarded_owned_returns() {
     );
     let source = func.fresh_value();
     let unpacked = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(source));
     for kind in [OpKind::Len, OpKind::Iter] {
         entry.ops.push(
@@ -1539,7 +1536,7 @@ fn custom_container_calls_box_and_retire_raw_inputs() {
         );
         let raw = func.fresh_value();
         let fallback = func.fresh_value();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(const_none_def(fallback));
         entry.ops.push(
@@ -1593,7 +1590,7 @@ fn custom_container_calls_box_and_retire_raw_inputs() {
     );
     let raw = func.fresh_value();
     let unpacked = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![raw], vec![unpacked]).with_origin(OpKind::UnpackSequence),
@@ -1650,7 +1647,7 @@ fn lower_preserved_list_append_calls_runtime() {
     );
     let list_bits = func.fresh_value();
     let item_bits = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(list_bits), const_none_def(item_bits)]);
@@ -1677,7 +1674,7 @@ fn lower_del_boundary_calls_dec_ref_runtime() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let owned = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(owned));
     entry
         .ops
@@ -1713,7 +1710,7 @@ fn preserved_word_ranges_use_static_entry_block_slots() {
         let operands: Vec<_> = (0..operand_count).map(|_| func.fresh_value()).collect();
         let results: Vec<_> = (0..result_count).map(|_| func.fresh_value()).collect();
         let body = func.fresh_block();
-        let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+        let entry = func.block_mut(func.entry_block);
         entry
             .ops
             .extend(operands.iter().map(|&operand| const_none_def(operand)));
@@ -1724,17 +1721,14 @@ fn preserved_word_ranges_use_static_entry_block_slots() {
         let origin = Some(kind);
         // An operation in a loop-shaped block reuses one static slot; a range
         // allocated where the operation runs would grow the stack per iteration.
-        func.blocks.insert(
-            body,
-            TirBlock {
-                id: body,
-                args: vec![],
-                ops: vec![TirOp::new(OpCode::Copy, operands, results.clone()).with_origin(origin)],
-                terminator: Terminator::Return {
-                    values: vec![results[0]],
-                },
+        func.insert_block(TirBlock {
+            id: body,
+            args: vec![],
+            ops: vec![TirOp::new(OpCode::Copy, operands, results.clone()).with_origin(origin)],
+            terminator: Terminator::Return {
+                values: vec![results[0]],
             },
-        );
+        });
         let llvm_fn = lower_tir_to_llvm(&func, &backend);
         backend
             .module
@@ -1775,7 +1769,7 @@ fn lower_preserved_tuple_from_list_calls_runtime() {
     );
     let list_bits = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(list_bits));
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![list_bits], vec![result])
@@ -1804,7 +1798,7 @@ fn lower_preserved_set_add_calls_runtime() {
     );
     let set_bits = func.fresh_value();
     let item_bits = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(set_bits), const_none_def(item_bits)]);
@@ -1835,7 +1829,7 @@ fn lower_preserved_list_extend_calls_runtime() {
     );
     let list_bits = func.fresh_value();
     let other_bits = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(list_bits), const_none_def(other_bits)]);
@@ -1864,7 +1858,7 @@ fn lower_preserved_aiter_calls_runtime() {
     );
     let obj_bits = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(obj_bits));
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![obj_bits], vec![result])
@@ -1893,7 +1887,7 @@ fn lower_preserved_gen_send_calls_runtime() {
     let gen_bits = func.fresh_value();
     let send_bits = func.fresh_value();
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .extend([const_none_def(gen_bits), const_none_def(send_bits)]);
@@ -2004,9 +1998,7 @@ fn generated_runtime_call_agreement_imports_declared_llvm_function() {
                     // Typed SSA always defines its iterator; an unused result is
                     // discarded by custody, rather than deleting the definition.
                     let result = func.fresh_value();
-                    func.blocks
-                        .get_mut(&func.entry_block)
-                        .unwrap()
+                    func.block_mut(func.entry_block)
                         .ops
                         .last_mut()
                         .unwrap()

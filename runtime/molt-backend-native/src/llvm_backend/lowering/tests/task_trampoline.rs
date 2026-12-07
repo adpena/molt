@@ -19,7 +19,7 @@ fn task_factory(
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
-    let entry = func.blocks.get_mut(&func.entry_block).unwrap();
+    let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(
             OpCode::Copy,
@@ -459,7 +459,7 @@ fn task_trampolines_execute_lazy_construction_payload_custody_and_failures() {
                     ..Default::default()
                 });
                 let mut factory = task_factory(&name, &poll, kind, arity, has_closure, extent);
-                let constructor = &mut factory.blocks.get_mut(&factory.entry_block).unwrap().ops[0];
+                let constructor = &mut factory.block_mut(factory.entry_block).ops[0];
                 constructor.callee = Some(poll_id);
                 constructor.attrs.remove("s_value");
                 backend.function_linkage_abis.insert(
@@ -565,13 +565,11 @@ fn task_constructor_metadata_rejects_partial_unknown_negative_and_undersized_fra
             true,
             80,
         );
-        func.blocks.get_mut(&func.entry_block).unwrap().ops[0].set_routing(
-            molt_ir::tir::op_routing::OpRouting {
-                task_kind: kind.and_then(molt_ir::task_kind::TaskKind::parse),
-                task_closure_size: size,
-                ..Default::default()
-            },
-        );
+        func.block_mut(func.entry_block).ops[0].set_routing(molt_ir::tir::op_routing::OpRouting {
+            task_kind: kind.and_then(molt_ir::task_kind::TaskKind::parse),
+            task_closure_size: size,
+            ..Default::default()
+        });
         // Both a structured lowering error and the shared layout authority's
         // panic reject this invalid input. An unrelated panic does not pass.
         let message =

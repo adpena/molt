@@ -617,8 +617,7 @@ fn direct_codegen_fixture_custody_preserves_authored_body_and_required_facts() {
         );
         let checked = body
             .tir
-            .blocks
-            .values()
+            .blocks()
             .flat_map(|block| &block.ops)
             .find(|op| op.opcode == crate::tir::ops::OpCode::CheckedMul)
             .unwrap();
@@ -630,7 +629,7 @@ fn direct_codegen_fixture_custody_preserves_authored_body_and_required_facts() {
         assert!(
             !body
                 .carriers()
-                .is_full_deopt_int(body.tir.blocks[&body.tir.entry_block].args[0].id)
+                .is_full_deopt_int(body.tir.block(body.tir.entry_block).args[0].id)
         );
     }
 }
