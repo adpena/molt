@@ -1168,7 +1168,8 @@ def prepare_checkouts(
 
     ``bundle`` carries the commits the host lacks; ``None`` when its checkout
     already contains both (provision checks out the commit it provisions).
-    One remote call does all of it: each call costs about 0.8 s on the farm.
+    The checkouts and ``then`` take one remote call (about 0.8 s on the
+    farm); a shipped bundle adds one push before it.
     """
     imports: list[list[str]] = []
     if bundle is not None:
@@ -1204,7 +1205,10 @@ def prepare_checkouts(
             ]
         )
     raw = transport.shell_command(script, timeout=180 * (len(imports) + 3))
-    return raw.splitlines()[-1]
+    lines = raw.splitlines()
+    if not lines:
+        raise NoDescription(f"subject checkout {checkout} printed no description")
+    return lines[-1]
 
 
 def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:
@@ -1637,6 +1641,16 @@ class RunCancelled(RuntimeError):
     """The run's owner cancelled it; no verdict exists."""
 
 
+class ResultRefused(ValueError):
+    """The run's terminal result does not bind this run or its receipts: a
+    finished result that will never be admitted. A transport or archive
+    fault is a plain ValueError and the run stays collectable."""
+
+
+class NoDescription(RuntimeError):
+    """The subject checkout printed no description of its commands."""
+
+
 COLLECTOR_LEASE = "collector.lock"
 
 
@@ -1756,8 +1770,9 @@ def cancel(record_path: Path, *, reason: str) -> RunState:
     """Stop a launched run's worker tree and close the run as CANCELLED.
 
     A run that published its terminal receipt first is collected instead; the
-    answer is the state the record ends in. A refused result still ends the
-    run as CANCELLED, with the refusal recorded. Only the recorded worker and its
+    answer is the state the record ends in. A refused result (ResultRefused)
+    still ends the run as CANCELLED, with the refusal recorded; any other
+    collection fault raises and leaves the run LAUNCHED. Only the recorded worker and its
     descendants, each matched to its start stamp, are signalled. Cancelling
     takes the collector lease, so a run with a live collector is refused: stop
     the collector, which cancels its run.
@@ -1785,7 +1800,7 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             return RunState(
                 json.loads(record_path.read_text(encoding="utf-8"))["state"]
             )
-        except ValueError as exc:
+        except ResultRefused as exc:
             # The caller abandons this run, and its worker is done: a refused
             # result still closes the run, or every later start collects it.
             refused = failure_text(exc)
@@ -1815,7 +1830,11 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
         },
     )
     write_json(record_path, record)
-    print(f"trunk-loop: cancelled {record['run_id']}: {reason}; {stopped}", flush=True)
+    print(
+        f"trunk-loop: cancelled {record['run_id']}: {reason}; {stopped}"
+        + (f"; result refused: {refused}" if refused else ""),
+        flush=True,
+    )
     retire_remote_run(record_path, record)
     return RunState.CANCELLED
 
@@ -2033,7 +2052,7 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
         terminal.get("commit") != record["commit"]
         or terminal.get("run_id") != record["run_id"]
     ):
-        raise ValueError("terminal result does not bind this run")
+        raise ResultRefused("terminal result does not bind this run")
     destination = record_path.parent / "results.zip"
     if destination.exists():
         if digest(destination) != terminal["archive_sha256"]:
@@ -2053,12 +2072,12 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
     try:
         status = TerminalStatus(terminal.get("status"))
     except ValueError as exc:
-        raise ValueError("unknown terminal status") from exc
+        raise ResultRefused("unknown terminal status") from exc
     if status is not TerminalStatus.INFRASTRUCTURE and (
         {cell["id"] for cell in terminal["cells"]} != set(record["cells"])
         or not all(cell.get("receipt") is True for cell in terminal["cells"])
     ):
-        raise ValueError("terminal result omits selected proof receipts")
+        raise ResultRefused("terminal result omits selected proof receipts")
     root = record_path.parents[2]
     with zipfile.ZipFile(destination) as archive:
         for cell in terminal["cells"]:
@@ -2073,7 +2092,7 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
                 not stopped
                 and receipt.get("source_tree_state") != SourceTreeState.CLEAN
             ):
-                raise ValueError(
+                raise ResultRefused(
                     "collected proof receipt has different or dirty source"
                 )
         for item in archive.infolist():

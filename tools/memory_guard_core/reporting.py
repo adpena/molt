@@ -139,20 +139,35 @@ def sampling_telemetry_payload(
     }
 
 
+def _listed(retention: object, key: str) -> list[str]:
+    value = retention.get(key) if isinstance(retention, Mapping) else None
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return []
+    return [str(item) for item in value]
+
+
 def retention_warning(artifacts: Mapping[str, object] | None) -> str | None:
-    """Other runs' soft retention errors are diagnostic, never this outcome."""
+    """Other runs' soft retention errors are diagnostic, never this outcome.
+
+    A payload whose removal attempts are spent is named once, as an error;
+    later sweeps print only its count and the explicit cleanup command.
+    """
     retention = None if artifacts is None else artifacts.get("retention")
-    errors = retention.get("errors") if isinstance(retention, Mapping) else None
-    if (
-        not isinstance(errors, Sequence)
-        or isinstance(errors, (str, bytes))
-        or not errors
-    ):
-        return None
-    return (
-        "memory_guard: temporary artifact retention sweep reported errors: "
-        + json.dumps([str(error) for error in errors], sort_keys=True)
-    )
+    lines = []
+    if errors := _listed(retention, "errors"):
+        lines.append(
+            "memory_guard: temporary artifact retention sweep reported errors: "
+            + json.dumps(errors, sort_keys=True)
+        )
+    if awaiting := _listed(retention, "awaiting_cleanup"):
+        # Every generation lives directly under the scratch root.
+        root = Path(awaiting[0]).parent
+        lines.append(
+            f"memory_guard: {len(awaiting)} failed scratch payload(s) await "
+            f"explicit cleanup: python -m molt.temporary_artifacts --root {root} "
+            "--dry-run"
+        )
+    return "\n".join(lines) or None
 
 
 def infrastructure_failure_payload(

@@ -110,7 +110,8 @@ _RECORDS = PublicationDurability.RECONSTRUCTIBLE
 _LEGACY_ARCHIVE_AWAITED = "failure evidence awaits archive"
 # Guard exits retry a failed payload removal this many times. The sweep whose
 # attempt exhausts them reports it as an error; later sweeps list it under
-# ``awaiting_cleanup``, unprinted, and only explicit cleanup retries it.
+# ``awaiting_cleanup``, printed as one count line, and only explicit
+# cleanup retries it.
 _REMOVAL_ATTEMPTS = 3
 # The owner keeps the first and the last few removal errors, each cut to a
 # bound, so repeated explicit retries cannot outgrow the receipt reader.
@@ -2150,7 +2151,7 @@ def reclaim_terminal_scratch(
                 if attempts.count >= _REMOVAL_ATTEMPTS and not resolve_legacy_archives:
                     # Reported as an error once, by the sweep that exhausted
                     # its attempts. Every guard exit repeating it printed 14
-                    # root-owned paths on each gate line (2026-12-08).
+                    # root-owned paths on each gate line (2026-12-07).
                     awaiting_cleanup.append(str(generation))
                     continue
                 archive_paths = _legacy_archive_paths(generation, owner)

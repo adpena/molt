@@ -938,6 +938,10 @@ class SSHTransport(Transport):
         # One transfer for all files: each remote call costs about 0.8 s on
         # the farm (2026-12-07), and the files of one push are one step.
         names = ", ".join(src.name for src in local_files)
+        # 60 s for the round trip, then the bytes at a floor of 1 MiB/s. The
+        # floor is far below any LAN or tailnet link to a farm host; a push
+        # slower than that is a fault to diagnose, not to wait out.
+        timeout = 60 + sum(src.stat().st_size for src in local_files) / (1 << 20)
         if self.host.wsl_distribution:
             import io
             import tarfile
@@ -952,7 +956,7 @@ class SSHTransport(Transport):
                 self.execution_dir,
                 input=payload.getvalue(),
                 text=False,
-                timeout=180,
+                timeout=timeout,
             )
             if result.returncode:
                 raise RuntimeError(
@@ -961,7 +965,7 @@ class SSHTransport(Transport):
             return
         dest = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.execution_dir)}/"
         cmd = self._scp_base() + [*map(str, local_files), dest]
-        proc = _guarded_run(cmd, capture_output=True, text=True, timeout=180)
+        proc = _guarded_run(cmd, capture_output=True, text=True, timeout=timeout)
         if proc.returncode != 0:
             raise RuntimeError(
                 f"scp {names} -> {self.host.name} failed: "

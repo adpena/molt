@@ -314,7 +314,9 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
     retired: list[str] = []
 
     def refuse(record_path: Path, record: dict) -> int:
-        raise ValueError("collected proof receipt has different or dirty source")
+        raise trunk_loop.ResultRefused(
+            "collected proof receipt has different or dirty source"
+        )
 
     monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (None, None))
     monkeypatch.setattr(trunk_loop, "observe", lambda *_a: (None, {"status": "x"}))
@@ -332,6 +334,21 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
     assert record["state"] == "cancelled"
     assert record["cancelled"]["stopped"] is None
     assert "dirty source" in record["cancelled"]["result_refused"]
+    assert retired == ["r"]
+
+    # A transport fault is no refusal: the run stays launched to be retried.
+    record_path.write_text(
+        json.dumps({"run_id": "t", "state": "launched", "worker": None}),
+        encoding="utf-8",
+    )
+
+    def short_pull(record_path: Path, record: dict) -> int:
+        raise ValueError("collected result archive digest mismatch")
+
+    monkeypatch.setattr(trunk_loop, "_collect_live", short_pull)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        trunk_loop._cancel_leased(record_path, reason="landing stopped")
+    assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "launched"
     assert retired == ["r"]
 
 

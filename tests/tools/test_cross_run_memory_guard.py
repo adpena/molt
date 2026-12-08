@@ -178,7 +178,9 @@ def test_windows_sftp_source_and_destination_use_forward_slashes(tmp_path, monke
 
     monkeypatch.setattr(cross_run, "_guarded_run", execute)
     transport.pull("results.zip", tmp_path / "results.zip")
-    transport.push([tmp_path / "source.bundle"])
+    bundle = tmp_path / "source.bundle"
+    bundle.write_bytes(b"")
+    transport.push([bundle])
     assert commands[0][-2] == "adpena@bat00:C:/Molt/scratch/owned/results.zip"
     assert commands[1][-1] == "adpena@bat00:C:/Molt/scratch/owned/"
     assert transport.remote_path("results.zip") == r"C:\Molt\scratch\owned\results.zip"

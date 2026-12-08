@@ -2748,7 +2748,7 @@ def test_a_removal_that_keeps_failing_becomes_a_loud_error_and_stops(
         assert len(attempts) == number
     third = scratch.reclaim_terminal_scratch(root, retention=bound)
     # The third failure is an error that names every attempt, and the
-    # guard prints it; later guard exits list it, unprinted, unretried.
+    # guard prints it; later guard exits print only a count, unretried.
     assert third["deferred"] == [] and len(third["errors"]) == 1, third
     for number in (1, 2, 3):
         assert f"fixture ACL deny {number}" in third["errors"][0]
@@ -2763,7 +2763,10 @@ def test_a_removal_that_keeps_failing_becomes_a_loud_error_and_stops(
     later = scratch.reclaim_terminal_scratch(root, retention=bound)
     assert len(attempts) == 3 and later["errors"] == [], later
     assert later["awaiting_cleanup"] == [str(lease.generation)]
-    assert reporting.retention_warning({"retention": later}) is None
+    assert reporting.retention_warning({"retention": later}) == (
+        "memory_guard: 1 failed scratch payload(s) await explicit cleanup: "
+        f"python -m molt.temporary_artifacts --root {root} --dry-run"
+    )
     # Explicit cleanup still retries it once the cause is fixed.
     monkeypatch.undo()
     applied = scratch.reclaim_terminal_scratch(
