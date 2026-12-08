@@ -392,15 +392,30 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
         push=transfers.extend,
     )
     if valid_bundle:
-        trunk_loop.prepare_checkouts(
-            host, transport, bundle, commit, commit, str(subject), str(controller)
+        described = trunk_loop.prepare_checkouts(
+            host,
+            transport,
+            bundle,
+            commit,
+            commit,
+            str(subject),
+            str(controller),
+            then="echo described",
         )
+        assert described == "described"
         assert git("-C", str(subject), "rev-parse", "HEAD") == commit
         assert git("-C", str(controller), "rev-parse", "HEAD") == commit
     else:
         with pytest.raises(subprocess.CalledProcessError):
             trunk_loop.prepare_checkouts(
-                host, transport, bundle, commit, commit, str(subject), str(controller)
+                host,
+                transport,
+                bundle,
+                commit,
+                commit,
+                str(subject),
+                str(controller),
+                then="echo described",
             )
         assert not subject.exists()
         assert not controller.exists()
@@ -419,6 +434,7 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
             commit,
             str(later_subject),
             str(later_controller),
+            then="echo described",
         )
         assert git("-C", str(later_subject), "rev-parse", "HEAD") == commit
         assert git("-C", str(later_controller), "rev-parse", "HEAD") == commit

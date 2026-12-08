@@ -1080,22 +1080,19 @@ print(json.dumps({'toolchains':names,'releases':tools,'commands':{k:dict(v.data)
 """
 
 
-def describe(
-    host, transport, checkout: str, cells: list[str], *, toolchains=None
+def describe_argv(cells: list[str], toolchains: list[str] | None) -> list[str]:
+    """The subject checkout's own description of the selected commands and the
+    tool releases they need, printed as one JSON line."""
+    return [
+        "-c",
+        DESCRIBE,
+        *(cells if toolchains is None else ["--toolchains", *toolchains]),
+    ]
+
+
+def parse_description(
+    raw: str, cells: list[str], toolchains: list[str] | None
 ) -> dict:
-    raw = transport.shell_command(
-        remote_argv(
-            host,
-            checkout_python(
-                host_uv(host),
-                "-c",
-                DESCRIBE,
-                *(cells if toolchains is None else ["--toolchains", *toolchains]),
-            ),
-            cwd=checkout,
-        ),
-        timeout=180,
-    )
     result = json.loads(raw)
     if toolchains is None and set(cells) - set(result["commands"]):
         raise ValueError("subject policy omitted a selected command")
@@ -1163,11 +1160,15 @@ def prepare_checkouts(
     controller: str,
     checkout: str,
     control: str,
-) -> None:
-    """Add the run's subject and controller worktrees on the host.
+    *,
+    then: str,
+) -> str:
+    """Add the run's subject and controller worktrees on the host, then run
+    the remote command ``then``; returns the last line it prints.
 
     ``bundle`` carries the commits the host lacks; ``None`` when its checkout
     already contains both (provision checks out the commit it provisions).
+    One remote call does all of it: each call costs about 0.8 s on the farm.
     """
     imports: list[list[str]] = []
     if bundle is not None:
@@ -1179,26 +1180,31 @@ def prepare_checkouts(
         ]
     # These are local object reads/imports, not network Git transfers. SSH/SCP
     # use cross_run's guarded transport; no unattended Git credentials are used.
-    commands = (
-        *imports,
-        ["git", "-C", host.checkout, "worktree", "add", "--detach", checkout, subject],
-        [
-            "git",
-            "-C",
-            host.checkout,
-            "worktree",
-            "add",
-            "--detach",
-            control,
-            controller,
-        ],
-    )
-    script = "\n".join(remote_argv(host, argv) for argv in commands)
-    # PowerShell's argv wrapper already exits on the first command failure.
-    transport.shell_command(
-        script if host.is_windows else "set -e\n" + script,
-        timeout=180 * len(commands),
-    )
+    adds = [
+        ["git", "-C", host.checkout, "worktree", "add", "--detach", path, commit]
+        for path, commit in ((checkout, subject), (control, controller))
+    ]
+    if host.is_windows:
+        # PowerShell's argv wrapper already exits on the first command failure.
+        script = "\n".join(
+            [*(remote_argv(host, argv) for argv in (*imports, *adds)), then]
+        )
+    else:
+        # The two worktrees are independent checkouts: add them together.
+        script = "\n".join(
+            [
+                "set -e",
+                *(remote_argv(host, argv) for argv in imports),
+                *(
+                    f"({remote_argv(host, argv)}) >&2 & a{i}=$!"
+                    for i, argv in enumerate(adds)
+                ),
+                "r=0; wait $a0 || r=$?; wait $a1 || r=$?; test $r -eq 0",
+                then,
+            ]
+        )
+    raw = transport.shell_command(script, timeout=180 * (len(imports) + 3))
+    return raw.splitlines()[-1]
 
 
 def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:
@@ -1523,11 +1529,17 @@ def _prepare_launch(
     landing,
 ) -> str:
     """Everything before the launch command; returns the launch script."""
+    from concurrent.futures import ThreadPoolExecutor
+
     cross = authorities()
     subject, controller = record["commit"], record["controller_commit"]
     checkout, control = record["checkout"], record["controller"]
-    transport.prepare()
-    base = source_bundle_base(repo, host, transport, controller)
+    # Independent remote calls (the stage, the host's Git donor) run together.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stage = pool.submit(transport.prepare)
+        donor = pool.submit(source_bundle_base, repo, host, transport, controller)
+        stage.result()
+        base = donor.result()
     bundle: Path | None = None
     if base is not None:
         bundle = run_root / "source.bundle"
@@ -1544,16 +1556,26 @@ def _prepare_launch(
             ],
             timeout=600,
         )
-    prepare_checkouts(host, transport, bundle, subject, controller, checkout, control)
-    descriptor = (
-        describe(host, transport, checkout, args.cell, toolchains=landing["toolchains"])
-        if landing is not None
-        else describe(host, transport, checkout, args.cell)
+    toolchains = landing["toolchains"] if landing is not None else None
+    raw = prepare_checkouts(
+        host,
+        transport,
+        bundle,
+        subject,
+        controller,
+        checkout,
+        control,
+        then=remote_argv(
+            host,
+            checkout_python(host_uv(host), *describe_argv(args.cell, toolchains)),
+            cwd=checkout,
+        ),
     )
+    descriptor = parse_description(raw, args.cell, toolchains)
     record["selection"] = descriptor
     record["seeds"] = seed_inputs(descriptor, transport, run_root)
     write_json(record_path, record)
-    transport.push([record_path])
+    pushed = [record_path]
     path_type = PureWindowsPath if host.is_windows else PurePosixPath
     argv = checkout_python(
         host_uv(host),
@@ -1570,7 +1592,8 @@ def _prepare_launch(
             encoding="utf-8",
             newline="\n",
         )
-        transport.push([launch])
+        pushed.append(launch)
+    transport.push(pushed)
     return script
 
 

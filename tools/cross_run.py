@@ -935,39 +935,38 @@ class SSHTransport(Transport):
     def push(self, local_files: list[Path]) -> None:
         if not local_files:
             return
-        # scp each file individually so a single bad path doesn't sink the
-        # whole batch; this keeps error reporting per-file.
-        for src in local_files:
-            if self.host.wsl_distribution:
-                import io
-                import tarfile
+        # One transfer for all files: each remote call costs about 0.8 s on
+        # the farm (2026-12-07), and the files of one push are one step.
+        names = ", ".join(src.name for src in local_files)
+        if self.host.wsl_distribution:
+            import io
+            import tarfile
 
-                payload = io.BytesIO()
-                with tarfile.open(
-                    fileobj=payload, mode="w", dereference=True
-                ) as archive:
+            payload = io.BytesIO()
+            with tarfile.open(fileobj=payload, mode="w", dereference=True) as archive:
+                for src in local_files:
                     archive.add(src, arcname=src.name, recursive=False)
-                result = self._wsl_run(
-                    "tar",
-                    "-xC",
-                    self.execution_dir,
-                    input=payload.getvalue(),
-                    text=False,
-                    timeout=180,
-                )
-                if result.returncode:
-                    raise RuntimeError(
-                        f"WSL transfer failed: {wsl_text(result.stderr)}"
-                    )
-                continue
-            dest = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.execution_dir)}/"
-            cmd = self._scp_base() + [str(src), dest]
-            proc = _guarded_run(cmd, capture_output=True, text=True, timeout=180)
-            if proc.returncode != 0:
+            result = self._wsl_run(
+                "tar",
+                "-xC",
+                self.execution_dir,
+                input=payload.getvalue(),
+                text=False,
+                timeout=180,
+            )
+            if result.returncode:
                 raise RuntimeError(
-                    f"scp {src.name} -> {self.host.name} failed: "
-                    f"exit={proc.returncode} stderr={proc.stderr[:300]}"
+                    f"WSL transfer of {names} failed: {wsl_text(result.stderr)}"
                 )
+            return
+        dest = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.execution_dir)}/"
+        cmd = self._scp_base() + [*map(str, local_files), dest]
+        proc = _guarded_run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"scp {names} -> {self.host.name} failed: "
+                f"exit={proc.returncode} stderr={proc.stderr[:300]}"
+            )
 
     def run(self, remote_argv: list[str], *, timeout: int) -> tuple[int, str, str]:
         if self.host.wsl_distribution:

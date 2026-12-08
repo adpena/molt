@@ -1051,17 +1051,21 @@ def test_prepare_checkouts_uploads_only_a_selected_bundle(tmp_path: Path) -> Non
 
         def shell_command(self, script, *, timeout=60):
             self.commands.append(script)
-            return ""
+            return "described"
 
     without = Transport()
-    trunk_loop.prepare_checkouts(host, without, None, second, second, "/w/s", "/w/c")
+    trunk_loop.prepare_checkouts(
+        host, without, None, second, second, "/w/s", "/w/c", then="true"
+    )
     assert without.pushed == []
     assert not any("bundle" in command for command in without.commands)
     assert len(without.commands) == 1
     assert without.commands[0].count("worktree add --detach") == 2
     bundle = tmp_path / "source.bundle"
     shipped = Transport()
-    trunk_loop.prepare_checkouts(host, shipped, bundle, second, second, "/w/s", "/w/c")
+    trunk_loop.prepare_checkouts(
+        host, shipped, bundle, second, second, "/w/s", "/w/c", then="true"
+    )
     assert shipped.pushed == [bundle]
     assert len(shipped.commands) == 1
     script = shipped.commands[0]
